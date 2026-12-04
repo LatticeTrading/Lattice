@@ -1,0 +1,782 @@
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use nsh_core::{
+    platform::{Idiom, Os},
+    prelude::*,
+};
+use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use serde_json::{Map, Value, json};
+
+use super::{
+    board::{Board, Cell, FULL_CHANGE, Label, Tone, strength},
+    change::{change, day_ago},
+    settings::{HeatmapSettings, Measure, PRODUCTS},
+    view::place,
+};
+use crate::{
+    data::{
+        DataServices,
+        ferris::{
+            Candle, Capabilities, FerrisConfig, MarketSelection, Product, StatsFieldName,
+            StatsSnapshot, stats_scopes,
+            universe::{FeedSnap, Universe},
+        },
+    },
+    layout,
+    link::LinkColor,
+    shell::clock::Clock,
+    storage::StoredWorkspace,
+    widgets::{Category, WidgetKind, WidgetSettings, picker::Picker},
+};
+
+#[test]
+fn the_registry_lists_the_heatmap_as_a_linkable_market_widget() {
+    let kind = WidgetKind::from_id("market-heatmap").expect("the heatmap is registered");
+    assert_eq!(kind, WidgetKind::MarketHeatmap);
+    assert_eq!(kind.title(), "Market Heatmap");
+    assert_eq!(kind.category(), Category::Market);
+    // Linked to the default color until told otherwise, and to any other.
+    let settings = WidgetSettings::new(kind);
+    assert_eq!(settings.link(), Some(Some(LinkColor::DEFAULT)));
+    let red = settings.with_link(Some(LinkColor::Red)).unwrap();
+    assert_eq!(red.link(), Some(Some(LinkColor::Red)));
+    assert_eq!(red.with_link(None).unwrap().link(), Some(None));
+    // A market sent to its color changes nothing of it: it shows an
+    // exchange's markets, not one.
+    let sent = red.with_market(&MarketSelection::binance_btc_usdt());
+    assert_eq!(sent, Some(red));
+}
+
+#[test]
+fn settings_save_only_what_differs_and_read_leniently() {
+    // Defaults save nothing, however they are written out.
+    let defaults = HeatmapSettings::default();
+    assert_eq!(serde_json::to_value(&defaults).unwrap(), json!({}));
+    assert_eq!(
+        (
+            defaults.exchange(),
+            defaults.product(),
+            defaults.measure(),
+            defaults.count(),
+            defaults.link(),
+        ),
+        (
+            "bybit",
+            Product::Perp,
+            Measure::Volume,
+            20,
+            Some(LinkColor::Blue)
+        )
+    );
+    let written = json!({
+        "exchange": "bybit", "product": "perp", "sizeBy": "volume", "count": 20,
+        "linkColor": "blue",
+    });
+    assert_eq!(HeatmapSettings::from(written), defaults);
+
+    // Every member, under its saved name, and back.
+    let saved = json!({
+        "exchange": "binance", "product": "future", "sizeBy": "openInterest", "count": 50,
+        "linkColor": "red",
+    });
+    let settings = HeatmapSettings::from(saved.clone());
+    assert_eq!(
+        (
+            settings.exchange(),
+            settings.product(),
+            settings.measure(),
+            settings.count(),
+            settings.link(),
+        ),
+        (
+            "binance",
+            Product::Future,
+            Measure::OpenInterest,
+            50,
+            Some(LinkColor::Red)
+        )
+    );
+    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
+    // Linked to no color is saved as the Chart saves it.
+    let unlinked = defaults.clone().with_link(None);
+    assert_eq!(
+        serde_json::to_value(&unlinked).unwrap(),
+        json!({ "linkColor": "" })
+    );
+    assert_eq!(
+        HeatmapSettings::from(json!({ "linkColor": "" })).link(),
+        None
+    );
+
+    // A member of the wrong type, or naming what is not offered, is its
+    // default; an exchange's id is read whatever its case.
+    let damaged = HeatmapSettings::from(json!({
+        "exchange": 7, "product": "option", "sizeBy": "marketCap", "count": 33,
+        "linkColor": "teal",
+    }));
+    assert_eq!(damaged, defaults);
+    assert_eq!(HeatmapSettings::from(json!("heatmap")), defaults);
+    assert_eq!(
+        HeatmapSettings::from(json!({ "exchange": " Hyperliquid " })).exchange(),
+        "hyperliquid"
+    );
+    assert_eq!(
+        defaults.clone().with_product(Product::Spot).product(),
+        Product::Perp
+    );
+}
+
+/// An hourly bar that opened `hour` hours after `from`, at `open`.
+fn bar(from: f64, hour: f64, open: f64, close: f64) -> Candle {
+    Candle {
+        time: from + hour * 3_600.0,
+        open,
+        high: open.max(close),
+        low: open.min(close),
+        close,
+        volume: None,
+    }
+}
+
+#[test]
+fn the_price_a_day_ago_is_the_nearest_edge_of_the_hour_that_held_it() {
+    const FROM: f64 = 1_700_000_000.0;
+    let at = |hours: f64| FROM + hours * 3_600.0;
+    // Hour n opens at 100 + n and closes where the next opens.
+    let bars: Vec<Candle> = (0..27)
+        .map(|hour| {
+            bar(
+                FROM,
+                f64::from(hour),
+                100.0 + f64::from(hour),
+                101.0 + f64::from(hour),
+            )
+        })
+        .collect();
+    // A quarter into the third hour: its open is nearer. Three quarters
+    // in: its close is. On the hour: that hour's open.
+    assert_eq!(day_ago(&bars, at(26.25)), Some(102.0));
+    assert_eq!(day_ago(&bars, at(26.75)), Some(103.0));
+    assert_eq!(day_ago(&bars, at(27.0)), Some(103.0));
+    // No bar began a day before: a market listed since, or no bars at all.
+    assert_eq!(day_ago(&bars, at(23.5)), None);
+    assert_eq!(day_ago(&[], at(26.0)), None);
+    // A market that did not trade in that hour has no bar for it: what it
+    // last traded at before is what it was worth.
+    let gapped: Vec<Candle> = bars
+        .iter()
+        .copied()
+        .filter(|bar| bar.time < at(2.0) || bar.time >= at(4.0))
+        .collect();
+    assert_eq!(day_ago(&gapped, at(27.5)), Some(102.0));
+    // A price that is none is not one to measure from.
+    assert_eq!(day_ago(&[bar(FROM, 0.0, 0.0, 0.0)], at(24.1)), None);
+
+    assert_eq!(change(105.0, 100.0), Some(0.05));
+    assert_eq!(change(90.0, 100.0), Some(-0.1));
+    assert_eq!(change(0.0, 100.0), None);
+    assert_eq!(change(100.0, 0.0), None);
+}
+
+/// A catalog's row for a market, and the id its statistics share.
+fn catalog_row(exchange: &str, base: &str, quote: &str, kind: &str) -> Value {
+    json!({
+        "exchange": exchange,
+        "symbol": format!("{base}/{quote}"),
+        "base": base,
+        "quote": quote,
+        "type": kind,
+        "active": true,
+        "marketId": format!("{exchange}:{kind}:{base}{quote}"),
+        "exchangeMarketId": format!("{base}{quote}"),
+        "category": if kind == "spot" { Value::Null } else { json!("linear") },
+        "settle": if kind == "spot" { Value::Null } else { json!(quote) },
+        "info": { "exchangeSymbol": format!("{base}{quote}") },
+    })
+}
+
+/// A market's selection, as the catalog lists it.
+fn selection(exchange: &str, base: &str) -> MarketSelection {
+    MarketSelection::from_catalog(&catalog_row(exchange, base, "USDT", "perp"), exchange)
+        .expect("a catalog row with a symbol")
+}
+
+/// What a stubbed exchange supports: catalogs, hourly candles, and
+/// statistics of its perpetuals' and futures' prices, volume and open
+/// interest.
+fn stub_exchange(id: &str) -> Value {
+    let every = json!({ "state": "supported", "supportedProducts": ["perp", "spot", "future"] });
+    let fields = json!({
+        "lastPrice": { "state": "supported" },
+        "volume24h": { "state": "supported" },
+        "openInterest": { "state": "supported" },
+    });
+    json!({
+        "exchange": id,
+        "features": { "fetchMarkets": every, "fetchOhlcv": every },
+        "marketStats": {
+            "state": "supported",
+            "scope": { "exchange": id, "params": {} },
+            "fields": { "perp": fields, "future": fields },
+            "pollIntervalMs": 5000,
+            "staleAfterMs": 60000,
+        },
+    })
+}
+
+fn capabilities() -> Value {
+    json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("binance")] })
+}
+
+/// A market's statistics: its last price, and its volume and open interest
+/// where it has them, received at `received`.
+fn stub_stats(
+    row: Value,
+    last: &str,
+    volume: Option<f64>,
+    interest: Value,
+    received: f64,
+) -> Value {
+    let (base, quote) = (row["base"].clone(), row["quote"].clone());
+    let field = |value: Value| json!({ "state": "available", "value": value, "receivedTimestamp": received });
+    let mut fields = Map::new();
+    fields.insert(
+        "lastPrice".to_owned(),
+        field(json!({ "amount": last, "baseAsset": base, "quoteAsset": quote })),
+    );
+    if let Some(volume) = volume {
+        fields.insert(
+            "volume24h".to_owned(),
+            field(json!({ "quoteVolume": volume })),
+        );
+    }
+    if !interest.is_null() {
+        fields.insert("openInterest".to_owned(), field(interest));
+    }
+    let mut market = row;
+    market["fields"] = Value::Object(fields);
+    market
+}
+
+/// The stubbed statistics of one of `exchange`'s scopes, by its request's
+/// `params`: four linear perpetuals and one linear future, and nothing
+/// inverse.
+fn stub_snapshot(exchange: &str, params: &Value, received: f64) -> Value {
+    let inverse = params["category"] == "inverse";
+    let markets = match params["type"].as_str() {
+        Some("perp") if !inverse => vec![
+            // The value of what is open, as the venue reports it.
+            stub_stats(
+                catalog_row(exchange, "BTC", "USDT", "perp"),
+                "60000",
+                Some(5e9),
+                json!({ "openInterestValue": 2e9 }),
+                received,
+            ),
+            // An amount alone: worth what the market trades at.
+            stub_stats(
+                catalog_row(exchange, "ETH", "USDT", "perp"),
+                "3000",
+                Some(2e9),
+                json!({ "openInterestAmount": 500_000.0 }),
+                received,
+            ),
+            // No open interest.
+            stub_stats(
+                catalog_row(exchange, "SOL", "USDT", "perp"),
+                "100",
+                Some(5e8),
+                Value::Null,
+                received,
+            ),
+            // No volume.
+            stub_stats(
+                catalog_row(exchange, "DOGE", "USDT", "perp"),
+                "0.1",
+                None,
+                json!({ "openInterestValue": 1e8 }),
+                received,
+            ),
+        ],
+        Some("future") if !inverse => vec![stub_stats(
+            catalog_row(exchange, "BTC", "USDT", "future"),
+            "61000",
+            Some(1e8),
+            json!({ "openInterestValue": 4e7 }),
+            received,
+        )],
+        _ => Vec::new(),
+    };
+    json!({
+        "timestamp": received,
+        "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+        "markets": markets,
+    })
+}
+
+/// The universe of `exchange`'s scopes of `product`, as the session
+/// builds it.
+fn universe(exchange: &str, product: Product) -> Universe {
+    const AT: f64 = 1_700_000_000_000.0;
+    let capabilities: Capabilities = serde_json::from_value(capabilities()).unwrap();
+    let feeds = stats_scopes(&capabilities, &PRODUCTS, &StatsFieldName::ALL)
+        .into_iter()
+        .filter(|scope| scope.exchange == exchange && scope.partition.product == product)
+        .map(|scope| {
+            let params = Value::Object(scope.params.clone());
+            let snapshot: StatsSnapshot =
+                serde_json::from_value(stub_snapshot(exchange, &params, AT)).unwrap();
+            FeedSnap::new(Rc::new(scope), Some(Rc::new(snapshot)), None)
+        })
+        .collect();
+    Universe::build(feeds, AT + 1_000.0)
+}
+
+fn names(board: &Board) -> Vec<&str> {
+    board.cells.iter().map(|cell| &*cell.name).collect()
+}
+
+#[test]
+fn a_board_ranks_the_markets_that_have_the_measure_and_counts_the_rest() {
+    let (listed, was) = (HashMap::new(), HashMap::new());
+    let bybit = universe("bybit", Product::Perp);
+
+    // By volume, in US dollars: the market without one is left out and
+    // counted, not drawn as nothing.
+    let board = Board::project(&bybit, Measure::Volume, 10, &listed, &was);
+    assert_eq!(names(&board), ["BTC", "ETH", "SOL"]);
+    assert_eq!((board.listed, board.left_out), (4, 1));
+    assert_eq!((board.sized_by, board.unserved), (Measure::Volume, false));
+    let weights: Vec<f64> = board.cells.iter().map(|cell| cell.weight).collect();
+    assert_eq!(weights, [5e9, 2e9, 5e8]);
+    assert_eq!(board.cells[0].figure(Measure::Volume), "$5.000B");
+    assert_eq!(board.cells[0].price_text(), "60000.0");
+    // The most that are asked for, the largest first.
+    let top = Board::project(&bybit, Measure::Volume, 2, &listed, &was);
+    assert_eq!(names(&top), ["BTC", "ETH"]);
+    assert_eq!((top.listed, top.left_out), (4, 1));
+
+    // By open interest: the value reported, or the amount at the market's
+    // own price; the market with neither is the one left out.
+    let board = Board::project(&bybit, Measure::OpenInterest, 10, &listed, &was);
+    assert_eq!(names(&board), ["BTC", "ETH", "DOGE"]);
+    let weights: Vec<f64> = board.cells.iter().map(|cell| cell.weight).collect();
+    assert_eq!(weights, [2e9, 1.5e9, 1e8]);
+    assert_eq!((board.left_out, board.unserved), (1, false));
+    assert_eq!(board.cells[2].figure(Measure::Volume), "—");
+
+    // Binance serves no open interest for all its markets at once: the map
+    // is sized by volume and says it is, and shows no open interest.
+    let binance = universe("binance", Product::Perp);
+    let board = Board::project(&binance, Measure::OpenInterest, 10, &listed, &was);
+    assert_eq!((board.sized_by, board.unserved), (Measure::Volume, true));
+    assert_eq!(names(&board), ["BTC", "ETH", "SOL"]);
+    assert!(board.cells.iter().all(|cell| cell.interest.is_none()));
+    let asked = Board::project(&binance, Measure::Volume, 10, &listed, &was);
+    assert!(!asked.unserved);
+
+    // A future settled in its quote asset is sized by its quote volume.
+    let futures = universe("bybit", Product::Future);
+    let board = Board::project(&futures, Measure::Volume, 10, &listed, &was);
+    assert_eq!(names(&board), ["BTC"]);
+    assert_eq!(board.cells[0].weight, 1e8);
+    assert_eq!(&*board.cells[0].tags, "FUTURE");
+
+    // Nothing polled yet: nothing to show, and nothing called unserved.
+    let empty = Board::project(&Universe::empty(), Measure::OpenInterest, 10, &listed, &was);
+    assert!(empty.cells.is_empty() && !empty.unserved && !empty.answered);
+}
+
+#[test]
+fn a_cell_is_colored_by_its_change_and_named_by_the_catalog() {
+    let bybit = universe("bybit", Product::Perp);
+    let id = |base: &str| -> Rc<str> { format!("bybit:perp:{base}USDT").into() };
+    // BTC was 50,000 and is 60,000; ETH was a hundredth above 3,000; SOL
+    // is where it was; nothing is known of DOGE's day.
+    let was: HashMap<Rc<str>, f64> = [
+        (id("BTC"), 50_000.0),
+        (id("ETH"), 3_000.0 / 0.99),
+        (id("SOL"), 100.0),
+    ]
+    .into();
+    // The catalog lists BTC alone so far.
+    let listed: HashMap<String, Rc<MarketSelection>> =
+        [(id("BTC").to_string(), Rc::new(selection("bybit", "BTC")))].into();
+    let board = Board::project(&bybit, Measure::OpenInterest, 10, &listed, &was);
+    let cell = |name: &str| -> &Cell {
+        board
+            .cells
+            .iter()
+            .find(|cell| &*cell.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+
+    let btc = cell("BTC");
+    assert_eq!(
+        (btc.change_text().as_str(), btc.tone()),
+        ("+20.00%", Tone::Up)
+    );
+    assert_eq!(btc.strength(), 1.0);
+    assert_eq!((&*btc.symbol, &*btc.tags), ("BTC/USDT", "PERP USDT-M"));
+    let eth = cell("ETH");
+    assert_eq!(
+        (eth.change_text().as_str(), eth.tone()),
+        ("-1.00%", Tone::Down)
+    );
+    assert!((eth.strength() - 0.1_f64.sqrt()).abs() < 1e-6);
+    // Not listed yet: named by its product, and no request can name it.
+    assert_eq!(&*eth.tags, "PERP");
+    let doge = cell("DOGE");
+    assert_eq!(
+        (doge.change_text().as_str(), doge.tone()),
+        ("—", Tone::Unknown)
+    );
+    assert_eq!(doge.strength(), 0.0);
+    let wanted = board.wanted();
+    assert_eq!(wanted.len(), 1);
+    assert_eq!(&*wanted[0].id, "bybit:perp:BTCUSDT");
+
+    // A market where it was is flat, and so is one that moved less than
+    // shows.
+    let by_volume = Board::project(&bybit, Measure::Volume, 10, &listed, &was);
+    let sol = by_volume
+        .cells
+        .iter()
+        .find(|cell| &*cell.name == "SOL")
+        .unwrap();
+    assert_eq!(
+        (sol.change_text().as_str(), sol.tone()),
+        ("0.00%", Tone::Flat)
+    );
+    let mut barely = sol.clone();
+    barely.change = Some(-0.00004);
+    assert_eq!(barely.tone(), Tone::Flat);
+
+    // The color is full at a full change either way, and rises fastest
+    // near nothing.
+    assert_eq!(strength(FULL_CHANGE), 1.0);
+    assert_eq!(strength(-3.0 * FULL_CHANGE), 1.0);
+    assert_eq!(strength(0.0), 0.0);
+    assert_eq!(strength(f64::NAN), 0.0);
+    assert!(strength(0.01) > 0.3 && strength(0.01) < strength(0.03));
+}
+
+#[test]
+fn a_tile_writes_the_most_that_fits_whole() {
+    // `BTC` and `+20.00%`.
+    let fit = |width: f64, height: f64| Label::fit(width, height, 3, 7);
+    assert_eq!(fit(200.0, 100.0), Label::Large);
+    // The larger change is 50.4 points wide and the two lines 33.75 high,
+    // each with 4 points of room either side.
+    assert_eq!(fit(59.0, 42.0), Label::Large);
+    assert_eq!(fit(58.0, 42.0), Label::Both);
+    assert_eq!(fit(59.0, 41.5), Label::Both);
+    // The smaller pair: 42 by 28.35.
+    assert_eq!(fit(50.5, 36.5), Label::Both);
+    assert_eq!(fit(49.5, 36.5), Label::Name);
+    assert_eq!(fit(200.0, 36.0), Label::Name);
+    // The name alone: 18 by 13.5.
+    assert_eq!(fit(26.5, 22.0), Label::Name);
+    assert_eq!(fit(25.5, 22.0), Label::None);
+    assert_eq!(fit(26.5, 21.0), Label::None);
+    // A longer name needs a wider tile: it is never cut.
+    assert_eq!(Label::fit(26.5, 22.0, 8, 7), Label::None);
+    assert_eq!(Label::fit(56.5, 22.0, 8, 7), Label::Name);
+    assert!(Label::Large.both() && Label::Both.both() && !Label::Name.both());
+}
+
+#[test]
+fn placed_tiles_cover_the_map_and_a_point_past_its_far_edges() {
+    let bybit = universe("bybit", Product::Perp);
+    let board = Board::project(
+        &bybit,
+        Measure::Volume,
+        10,
+        &HashMap::new(),
+        &HashMap::new(),
+    );
+    let tiles = place(&board.cells, 600.0, 400.0);
+    assert_eq!(tiles.len(), 3);
+    // Whole points, from the map's corner to a point past its far edges,
+    // where the tiles' own lines fall.
+    let area: f32 = tiles.iter().map(|tile| tile.width * tile.height).sum();
+    assert_eq!(area, 601.0 * 401.0);
+    for tile in &tiles {
+        for edge in [tile.left, tile.top, tile.width, tile.height] {
+            assert_eq!(edge, edge.round());
+        }
+        assert!(tile.left >= 0.0 && tile.top >= 0.0);
+        assert!(tile.left + tile.width <= 601.0 && tile.top + tile.height <= 401.0);
+    }
+    // In proportion to the volumes, to the point they are rounded to.
+    let share = tiles[0].width * tiles[0].height / area;
+    assert!((share - 5.0 / 7.5).abs() < 0.01, "{share}");
+    // The largest first, at the corner, with room for its name and change.
+    assert_eq!((tiles[0].left, tiles[0].top), (0.0, 0.0));
+    assert_eq!(tiles[0].label, Label::Large);
+    // No room, no tiles.
+    assert!(place(&board.cells, 0.0, 400.0).is_empty());
+    assert!(place(&board.cells, 600.0, 0.5).is_empty());
+}
+
+/// A Ferris no test reaches: its HTTP is the test's stub network, and
+/// nothing listens where its socket would connect.
+const FERRIS: &str = "https://ferris.test";
+
+/// A workspace of one Market Heatmap, as new, with its data services as
+/// the shell provides them.
+#[component]
+fn Harness() -> impl IntoElement {
+    let services = DataServices::provide_with(FerrisConfig {
+        http_base: FERRIS.to_owned(),
+        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+        ..FerrisConfig::production()
+    });
+    provide_context(Clock::restore());
+    let mut workspace = StoredWorkspace::default();
+    layout::normalize(&mut workspace);
+    layout::spawn(&mut workspace, WidgetKind::MarketHeatmap);
+    let workspace = signal(workspace);
+    let picker = Picker::new();
+    services
+        .sessions
+        .follow(move || layout::widget_ids(&workspace.get()));
+    view()
+        .size_full()
+        .flex_col()
+        .child(layout::workspace(workspace, picker))
+        .child(picker.view(workspace))
+}
+
+/// A request's JSON body.
+fn body(request: &HttpRequest) -> Value {
+    match &request.body {
+        HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
+        _ => Value::Null,
+    }
+}
+
+/// Answers the stubbed Ferris's `POST`s: catalogs, statistics received
+/// five seconds ago, and hourly candles at what each market traded at a
+/// day ago (BTC 50,000, ETH a hundredth above 3,000, the rest 100).
+fn stub_ferris(request: HttpRequest, reply: StubReply) {
+    let asked = body(&request);
+    let exchange = asked["exchange"].as_str().unwrap_or_default();
+    let answer = if request.url.ends_with("/v1/fetchMarkets") {
+        json!(["BTC", "ETH", "SOL", "DOGE"].map(|base| catalog_row(exchange, base, "USDT", "perp")))
+    } else if request.url.ends_with("/v1/fetchMarketStats") {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+        stub_snapshot(exchange, &asked["params"], now - 5_000.0)
+    } else if request.url.ends_with("/v1/fetchOHLCV") {
+        let symbol = asked["symbol"].as_str().unwrap_or_default();
+        let price = if symbol.starts_with("BTC") {
+            50_000.0
+        } else if symbol.starts_with("ETH") {
+            3_000.0 / 0.99
+        } else {
+            100.0
+        };
+        let (since, until) = (
+            asked["since"].as_f64().unwrap_or_default(),
+            asked["until"].as_f64().unwrap_or_default(),
+        );
+        let hour = 3_600_000.0;
+        let first = (since / hour).floor() * hour;
+        let bars: Vec<Value> = (0..)
+            .map(|at| first + f64::from(at) * hour)
+            .take_while(|time| *time <= until)
+            .map(|time| json!([time, price, price, price, price, 1.0]))
+            .collect();
+        json!(bars)
+    } else {
+        json!([])
+    };
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
+    reply.send(response);
+}
+
+/// Where a view with a test id is laid out: its left, top, width and
+/// height.
+fn bounds(app: &Headless, test_id: &str) -> [f32; 4] {
+    let node = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| node.test_id.as_deref() == Some(test_id))
+        .unwrap_or_else(|| panic!("no view `{test_id}`"));
+    let bounds = node.bounds;
+    [
+        bounds.origin.x.0,
+        bounds.origin.y.0,
+        bounds.size.width.0,
+        bounds.size.height.0,
+    ]
+}
+
+#[test]
+fn the_map_shows_an_exchanges_markets_and_reads_out_the_tile_pointed_at() {
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&capabilities()).expect("the capabilities are JSON");
+    let network = Arc::new(StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Response(discovered),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ]));
+    let asked = {
+        let network = network.clone();
+        move |endpoint: &str| -> Vec<Value> {
+            let requests = network.requests().into_iter();
+            requests
+                .filter(|request| request.url.ends_with(endpoint))
+                .map(|request| body(&request))
+                .collect()
+        }
+    };
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+
+    // Bybit's perpetuals by volume, each with its day's change once its
+    // hours have answered; the market without a volume is left out.
+    app.wait_for("+20.00%").unwrap();
+    app.wait_for("-1.00%").unwrap();
+    app.wait_for("0.00%").unwrap();
+    for shown in ["BTC", "ETH", "SOL"] {
+        assert!(app.shows(shown), "{shown}");
+    }
+    assert!(!app.shows("DOGE"));
+    assert!(app.shows("Bybit · Perpetuals · 3 of 4 by 24h volume (1 without)"));
+    assert!(app.shows("-10.00%") && app.shows("+10.00%"));
+    // The statistics are the screener's requests (every field it asks
+    // for), of Bybit's perpetuals alone; the hours are asked once a market
+    // shown, of the day and three hours more.
+    let polled = asked("/v1/fetchMarketStats");
+    assert!(!polled.is_empty());
+    assert!(
+        polled
+            .iter()
+            .all(|body| body["exchange"] == "bybit" && body["params"]["type"] == "perp"),
+        "{polled:?}"
+    );
+    let hours = asked("/v1/fetchOHLCV");
+    assert_eq!(hours.len(), 3, "{hours:?}");
+    for body in &hours {
+        assert_eq!(body["timeframe"], "1h");
+        let span = body["until"].as_f64().unwrap() - body["since"].as_f64().unwrap();
+        assert_eq!(span, 27.0 * 3_600_000.0);
+    }
+
+    // The tiles fill the map under the strip, and a point past its far
+    // edges; none overlaps another; each is as large as its market trades.
+    let [strip, map] = ["market-heatmap-strip", "market-heatmap-map"].map(|id| bounds(&app, id));
+    assert_eq!(strip[3], 29.0);
+    assert_eq!(map[1], strip[1] + strip[3]);
+    let tiles = [0, 1, 2].map(|at| bounds(&app, &format!("market-heatmap-tile-{at}")));
+    let covered: f32 = tiles.iter().map(|tile| tile[2] * tile[3]).sum();
+    let (wide, high) = (map[2].floor() + 1.0, map[3].floor() + 1.0);
+    assert_eq!(covered, wide * high, "{tiles:?} in {map:?}");
+    for (at, tile) in tiles.iter().enumerate() {
+        assert!(tile[0] >= map[0] && tile[1] >= map[1], "{tile:?}");
+        assert!(tile[0] + tile[2] <= map[0] + wide && tile[1] + tile[3] <= map[1] + high);
+        for other in &tiles[at + 1..] {
+            let across = (tile[0] + tile[2]).min(other[0] + other[2]) - tile[0].max(other[0]);
+            let down = (tile[1] + tile[3]).min(other[1] + other[3]) - tile[1].max(other[1]);
+            assert!(across <= 0.0 || down <= 0.0, "{tile:?} over {other:?}");
+        }
+    }
+    let shares = tiles.map(|tile| tile[2] * tile[3] / covered);
+    for (share, volume) in shares.iter().zip([5.0, 2.0, 0.5]) {
+        assert!((share - volume / 7.5).abs() < 0.01, "{shares:?}");
+    }
+
+    // Pointing at a tile reads its market out in the strip, in place of
+    // what the map is of.
+    app.hover("id:market-heatmap-tile-1").unwrap();
+    app.wait_for("ETH/USDT").unwrap();
+    assert!(app.shows("PERP USDT-M"));
+    for shown in ["3000.00", "-1.00%", "$2.000B", "$1.500B"] {
+        app.wait_for(&format!("id:market-heatmap-strip >> text:{shown}"))
+            .unwrap();
+    }
+    app.wait_for_gone("id:market-heatmap-summary", WAIT)
+        .unwrap();
+    app.wait_for(
+        "label:ETH/USDT PERP USDT-M, -1.00% in 24 hours, volume $2.000B, open interest $1.500B",
+    )
+    .unwrap();
+    // A press does too, for a screen without a pointer.
+    app.press("id:market-heatmap-tile-0").unwrap();
+    app.wait_for("BTC/USDT").unwrap();
+    app.wait_for("id:market-heatmap-strip >> text:60000.0")
+        .unwrap();
+    app.wait_for("id:market-heatmap-strip >> text:+20.00%")
+        .unwrap();
+    // Off the map, the strip says what the map is of again.
+    app.hover("id:market-heatmap-strip").unwrap();
+    app.wait_for("id:market-heatmap-summary").unwrap();
+    assert!(!app.shows("BTC/USDT"));
+
+    // The settings: by open interest the market without one goes and the
+    // one without a volume comes.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-heatmap-settings").unwrap();
+    for row in ["Link Color", "Exchange", "Product", "Size By", "Markets"] {
+        assert!(app.shows(row), "{row}");
+    }
+    app.press("id:market-heatmap-settings >> label:Size By")
+        .unwrap();
+    app.press("role:option[Open interest]").unwrap();
+    app.wait_for("DOGE").unwrap();
+    app.wait_for("Bybit · Perpetuals · 3 of 4 by open interest (1 without)")
+        .unwrap();
+    assert!(!app.shows("SOL"));
+
+    // Binance serves no open interest for all its markets at once: its map
+    // is sized by volume, and says so.
+    app.press("id:market-heatmap-settings >> label:Exchange")
+        .unwrap();
+    app.press("role:option[Binance]").unwrap();
+    app.wait_for("Binance · Perpetuals · 3 of 4 by 24h volume (1 without)")
+        .unwrap();
+    assert!(app.shows(
+        "Binance reports open interest one market at a time, not for all of them at once: the \
+         tiles are sized by 24h volume."
+    ));
+    assert!(app.shows("SOL") && !app.shows("DOGE"));
+
+    // Fewer markets, the largest first.
+    app.press("id:market-heatmap-settings >> label:Markets")
+        .unwrap();
+    app.press("role:option[Top 10]").unwrap();
+    app.wait_for("Top 10").unwrap();
+    app.press("label:Close Market Heatmap settings").unwrap();
+    app.wait_for_gone("id:market-heatmap-settings", WAIT)
+        .unwrap();
+
+    // A narrow pane keeps the strip on one line: the color scale goes.
+    app.wait_for("id:market-heatmap-scale").unwrap();
+    app.set_viewport(Size::new(px(360.0), px(500.0))).unwrap();
+    app.wait_for_gone("id:market-heatmap-scale", WAIT).unwrap();
+    let strip = bounds(&app, "market-heatmap-strip");
+    assert_eq!(strip[3], 29.0);
+}

@@ -15,14 +15,7 @@ pub(crate) enum Level {
     Info,
     /// Something asked for came to be: an order traded.
     Success,
-    /// Something to look at.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing posts one yet; the first that does takes this out"
-        )
-    )]
+    /// Something to look at: an alert fired.
     Warning,
     /// Something went wrong, or was lost.
     Danger,

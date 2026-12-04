@@ -21,13 +21,20 @@ mod registry;
 mod account_performance;
 mod account_summary;
 mod chart;
+mod correlation_matrix;
 mod defi_protocols;
 mod depth_chart;
 mod funding_rates;
+mod liquidation_feed;
+mod market_data;
+mod market_heatmap;
 mod market_screener;
+mod open_orders;
 mod order_book;
+mod pnl_calendar;
 mod positions;
 mod premium_arb_chart;
+mod price_alerts;
 mod price_delta_monitor;
 mod protocol_tvl;
 mod trade_history;
@@ -40,14 +47,21 @@ registry::registry! {
     account_performance::AccountPerformance,
     account_summary::AccountSummary,
     chart::Chart,
+    correlation_matrix::CorrelationMatrix,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
     funding_rates::FundingRates,
+    liquidation_feed::LiquidationFeed,
+    market_data::MarketData,
+    market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
     market_screener::Watchlist,
+    open_orders::OpenOrders,
     order_book::OrderBook,
+    pnl_calendar::PnlCalendar,
     positions::Positions,
     premium_arb_chart::PremiumArbChart,
+    price_alerts::PriceAlerts,
     price_delta_monitor::PriceDeltaMonitor,
     protocol_tvl::ProtocolTvl,
     trade_history::TradeHistory,

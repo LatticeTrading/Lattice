@@ -1,0 +1,338 @@
+//! The Market Data's session ([`MarketDataSession`]): what streams and
+//! polls its market, and the figures its view shows (the widget's data,
+//! described in the parent module).
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use nsh_core::{prelude::*, time::unix_ms};
+
+use super::{
+    figures::{Discovery, Held, Quote, Stats, day_of, live_of, stats_of},
+    settings::MarketDataSettings,
+};
+use crate::{
+    data::{
+        Prices, SessionScope,
+        ferris::{
+            CandleFeed, Capabilities, Ferris, MarketSelection, MarketStatsScope, MarketType,
+            Product, StatsFieldName, StatsSnapshot, Timeframe, Venue, stats_scopes,
+            universe::FeedSnap,
+        },
+        net::{QueryState, Watch},
+        prices::PriceKind,
+    },
+    widgets::common::Keyed,
+};
+
+/// How often the figures are made again while shown: the 24 hours move on,
+/// and a statistic turns stale without new data.
+const TICK: Duration = Duration::from_secs(1);
+/// The candles the last 24 hours are read from.
+const BARS: Timeframe = Timeframe::H1;
+
+/// One scope the session polls, and its query's state.
+#[derive(Clone)]
+struct Feed {
+    scope: Rc<MarketStatsScope>,
+    state: ReadSignal<QueryState<StatsSnapshot>>,
+}
+
+impl PartialEq for Feed {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.scope, &other.scope) && self.state == other.state
+    }
+}
+
+/// Whose statistics are polled: an exchange's, for one product.
+type Polled = (String, MarketType);
+
+/// One shared statistics watch per scope, by query key, with the scope it
+/// was made for.
+type Watches = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>>;
+
+/// A Market Data widget's session state: what its view shows (its leases
+/// and watches live in the effects `new` starts).
+pub(crate) struct MarketDataSession {
+    /// Held so the capabilities stay watched, and refreshed, for as long as
+    /// the session lives.
+    _discovery: Watch<Capabilities>,
+    /// The market shown: its settings'.
+    pub(super) market: Memo<MarketSelection>,
+    /// The price block, updated while the widget is visible.
+    pub(super) quote: Signal<Quote>,
+    /// The statistics, updated while the widget is visible.
+    pub(super) stats: Signal<Stats>,
+}
+
+impl MarketDataSession {
+    /// A session following `settings`, the session's copy of the tab's.
+    pub(super) fn new(
+        scope: SessionScope,
+        ferris: Ferris,
+        prices: Prices,
+        settings: Signal<MarketDataSettings>,
+    ) -> Self {
+        let market = computed(move || settings.with(MarketDataSettings::market));
+        let discovery = ferris.watch_capabilities();
+        let found = discovery.state();
+
+        // Something the price block reads changed since it was made. A feed
+        // says so from its socket's callback; the block is made a frame
+        // later, at most once a frame.
+        let dirty = Rc::new(Cell::new(true));
+        let wake = signal(0_u64);
+        let mark: Rc<dyn Fn()> = {
+            let (dirty, wakes) = (dirty.clone(), Cell::new(0_u64));
+            Rc::new(move || {
+                if !dirty.replace(true) {
+                    wakes.set(wakes.get().wrapping_add(1));
+                    wake.try_set(wakes.get());
+                }
+            })
+        };
+
+        // The market's hourly candles, leased for as long as it is the
+        // market shown: a hidden widget keeps them, so showing it is instant.
+        let candles: Rc<RefCell<Option<CandleFeed>>> = Rc::default();
+        {
+            let (ferris, candles, mark) = (ferris.clone(), candles.clone(), mark.clone());
+            effect(move || {
+                let market = market.get();
+                untracked(|| {
+                    let changed = mark.clone();
+                    // Leased before the old one goes.
+                    let next = ferris.candles(&market, BARS, move || changed());
+                    let previous = candles.borrow_mut().replace(next);
+                    drop(previous);
+                });
+                mark();
+            });
+        }
+
+        // The statistics of the market's exchange, for its product.
+        let feeds = signal(Vec::<Feed>::new());
+        let polled = computed(move || market.with(|market| (market.exchange.clone(), market.kind)));
+        follow_scopes(scope, ferris, found, polled, feeds);
+        let discovery_state = computed(move || {
+            found.with(|state| match (&state.data, &state.error) {
+                (None, None) => Discovery::Loading,
+                (None, Some(error)) => Discovery::Failed(error.message.clone()),
+                _ => Discovery::Known,
+            })
+        });
+
+        let quote = signal(Quote::default());
+        let stats = signal(
+            market.with_untracked(|market| stats_of(market, &Discovery::Loading, &[], unix_ms())),
+        );
+        scope.while_visible(move || {
+            // Bumped every second.
+            let tick = signal(0_u64);
+
+            // The price the exchange's own stream says, where the app has
+            // one: followed while the widget shows.
+            let heard: Rc<Cell<Option<f64>>> = Rc::default();
+            {
+                let (prices, heard, mark) = (prices.clone(), heard.clone(), mark.clone());
+                effect(move || {
+                    let market = market.get();
+                    // Owned by this run: let go with another market, or the
+                    // widget hidden.
+                    heard.set(None);
+                    let feed = untracked(|| {
+                        let (heard, mark) = (heard.clone(), mark.clone());
+                        let instrument = instrument(&market)?;
+                        prices.follow(
+                            Venue::of(&market.exchange).id,
+                            instrument,
+                            PriceKind::Live,
+                            move |price| {
+                                heard.set(price);
+                                mark();
+                            },
+                        )
+                    });
+                    cleanup(move || drop(feed));
+                    mark();
+                });
+            }
+
+            // The statistics are made again when they arrive, and each
+            // second: a value turns stale when its window passes.
+            {
+                let mark = mark.clone();
+                effect(move || {
+                    tick.get();
+                    let now = unix_ms();
+                    let snaps: Vec<FeedSnap> = feeds.with(|feeds| {
+                        feeds
+                            .iter()
+                            .map(|feed| {
+                                feed.state.with(|state| {
+                                    FeedSnap::new(
+                                        feed.scope.clone(),
+                                        state.data.clone(),
+                                        state.error.clone(),
+                                    )
+                                })
+                            })
+                            .collect()
+                    });
+                    let known = discovery_state.get();
+                    let next = market.with(|market| stats_of(market, &known, &snaps, now));
+                    stats.set(next);
+                    // The price block reads their last price, and moves on
+                    // with the clock.
+                    mark();
+                });
+            }
+
+            let make: Rc<dyn Fn()> = {
+                let (dirty, candles, heard) = (dirty.clone(), candles.clone(), heard.clone());
+                Rc::new(move || {
+                    dirty.set(false);
+                    let now = unix_ms() / 1_000.0;
+                    let held = candles
+                        .borrow()
+                        .as_ref()
+                        .map_or_else(Held::default, |feed| held(feed, now));
+                    let (last, trouble) =
+                        stats.with_untracked(|stats| (stats.last, stats.trouble.clone()));
+                    let live = live_of(heard.get(), held.last, last);
+                    let next = market.with_untracked(|market| {
+                        Quote::of(market, live, &held, trouble.as_deref())
+                    });
+                    quote.try_set(next);
+                })
+            };
+            make();
+            {
+                let dirty = dirty.clone();
+                effect(move || {
+                    wake.get();
+                    if dirty.get() {
+                        let (make, dirty) = (make.clone(), dirty.clone());
+                        spawn(async move {
+                            next_frame().await;
+                            if dirty.get() {
+                                make();
+                            }
+                        });
+                    }
+                });
+            }
+            spawn(async move {
+                let mut ticks = 0_u64;
+                loop {
+                    timer(TICK).await;
+                    ticks = ticks.wrapping_add(1);
+                    tick.try_set(ticks);
+                }
+            });
+        });
+
+        Self {
+            _discovery: discovery,
+            market,
+            quote,
+            stats,
+        }
+    }
+}
+
+/// What `feed` holds as of `now` (Unix seconds).
+fn held(feed: &CandleFeed, now: f64) -> Held {
+    let (day, last) =
+        feed.with_candles(|bars| (day_of(bars, now), bars.last().map(|bar| bar.close)));
+    Held {
+        day,
+        last,
+        loading: feed.loading(),
+        history_failed: feed.history_failed(),
+        failed: feed.failed(),
+    }
+}
+
+/// What the app's own stream of `market`'s exchange calls it
+/// ([`Prices`]): a perpetual of the exchange's own book goes by its asset
+/// there, as its positions and orders do. Other markets (spot, dated,
+/// another deployer's) are not followed that way: their candles price
+/// them.
+fn instrument(market: &MarketSelection) -> Option<&str> {
+    let own_book = market.dex.as_deref().is_none_or(str::is_empty);
+    (market.kind == MarketType::Perp && own_book && !market.base.is_empty())
+        .then_some(market.base.as_str())
+}
+
+/// Keeps one statistics watch per scope of the exchange and product
+/// `polled` names, and `feeds` listing them: a scope no longer needed is
+/// let go (the shared query keeps its value for a while, so watching it
+/// again soon is instant), and a kept scope keeps its watch and its data.
+/// Every field is asked for, which is what the Market Screener and the
+/// search's ranking ask: a scope one of them polls is the same request.
+/// Runs under the session, so the watches live as long as it does.
+fn follow_scopes(
+    session: SessionScope,
+    ferris: Ferris,
+    discovery: ReadSignal<QueryState<Capabilities>>,
+    polled: Memo<Polled>,
+    feeds: Signal<Vec<Feed>>,
+) {
+    let watches: Watches = Rc::default();
+    let followed: RefCell<Option<(Rc<Capabilities>, Polled)>> = RefCell::new(None);
+    effect(move || {
+        let Some(capabilities) = discovery.with(|state| state.data.clone()) else {
+            return;
+        };
+        let wanted = polled.get();
+        // The capabilities are refetched every few minutes; the same
+        // document and the same market change nothing.
+        let same = followed
+            .borrow()
+            .as_ref()
+            .is_some_and(|(document, polled)| {
+                Rc::ptr_eq(document, &capabilities) && *polled == wanted
+            });
+        if same {
+            return;
+        }
+        *followed.borrow_mut() = Some((capabilities.clone(), wanted.clone()));
+        let (exchange, kind) = wanted;
+        untracked(|| {
+            let products: [Product; 1] = [kind.product()];
+            let scopes = stats_scopes(&capabilities, &products, &StatsFieldName::ALL)
+                .into_iter()
+                .filter(|scope| scope.exchange.eq_ignore_ascii_case(&exchange));
+            // A kept scope keeps its watch unless its cadence changed (the
+            // new watch is made before the old one goes, so the value stays
+            // cached between them).
+            watches.follow(
+                scopes.map(|scope| (scope.key.clone(), Rc::new(scope))),
+                |(held, _), scope| {
+                    let same = held.capability.poll_interval == scope.capability.poll_interval;
+                    if same {
+                        *held = scope.clone();
+                    }
+                    same
+                },
+                |scope| {
+                    let watch =
+                        session.run(|| ferris.queries().watch(ferris.market_stats_query(scope)));
+                    (scope.clone(), watch)
+                },
+            );
+            feeds.set(watches.with(|held| {
+                held.iter()
+                    .map(|(_, (scope, watch))| Feed {
+                        scope: scope.clone(),
+                        state: watch.state(),
+                    })
+                    .collect()
+            }));
+        });
+    });
+}
