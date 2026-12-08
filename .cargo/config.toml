@@ -1,0 +1,12 @@
+# wgpu-hal 29.0.4 with one fix (`vendor/wgpu-hal/src/gles/adapter.rs`,
+# `SHADER_BINDING_LAYOUT`): on NVIDIA's Linux OpenGL driver, which NSH's
+# shader renderer opens first, every uniform block read binding 0, so the
+# chart's, the order book's and the depth chart's shaders got NSH's built-ins
+# instead of their own uniforms and drew nothing. Upstream trunk still has the
+# bug. Drop this once the wgpu that NSH pins carries a fix.
+#
+# Here rather than in `Cargo.toml`: Cargo reads `[patch]` only from the
+# workspace root's manifest, and `nsh run` / `nsh package` build through a
+# workspace of their own (`.nsh/rust`), which finds this file.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
