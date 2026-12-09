@@ -17,7 +17,7 @@
 //! scrolling stays native (the screener's horizontal scroll view and its
 //! pinned symbol column).
 //!
-//! The list must be a `virtual_list` of rows all one height (no header,
+//! The list must be a `list` of rows all one height (no header,
 //! footer, padding or separators), with `.scrollable(false)`,
 //! `.scrollbar(false)`, `.on_wheel(.. scroll.wheel(event))` and
 //! `.on_layout(.. scroll.measure(height))`.
@@ -179,7 +179,7 @@ impl RowScroll {
     /// draws its scrollbar, the wheel over it goes here, and its laid-out
     /// height is the viewport. Its rows must all be one height (no header,
     /// footer, padding or separators).
-    pub fn drive(self, list: VirtualList) -> VirtualList {
+    pub fn drive(self, list: List) -> List {
         list.scrollable(false)
             .scrollbar(false)
             .on_layout(move |bounds: &Bounds<Points>| self.measure(bounds.size.height.0))

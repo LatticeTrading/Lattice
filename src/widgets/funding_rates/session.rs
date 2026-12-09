@@ -35,7 +35,7 @@ pub(super) const NONE: &str = "—";
 
 /// Which way a rate reads: what colors it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Sign {
+pub(in crate::widgets) enum Sign {
     Positive,
     Negative,
     Zero,
@@ -43,7 +43,7 @@ pub(super) enum Sign {
 
 /// One period's rate as its cell shows it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Rate {
+pub(in crate::widgets) struct Rate {
     /// `0.00125%`.
     pub text: String,
     pub sign: Sign,
@@ -53,7 +53,7 @@ impl Rate {
     /// An API-supplied percentage for display (the old app's
     /// `formatFundingPercentage`, and how it told the sign: from what
     /// shows, so a rate that rounds to zero has none).
-    fn of(percent: &Decimal) -> Self {
+    pub(in crate::widgets) fn of(percent: &Decimal) -> Self {
         let text = format!("{}%", format::funding_rate(percent.as_str()));
         let sign = if text == "0%" {
             Sign::Zero
@@ -383,7 +383,7 @@ fn row(watched: &Watched, snaps: &[FeedSnap], now: f64) -> Row {
 
 /// How often `funding` is paid: in whole hours or minutes when it is, else
 /// in milliseconds.
-fn payment_interval(funding: &FundingValue) -> String {
+pub(in crate::widgets) fn payment_interval(funding: &FundingValue) -> String {
     const HOUR: f64 = 3_600_000.0;
     const MINUTE: f64 = 60_000.0;
     match funding.payment_interval_ms {

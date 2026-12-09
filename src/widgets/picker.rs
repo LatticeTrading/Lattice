@@ -2,9 +2,12 @@
 //! window: a pane's `+` opens it to add a tab to that pane ("Add Widget
 //! Tab"), the Everything Bar's New Widget to make a pane with the widget
 //! picked ("Create Widget"). The app has one ([`Picker`]), so opening it
-//! from another button moves it there. A strip of categories ("All", then
-//! each category that has a widget) filters a list of widgets by name;
-//! pressing one picks it and closes the picker.
+//! from another button moves it there. A search field, focused on opening,
+//! narrows the widgets to those whose name has every word typed (Enter
+//! picks the first); a strip of categories ("All", then each category that
+//! has a widget) narrows them further. The list scrolls past
+//! [`LIST_HEIGHT`], less in a window too short for that. Pressing a widget
+//! picks it and closes the picker.
 //!
 //! A widget's description shows beside its row, as the old app's popup did:
 //! once the pointer rests on the row, or while the keyboard focus is on it
@@ -25,6 +28,12 @@ use crate::{layout, storage::StoredWorkspace, theme, ui};
 
 const PANEL_WIDTH: Points = px(480.0);
 const DESCRIPTION_WIDTH: Points = px(240.0);
+/// The tallest the list grows before it scrolls.
+const LIST_HEIGHT: f32 = 420.0;
+/// The window's height the list leaves to the rest of the centered panel
+/// (its title bar, the search field, the categories, the borders) and to a
+/// margin above and below it.
+const AROUND_LIST: f32 = 180.0;
 /// The pointer's dwell on a row before its description shows, so sweeping
 /// the list does not flash it.
 const REVEAL_DELAY: Duration = Duration::from_millis(120);
@@ -123,17 +132,70 @@ fn panel(
     on_pick: impl Fn(WidgetKind) + Clone + 'static,
     on_close: impl Fn() + Clone + 'static,
 ) -> Overlay {
-    // `None` is "All". Every opening starts there.
+    // `None` is "All". Every opening starts there, with nothing searched.
     let filter = signal(None::<Category>);
+    let query = signal(String::new());
+    let kinds = computed(move || query.with(|query| matching(filter.get(), query)));
     let inline = computed(|| window().width.0 < INLINE_BELOW);
+    let field = ui::text_field(query)
+        .auto_focus(true)
+        .placeholder("Search widgets…")
+        .label("Search widgets")
+        .test_id("widget-picker-search")
+        .flex_none()
+        .w_full()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .on_submit({
+            let on_pick = on_pick.clone();
+            move |_: &str| {
+                if let Some(kind) = kinds.with_untracked(|kinds| kinds.first().copied()) {
+                    on_pick(kind);
+                }
+            }
+        });
+    let nothing = view()
+        .px(px(12.0))
+        .py(px(10.0))
+        .text_color(theme::TEXT_MUTED)
+        .style_when(
+            move || kinds.with(|kinds| !kinds.is_empty()),
+            |style| style.hidden(),
+        )
+        .child(text("No widgets match."));
+    let widgets = scroll()
+        .flex_none()
+        .w_full()
+        .test_id("widget-picker-list")
+        .max_h(move || px((window().height.0 - AROUND_LIST).clamp(0.0, LIST_HEIGHT)))
+        .child(dynamic(move || {
+            list(filter.get(), kinds.get(), inline, on_pick.clone())
+        }));
     let body = view()
         .test_id("widget-picker")
         .flex_col()
         .text_size(px(11.0))
         .text_color(theme::TEXT)
+        .child(field)
         .child(categories(filter))
-        .child(dynamic(move || list(filter.get(), inline, on_pick.clone())));
+        .child(nothing)
+        .child(widgets);
     ui::centered_panel(PANEL_WIDTH, title, on_close, body)
+}
+
+/// The widgets of `category` (every widget for `None`) whose title has
+/// every word of `query`, ignoring case.
+fn matching(category: Option<Category>, query: &str) -> Vec<WidgetKind> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    WidgetKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| category.is_none_or(|category| kind.category() == category))
+        .filter(|kind| {
+            let title = kind.title().to_lowercase();
+            words.iter().all(|word| title.contains(word.as_str()))
+        })
+        .collect()
 }
 
 /// "All", then every category with a widget in it.
@@ -209,19 +271,16 @@ fn category_button(
         )
 }
 
-/// The widgets of `category` (every widget for `None`).
+/// `kinds`, the widgets shown while `category` is picked.
 fn list(
     category: Option<Category>,
+    kinds: Vec<WidgetKind>,
     inline: Memo<bool>,
     on_pick: impl Fn(WidgetKind) + Clone + 'static,
 ) -> View {
-    let kinds: Vec<WidgetKind> = WidgetKind::ALL
-        .iter()
-        .copied()
-        .filter(|kind| category.is_none_or(|category| kind.category() == category))
-        .collect();
     let last = kinds.len().saturating_sub(1);
     let mut list = view()
+        .w_full()
         .flex_col()
         .role(AccessibilityRole::List)
         .label(format!(
@@ -323,3 +382,6 @@ fn description(kind: WidgetKind, row: &ElementRef) -> Overlay {
                 .child(text(kind.description()).line_height(LineHeight::Multiple(1.45))),
         )
 }
+
+#[cfg(test)]
+mod tests;

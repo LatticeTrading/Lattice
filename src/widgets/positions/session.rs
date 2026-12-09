@@ -341,7 +341,7 @@ fn of<'a, T>(arrived: &'a [(Account, Rc<T>)], account: &Account) -> Option<&'a T
 
 /// What exchanges price instruments at now, as heard since the reports
 /// were made: by exchange, then by instrument.
-type Heard = HashMap<String, HashMap<String, f64>>;
+pub(in crate::widgets) type Heard = HashMap<String, HashMap<String, f64>>;
 
 /// Follows the price of the instrument of every position in `reports`, the
 /// one `kind` names ([`Prices::follow`]), under the current owner:
@@ -351,7 +351,7 @@ type Heard = HashMap<String, HashMap<String, f64>>;
 /// another kind of price is asked for, every instrument is followed anew
 /// and what was heard of the kind before is forgotten. Every hold goes
 /// when the owner is cleaned up.
-fn follow_prices(
+pub(in crate::widgets) fn follow_prices(
     source: &Prices,
     reports: Reports<MarginAccount>,
     kind: Memo<PriceKind>,

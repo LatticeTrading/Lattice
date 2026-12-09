@@ -101,7 +101,7 @@ impl Results {
             })
         };
         let rows = scroll
-            .drive(virtual_list(
+            .drive(nsh_core::element::list(
                 move || shown.with(|s| s.0.len()),
                 move |at: Position| state.row(at),
             ))

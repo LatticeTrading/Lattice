@@ -911,7 +911,7 @@ fn rows(
     screener: Rc<Screener>,
     tips: Tips,
     remove: Option<Rc<dyn Fn(WatchKey)>>,
-) -> VirtualList {
+) -> List {
     let discovery = screener.discovery();
     let (saved, watched, search) = (screener.settings, screener.watched, screener.search);
     let empty = move || {
@@ -938,7 +938,7 @@ fn rows(
     };
     let pressed = tips.clone();
     vertical
-        .drive(virtual_list(
+        .drive(nsh_core::element::list(
             move || table.with(|table| table.0.order.len()),
             move |at: Position| row(table, layout, at, tips.clone(), remove.clone()),
         ))

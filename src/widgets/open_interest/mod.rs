@@ -1,0 +1,102 @@
+//! The Open Interest Tracker: a table of perpetuals and futures, each with
+//! what is open on it (as its venue counts it, and what that is worth), how
+//! far its open interest and its price moved over an hour and a day, and
+//! what the two say together.
+//!
+//! The positioning tag is read from the signs of a window's price change
+//! and open interest change: price up and open interest up, longs opening;
+//! price down and open interest up, shorts opening; price down and open
+//! interest down, longs closing; price up and open interest down, shorts
+//! covering. Either one flat (to the hundredth of a percent shown) is no
+//! tag.
+//!
+//! What it can see: Ferris serves a market's open interest now, and no
+//! history of it. So the session samples it, one sample a minute for each
+//! market, kept for a day ([`session::Samples`]), and a window's change is
+//! measured from the sample taken a window ago. Until the samples span a
+//! window its change reads "warming up"; they start when the widget starts
+//! watching a market and are not saved, so a restart warms up again. An
+//! exchange that serves open interest one market at a time (Binance) cannot
+//! be read through the statistics every widget shares, and Ferris offers
+//! no one-market request for it: its rows say so, and show the price
+//! alone.
+//!
+//! Data (the widget's session, [`Tracker`] in [`session`]):
+//!
+//! - It watches the capabilities and, for each exchange with a watched
+//!   market, that exchange's perpetual and future statistics scopes, asking
+//!   for the open interest and the mark and last prices
+//!   ([`Ferris::market_stats_query`](crate::data::ferris::Ferris::market_stats_query)):
+//!   one shared request per scope, however many widgets watch it, as the
+//!   Funding Rates follows its funding scopes. An exchange nobody watches
+//!   is not polled.
+//! - It holds one lease per market on the market's five-minute candles
+//!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles)), shared
+//!   with whatever else charts it, which the price's changes are measured
+//!   from at once. A market whose candles do not reach has its price's
+//!   change measured from the prices sampled with its open interest.
+//! - Samples are taken whenever statistics arrive, hidden or not, so the
+//!   windows warm up while the widget is anywhere in the workspace. While
+//!   it shows, the rows are made again when statistics arrive and every two
+//!   seconds, and set only when they changed. A hidden widget makes none.
+//!
+//! Settings ([`OpenInterestSettings`]: the markets, the linked market and
+//! its color, the tag's window, and a switch per group of columns) are
+//! saved in its tab record; the session keeps a copy the host brings up to
+//! date. The table edits the markets ([`view`]); the pane's gear opens the
+//! rest ([`panel`]). A market sent to the widget's link color is shown
+//! first, in place of the one sent before.
+
+mod panel;
+mod session;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::rc::Rc;
+
+use nsh_core::prelude::*;
+
+use self::{session::Tracker, settings::OpenInterestSettings};
+use crate::{
+    data::{DataServices, SessionScope},
+    widgets::{Category, Linking, TabContext, host::Widget},
+};
+
+/// The Open Interest Tracker, as the registry lists it.
+pub(crate) struct OpenInterest;
+
+impl Widget for OpenInterest {
+    const ID: &'static str = "open-interest";
+    const TITLE: &'static str = "Open Interest Tracker";
+    const DESCRIPTION: &'static str =
+        "Track open interest and its change against price, and who is opening or closing.";
+    const CATEGORY: Category = Category::Market;
+
+    type Settings = OpenInterestSettings;
+    type Session = Tracker;
+
+    fn session(
+        scope: SessionScope,
+        services: &DataServices,
+        settings: Signal<OpenInterestSettings>,
+    ) -> Tracker {
+        Tracker::new(scope, services.ferris.clone(), settings)
+    }
+
+    /// Its table, for the markets and columns its tab's settings say.
+    fn view(tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> View {
+        view::tracker_view(tracker, tab)
+    }
+
+    fn panel(_tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> Option<Overlay> {
+        Some(panel::panel(tab.clone()))
+    }
+
+    const LINKING: Option<Linking<OpenInterestSettings>> = Some(Linking {
+        link: OpenInterestSettings::link,
+        with_link: OpenInterestSettings::with_link,
+        with_market: OpenInterestSettings::with_linked_market,
+    });
+}

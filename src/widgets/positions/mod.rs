@@ -61,7 +61,7 @@
 //! [`crate::widgets::common::accounts`].
 
 mod panel;
-mod session;
+pub(in crate::widgets) mod session;
 mod settings;
 #[cfg(test)]
 mod tests;

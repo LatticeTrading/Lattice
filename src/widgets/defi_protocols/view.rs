@@ -337,14 +337,14 @@ fn rows(
     name_width: Memo<f32>,
     list: ElementRef,
     vertical: RowScroll,
-) -> VirtualList {
+) -> List {
     // The strips say what is loading or wrong; this, that nothing matched.
     let empty = move || match standing.get() {
         Standing::Ready | Standing::Stale | Standing::Behind(_) => "No protocols match.",
         Standing::Loading | Standing::Searching | Standing::Failed(_) => "",
     };
     vertical
-        .drive(virtual_list(
+        .drive(nsh_core::element::list(
             move || table.with(|table| table.0.len()),
             move |at: Position| row(table, name_width, at),
         ))

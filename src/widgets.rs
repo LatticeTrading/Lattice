@@ -20,15 +20,19 @@ mod registry;
 // The widgets, each listed once in the registry below.
 mod account_performance;
 mod account_summary;
+mod basis_monitor;
+mod book_imbalance;
 mod chart;
 mod correlation_matrix;
 mod defi_protocols;
 mod depth_chart;
+mod funding_arb;
 mod funding_rates;
 mod liquidation_feed;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
+mod open_interest;
 mod open_orders;
 mod order_book;
 mod pnl_calendar;
@@ -37,25 +41,32 @@ mod premium_arb_chart;
 mod price_alerts;
 mod price_delta_monitor;
 mod protocol_tvl;
+mod relative_performance;
+mod risk_monitor;
 mod trade_history;
 mod trade_panel;
 mod trade_stream;
+mod whale_tape;
 
 pub(crate) use host::{Category, Linking, SettingsPanel, TabContext, TabHandle};
 
 registry::registry! {
     account_performance::AccountPerformance,
     account_summary::AccountSummary,
+    basis_monitor::BasisMonitor,
+    book_imbalance::BookImbalance,
     chart::Chart,
     correlation_matrix::CorrelationMatrix,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
+    funding_arb::FundingArb,
     funding_rates::FundingRates,
     liquidation_feed::LiquidationFeed,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
     market_screener::Watchlist,
+    open_interest::OpenInterest,
     open_orders::OpenOrders,
     order_book::OrderBook,
     pnl_calendar::PnlCalendar,
@@ -64,9 +75,12 @@ registry::registry! {
     price_alerts::PriceAlerts,
     price_delta_monitor::PriceDeltaMonitor,
     protocol_tvl::ProtocolTvl,
+    relative_performance::RelativePerformance,
+    risk_monitor::RiskMonitor,
     trade_history::TradeHistory,
     trade_panel::TradePanel,
     trade_stream::TradeStream,
+    whale_tape::WhaleTape,
 }
 
 impl WidgetKind {

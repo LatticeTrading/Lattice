@@ -26,7 +26,7 @@
 //! The dropdown is an overlay below the field (`ui::floating_panel` says
 //! why it must be one). Its rows are the old search result's blocks: 34pt,
 //! the exchange's logo in a cell of its own, the pair, then its detail and
-//! its type in cells at the far edge. They are a `virtual_list` on
+//! its type in cells at the far edge. They are a `list` on
 //! [`RowScroll`], so none shows blank.
 
 use std::{cell::RefCell, rc::Rc};
@@ -228,10 +228,13 @@ pub(super) fn search(workspace: Signal<StoredWorkspace>) -> View {
                 .then(|| dropdown(search, markets.clone(), enter.clone()))
         }));
 
+    // Cut off at its width: in a window too narrow for the bar, the middle
+    // narrows and the link button must not be drawn under New Widget.
     view()
         .flex_1()
         .min_w(px(0.0))
         .h_full()
+        .overflow_hidden()
         .flex_row()
         .child(link_button)
         .child(field)
@@ -473,7 +476,7 @@ fn results(
     }
 
     let rows = scroll
-        .drive(virtual_list(
+        .drive(nsh_core::element::list(
             move || count.get(),
             move |at: Position| row(at, shown, highlight, pick.clone()),
         ))

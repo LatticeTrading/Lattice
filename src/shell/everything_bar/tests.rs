@@ -782,7 +782,7 @@ fn wallet_bar(reach: Reach, names: &[&str]) -> View {
         ))
         .child(acts(
             "what was asked",
-            Box::new(|wallets| drop(set_clipboard(wallets.asked().join(" ")))),
+            Box::new(|wallets| drop(set_clipboard_text(wallets.asked().join(" ")))),
         ))
         .child(says(
             "the wallet changes chain",

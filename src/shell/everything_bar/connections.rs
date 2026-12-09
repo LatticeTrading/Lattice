@@ -850,7 +850,7 @@ impl Panel {
             }))
             .on_press(move || {
                 let written =
-                    set_clipboard(snapshot.with_untracked(|snapshot| snapshot.0.report()));
+                    set_clipboard_text(snapshot.with_untracked(|snapshot| snapshot.0.report()));
                 // Said only once the clipboard took it (NSH 0.7 answers).
                 spawn(async move {
                     copied.set(written.await != ClipboardWrite::Failed);

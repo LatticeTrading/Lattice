@@ -300,11 +300,17 @@ pub fn bar(
             .children(pages)
             .child(add_page)
     });
+    // What the sides hold, measured: a side is never narrower than that, so
+    // in a narrow window the middle gives way instead of being drawn over
+    // the Layout button and the pages (or the clock over New Widget).
+    let left_width = signal(0.0_f32);
+    let right_width = signal(0.0_f32);
     let left = view()
         .h_full()
         .flex()
         .items_center()
         .flex_shrink_0()
+        .on_layout(move |bounds: &Bounds<Points>| fit(left_width, bounds))
         .child(wordmark)
         .children(wallet_button)
         .child(layouts);
@@ -342,7 +348,9 @@ pub fn bar(
 
     // Made once, outside every `dynamic`: the search field keeps its text,
     // focus and caret whatever changes around it. Wider than the old app's
-    // 400pt where there is room, for the link button beside the field.
+    // 400pt where there is room, for the link button beside the field; in a
+    // window too narrow for the sides and all of it, the field narrows and
+    // what still does not fit is cut off at its right edge.
     let center_width = computed(|| match window().width.0 {
         width if width <= 768.0 => 320.0,
         width if width <= 1100.0 => 400.0,
@@ -350,8 +358,10 @@ pub fn bar(
     });
     let center = view()
         .w(move || px(center_width.get()))
+        .min_w(px(0.0))
         .h_full()
-        .flex_none()
+        .flex_shrink(1.0)
+        .overflow_hidden()
         .flex()
         .items_center()
         .child(search::search(workspace))
@@ -460,6 +470,7 @@ pub fn bar(
     // and a double click maximizes it. The buttons in them still press.
     let left_slot = view()
         .flex_1()
+        .min_w(move || px(left_width.get()))
         .h_full()
         .flex()
         .items_center()
@@ -467,13 +478,22 @@ pub fn bar(
         .child(left);
     let right_slot = view()
         .flex_1()
+        .min_w(move || px(right_width.get()))
         .h_full()
         .flex()
         .items_center()
         .justify_end()
         .window_drag(own_chrome)
-        .child(right)
-        .child(window_buttons);
+        .child(
+            view()
+                .h_full()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .on_layout(move |bounds: &Bounds<Points>| fit(right_width, bounds))
+                .child(right)
+                .child(window_buttons),
+        );
     let controls = view()
         .size_full()
         .flex_row()
@@ -573,7 +593,7 @@ fn layout_manager(
         .on_press(
             move || match layout::export_code(&workspace.get_untracked()) {
                 Ok(code) => {
-                    let copied = set_clipboard(code.clone());
+                    let copied = set_clipboard_text(code.clone());
                     manager.code.set(code);
                     manager.pending.set(None);
                     manager.report(false, "Layout code generated.");
@@ -756,6 +776,15 @@ fn page_number(state: &StoredWorkspace, id: usize) -> Option<usize> {
 
 fn persist(state: &StoredWorkspace) -> Result<(), String> {
     storage::save(state).map_err(|error| error.to_string())
+}
+
+/// Keeps `width` at what a side of the bar measures, written only when it
+/// changes: the side's slot is laid out again with it.
+fn fit(width: Signal<f32>, bounds: &Bounds<Points>) {
+    let measured = bounds.size.width.0;
+    if width.get_untracked() != measured {
+        width.set(measured);
+    }
 }
 
 fn segment(label: &str, width: f32) -> View {

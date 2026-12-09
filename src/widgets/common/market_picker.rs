@@ -19,7 +19,7 @@
 //!   pair as typed, then its start, then anywhere, ties in list order.
 //! - Exchange tabs: "All", then each exchange with markets on offer; rows
 //!   name their exchange only under "All".
-//! - The results are a `virtual_list` scrolled by the app ([`RowScroll`]),
+//! - The results are a `list` scrolled by the app ([`RowScroll`]),
 //!   so a row never shows blank: thousands of rows under "All".
 //! - Keys: the field has the focus when the picker opens; Up and Down move
 //!   through the results (the list follows), Enter picks, Escape closes.

@@ -791,14 +791,19 @@ fn the_matrix_shows_its_markets_correlations_and_follows_its_settings() {
     })
     .unwrap();
 
-    // The readout is of the markets that are left.
+    // The readout is of the markets that are left. The settings panel lies
+    // over the cells, so it is closed to press one and opened again.
     assert!(app.shows("1h · 200 bars"));
+    app.press("label:Close Correlation Matrix settings")
+        .unwrap();
     app.press("id:correlation-matrix-cell-0-1").unwrap();
     app.wait_for("Bybit BTC/USDT × Bybit ETH/USDT").unwrap();
     assert!(app.shows("200 bars"));
 
     // With one market left there is nothing to compare, and the widget
     // says so.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:correlation-matrix-settings").unwrap();
     app.press("label:Remove Bybit ETH/USDT PERP USDT-M from the matrix")
         .unwrap();
     app.wait_for("Add a second market to compare it with.")
