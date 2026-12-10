@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{
     figures::{
         Day, Discovery, Figure, Held, Live, NONE, Quote, Source, Standing, Stats, Tone, day_of,
-        live_of, stats_of,
+        live_of, price_text, stats_of,
     },
     settings::MarketDataSettings,
     view::{Shape, price_size},
@@ -25,7 +25,8 @@ use crate::{
         DataServices,
         ferris::{
             Candle, Capabilities, FerrisConfig, MarketSelection, MarketType, StatsFieldName,
-            StatsSnapshot, stats_scopes, universe::FeedSnap,
+            StatsSnapshot, stats_scopes,
+            universe::{DayStat, DayStats, FeedSnap},
         },
         net::ApiError,
     },
@@ -172,6 +173,9 @@ fn linking_takes_a_market_and_keeps_the_link() {
 const HOUR: f64 = 3_600.0;
 /// A moment 20 minutes into an hour.
 const NOW: f64 = 1_700_000_400.0 + 20.0 * 60.0;
+/// A market whose statistics carry nothing of its last 24 hours: every
+/// figure of them is its candles' to say.
+const CANDLES: Option<&DayStats> = Some(&DayStats::MISSING);
 
 /// The start of the hour `hours` before the one `NOW` is in.
 fn hour(hours: f64) -> f64 {
@@ -279,7 +283,13 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
 
     // 120 from 90, between 80 and 130.
     let whole = held(&bars(40));
-    let quote = Quote::of(&bybit, live_of(None, whole.last, None), &whole, None);
+    let quote = Quote::of(
+        &bybit,
+        live_of(None, whole.last, None),
+        &whole,
+        CANDLES,
+        None,
+    );
     assert_eq!(quote.price, "120.000");
     assert_eq!(
         (quote.change.as_str(), quote.moved.as_str()),
@@ -299,12 +309,24 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
     );
 
     // A price past the candles' range widens it: the marker stays on it.
-    let above = Quote::of(&bybit, live_of(Some(150.0), whole.last, None), &whole, None);
+    let above = Quote::of(
+        &bybit,
+        live_of(Some(150.0), whole.last, None),
+        &whole,
+        CANDLES,
+        None,
+    );
     assert_eq!(
         (above.high.as_str(), above.position),
         ("150.000", Some(1.0))
     );
-    let below = Quote::of(&bybit, live_of(Some(60.0), whole.last, None), &whole, None);
+    let below = Quote::of(
+        &bybit,
+        live_of(Some(60.0), whole.last, None),
+        &whole,
+        CANDLES,
+        None,
+    );
     assert_eq!((below.low.as_str(), below.position), ("60.000", Some(0.0)));
     assert_eq!(
         (below.change.as_str(), below.moved.as_str()),
@@ -312,13 +334,25 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
     );
     assert_eq!(below.tone, Tone::Down);
     // A change that rounds to nothing has no sign and no color.
-    let flat = Quote::of(&bybit, live_of(Some(90.001), None, None), &whole, None);
+    let flat = Quote::of(
+        &bybit,
+        live_of(Some(90.001), None, None),
+        &whole,
+        CANDLES,
+        None,
+    );
     assert_eq!((flat.change.as_str(), flat.tone), ("0.00%", Tone::Plain));
 
     // Candles short of 24 hours are a young market's whole life once they
     // have loaded; while they load, or failed to, there is no change yet.
     let young = held(&bars(10));
-    let listed = Quote::of(&bybit, live_of(None, young.last, None), &young, None);
+    let listed = Quote::of(
+        &bybit,
+        live_of(None, young.last, None),
+        &young,
+        CANDLES,
+        None,
+    );
     assert_eq!(listed.change, "+20.00%");
     assert!(
         listed.day_hint.contains("less than 24"),
@@ -329,7 +363,13 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
         loading: true,
         ..young
     };
-    let waiting = Quote::of(&bybit, live_of(None, loading.last, None), &loading, None);
+    let waiting = Quote::of(
+        &bybit,
+        live_of(None, loading.last, None),
+        &loading,
+        CANDLES,
+        None,
+    );
     assert_eq!(waiting.price, "120.000");
     assert_eq!(
         (
@@ -344,7 +384,13 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
         history_failed: true,
         ..young
     };
-    let said = Quote::of(&bybit, live_of(None, failed.last, None), &failed, None);
+    let said = Quote::of(
+        &bybit,
+        live_of(None, failed.last, None),
+        &failed,
+        CANDLES,
+        None,
+    );
     assert_eq!(said.change, NONE);
     assert!(said.notice.as_ref().is_some_and(|notice| notice.warns));
 
@@ -353,7 +399,7 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
         loading: true,
         ..Held::default()
     };
-    let empty = Quote::of(&bybit, None, &nothing, None);
+    let empty = Quote::of(&bybit, None, &nothing, CANDLES, None);
     assert_eq!((empty.price.as_str(), empty.change.as_str()), (NONE, NONE));
     assert!(empty.notice.as_ref().is_some_and(|notice| !notice.warns));
     // What is wrong with the statistics is said while nothing else is.
@@ -361,6 +407,7 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
         &bybit,
         live_of(None, whole.last, None),
         &whole,
+        CANDLES,
         Some("No statistics."),
     );
     assert_eq!(
@@ -372,7 +419,13 @@ fn the_price_block_says_the_change_and_where_the_price_sits() {
         failed: true,
         ..Held::default()
     };
-    let polled = Quote::of(&bybit, live_of(None, None, Some(7.0)), &refused, None);
+    let polled = Quote::of(
+        &bybit,
+        live_of(None, None, Some(7.0)),
+        &refused,
+        CANDLES,
+        None,
+    );
     assert_eq!(polled.price, "7.000");
     assert!(polled.notice.is_some_and(|notice| notice.warns));
 }
@@ -1133,4 +1186,235 @@ fn the_tile_shows_its_market_and_follows_its_link_and_its_pane() {
     assert!(near(price_left + price_width, left + width));
     assert!(app.shows("61,234.5") && app.shows("+2.06%") && app.shows("BTC/USDT"));
     assert!(!app.shows("24H VOLUME"));
+}
+
+/// Bybit's feeds, its perpetuals' statistics carrying a 24h price change
+/// (as a backend from 2026-12-10 on advertises it): `field` for every
+/// market, and `error` from the latest refresh.
+fn day_snaps(field: Value, error: Option<ApiError>) -> Vec<FeedSnap> {
+    let mut bybit = stub_exchange("bybit");
+    bybit["marketStats"]["fields"]["perp"]["priceChange24h"] = json!({ "state": "supported" });
+    let capabilities: Capabilities =
+        serde_json::from_value(json!({ "exchanges": [bybit] })).unwrap();
+    stats_scopes(
+        &capabilities,
+        &[MarketType::Perp.product()],
+        &StatsFieldName::ALL,
+    )
+    .into_iter()
+    .map(|scope| {
+        assert!(scope.fields.contains(&StatsFieldName::PriceChange24h));
+        let mut snapshot = stub_snapshot(&scope.exchange, AT);
+        for market in snapshot["markets"].as_array_mut().into_iter().flatten() {
+            market["fields"]["priceChange24h"] = field.clone();
+        }
+        let snapshot: StatsSnapshot = serde_json::from_value(snapshot).unwrap();
+        FeedSnap::new(Rc::new(scope), Some(Rc::new(snapshot)), error.clone())
+    })
+    .collect()
+}
+
+/// A 24h price change available with `value`, received at [`AT`].
+fn day_field(value: Value) -> Value {
+    json!({ "state": "available", "value": value, "receivedTimestamp": AT })
+}
+
+/// What Bybit fills: the percentage, the high, the low and the open.
+fn filled_day() -> Value {
+    day_field(json!({
+        "changePercent": 5.0, "highPrice": 62_000.0, "lowPrice": 58_000.0,
+        "openPrice": 58_095.2, "previousClosePrice": null,
+    }))
+}
+
+/// What Hyperliquid fills: the day's opening price alone.
+fn open_alone() -> Value {
+    day_field(json!({
+        "changePercent": null, "highPrice": null, "lowPrice": null,
+        "openPrice": 60_000.0, "previousClosePrice": null,
+    }))
+}
+
+fn day_stats(field: Value, error: Option<ApiError>, now: f64) -> Stats {
+    let bybit = MarketSelection::bybit_btc_usdt();
+    stats_of(&bybit, &Discovery::Known, &day_snaps(field, error), now)
+}
+
+#[test]
+fn the_last_24_hours_are_the_statistics_own_where_they_carry_them() {
+    let bybit = MarketSelection::bybit_btc_usdt();
+    let quote = |stats: &Stats, price: f64, held: &Held| {
+        let live = live_of(None, None, Some(price));
+        Quote::of(&bybit, live, held, stats.day.as_ref(), None)
+    };
+
+    // Every member filled: nothing is the candles' to say, and none are
+    // held.
+    let stats = day_stats(filled_day(), None, AT + 1_000.0);
+    assert!(!stats.wants_candles());
+    let day = stats.day.as_ref().expect("its statistics have answered");
+    assert_eq!(
+        (&day.change, &day.high, &day.low, day.from_open),
+        (
+            &DayStat::Known(0.05),
+            &DayStat::Known(62_000.0),
+            &DayStat::Known(58_000.0),
+            false
+        )
+    );
+    let read = quote(&stats, 61_000.0, &Held::default());
+    assert_eq!((read.change.as_str(), read.tone), ("+5.00%", Tone::Up));
+    // From where five percent puts the day's start: 61,000 / 1.05.
+    assert_eq!(read.moved, "+2,904.8");
+    assert_eq!(
+        (read.low, read.high, read.position),
+        (price_text(58_000.0), price_text(62_000.0), Some(0.75))
+    );
+    assert_eq!(
+        read.day_hint,
+        "75% of the way from the low to the high of the last 24 hours, by Bybit's statistics."
+    );
+    assert_eq!(read.notice, None);
+    // A price past the statistics' range widens it, as with candles.
+    let above = quote(&stats, 63_000.0, &Held::default());
+    assert_eq!(
+        (above.high, above.position),
+        (price_text(63_000.0), Some(1.0))
+    );
+    // No change is a change: zero is the venue's figure, not an absence.
+    let flat = day_stats(
+        day_field(json!({
+            "changePercent": 0.0, "highPrice": 61_000.0, "lowPrice": 61_000.0,
+            "openPrice": null, "previousClosePrice": null,
+        })),
+        None,
+        AT + 1_000.0,
+    );
+    let read = quote(&flat, 61_000.0, &Held::default());
+    assert_eq!((read.change.as_str(), read.tone), ("0.00%", Tone::Plain));
+
+    // The day's opening price and no percentage: the mark price (61,230.1)
+    // against it. The high and low it does not fill are the candles'.
+    let stats = day_stats(open_alone(), None, AT + 1_000.0);
+    assert!(stats.wants_candles());
+    let day = stats.day.as_ref().expect("its statistics have answered");
+    assert!(day.from_open && day.high.is_missing() && day.low.is_missing());
+    let change = day.change.known().expect("a change");
+    assert!((change - 1_230.1 / 60_000.0).abs() < 1e-12, "{change}");
+    let bars = bars(40);
+    let held = Held {
+        day: day_of(&bars, NOW),
+        last: bars.last().map(|bar| bar.close),
+        ..Held::default()
+    };
+    let read = quote(&stats, 120.0, &held);
+    assert_eq!(read.change, "+2.05%");
+    assert_eq!(
+        (read.low.as_str(), read.high.as_str(), read.position),
+        ("80.000", "130.000", Some(0.8))
+    );
+    assert_eq!(
+        read.day_hint,
+        "80% of the way from the low to the high of the last 24 hours, by Bybit's hourly \
+         candles. The 24h change is Bybit's mark price against the price 24 hours ago."
+    );
+    // While those candles load, the change shows and the range waits.
+    let loading = Held {
+        loading: true,
+        ..Held::default()
+    };
+    let read = quote(&stats, 120.0, &loading);
+    assert_eq!((read.change.as_str(), read.low.as_str()), ("+2.05%", NONE));
+    assert!(
+        read.day_hint.ends_with("Loading the last 24 hours…"),
+        "{}",
+        read.day_hint
+    );
+
+    // The percentage alone (Nado): the range is the candles'.
+    let percent = day_field(json!({
+        "changePercent": -1.5, "highPrice": null, "lowPrice": null,
+        "openPrice": null, "previousClosePrice": null,
+    }));
+    let stats = day_stats(percent, None, AT + 1_000.0);
+    assert!(stats.wants_candles());
+    assert_eq!(quote(&stats, 120.0, &held).change, "-1.50%");
+}
+
+#[test]
+fn a_24h_figure_that_is_stale_or_unavailable_is_absent_with_its_reason() {
+    let bybit = MarketSelection::bybit_btc_usdt();
+    let quote = |stats: &Stats| {
+        let live = live_of(None, None, Some(61_000.0));
+        Quote::of(&bybit, live, &Held::default(), stats.day.as_ref(), None)
+    };
+    let absent = |read: &Quote| {
+        assert_eq!(
+            (read.change.as_str(), read.low.as_str(), read.high.as_str()),
+            (NONE, NONE, NONE)
+        );
+        assert_eq!((read.moved.as_str(), read.position), ("", None));
+        assert_eq!(read.tone, Tone::Plain);
+    };
+
+    // Past the exchange's freshness window: absent, and since when. What
+    // the venue fills is not asked of the candles instead.
+    let old = day_stats(filled_day(), None, AT + 120_000.0);
+    assert!(!old.wants_candles());
+    let read = quote(&old);
+    absent(&read);
+    assert!(
+        read.day_hint
+            .starts_with("Bybit's 24h price change has not been refreshed since "),
+        "{}",
+        read.day_hint
+    );
+    // Kept through a refresh that failed: the same.
+    let offline = Some(ApiError::invalid_request("offline"));
+    let kept = day_stats(filled_day(), offline, AT + 1_000.0);
+    absent(&quote(&kept));
+    // What the venue never fills stays the candles' while the rest is
+    // stale: their history does not come and go with the freshness.
+    let old = day_stats(open_alone(), None, AT + 120_000.0);
+    assert!(old.wants_candles());
+    assert!(matches!(
+        old.day.as_ref().map(|day| &day.change),
+        Some(DayStat::Absent(_))
+    ));
+
+    // Unavailable, with the venue's reason.
+    let none = json!({ "state": "unavailable", "value": null, "reason": "missing-upstream-row" });
+    let stats = day_stats(none, None, AT + 1_000.0);
+    assert!(!stats.wants_candles());
+    let read = quote(&stats);
+    absent(&read);
+    assert_eq!(
+        read.day_hint,
+        "Bybit has no 24h price change for this market right now (missing-upstream-row)."
+    );
+
+    // Marked unsupported for the market, or not advertised at all (an
+    // older backend): the candles say everything, as before.
+    let unsupported = json!({ "state": "unsupported", "value": null });
+    let stats = day_stats(unsupported, None, AT + 1_000.0);
+    assert_eq!(stats.day, Some(DayStats::MISSING));
+    let before = stats_of(&bybit, &Discovery::Known, &snaps(&bybit, Some, None), AT);
+    assert_eq!(before.day, Some(DayStats::MISSING));
+    assert!(before.wants_candles());
+    // Nothing is known of them, and nothing asked for, until the
+    // statistics answer.
+    let waiting = stats_of(&bybit, &Discovery::Loading, &[], AT);
+    assert_eq!(waiting.day, None);
+    assert!(!waiting.wants_candles());
+    let read = Quote::of(&bybit, None, &Held::default(), None, None);
+    absent(&read);
+    assert_eq!(read.day_hint, "Loading the last 24 hours…");
+
+    // A member that is text fails the snapshot, as a volume's does.
+    let mut snapshot = stub_snapshot("bybit", AT);
+    snapshot["markets"][0]["fields"]["priceChange24h"] = day_field(json!({
+        "changePercent": "5.0", "highPrice": null, "lowPrice": null,
+        "openPrice": null, "previousClosePrice": null,
+    }));
+    assert!(serde_json::from_value::<StatsSnapshot>(snapshot).is_err());
 }

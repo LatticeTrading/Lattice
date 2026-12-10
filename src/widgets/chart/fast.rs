@@ -24,9 +24,21 @@
 //!   ([`SILENT_FOR_MS`] after the last print), the venue's close is the
 //!   newer one and shows, until the next print.
 //!
-//! - A forced close (a liquidation) is not placed: a venue may report it
-//!   at a price nothing traded at, and the venue's candle has what it
-//!   traded at if it did.
+//! - A liquidation is placed like any other print ([`print_price`]). The
+//!   venues that mark theirs print them at what they traded at, and their
+//!   own candles count them: checked on Extended's WIF-USD, 2026-12-04
+//!   23:09 UTC, where the 1m candle's low was the liquidation's price and
+//!   its volume the sum of every print of the minute, the two marked
+//!   `LIQUIDATION` included (2,702 = 2 × 851 + 2 × 500: Extended prints a
+//!   liquidation's fill twice, once marked and once as a plain trade at
+//!   the same price). Leaving them out, as this did until the marker
+//!   existed (nothing was ever marked, so the branch never ran), would
+//!   have kept a candle the venue has not opened yet at half its volume.
+//! - A deleverage is not placed: it settles a position against a
+//!   bankrupt one, off the book, and what its venue's candles do with it
+//!   is not checked (none was found to check; Lighter's come with no
+//!   price at all). The venue's candle has what traded if it did.
+//! - A print without a price is never placed.
 //!
 //! The trade feed keeps only its newest prints, so they are taken in as
 //! they arrive (in the feeds' callbacks), whether or not the chart shows.
@@ -46,7 +58,9 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{ChartSettings, badges, settings::Interval};
 use crate::{
-    data::ferris::{Candle, CandleFeed, Ferris, MarketSelection, Timeframe, TradeFeed},
+    data::ferris::{
+        Candle, CandleFeed, Ferris, Forced, MarketSelection, Timeframe, Trade, TradeFeed,
+    },
     ui,
     widgets::TabContext,
 };
@@ -59,6 +73,16 @@ const SILENT_FOR_MS: f64 = 2_000.0;
 const AHEAD: f64 = 60.0;
 /// The candles kept that the venue has not sent, at most.
 const MAX_BUILT: usize = 1_000;
+
+/// What `trade` is placed at, when it is placed: its price, unless it is a
+/// deleverage (settled off the book) or has none. A liquidation is a print
+/// like another: its venue's candles count it (see the module's notes).
+pub(super) fn print_price(trade: &Trade) -> Option<f64> {
+    match trade.forced {
+        Some(Forced::Deleverage) => None,
+        Some(Forced::Liquidation) | None => trade.price,
+    }
+}
 
 /// One bucket's prints.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,8 +296,8 @@ impl FastBars {
             fresh
                 .map(|row| {
                     let trade = &row.trade;
-                    if !trade.liquidation {
-                        forming.print(trade.timestamp / 1_000.0, trade.price, trade.amount, now);
+                    if let Some(price) = print_price(trade) {
+                        forming.print(trade.timestamp / 1_000.0, price, trade.amount, now);
                     }
                     row.sequence
                 })

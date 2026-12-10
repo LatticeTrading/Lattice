@@ -1,16 +1,22 @@
-//! A market's price a day ago, which its tile's color is measured from.
+//! A market's price a day ago, for a market whose statistics say nothing
+//! of its last 24 hours.
 //!
-//! Ferris's statistics carry no 24h change, so it is worked out here: the
-//! market's hourly candles of the last day and a little more (`fetchOHLCV`,
-//! which the Chart's history asks too) say what it traded at 24 hours ago
-//! ([`day_ago`]), and its statistics say what it trades at now.
+//! Where Ferris's statistics carry a 24h price change, a tile's color is
+//! read from them ([`super::board`]) and nothing here is asked for. Where
+//! they do not (a backend from before 2026-12-10, or a venue that
+//! publishes none: Variational, Phoenix, TxFlow), it is worked out here:
+//! the market's hourly candles of the last day and a little more
+//! (`fetchOHLCV`, which the Chart's history asks too) say what it traded
+//! at 24 hours ago ([`day_ago`]), and its statistics say what it trades at
+//! now.
 //!
-//! One request per market shown, shared by every heatmap showing it
+//! One request per such market shown, shared by every heatmap showing it
 //! ([`hours_query`]: a query of Ferris's hub, so it is in the connection
 //! panel with the rest) and asked again every half hour: the hours it is
 //! read from are over, so what a reply holds is good until the day's start
-//! has moved on past it. A map of fifty markets is fifty requests, so they
-//! are started a few at a time ([`DayAgo`]), the largest markets first.
+//! has moved on past it. A map of fifty such markets is fifty requests, so
+//! they are started a few at a time ([`DayAgo`]), the largest markets
+//! first.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 

@@ -12,15 +12,21 @@
 //!   products are available; check them before offering a feature
 //!   ([`Capabilities::snapshot`], [`Capabilities::realtime`]).
 //! - Market statistics ([`market_stats`]): every market of a scope with
-//!   prices, funding, volume and open interest, polled through one shared
-//!   query per scope ([`Ferris::market_stats_query`]); [`universe`] is the
-//!   scopes polled as of one moment, with their USD volume estimates.
+//!   prices, funding, volume, open interest and 24h price change, polled
+//!   through one shared query per scope ([`Ferris::market_stats_query`]);
+//!   [`universe`] is the scopes polled as of one moment, with their USD
+//!   volume estimates and what they say of each market's last 24 hours.
 //! - Market catalogs ([`catalog`]): every market of an exchange, one
 //!   shared request per listing scope ([`Ferris::catalog_query`]), which
 //!   pickers offer as [`MarketSelection`]s.
 //! - Trades ([`trades`]): one market's recent prints, a live topic and a
 //!   snapshot shared by every widget watching it ([`Ferris::trades`]);
 //!   markets are [`MarketSelection`]s, which know their topics.
+//! - Liquidations ([`liquidations`]): the forced executions a venue
+//!   publishes, one live topic per market or per exchange shared by every
+//!   widget watching it ([`Ferris::liquidations`],
+//!   [`Ferris::exchange_liquidations`]); which of the two an exchange has,
+//!   if any, is its capabilities' to say ([`Capabilities::liquidations`]).
 //! - Candles ([`candles`]): one market's OHLCV bars at one timeframe, a
 //!   live topic and its history shared by every widget charting it
 //!   ([`Ferris::candles`]).
@@ -44,6 +50,7 @@ pub mod candles;
 mod capabilities;
 pub mod catalog;
 pub mod defillama;
+pub mod liquidations;
 mod market;
 pub mod market_stats;
 pub mod order_book;
@@ -60,17 +67,18 @@ use serde::{Serialize, de::DeserializeOwned};
 pub use candles::{Candle, CandleFeed, Timeframe};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
-    Features, Product, Requirement,
+    Features, LiquidationSource, Product, Requirement,
 };
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
 };
+pub use liquidations::{Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind};
 pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
-pub use protocol::{Channel, FerrisProtocol, FerrisPush, FerrisTopic};
-pub use trades::{Side, Trade, TradeFeed, TradeRow};
+pub use protocol::{ALL_MARKETS, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
+pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
@@ -163,7 +171,7 @@ impl Operation {
 ///
 /// Each service module owns its part of the client (`impl Ferris` in
 /// `capabilities.rs`, `catalog.rs`, `market_stats.rs`, `trades.rs`,
-/// `candles.rs`, `order_book.rs`, `price_pair.rs`): a
+/// `liquidations.rs`, `candles.rs`, `order_book.rs`, `price_pair.rs`): a
 /// polled one makes its queries with [`Self::post_query`], a streaming one
 /// keeps its feeds in its own hub of `feeds`, so a new service adds no
 /// field here.

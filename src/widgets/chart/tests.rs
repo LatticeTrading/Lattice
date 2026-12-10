@@ -22,14 +22,14 @@ use super::{
         Anchor, Draft, Drawing, Emphasis, Grip, Ink, Item, Kind, Scale, hit, market_key, moved,
         paint,
     },
-    fast::Forming,
+    fast::{Forming, print_price},
     indicators::{self, COLORS, Computed, Indicator},
     settings::{ChartSettings, Interval},
 };
 use crate::{
     data::{
         DataServices,
-        ferris::{Candle, FerrisConfig, MarketSelection, Timeframe},
+        ferris::{Candle, FerrisConfig, MarketSelection, Timeframe, Trade},
     },
     layout,
     link::LinkColor,
@@ -2115,13 +2115,47 @@ fn fast_mode_makes_the_newest_candles_from_prints() {
     assert_eq!(made(&forming, &venue)[2], bar(180.0, 9.4, 9.9, 9.3, 9.45));
 }
 
-/// What the stubbed print traded at: above every stubbed candle. The
-/// stubbed liquidation, a second after it, is reported higher still.
-const PRINT: &str = "1150.25";
-const LIQUIDATION: &str = "1190.75";
+#[test]
+fn fast_mode_places_a_liquidation_and_no_deleverage_or_priceless_print() {
+    let read = |print: Value| Trade::from_value(&print, 0.0).expect("a print");
+    let print = |price: Value, forced: Value| {
+        read(json!({
+            "id": "1", "timestamp": 1_000.0, "side": "sell", "amount": 2.0,
+            "price": price, "type": null, "forced": forced,
+        }))
+    };
+    // An ordinary print, and a liquidation, at what they traded at.
+    assert_eq!(print_price(&print(json!(9.5), Value::Null)), Some(9.5));
+    assert_eq!(
+        print_price(&print(json!(9.5), json!("liquidation"))),
+        Some(9.5)
+    );
+    // A deleverage is off the book, whatever price it names.
+    assert_eq!(print_price(&print(json!(9.5), json!("deleverage"))), None);
+    // A forced print with no price has none: not a price of zero, which a
+    // candle would take for a wick to nothing.
+    for forced in ["liquidation", "deleverage", "something newer"] {
+        for price in [Value::Null, json!(0), json!("0.00")] {
+            let read = print(price.clone(), json!(forced));
+            assert_eq!(read.price, None, "{forced} at {price}");
+            assert_eq!(print_price(&read), None, "{forced} at {price}");
+        }
+    }
+    // The old `type` says nothing: it is the venue's order type.
+    let typed = read(json!({
+        "id": "2", "timestamp": 1_000.0, "side": "sell", "amount": 2.0, "price": 9.5,
+        "type": "LIQUIDATION",
+    }));
+    assert_eq!((typed.forced, print_price(&typed)), (None, Some(9.5)));
+}
 
-/// Answers `fetchTrades` with one print at [`PRINT`] and a liquidation at
-/// [`LIQUIDATION`] after it. The print is stamped at the start of the next
+/// What the stubbed print traded at: above every stubbed candle. The
+/// stubbed deleverage, a second after it, is reported higher still.
+const PRINT: &str = "1150.25";
+const DELEVERAGE: &str = "1190.75";
+
+/// Answers `fetchTrades` with one print at [`PRINT`] and a deleverage at
+/// [`DELEVERAGE`] after it. The print is stamped at the start of the next
 /// minute, which is the stubbed venue's newest candle whatever second the
 /// test runs at: the chart asks for candles a bar past the clock and
 /// [`stub_candles`] answers the whole range. (Stamped half a minute past
@@ -2134,10 +2168,11 @@ fn stub_trades(_request: HttpRequest, reply: StubReply) {
         {
             "id": "2",
             "timestamp": at + 1_000.0,
-            "price": LIQUIDATION,
+            "price": DELEVERAGE,
             "amount": 1.0,
             "side": "sell",
-            "type": "LIQUIDATION",
+            "type": null,
+            "forced": "deleverage",
         },
     ]);
     let mut response = StubResponse::default();
@@ -2198,12 +2233,12 @@ fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
     assert_eq!((asked(), saved()), (0, None));
 
     // A press turns it on: the newest candle reaches the print and closes
-    // at it, not at the liquidation after it, which is no print.
+    // at it, not at the deleverage after it, which is not placed.
     app.press("id:chart-fast").unwrap();
     app.wait_until("fast mode saved", WAIT, |_| saved() == Some(json!(true)))
         .unwrap();
     app.wait_for(PRINT).unwrap();
-    assert!(!app.shows(LIQUIDATION));
+    assert!(!app.shows(DELEVERAGE));
     assert_eq!(asked(), 1);
 
     // Another turns it off: the venue's candles again, and nothing saved.

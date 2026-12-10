@@ -5,20 +5,29 @@
 //!   Window selects. In a pane [`NARROW`] points wide or less the selects
 //!   hide (the settings panel has them too), the counts with them, and the
 //!   two totals name the window instead;
-//! - a warning for the markets whose trades cannot stream, and, while no
-//!   liquidation shows, a strip saying why: connecting, none of the
-//!   minimum size yet, or none at all, with what the feed can and cannot
-//!   see;
-//! - with several markets, each one's totals over the window, a line each
-//!   (at most [`MOST_TOTALS`] before they scroll);
+//! - warnings: what is watched whose stream the server ended, an exchange
+//!   watched that publishes no liquidations (with the backend's reason),
+//!   and the markets past the most a feed watches;
+//! - what the totals leave out, while they leave something out: the
+//!   liquidations with no worth published, and the deleverages;
+//! - while no liquidation shows, a strip saying why: connecting, none of
+//!   the minimum size yet, or none at all, with what the feed can see and
+//!   the limits each exchange's source has, as the capabilities state them
+//!   ([`sources_text`]);
+//! - with several things watched, each one's totals over the window, a
+//!   line each (at most [`MOST_TOTALS`] before they scroll);
 //! - the liquidations, newest first, under titles: when, the market (with
-//!   several), the position closed (`LONG` in the sell color, `SHORT` in
-//!   the buy color: a long is closed by selling), the price, the size and
-//!   what it was worth. Narrower panes drop the size, then with several
+//!   several, or an exchange watched whole), the position closed (`LONG`
+//!   in the sell color, `SHORT` in the buy color: a long is closed by
+//!   selling; `ADL` for a deleverage, which closes no one side), the
+//!   price (marked `BKR` where it is the position's bankruptcy price, not
+//!   what anything traded at; a dash where the exchange gave none), the
+//!   size and what it was worth (a dash where no worth is published: it
+//!   is not worked out). Narrower panes drop the size, then with several
 //!   markets the price ([`Tier`]).
 //!
-//! With no market to watch, one piece in the middle instead: "Add a
-//! market", over what the feed follows.
+//! With nothing to watch, one piece in the middle instead: "Add a market",
+//! over what the feed follows.
 //!
 //! The liquidations are a keyed `each` in a scroll view, not a virtual
 //! list: there are at most 200, so every row exists and none can show blank
@@ -28,12 +37,15 @@ use nsh_core::prelude::*;
 
 use super::{
     panel::{pick_size, pick_window, picker, size_items, window_items},
-    session::{Closed, Event, Liquidations, MarketTotal, Status, Sum, Totals},
+    session::{
+        Closed, Event, LineTotal, Liquidations, MAX_TOPICS, Note, Plan, Status, Sum, Totals,
+        Watched,
+    },
     settings::{LiquidationFeedSettings, Window, size_label},
 };
 use crate::{
-    data::ferris::MarketSelection,
-    exchanges, format,
+    data::ferris::Forced,
+    format,
     shell::clock::{self, Clock},
     theme::{self, Role},
     ui::{self, Tone},
@@ -43,7 +55,7 @@ use crate::{
             LogoStyle, Shared,
             access::{Voice, stacked, strip},
             books::{quick_select, shown_text},
-            exchange_logo, market_name, tag_text,
+            exchange_logo, tag_text,
         },
     },
 };
@@ -69,11 +81,11 @@ const NO_PRICE_WIDTH: f32 = 400.0;
 const TITLE_HEIGHT: f32 = 29.0;
 /// A liquidation's row: 30 and its line.
 const ROW_HEIGHT: f32 = 31.0;
-/// A market's line of totals, its line included.
+/// A line of totals, its line included.
 const TOTAL_HEIGHT: f32 = 28.0;
-/// The markets' totals that show before they scroll.
+/// The lines of totals that show before they scroll.
 const MOST_TOTALS: usize = 4;
-/// The width of a market's total of one side.
+/// The width of a line's total of one side.
 const TOTAL_WIDTH: f32 = 76.0;
 /// A row's and a title's padding at the pane's edges, and a cell's at each
 /// of its sides: a cell's text starts 10 points in, and two columns' are
@@ -87,8 +99,8 @@ const TIME_WIDTH: f32 = 66.0;
 const TIME_WIDTH_12H: f32 = 86.0;
 const CLOSED_WIDTH: f32 = 46.0;
 const VALUE_WIDTH: f32 = 60.0;
-/// The widest the piece in the middle of a feed with no market is, and the
-/// room around it.
+/// The widest the piece in the middle of a feed with nothing to watch is,
+/// and the room around it.
 const ASK_WIDTH: f32 = 360.0;
 const ASK_PADDING: f32 = 16.0;
 /// How the rows and the totals draw exchange logos.
@@ -98,9 +110,21 @@ const LOGO: LogoStyle = LogoStyle {
     initials_size: 6.0,
     boxed: true,
 };
+/// What a figure there is none of reads.
+const NONE: &str = "—";
 /// What the feed can see, said wherever it shows nothing.
-const ONLY_WATCHED: &str = "Liquidations show for the markets watched here only: there is no feed \
-                            of every market's.";
+pub(super) const WHAT_SHOWS: &str = "Liquidations show for the markets and exchanges watched \
+                                     here, from when they are watched: there is no history of \
+                                     them.";
+/// What a price marked `BKR` is.
+const BANKRUPTCY: &str = "The bankruptcy price of the position closed, as its exchange publishes \
+                          it: not a price anything traded at.";
+/// What a deleverage is.
+const DELEVERAGE: &str = "Auto-deleverage: a position reduced against a bankrupt one. It closes \
+                          no one side, and is in neither side's total.";
+/// Why a liquidation has no worth.
+const NO_WORTH: &str = "Its exchange published no worth for it, and none is worked out: it is \
+                        in no total.";
 
 /// How much room the liquidations have, which says the columns they get.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,11 +150,11 @@ impl Tier {
     }
 }
 
-/// How the liquidations are laid out: from the market count, the feed's
+/// How the liquidations are laid out: from what is watched, the feed's
 /// width and the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
-    /// Several markets show, so each liquidation names its market.
+    /// Several markets' liquidations show, so each names its market.
     multiple: bool,
     tier: Tier,
     /// The clock reads in 12-hour time, which is longer.
@@ -256,6 +280,26 @@ pub(super) fn price_text(price: f64) -> String {
     format::grouped(price, format::price_places(price))
 }
 
+/// What a liquidation's Side cell reads: the position it closed, or `ADL`
+/// for a deleverage.
+pub(super) fn side_text(event: &Event) -> &'static str {
+    match (event.kind, event.closed) {
+        (Forced::Deleverage, _) | (_, None) => "ADL",
+        (_, Some(closed)) => closed_label(closed),
+    }
+}
+
+/// What a liquidation's Size cell reads: its amount, and what that counts
+/// when it is not the base asset (`120 cts`), never relabelled.
+pub(super) fn size_text(event: &Event) -> String {
+    let amount = format::quantity(event.amount);
+    match event.unit {
+        None => amount,
+        Some("contracts") => format!("{amount} cts"),
+        Some(_) => format!("{amount} ?"),
+    }
+}
+
 /// `14 liquidations`, `1 liquidation`.
 fn counted(count: u32) -> String {
     let noun = if count == 1 {
@@ -278,39 +322,146 @@ pub(super) fn total_text(closed: Closed, sum: Sum, window: Window) -> String {
     )
 }
 
+/// `text` as a sentence: with its full stop.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() || text.ends_with(['.', '!', '?', '…']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// What each exchange's source of liquidations is and what its limits
+/// are, as the capabilities state them (Binance: at most one liquidation
+/// per market per second; Bybit: a bankruptcy price): a sentence or two
+/// per source, the exchanges that share one named together. The exchanges
+/// that publish none are not in it ([`warnings`] names those).
+pub(super) fn sources_text(notes: &[Note]) -> Vec<String> {
+    let mut grouped: Vec<(Vec<&str>, &str)> = Vec::new();
+    for note in notes.iter().filter(|note| !note.silent) {
+        let said = note.text.trim();
+        if said.is_empty() {
+            continue;
+        }
+        match grouped.iter_mut().find(|(_, text)| *text == said) {
+            Some((names, _)) => names.push(&note.exchange),
+            None => grouped.push((vec![&note.exchange], said)),
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(names, said)| format!("{}: {}", names.join(", "), sentence(said)))
+        .collect()
+}
+
+/// What is watched and cannot show: an exchange that publishes no
+/// liquidations (with the backend's reason), and the markets past the
+/// most a feed watches.
+pub(super) fn warnings(plan: &Plan) -> Vec<String> {
+    let mut said: Vec<String> = plan
+        .notes
+        .iter()
+        .filter(|note| note.silent)
+        .map(|note| {
+            let why = sentence(&note.text);
+            if why.is_empty() {
+                format!("{} publishes no liquidations.", note.exchange)
+            } else {
+                format!("No liquidations from {}: {why}", note.exchange)
+            }
+        })
+        .collect();
+    if plan.unwatched > 0 {
+        said.push(format!(
+            "{} of the {} markets that need a stream of their own are not watched: a feed \
+             watches at most {MAX_TOPICS} of them, the first in its settings. Remove some to \
+             watch the others.",
+            plan.unwatched, plan.topics
+        ));
+    }
+    said
+}
+
+/// What the totals leave out, while they leave something out.
+pub(super) fn left_out_text(totals: &Totals) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    match totals.unvalued {
+        0 => {}
+        1 => said.push("1 liquidation has no worth published and is not in the totals.".into()),
+        count => said.push(format!(
+            "{} liquidations have no worth published and are not in the totals.",
+            format::grouped(f64::from(count), 0)
+        )),
+    }
+    match totals.deleverages {
+        0 => {}
+        1 => said.push("1 deleverage closed no one side and is in neither total.".into()),
+        count => said.push(format!(
+            "{} deleverages closed no one side and are in neither total.",
+            format::grouped(f64::from(count), 0)
+        )),
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// What the feed says while no liquidation shows; `None` once one does.
-pub(super) fn waiting_text(status: &Status, shown: usize, min_size: u32) -> Option<String> {
+/// `notes` are its exchanges' sources.
+pub(super) fn waiting_text(
+    status: &Status,
+    shown: usize,
+    min_size: u32,
+    notes: &[Note],
+) -> Option<String> {
     if shown > 0 {
         return None;
     }
     Some(if status.kept > 0 {
         format!(
-            "None worth {} or more yet: {} smaller {} hidden.",
+            "None worth {} or more yet: {} {} hidden.",
             size_label(min_size),
             format::grouped(status.kept as f64, 0),
             if status.kept == 1 {
-                "one is"
+                "other is"
             } else {
-                "ones are"
+                "others are"
             }
         )
     } else if status.loading {
-        "Connecting to the markets' trades…".to_owned()
+        "Connecting to the liquidation streams…".to_owned()
     } else {
-        format!(
-            "No liquidations yet. {ONLY_WATCHED} A market whose exchange does not mark forced \
-             closes among its trades stays quiet."
-        )
+        let mut said = vec![format!("No liquidations yet. {WHAT_SHOWS}")];
+        said.extend(sources_text(notes));
+        said.join(" ")
     })
 }
 
-/// The feed of `feed`, for the markets and the filter its tab's settings
-/// say.
+/// The feed of `feed`, for what its tab's settings watch and the filter
+/// they say.
 pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSettings>) -> View {
     let saved = tab.settings;
-    let count = computed(move || saved.with(|settings| settings.markets().len()));
-    let none = computed(move || count.get() == 0);
-    let multiple = computed(move || count.get() > 1);
+    let plan = feed.plan;
+    // How many lines are watched, and whether one is an exchange whole;
+    // `None` until the capabilities say what the settings come to.
+    let lines = computed(move || {
+        plan.with(|plan| {
+            plan.as_ref().map(|plan| {
+                let lines = &plan.0.lines;
+                let whole = lines
+                    .iter()
+                    .any(|line| matches!(line.watched, Watched::Exchange(_)));
+                (lines.len(), whole)
+            })
+        })
+    });
+    let none = computed(move || match lines.get() {
+        Some((count, _)) => count == 0,
+        None => {
+            saved.with(|settings| settings.markets().is_empty() && settings.exchanges().is_empty())
+        }
+    });
+    let several = computed(move || lines.get().is_some_and(|(count, _)| count > 1));
+    let multiple = computed(move || lines.get().is_some_and(|(count, whole)| count > 1 || whole));
     let min_size = computed(move || saved.with(LiquidationFeedSettings::min_size));
     let window = computed(move || saved.with(LiquidationFeedSettings::window));
     // Unmeasured counts as wide, so the first frame is the full layout.
@@ -356,8 +507,9 @@ pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSet
         .style_when(move || none.get(), |s| s.hidden())
         .child(bar(totals, window, narrow, tab))
         .child(failed(status))
-        .child(waiting(status, rows, min_size))
-        .child(market_totals(totals, multiple))
+        .child(notes(plan, totals))
+        .child(waiting(status, rows, min_size, plan))
+        .child(line_totals(totals, several))
         .child(dynamic(move || titles(layout.get())))
         .child(liquidations);
 
@@ -490,30 +642,16 @@ fn side_total(
         .child(count)
 }
 
-/// `Hyperliquid BTC/USDC`: a market's exchange and pair.
-fn short_name(market: &MarketSelection) -> String {
-    format!(
-        "{} {}",
-        exchanges::display_name(&market.exchange),
-        market.symbol
-    )
-}
-
-/// A warning naming the markets whose trades the server refused, while
-/// there are any; the others keep streaming.
+/// A warning naming what is watched whose stream the server ended or
+/// refused, while there is any; the rest keeps streaming.
 fn failed(status: Signal<Status>) -> View {
     let message = computed(move || {
         status.with(|status| {
             (!status.failed.is_empty()).then(|| {
-                let names: Vec<String> = status
-                    .failed
-                    .iter()
-                    .map(|market| short_name(market))
-                    .collect();
                 format!(
-                    "No trades stream for {}, so no liquidation of it can show. The other \
-                     markets keep streaming.",
-                    names.join(", ")
+                    "No liquidations stream for {}, so none of it can show. The rest keeps \
+                     streaming.",
+                    status.failed.join(", ")
                 )
             })
         })
@@ -530,11 +668,54 @@ fn failed(status: Signal<Status>) -> View {
         }))
 }
 
+/// What is watched and cannot show ([`warnings`]), then what the totals
+/// leave out ([`left_out_text`]): a strip each, while there is any.
+fn notes(plan: Signal<Option<Shared<Plan>>>, totals: Signal<Totals>) -> View {
+    let said = computed(move || {
+        let mut said: Vec<(String, Voice)> = plan.with(|plan| {
+            let warned = plan.as_ref().map(|plan| warnings(&plan.0));
+            let warned = warned.unwrap_or_default().into_iter();
+            warned.map(|warning| (warning, Voice::Waiting)).collect()
+        });
+        said.extend(
+            totals
+                .with(left_out_text)
+                .map(|left_out| (left_out, Voice::Plain)),
+        );
+        said
+    });
+    view()
+        .test_id(&format!("{ID}-notes"))
+        .w_full()
+        .flex_none()
+        .flex_col()
+        .style_when(move || said.with(Vec::is_empty), |s| s.hidden())
+        .child(dynamic(move || {
+            said.get()
+                .into_iter()
+                .map(|(said, voice)| {
+                    strip(said, voice)
+                        .flex_none()
+                        .border_b_1()
+                        .border_b_color(theme::BORDER)
+                })
+                .collect::<Vec<_>>()
+        }))
+}
+
 /// Why no liquidation shows, while none does ([`waiting_text`]).
-fn waiting(status: Signal<Status>, rows: Signal<Shared<Vec<Event>>>, min_size: Memo<u32>) -> View {
+fn waiting(
+    status: Signal<Status>,
+    rows: Signal<Shared<Vec<Event>>>,
+    min_size: Memo<u32>,
+    plan: Signal<Option<Shared<Plan>>>,
+) -> View {
     let message = computed(move || {
         let shown = rows.with(|rows| rows.0.len());
-        status.with(|status| waiting_text(status, shown, min_size.get()))
+        plan.with(|plan| {
+            let notes = plan.as_ref().map_or(&[][..], |plan| &plan.0.notes);
+            status.with(|status| waiting_text(status, shown, min_size.get(), notes))
+        })
     });
     view()
         .test_id(&format!("{ID}-waiting"))
@@ -573,16 +754,16 @@ fn title_row() -> View {
         .border_color(theme::BORDER)
 }
 
-/// Each market's totals over the window, under their titles, while several
-/// markets are watched: at most [`MOST_TOTALS`] lines, the rest scroll.
-fn market_totals(totals: Signal<Totals>, multiple: Memo<bool>) -> View {
+/// Each line's totals over the window, under their titles, while several
+/// things are watched: at most [`MOST_TOTALS`] lines, the rest scroll.
+fn line_totals(totals: Signal<Totals>, several: Memo<bool>) -> View {
     let lines = each(
-        move || totals.with(|totals| totals.markets.clone()),
-        |total: &MarketTotal| total.key.clone(),
+        move || totals.with(|totals| totals.lines.clone()),
+        |total: &LineTotal| total.key.clone(),
         |total, _| total_line(total),
     );
     let height = computed(move || {
-        let lines = totals.with(|totals| totals.markets.len()).min(MOST_TOTALS);
+        let lines = totals.with(|totals| totals.lines.len()).min(MOST_TOTALS);
         lines as f32 * TOTAL_HEIGHT
     });
     let side_title = |closed: Closed| {
@@ -606,7 +787,7 @@ fn market_totals(totals: Signal<Totals>, multiple: Memo<bool>) -> View {
         .w_full()
         .flex_none()
         .flex_col()
-        .style_when(move || !multiple.get(), |s| s.hidden())
+        .style_when(move || !several.get(), |s| s.hidden())
         .child(titles)
         .child(
             view()
@@ -617,12 +798,25 @@ fn market_totals(totals: Signal<Totals>, multiple: Memo<bool>) -> View {
         )
 }
 
-/// One market's line of totals: its exchange's logo, its pair and its
-/// tags, then what its longs and its shorts liquidated were worth.
-fn total_line(total: ReadSignal<MarketTotal>) -> View {
-    // A line keeps its market for as long as it is watched.
-    let market = total.with_untracked(|total| total.market.clone());
-    let name = market_name(&market);
+/// One line of totals: its exchange's logo, its pair and its tags (or
+/// `ALL MARKETS` for an exchange watched whole), then what its longs and
+/// its shorts liquidated were worth.
+fn total_line(total: ReadSignal<LineTotal>) -> View {
+    // A line keeps what it is of for as long as that is watched.
+    let watched = total.with_untracked(|total| total.watched.clone());
+    let name = watched.name();
+    let (exchange, pair, tags) = match &watched {
+        Watched::Market(market) => (
+            market.exchange.clone(),
+            market.symbol.clone(),
+            market.tags(),
+        ),
+        Watched::Exchange(exchange) => (
+            exchange.to_string(),
+            crate::exchanges::display_name(exchange).to_owned(),
+            "All markets".to_owned(),
+        ),
+    };
     let figure = move |closed: Closed| {
         let sum = move || {
             total.with(|total| match closed {
@@ -659,16 +853,16 @@ fn total_line(total: ReadSignal<MarketTotal>) -> View {
         .px(px(EDGE_PADDING + CELL_PADDING))
         .overflow_hidden()
         .tooltip(ui::hint(move || hint.clone()))
-        .child(exchange_logo(&market.exchange, LOGO))
+        .child(exchange_logo(&exchange, LOGO))
         .child(
-            text(market.symbol.clone())
+            text(pair)
                 .min_w(px(0.0))
                 .truncate()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(
-            tag_text(text(market.tags()))
+            tag_text(text(tags))
                 .flex_none()
                 .text_color(theme::TEXT_FAINT),
         );
@@ -722,8 +916,8 @@ fn list(rows: Signal<Shared<Vec<Event>>>, layout: Layout) -> impl IntoElement {
 /// One liquidation: when, its market when several show, the position it
 /// closed, and its price, size and worth as the layout has room for.
 fn row(event: &Event, layout: Layout, clock: Option<Clock>) -> View {
-    let trade = &event.trade.trade;
-    let closed = event.closed();
+    // A deleverage closes no one side, and has no side's color.
+    let tone = event.closed.map_or(theme::TEXT_MUTED, color);
     let figure = |content: Text| content.number_of_lines(1).tabular_nums();
     let line = view()
         .h(px(ROW_HEIGHT))
@@ -741,25 +935,76 @@ fn row(event: &Event, layout: Layout, clock: Option<Clock>) -> View {
                 let at = event.at();
                 figure(text(move || time_text(at, clock))).text_color(theme::TEXT_MUTED)
             }
-            Column::Market => return line.child(market_cell(&event.market, layout)),
-            Column::Closed => tag_text(text(closed_label(closed))).text_color(color(closed)),
-            Column::Price => figure(text(price_text(trade.price))).text_size(px(12.0)),
-            Column::Size => figure(text(format::quantity(trade.amount)))
+            Column::Market => return line.child(market_cell(event, layout)),
+            Column::Closed => {
+                let side = tag_text(text(side_text(event))).text_color(tone);
+                if event.closed.is_none() {
+                    side.tooltip(ui::hint(|| DELEVERAGE.to_owned()))
+                } else {
+                    side
+                }
+            }
+            Column::Price => return line.child(price_cell(event, layout)),
+            Column::Size => figure(text(size_text(event)))
                 .text_size(px(12.0))
                 .text_color(theme::TEXT_MUTED),
-            Column::Value => figure(text(value_text(event.value())))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(closed)),
+            Column::Value => match event.value {
+                Some(value) => figure(text(value_text(value)))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tone),
+                None => figure(text(NONE))
+                    .text_size(px(12.0))
+                    .text_color(theme::TEXT_FAINT)
+                    .label("No worth published")
+                    .tooltip(ui::hint(|| NO_WORTH.to_owned())),
+            },
         };
         line.child(cell(content, column, layout))
     })
 }
 
+/// A liquidation's price: marked `BKR` where it is the bankruptcy price of
+/// the position closed, and a dash where its exchange gave none.
+fn price_cell(event: &Event, layout: Layout) -> View {
+    let priced = view()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(4.0))
+        .overflow_hidden();
+    let figure = |content: Text| {
+        content
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .tabular_nums()
+            .text_size(px(12.0))
+    };
+    let priced = match event.price {
+        Some(price) if event.bankruptcy => priced
+            .label(format!("Bankruptcy price {}", price_text(price)))
+            .tooltip(ui::hint(|| BANKRUPTCY.to_owned()))
+            .child(
+                tag_text(text("Bkr"))
+                    .flex_none()
+                    .text_color(theme::TEXT_FAINT),
+            )
+            .child(figure(text(price_text(price)))),
+        Some(price) => priced.child(figure(text(price_text(price)))),
+        None => priced
+            .label("No price published")
+            .tooltip(ui::hint(|| {
+                "Its exchange published no price for it.".to_owned()
+            }))
+            .child(figure(text(NONE)).text_color(theme::TEXT_FAINT)),
+    };
+    cell(priced, Column::Price, layout)
+}
+
 /// A liquidation's market: its exchange's logo and its pair, with its
 /// whole name for assistive tech and in its tooltip.
-fn market_cell(market: &MarketSelection, layout: Layout) -> View {
-    let name = market_name(market);
+fn market_cell(event: &Event, layout: Layout) -> View {
+    let name = event.name.to_string();
     let named = view()
         .flex_row()
         .items_center()
@@ -767,9 +1012,9 @@ fn market_cell(market: &MarketSelection, layout: Layout) -> View {
         .overflow_hidden()
         .label(name.clone())
         .tooltip(ui::hint(move || name.clone()))
-        .child(exchange_logo(&market.exchange, LOGO))
+        .child(exchange_logo(&event.exchange, LOGO))
         .child(
-            text(market.symbol.clone())
+            text(event.pair.to_string())
                 .min_w(px(0.0))
                 .truncate()
                 .text_size(px(12.0))
@@ -778,15 +1023,16 @@ fn market_cell(market: &MarketSelection, layout: Layout) -> View {
     cell(named, Column::Market, layout)
 }
 
-/// `14:05:09`: when a liquidation printed, as the Everything Bar's clock
+/// `14:05:09`: when a liquidation happened, as the Everything Bar's clock
 /// reads.
 fn time_text(at: f64, clock: Option<Clock>) -> String {
     let prefs = clock.map(Clock::get).unwrap_or_default();
     clock::format_time((at / 1_000.0).floor() as i64, prefs)
 }
 
-/// What a feed with no market shows, in the middle of its body: "Add a
-/// market", which opens the market picker, over what the feed follows.
+/// What a feed with nothing to watch shows, in the middle of its body:
+/// "Add a market", which opens the market picker, over what the feed
+/// follows.
 fn ask(picking: Signal<bool>) -> View {
     let add = ui::button("Add a market", Tone::Normal)
         .h(ui::ROW_HEIGHT)
@@ -798,7 +1044,7 @@ fn ask(picking: Signal<bool>) -> View {
             ..Default::default()
         })
         .on_press(move || picking.set(true));
-    let piece = stacked(vec![add, strip(ONLY_WATCHED, Voice::Plain)])
+    let piece = stacked(vec![add, strip(WHAT_SHOWS, Voice::Plain)])
         .test_id(&format!("{ID}-no-market"))
         .w_full()
         .max_w(px(ASK_WIDTH))

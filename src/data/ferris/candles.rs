@@ -13,6 +13,10 @@
 //! reply stopped until it reaches its end ([`fetch_range`]); one request
 //! would leave hours missing before the live bar. Later leases of the same market and timeframe share
 //! it: one topic, one history, one buffer. The last lease dropping ends it.
+//! A consumer that reads the bar forming and nothing before it
+//! ([`Ferris::live_candles`]: the Market Data's price, where its market's
+//! statistics say the rest) leases the same feed without the history; the
+//! history is asked for when the first lease that wants it joins.
 //! The sharing, leases and listeners are the generic
 //! [`FeedHub`](crate::data::net::FeedHub)'s; this module is the candle logic
 //! only.
@@ -313,7 +317,7 @@ impl Bars {
             state: RefCell::new(State {
                 candles: Vec::new(),
                 appended: 0,
-                loading: true,
+                loading: false,
                 history_failed: false,
                 failed: false,
                 older: Older::Idle,
@@ -346,7 +350,8 @@ fn topic(
     Ok(topic)
 }
 
-/// Starts a new feed: subscribes to its topic, then asks for its history.
+/// Starts a new feed: subscribes to its topic. Its history is another
+/// matter ([`history`]), which a lease of the bar forming never asks for.
 fn start(ferris: &Ferris, feed: &Rc<Feed>) {
     let bars = feed.state();
     match topic(&bars.market, bars.timeframe) {
@@ -372,6 +377,17 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
             bars.state.borrow_mut().failed = true;
         }
     }
+}
+
+/// Asks for `feed`'s history, unless a lease before this one did: the
+/// newest bars, then the rest of the lookback before them. Run after the
+/// feed has subscribed, so the bar forming meanwhile is not lost.
+fn history(ferris: &Ferris, feed: &Rc<Feed>) {
+    let bars = feed.state();
+    if bars.history.borrow().is_some() {
+        return;
+    }
+    bars.state.borrow_mut().loading = true;
     let (ferris, weak) = (ferris.clone(), Rc::downgrade(feed));
     let (market, timeframe, label) = (bars.market.clone(), bars.timeframe, bars.label());
     let history = TaskHandle::spawn(async move {
@@ -549,9 +565,32 @@ async fn fetch(
 impl Ferris {
     /// A lease on `market`'s candles at `timeframe`: its shared feed (by
     /// [`MarketSelection::identity`] and timeframe), started if no lease
-    /// holds it. `on_change` is told each time the feed's bars or status
-    /// change, until the lease drops.
+    /// holds it, and its history, asked for if no lease before did.
+    /// `on_change` is told each time the feed's bars or status change,
+    /// until the lease drops.
     pub fn candles(
+        &self,
+        market: &MarketSelection,
+        timeframe: Timeframe,
+        on_change: impl Fn() + 'static,
+    ) -> CandleFeed {
+        let feed = self.live_candles(market, timeframe, on_change);
+        // After the lease: the feed has subscribed, and this lease hears
+        // the history arrive. Nobody is told that it started (a lease's
+        // `on_change` is not run from inside the call that makes it): the
+        // caller reads `loading` when it has its lease, and the leases
+        // before it read no history.
+        history(self, feed.lease.node());
+        feed
+    }
+
+    /// A lease on the same feed for a consumer that reads only the bar
+    /// forming (its close is the market's last traded price, streamed):
+    /// the feed subscribes to the `ohlcv` topic and no history is asked
+    /// for on this lease's account. Bars before the first live one are
+    /// there only if another lease asked for them
+    /// ([`CandleFeed::loading`] is false until one does).
+    pub fn live_candles(
         &self,
         market: &MarketSelection,
         timeframe: Timeframe,

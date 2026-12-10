@@ -35,10 +35,20 @@ const LATE_MS: f64 = 2_000.0;
 const ORIGIN: &str = "Whale Tape";
 
 /// What a print is worth: its price times its amount, in its market's
-/// quote currency (zero when either is no number).
+/// quote currency (zero when either is no number). A forced print with no
+/// price is worth what its venue says it was (`cost`), or nothing here.
 pub(super) fn notional(trade: &Trade) -> f64 {
-    let worth = (trade.price * trade.amount).abs();
+    let worth = match trade.price {
+        Some(price) => (price * trade.amount).abs(),
+        None => trade.cost.unwrap_or(0.0),
+    };
     if worth.is_finite() { worth } else { 0.0 }
+}
+
+/// A print's price as its column and its notification say it: a forced
+/// print its venue gave no price reads as none, never as zero.
+pub(super) fn print_price_text(trade: &Trade) -> String {
+    trade.price.map_or_else(|| "—".to_owned(), price_text)
 }
 
 /// What a print, or a level, is worth, in four figures: `7.151B`,
@@ -298,7 +308,7 @@ pub(super) fn notice(loud: &[Print], rule: Rule) -> Option<Notice> {
         "{}: {} {verb} at {}, worth {worth}.",
         market_name(&largest.market),
         format::quantity(trade.amount),
-        price_text(trade.price),
+        print_price_text(trade),
     );
     let more = loud.len() - 1;
     if more > 0 {

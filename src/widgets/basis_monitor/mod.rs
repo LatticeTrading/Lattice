@@ -12,11 +12,18 @@
 //!   read and written out by the Funding Rates' own code
 //!   ([`funding_rates::session`](super::funding_rates::session)), not
 //!   worked out again here;
-//! - the statistics carry no time of the next funding, so the countdown is
-//!   counted from how often the market pays (`paymentIntervalMs`) on the
-//!   schedule venues keep: payments fall on multiples of the interval from
-//!   midnight UTC. A market that says no interval, or one that does not
-//!   divide a day, shows "—".
+//! - the countdown runs to the time the statistics give for the next
+//!   funding (`funding.nextPaymentTimestamp`: Bybit, Binance, Aster and
+//!   others publish one), while that time is still ahead. Several venues
+//!   publish none (Hyperliquid, Extended, Lighter, Perpl), and a figure
+//!   not refreshed since its payment names a time already past: the
+//!   countdown is then counted from how often the market pays
+//!   (`paymentIntervalMs`) on the schedule venues keep, payments falling
+//!   on multiples of the interval from midnight UTC. A market that says
+//!   neither a time nor an interval, or an interval that does not divide
+//!   a day, shows "—". One function says which
+//!   ([`Funding::next_payment`](crate::data::ferris::market_stats::Funding::next_payment)),
+//!   for any widget that shows a next funding.
 //!
 //! Data (the widget's session, [`BasisSession`] in [`session`]):
 //!

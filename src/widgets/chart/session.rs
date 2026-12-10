@@ -114,10 +114,14 @@ impl Ticks {
             // The feed keeps its prints in time order, so these are too.
             let mut bars = self.bars.borrow_mut();
             for row in fresh {
-                let price = row.trade.price;
-                if !(price.is_finite() && price > 0.0) {
+                // A forced print may have no price: it is no tick.
+                let Some(price) = row
+                    .trade
+                    .price
+                    .filter(|price| price.is_finite() && *price > 0.0)
+                else {
                     continue;
-                }
+                };
                 let time = row.trade.timestamp / 1_000.0;
                 let at = bars.partition_point(|kept| kept.time <= time);
                 if at == bars.len() {

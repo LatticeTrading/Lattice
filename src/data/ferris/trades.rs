@@ -22,6 +22,14 @@
 //! Each lease's `on_change` hears every change; it runs in the socket's
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
+//!
+//! A print its venue forced carries Ferris's `forced` marker
+//! ([`Trade::forced`]: a liquidation or a deleverage; Lighter and Extended
+//! mark theirs, and no other venue's public prints say). `type` is the
+//! venue's order type and never says so. Such a print may have no price
+//! (Lighter's deleverages): [`Trade::price`] is then `None`, never zero,
+//! so it is placed on no candle or tick line and reads as no price in a
+//! column.
 
 use std::{
     cell::RefCell,
@@ -57,6 +65,33 @@ pub enum Side {
     Sell,
 }
 
+/// Why its venue forced a print.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Forced {
+    /// A position closed by its venue for want of margin.
+    Liquidation,
+    /// A position reduced against a bankrupt one (auto-deleveraging),
+    /// where the venue tells it from a liquidation.
+    Deleverage,
+}
+
+impl Forced {
+    /// Ferris's name for it (`forced` on a trade, `kind` on a row of the
+    /// `liquidations` channel).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Liquidation => "liquidation",
+            Self::Deleverage => "deleverage",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Liquidation, Self::Deleverage]
+            .into_iter()
+            .find(|forced| forced.as_str() == name)
+    }
+}
+
 /// One print, as Ferris's unified trade shape gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trade {
@@ -64,18 +99,24 @@ pub struct Trade {
     /// from the time, price and amount).
     pub id: String,
     pub side: Side,
-    pub price: f64,
+    /// What it printed at. `None` only for a print marked forced that came
+    /// with no price: it has none, which is not a price of zero.
+    pub price: Option<f64>,
     pub amount: f64,
+    /// What it was worth in the quote currency, where the frame says
+    /// (`cost`: the venue's own figure for Lighter's forced prints).
+    pub cost: Option<f64>,
     /// When it printed, in Unix milliseconds.
     pub timestamp: f64,
-    /// A forced close (`"type":"LIQUIDATION"`), not an ordinary print.
-    pub liquidation: bool,
+    /// Why its venue forced it (`forced`); `None` for an ordinary print.
+    pub forced: Option<Forced>,
 }
 
 impl Trade {
     /// Reads one unified trade as the old app did: a missing or unreadable
-    /// time is `now`, a missing or unreadable price or amount is zero.
-    /// `None` only when it is not an object.
+    /// time is `now`, a missing or unreadable price or amount is zero. A
+    /// print marked forced is the exception: without a price above zero
+    /// it has none. `None` only when it is not an object.
     pub fn from_value(value: &Value, now: f64) -> Option<Self> {
         let trade = value.as_object()?;
         let number = |value: Option<&Value>| {
@@ -92,11 +133,18 @@ impl Trade {
             _ => None,
         };
         let timestamp = number(trade.get("timestamp")).unwrap_or(now);
-        let price = number(trade.get("price")).unwrap_or(0.0);
+        // The marker, whatever it says: one this build does not know still
+        // says the print was no ordinary one.
+        let marker = trade.get("forced").filter(|marker| !marker.is_null());
+        let read = number(trade.get("price"));
+        let price = match marker {
+            None => Some(read.unwrap_or(0.0)),
+            Some(_) => read.filter(|price| *price > 0.0),
+        };
         let amount = number(trade.get("amount")).unwrap_or(0.0);
         let id = id_text(trade.get("id"))
             .or_else(|| id_text(trade.get("info").and_then(|info| info.get("tid"))))
-            .unwrap_or_else(|| format!("{timestamp}-{price}-{amount}"));
+            .unwrap_or_else(|| format!("{timestamp}-{}-{amount}", price.unwrap_or(0.0)));
         Some(Self {
             id,
             side: match trade.get("side").and_then(Value::as_str) {
@@ -105,18 +153,15 @@ impl Trade {
             },
             price,
             amount,
+            cost: number(trade.get("cost")).filter(|cost| *cost > 0.0),
             timestamp,
-            liquidation: trade.get("type").and_then(Value::as_str) == Some("LIQUIDATION"),
+            forced: marker.and_then(Value::as_str).and_then(Forced::parse),
         })
     }
 
     /// What tells it from every other print of its market.
     fn identity(&self) -> String {
-        let kind = if self.liquidation {
-            "liquidation"
-        } else {
-            "trade"
-        };
+        let kind = self.forced.map_or("trade", Forced::as_str);
         format!("{kind}:{}", self.id)
     }
 }

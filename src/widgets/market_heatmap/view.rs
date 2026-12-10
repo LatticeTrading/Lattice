@@ -420,13 +420,23 @@ fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
                         Voice::Waiting,
                     ));
                 }
-                if !dated.get() {
+                let hours = board.cells.iter().filter(|cell| cell.hours).count();
+                if hours > 0 && !dated.get() {
                     said.push((
                         format!(
-                            "{exchange} publishes no hourly candles of {product}: the tiles \
-                             are not colored."
+                            "{exchange} publishes neither a 24h change nor hourly candles of \
+                             {product}: the tiles are not colored."
                         ),
                         Voice::Plain,
+                    ));
+                }
+                if let Some((count, why)) = &board.uncolored {
+                    said.push((
+                        format!(
+                            "{count} of {} tiles are not colored: {why}",
+                            board.cells.len()
+                        ),
+                        Voice::Waiting,
                     ));
                 }
                 if board.cells.is_empty() {

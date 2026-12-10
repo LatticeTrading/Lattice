@@ -3,9 +3,15 @@
 //! - the price ([`live_of`]): the exchange's own stream where the app has
 //!   one, else the close of the market's newest candle, else the last price
 //!   of its statistics;
-//! - the last 24 hours ([`day_of`]), from the market's hourly candles: what
-//!   it traded at 24 hours ago (to the hour), and the highest and lowest it
-//!   traded at since. Ferris's statistics carry none of the three;
+//! - the last 24 hours: how far the price is from where it was 24 hours
+//!   ago, and the highest and lowest it traded at since. Each of the three
+//!   is its exchange's own statistic where the statistics carry it
+//!   ([`Stats::day`], read by
+//!   [`FeedSnap::day`](crate::data::ferris::universe::FeedSnap::day): the
+//!   venue's 24h percentage, or its mark price against the day's open
+//!   where it publishes that instead), and one they do not carry is read
+//!   from the market's hourly candles ([`day_of`]: to the hour), which are
+//!   asked for only then ([`Stats::wants_candles`]);
 //! - the price block ([`Quote`]): the price, how far it is from where it was
 //!   24 hours ago, and where it sits between that low and high;
 //! - the statistics ([`stats_of`]): 24h volume, and for derivatives the
@@ -13,13 +19,14 @@
 //!   exchange's statistics have it ([`Stat`]).
 //!
 //! A figure there is none of reads [`NONE`] and says why in its hint: an
-//! exchange that does not publish a statistic is never shown as zero.
+//! exchange that does not publish a statistic, or one whose statistic is
+//! stale or unavailable, is never shown as zero.
 
 use crate::{
     data::ferris::{
         Candle, MarketSelection, MarketType, Product, SettlementVolume, StatsFieldName, Venue,
         market_stats::{FieldState, Funding, StatsMarket, bulk_unsupported},
-        universe::FeedSnap,
+        universe::{DayStat, DayStats, FeedSnap},
     },
     exchanges, format,
 };
@@ -166,7 +173,8 @@ pub(super) fn day_of(bars: &[Candle], now: f64) -> Option<Day> {
 /// What the session holds of a market's hourly candles.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Held {
-    /// The last 24 hours in them.
+    /// The last 24 hours in them, where their history was asked for: the
+    /// figures the market's statistics do not carry are read from it.
     pub day: Option<Day>,
     /// The newest one's close.
     pub last: Option<f64>,
@@ -226,20 +234,18 @@ impl Default for Quote {
 }
 
 impl Quote {
-    /// `market`'s price block: `live` is its price, `held` what its candles
-    /// hold, and `trouble` what is wrong with its statistics, if anything.
+    /// `market`'s price block: `live` is its price, `day` what its
+    /// statistics say of its last 24 hours (`None` while they have not
+    /// answered), `held` what its candles hold, and `trouble` what is
+    /// wrong with its statistics, if anything.
     pub fn of(
         market: &MarketSelection,
         live: Option<Live>,
         held: &Held,
+        day: Option<&DayStats>,
         trouble: Option<&str>,
     ) -> Self {
         let exchange = exchanges::display_name(&market.exchange);
-        // Candles that stop short of 24 hours are the whole of a market
-        // listed since; while they load, or failed to, they are not.
-        let day = held
-            .day
-            .filter(|day| day.whole || !(held.loading || held.history_failed));
         let mut quote = Self {
             price_hint: match live.map(|live| live.source) {
                 Some(Source::Stream) => {
@@ -251,41 +257,15 @@ impl Quote {
                 }
                 None => format!("No price from {exchange} yet."),
             },
-            day_hint: if held.loading {
-                "Loading the last 24 hours…".to_owned()
-            } else if held.history_failed {
-                format!("{exchange}'s price history could not be loaded.")
-            } else {
-                format!("{exchange} has no price history for this market.")
-            },
+            day_hint: "Loading the last 24 hours…".to_owned(),
             ..Self::default()
         };
-        if let Some(Live { price, .. }) = live {
+        let price = live.map(|live| live.price);
+        if let Some(price) = price {
             quote.price = price_text(price);
         }
-        if let (Some(Live { price, .. }), Some(day)) = (live, day) {
-            let (low, high) = (day.low.min(price), day.high.max(price));
-            let change = price - day.open;
-            quote.change = format::signed_percent(change / day.open);
-            quote.moved = signed(change, price);
-            quote.tone = Tone::of(&quote.change);
-            quote.low = price_text(low);
-            quote.high = price_text(high);
-            let position = if high > low {
-                (price - low) / (high - low)
-            } else {
-                0.5
-            };
-            quote.position = Some(position.clamp(0.0, 1.0));
-            quote.day_hint = format!(
-                "{:.0}% of the way from the low to the high of {}, by {exchange}'s hourly candles.",
-                position.clamp(0.0, 1.0) * 100.0,
-                if day.whole {
-                    "the last 24 hours"
-                } else {
-                    "this market's first hours (it has traded for less than 24)"
-                }
-            );
+        if let Some(day) = day {
+            quote.read_day(exchange, price, held, day);
         }
         quote.notice = if held.failed && live.is_none_or(|live| live.source == Source::Statistics) {
             Some(Notice {
@@ -305,7 +285,7 @@ impl Quote {
                 text: trouble.to_owned(),
                 warns: true,
             })
-        } else if live.is_none() && held.loading {
+        } else if live.is_none() && (held.loading || day.is_none()) {
             Some(Notice {
                 text: "Loading market data…".to_owned(),
                 warns: false,
@@ -314,6 +294,125 @@ impl Quote {
             None
         };
         quote
+    }
+
+    /// Writes the last 24 hours: each figure from the statistics (`day`)
+    /// where they carry it, else from the candles (`held`), and in the
+    /// hint where each comes from or why there is none.
+    fn read_day(&mut self, exchange: &str, price: Option<f64>, held: &Held, day: &DayStats) {
+        // Candles that stop short of 24 hours are the whole of a market
+        // listed since; while they load, or failed to, they are not.
+        let candles = held
+            .day
+            .filter(|day| day.whole || !(held.loading || held.history_failed));
+        let change = match &day.change {
+            DayStat::Known(change) => Some(*change),
+            DayStat::Missing => price
+                .zip(candles)
+                .map(|(price, day)| (price - day.open) / day.open),
+            DayStat::Absent(_) => None,
+        };
+        let edge = |stat: &DayStat, read: fn(&Day) -> f64| match stat {
+            DayStat::Known(edge) => Some(*edge),
+            DayStat::Missing => candles.as_ref().map(read),
+            DayStat::Absent(_) => None,
+        };
+        // A price past the range widens it: the marker stays on it.
+        let low = edge(&day.low, |day| day.low).map(|low| price.map_or(low, |p| low.min(p)));
+        let high = edge(&day.high, |day| day.high).map(|high| price.map_or(high, |p| high.max(p)));
+
+        if let Some(change) = change.filter(|change| change.is_finite()) {
+            self.change = format::signed_percent(change);
+            self.tone = Tone::of(&self.change);
+            // What the price moved by, from where the change puts the
+            // day's start (the candles' open, where it is read from them).
+            if let Some(price) = price.filter(|_| change > -1.0) {
+                self.moved = signed(price - price / (1.0 + change), price);
+            }
+        }
+        if let Some(low) = low {
+            self.low = price_text(low);
+        }
+        if let Some(high) = high {
+            self.high = price_text(high);
+        }
+        if let (Some(price), Some(low), Some(high)) = (price, low, high) {
+            let position = if high > low {
+                (price - low) / (high - low)
+            } else {
+                0.5
+            };
+            self.position = Some(position.clamp(0.0, 1.0));
+        }
+
+        // The hint: where the price sits, where each figure comes from,
+        // then why one there is none of is missing.
+        let from_candles = |stat: &DayStat| stat.is_missing();
+        let range = [&day.low, &day.high];
+        let mut said: Vec<String> = Vec::new();
+        if let Some(position) = self.position {
+            let by = match (
+                range.iter().all(|stat| from_candles(stat)),
+                range.iter().any(|stat| from_candles(stat)),
+            ) {
+                (true, _) => "hourly candles",
+                (false, true) => "statistics and hourly candles",
+                (false, false) => "statistics",
+            };
+            said.push(format!(
+                "{:.0}% of the way from the low to the high of {}, by {exchange}'s {by}.",
+                position * 100.0,
+                match candles {
+                    Some(day) if !day.whole && range.iter().any(|stat| from_candles(stat)) => {
+                        "this market's first hours (it has traded for less than 24)"
+                    }
+                    _ => "the last 24 hours",
+                }
+            ));
+        }
+        if change.is_some() {
+            let ranged = self.position.is_some();
+            match (&day.change, day.from_open) {
+                (DayStat::Known(_), true) => said.push(format!(
+                    "The 24h change is {exchange}'s mark price against the price 24 hours ago."
+                )),
+                (DayStat::Known(_), false) if !ranged || range.iter().any(|s| from_candles(s)) => {
+                    said.push(format!("The 24h change is {exchange}'s own."));
+                }
+                (DayStat::Missing, _) if !ranged || !range.iter().all(|s| from_candles(s)) => {
+                    said.push(format!(
+                        "The 24h change is measured from {exchange}'s hourly candles."
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let mut reasons: Vec<&str> = Vec::new();
+        for why in [&day.change, &day.low, &day.high]
+            .into_iter()
+            .filter_map(DayStat::reason)
+        {
+            if !reasons.contains(&&**why) {
+                reasons.push(why);
+            }
+        }
+        said.extend(reasons.into_iter().map(str::to_owned));
+        // A figure the candles were to say, and did not.
+        let unread = (day.change.is_missing() && change.is_none())
+            || (day.low.is_missing() && low.is_none())
+            || (day.high.is_missing() && high.is_none());
+        if unread {
+            said.push(if held.loading {
+                "Loading the last 24 hours…".to_owned()
+            } else if held.history_failed {
+                format!("{exchange}'s price history could not be loaded.")
+            } else if candles.is_none() {
+                format!("{exchange} has no price history for this market.")
+            } else {
+                format!("No price from {exchange} to measure the 24h change to yet.")
+            });
+        }
+        self.day_hint = said.join(" ");
     }
 }
 
@@ -435,6 +534,10 @@ pub(super) struct Stats {
     /// The statistics' last price, which is the price shown while nothing
     /// streams one.
     pub last: Option<f64>,
+    /// What they say of the market's last 24 hours: every figure missing
+    /// where they carry none (the candles' to say), and `None` while the
+    /// statistics that would say have not answered.
+    pub day: Option<DayStats>,
     /// What is wrong with them, to be said above the figures.
     pub trouble: Option<String>,
 }
@@ -447,14 +550,28 @@ impl Stats {
             .find_map(|(kept, stat)| (*kept == figure).then_some(stat))
     }
 
-    /// Every figure of `market`'s kind absent for the one reason `why`.
-    fn none(market: &MarketSelection, why: &str, trouble: Option<String>) -> Self {
+    /// Whether a figure of the last 24 hours is not in the statistics, and
+    /// so is the market's hourly candles' to say: their history is asked
+    /// for only then.
+    pub fn wants_candles(&self) -> bool {
+        self.day.as_ref().is_some_and(DayStats::any_missing)
+    }
+
+    /// Every figure of `market`'s kind absent for the one reason `why`,
+    /// and `day` of its last 24 hours.
+    fn none(
+        market: &MarketSelection,
+        why: &str,
+        day: Option<DayStats>,
+        trouble: Option<String>,
+    ) -> Self {
         Self {
             figures: Figure::of(market.kind)
                 .iter()
                 .map(|figure| (*figure, Stat::absent(why)))
                 .collect(),
             last: None,
+            day,
             trouble,
         }
     }
@@ -508,6 +625,12 @@ fn statistics<'a>(
 /// `market`'s statistics as of `now` (Unix milliseconds), from the feeds of
 /// its exchange's scopes of its product (`snaps`) and what is known of what
 /// the exchanges publish.
+///
+/// Its last 24 hours ([`Stats::day`]) are not known while the statistics
+/// that would say have not answered. Where there are none to answer (no
+/// capabilities, no scope, a request that failed with nothing kept, a
+/// market they do not list), every figure of them is missing, which is the
+/// candles' to say, as before the statistics carried any.
 pub(super) fn stats_of(
     market: &MarketSelection,
     discovery: &Discovery,
@@ -515,13 +638,15 @@ pub(super) fn stats_of(
     now: f64,
 ) -> Stats {
     let exchange = exchanges::display_name(&market.exchange);
+    let missing = || Some(DayStats::MISSING);
     match discovery {
         Discovery::Loading => {
-            return Stats::none(market, &format!("Loading {exchange}'s statistics…"), None);
+            let why = format!("Loading {exchange}'s statistics…");
+            return Stats::none(market, &why, None, None);
         }
         Discovery::Failed(why) => {
             let said = format!("Market statistics could not be loaded: {why}");
-            return Stats::none(market, &said, Some(said.clone()));
+            return Stats::none(market, &said, missing(), Some(said.clone()));
         }
         Discovery::Known => {}
     }
@@ -532,7 +657,7 @@ pub(super) fn stats_of(
             "{exchange} publishes no statistics for its {} markets.",
             market.kind.as_str()
         );
-        return Stats::none(market, &why, None);
+        return Stats::none(market, &why, missing(), None);
     }
     let Some((snap, stats)) = statistics(snaps, market) else {
         let failed = own
@@ -543,17 +668,25 @@ pub(super) fn stats_of(
             .iter()
             .any(|snap| snap.snapshot.is_none() && snap.error.is_none());
         return match failed {
-            _ if waiting => Stats::none(market, &format!("Loading {exchange}'s statistics…"), None),
+            _ if waiting => {
+                let why = format!("Loading {exchange}'s statistics…");
+                // What they will not carry is known before they answer.
+                let carried = own
+                    .iter()
+                    .any(|snap| snap.scope.fields.contains(&StatsFieldName::PriceChange24h));
+                Stats::none(market, &why, (!carried).then_some(DayStats::MISSING), None)
+            }
             Some(error) => {
                 let said = format!(
                     "{exchange}'s statistics could not be loaded: {}",
                     error.message
                 );
-                Stats::none(market, &said, Some(said.clone()))
+                Stats::none(market, &said, missing(), Some(said.clone()))
             }
             None => Stats::none(
                 market,
                 &format!("{exchange}'s statistics do not list this market."),
+                missing(),
                 None,
             ),
         };
@@ -577,6 +710,7 @@ pub(super) fn stats_of(
             .map(|figure| (*figure, stat(*figure, snap, stats, exchange, now)))
             .collect(),
         last,
+        day: Some(snap.day(stats, now)),
         trouble: None,
     }
 }

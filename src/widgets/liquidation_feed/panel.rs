@@ -8,25 +8,36 @@
 //!   then "Add market", which opens the picker to add one. A market already
 //!   watched is not added twice
 //!   ([`LiquidationFeedSettings::with_markets`]).
-//! - A strip saying what the list means: liquidations show for these
-//!   markets only.
+//! - The exchanges that can be watched whole, a line each with a check
+//!   box: those whose capabilities say one stream carries every market's
+//!   liquidations (Binance). None on a backend without such a stream.
+//! - Strips saying what the lists come to: what the feed shows, the source
+//!   and the limits of each exchange watched as the capabilities state
+//!   them (Binance publishes at most one liquidation per market per
+//!   second; Bybit's price is a bankruptcy price), and in a warning an
+//!   exchange that publishes none, or the markets past the most a feed
+//!   watches.
 //! - Minimum size and Totals window: a row each, its name on the left and
 //!   its select on the right, as every widget's panel has them. The feed's
 //!   bar has both too, while the pane is wide enough for them.
 //!
 //! The picker ([`picker`], the feed's own "Add a market" opens it too)
-//! offers the perpetuals and futures whose exchange streams `trades`: a
-//! liquidation is a print of a market that has positions.
+//! offers the perpetuals and futures whose exchange streams
+//! `liquidations`.
 
 use std::rc::Rc;
 
 use nsh_base::SelectItem;
-use nsh_core::prelude::*;
+use nsh_core::{Checked, prelude::*};
 
-use super::settings::{LiquidationFeedSettings, MIN_SIZES, Window, size_label};
+use super::{
+    session::Liquidations,
+    settings::{LiquidationFeedSettings, MIN_SIZES, Window, size_label},
+    view::{WHAT_SHOWS, sources_text, warnings},
+};
 use crate::{
     data::ferris::{Channel, MarketSelection, Product, Requirement},
-    theme,
+    exchanges, theme,
     ui::{self, Side, Tone},
     widgets::{
         TabContext,
@@ -49,9 +60,8 @@ const LOGO: LogoStyle = LogoStyle {
     initials_size: 7.0,
     boxed: true,
 };
-/// What the panel says of its markets.
-const ONLY_THESE: &str = "Liquidations show for these markets only: there is no feed of every \
-                          market's.";
+/// The side of the box that says an exchange is watched whole.
+const CHECK_SIZE: f32 = 12.0;
 
 /// What the market picker is open for.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +73,10 @@ enum Picking {
     Replace(Rc<MarketSelection>),
 }
 
-/// The settings panel of the feed's tab, below the pane's gear.
-pub(super) fn panel(tab: TabContext<LiquidationFeedSettings>) -> Overlay {
+/// The settings panel of `feed`'s tab, below the pane's gear.
+pub(super) fn panel(feed: &Liquidations, tab: TabContext<LiquidationFeedSettings>) -> Overlay {
     let picking = signal(None::<Picking>);
+    let (plan, offered) = (feed.plan, feed.offered);
     let open = {
         let tab = tab.clone();
         dynamic(move || {
@@ -78,6 +89,30 @@ pub(super) fn panel(tab: TabContext<LiquidationFeedSettings>) -> Overlay {
             })
         })
     };
+    let whole = {
+        let tab = tab.clone();
+        dynamic(move || {
+            offered
+                .get()
+                .into_iter()
+                .map(|exchange| whole_line(&tab, exchange))
+                .collect::<Vec<_>>()
+        })
+    };
+    // What the lists come to: what shows, each source's limits, and what
+    // cannot show.
+    let said = dynamic(move || {
+        let (limits, warned) = plan.with(|plan| match plan {
+            Some(plan) => (sources_text(&plan.0.notes), warnings(&plan.0)),
+            None => (Vec::new(), Vec::new()),
+        });
+        let plain = std::iter::once(WHAT_SHOWS.to_owned()).chain(limits);
+        plain
+            .map(|said| (said, Voice::Plain))
+            .chain(warned.into_iter().map(|said| (said, Voice::Waiting)))
+            .map(|(said, voice)| strip(said, voice).border_t_1().border_color(theme::BORDER))
+            .collect::<Vec<_>>()
+    });
     let options = view()
         .w_full()
         .flex_col()
@@ -90,11 +125,8 @@ pub(super) fn panel(tab: TabContext<LiquidationFeedSettings>) -> Overlay {
         .test_id("liquidation-feed-settings")
         .flex_col()
         .child(markets(&tab, picking))
-        .child(
-            strip(ONLY_THESE, Voice::Plain)
-                .border_t_1()
-                .border_color(theme::BORDER),
-        )
+        .child(whole)
+        .child(said)
         .child(options)
         .child(open);
     let close = {
@@ -128,10 +160,93 @@ pub(super) fn picker(
             None => settings.adding(picked),
         });
     })
-    .requires(Requirement::realtime(Channel::Trades))
+    .requires(Requirement::realtime(Channel::Liquidations))
     .products(&[Product::Perp, Product::Future])
     .current(current)
     .view(on_close)
+}
+
+/// The line of an exchange that can be watched whole: its logo, its name
+/// and `ALL MARKETS`, then a box checked while it is. The whole line takes
+/// the press.
+fn whole_line(tab: &TabContext<LiquidationFeedSettings>, exchange: String) -> View {
+    let (saved, tab) = (tab.settings, tab.clone());
+    let name = exchanges::display_name(&exchange).to_owned();
+    let id: Rc<str> = exchange.into();
+    let checked = {
+        let id = id.clone();
+        computed(move || {
+            saved.with(|settings| settings.exchanges().iter().any(|kept| **kept == *id))
+        })
+    };
+    let role = move |unchecked: theme::Role| {
+        move || {
+            if checked.get() {
+                theme::ACCENT.get()
+            } else {
+                unchecked.get()
+            }
+        }
+    };
+    let mark = view()
+        .size(px(CHECK_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(role(theme::TEXT_FAINT))
+        .bg(role(theme::BACKGROUND))
+        .text_size(px(9.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme::BACKGROUND)
+        .child(text(move || {
+            if checked.get() { "✓" } else { "" }.to_owned()
+        }));
+    view()
+        .h(px(LISTED_HEIGHT))
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .text_size(px(11.0))
+        .role(AccessibilityRole::Checkbox)
+        .label(format!("Watch every market of {name}"))
+        .test_id(&format!("liquidation-feed-settings-whole-{id}"))
+        .accessibility_state(move || AccessibilityState {
+            checked: Some(if checked.get() {
+                Checked::True
+            } else {
+                Checked::False
+            }),
+            ..Default::default()
+        })
+        .hover(|style| style.bg(theme::SURFACE))
+        .active(|style| style.bg(theme::BORDER))
+        .on_press({
+            let id = id.clone();
+            move || {
+                let settings = saved.get_untracked();
+                tab.save(&settings.watching(&id, !checked.get_untracked()));
+            }
+        })
+        .child(exchange_logo(&id, LOGO))
+        .child(
+            text(name)
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_color(theme::TEXT),
+        )
+        .child(
+            tag_text(text("All markets"))
+                .flex_none()
+                .text_color(theme::TEXT_FAINT),
+        )
+        .child(mark)
 }
 
 /// The markets watched, a line each, then "Add market".

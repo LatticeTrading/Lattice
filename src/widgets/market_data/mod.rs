@@ -9,12 +9,24 @@
 //!   ([`Prices`](crate::data::Prices): the middle of the best bid and offer
 //!   of a perpetual on Hyperliquid or Lighter), followed while the widget
 //!   shows; else the close of the market's newest candle, which Ferris
-//!   streams; else the last price of its statistics.
-//! - The last 24 hours are read from the market's hourly candles
+//!   streams ([`Ferris::live_candles`](crate::data::ferris::Ferris::live_candles):
+//!   the bar forming, with no history asked for); else the last price of
+//!   its statistics.
+//! - The last 24 hours (the change, the high and the low) are the
+//!   exchange's own, from the statistics the widget polls anyway
+//!   (`priceChange24h`, where the capabilities advertise it): the venue's
+//!   24h percentage, or its mark price against the day's opening price
+//!   where the venue publishes that and no percentage (Hyperliquid,
+//!   Perpl). A figure that is stale or unavailable reads as absent, with
+//!   why in its tooltip.
+//! - A figure the statistics do not carry is read from the market's
+//!   hourly candles, whose history is asked for only then
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles), the feed a
-//!   1h chart of the market shares): Ferris's statistics carry no change,
-//!   high or low. The window starts with the candle that holds the moment
-//!   24 hours ago, so it is exact to the hour.
+//!   1h chart of the market shares): all three on a backend or a venue
+//!   without the statistic (Variational, Phoenix, TxFlow), the high and
+//!   the low on Hyperliquid, Perpl and Nado, the change on Bybit's
+//!   options. That window starts with the candle that holds the moment 24
+//!   hours ago, so it is exact to the hour.
 //! - The statistics are the market's row in its exchange's statistics
 //!   ([`Ferris::market_stats_query`](crate::data::ferris::Ferris::market_stats_query)),
 //!   one shared request per scope of the exchange's product, asked for

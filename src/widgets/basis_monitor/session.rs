@@ -3,8 +3,10 @@
 //! described in the parent module).
 //!
 //! The figures are worked out by plain functions the tests call:
-//! [`basis_bps`], [`annualized`], [`next_funding`] and [`countdown_text`],
-//! and [`rows_of`], which makes the rows from the feeds' snapshots.
+//! [`basis_bps`], [`annualized`] and [`countdown_text`], and [`rows_of`],
+//! which makes the rows from the feeds' snapshots. When a funding is next
+//! paid is the statistics' to say
+//! ([`Funding::next_payment`](FundingValue::next_payment)).
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -43,8 +45,6 @@ const FIELDS: [StatsFieldName; 5] = [
 /// How often the rows are made again while shown: the countdowns count
 /// seconds, and a value turns stale without new data.
 const TICK: Duration = Duration::from_secs(1);
-/// A day, in milliseconds.
-const DAY: f64 = 86_400_000.0;
 /// What a cell with nothing to show reads.
 pub(super) const NONE: &str = "—";
 
@@ -91,16 +91,6 @@ pub(super) fn annualized(funding: &FundingValue) -> Option<Rate> {
         .annualized_percent
         .as_ref()
         .map(Rate::of)
-}
-
-/// When funding paid every `interval_ms` is next paid after `now` (both
-/// Unix milliseconds): the next multiple of the interval from midnight UTC,
-/// the schedule venues keep (00:00, 08:00 and 16:00 for eight hours; the
-/// top of the hour for one). `None` for an interval that does not divide a
-/// day, whose schedule is not known.
-pub(super) fn next_funding(interval_ms: f64, now: f64) -> Option<f64> {
-    let scheduled = interval_ms.is_finite() && interval_ms >= 1_000.0 && DAY % interval_ms == 0.0;
-    (scheduled && now.is_finite()).then(|| ((now / interval_ms).floor() + 1.0) * interval_ms)
 }
 
 /// A time left as a countdown shows it: `07:59:05`, to the second above.
@@ -494,10 +484,13 @@ fn row(watched: &Watched, snaps: &[FeedSnap], known: bool, now: f64) -> Row {
         .flatten()
         .map(|(funding, _)| funding)
         .find(|funding| funding.payment_interval_ms.is_some());
-    let countdown = paid
-        .and_then(|funding| funding.payment_interval_ms)
-        .and_then(|interval| next_funding(interval, now))
-        .map_or_else(|| NONE.to_owned(), |next| countdown_text(next - now));
+    // When it next pays: the venue's own time where it publishes one that
+    // is still ahead, else the interval's schedule.
+    let countdown = [funding, settled]
+        .into_iter()
+        .flatten()
+        .find_map(|(funding, _)| funding.next_payment(now))
+        .map_or_else(|| NONE.to_owned(), |next| countdown_text(next.at() - now));
     let price = |price: Option<(f64, bool)>| {
         price.map_or_else(|| NONE.to_owned(), |(price, _)| price_text(price))
     };

@@ -143,7 +143,8 @@ impl Column {
                 Some("Last settled funding rate per year (API-supplied simple APR, not compounded)")
             }
             Self::Next => Some(
-                "Time to the next funding, counted from the payment interval on the UTC schedule",
+                "Time to the next funding: the exchange's own time where it publishes one, \
+                 else counted from the payment interval on the UTC schedule",
             ),
             Self::Interval => Some("How often funding is paid"),
             _ => None,

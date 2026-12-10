@@ -15,10 +15,18 @@
 //!   the view lays out. A market without the measure is left out and
 //!   counted; an exchange that serves no open interest for all its markets
 //!   at once is sized by volume, and the widget says so.
-//! - The statistics carry no 24h change, so each market shown has its
-//!   hourly candles of the last day asked for ([`change`]): what it traded
-//!   at 24 hours ago, against what its statistics say it trades at now.
-//!   The requests are shared and started a few at a time.
+//! - A tile's change is its statistics' own (`priceChange24h`, where the
+//!   capabilities advertise it for the product): the venue's 24h
+//!   percentage, or for a venue that publishes the day's opening price
+//!   and no percentage (Hyperliquid, Perpl) its mark price against that
+//!   open. It rides the request the map already polls, so a map of such
+//!   an exchange asks for nothing per market. A change that is stale or
+//!   unavailable is not shown, and a strip says why.
+//! - Only where the statistics carry no change (an older backend;
+//!   Variational, Phoenix and TxFlow, which publish none) has each market
+//!   shown its hourly candles of the last day asked for ([`change`]): what
+//!   it traded at 24 hours ago, against what its statistics say it trades
+//!   at now. Those requests are shared and started a few at a time.
 //! - A tile's market is found in the app's market directory by the catalog
 //!   id its statistics carry: that is how its candles are asked for.
 //!

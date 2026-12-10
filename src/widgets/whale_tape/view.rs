@@ -29,7 +29,7 @@ use nsh_core::prelude::*;
 
 use super::{
     panel::{alert_id, alert_items, alert_label, minimum_items, pick_alert, pick_minimum, picker},
-    session::{Print, Status, Whales, price_text, value_text},
+    session::{Print, Status, Whales, print_price_text, value_text},
     settings::{WhaleTapeSettings, level_label},
 };
 use crate::{
@@ -627,7 +627,7 @@ fn row(print: &Print, layout: Layout, clock: Option<Clock>) -> View {
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM),
             Column::Side => tag_text(text(side_label(side))).text_color(color(side)),
-            Column::Price => figure(text(price_text(trade.price))).text_size(px(12.0)),
+            Column::Price => figure(text(print_price_text(trade))).text_size(px(12.0)),
             Column::Size => figure(text(format::quantity(trade.amount)))
                 .text_size(px(12.0))
                 .text_color(theme::TEXT_MUTED),

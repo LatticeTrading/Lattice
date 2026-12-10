@@ -410,7 +410,7 @@ fn print_row(row: &Row, layout: Layout, offset: Rc<dyn Fn() -> i16>) -> View {
     }
     let line = line
         .child(sized(
-            text(price(trade.price))
+            text(trade.price.map_or_else(|| NO_PRICE.to_owned(), price))
                 .text_size(px(figures))
                 .font_weight(FontWeight::SEMIBOLD)
                 .tabular_nums()
@@ -496,6 +496,9 @@ fn empty(shown: Signal<Shared<Shown>>, markets: Memo<Vec<MarketSelection>>) -> V
         .style_when(move || message.with(Option::is_none), |s| s.hidden())
         .child(text(move || message.get().unwrap_or_default()))
 }
+
+/// What a print without a price reads (a forced one its venue gave none).
+const NO_PRICE: &str = "—";
 
 /// A price as the old app showed it: fewer decimals the larger it is.
 fn price(price: f64) -> String {

@@ -359,10 +359,11 @@ fn print(sequence: u64, ago: f64, side: Side, price: f64, amount: f64) -> Rc<Tra
         trade: Trade {
             id: sequence.to_string(),
             side,
-            price,
+            price: Some(price),
             amount,
+            cost: None,
             timestamp: NOW - ago,
-            liquidation: false,
+            forced: None,
         },
         sequence,
     })

@@ -140,7 +140,7 @@ impl MarketSelection {
 /// The request symbol with the venue aliases repaired (the old app's
 /// `canonicalizeRequestSymbol`), by the venue's own repair
 /// ([`Venue::repair_symbol`]: [`apex_symbol`], [`kucoin_symbol`],
-/// [`bitfinex_symbol`]); as requested elsewhere.
+/// [`bitfinex_symbol`], [`extended_wire_symbol`]); as requested elsewhere.
 pub(super) fn canonical_symbol(
     exchange: &str,
     kind: MarketType,
@@ -229,5 +229,128 @@ pub(in crate::data::ferris) fn apex_symbol(input: &Requested<'_>) -> Option<Stri
     match plain_pair(&pair) {
         Some((_, "USDT")) => Some(format!("{pair}:USDT")),
         _ => None,
+    }
+}
+
+/// Extended perpetuals stream and answer as `BASE/USDC:USDC`, stock CCXT's
+/// symbol for them. The catalog's pair and settlement are the venue's own
+/// `USD`, which Ferris takes as an alias and echoes as the stock symbol
+/// (checked live 2026-12-10: `SOL/USD:USD` was acknowledged as
+/// `SOL/USDC:USDC` and streamed under it, as were the 39 other markets sampled,
+/// `AAPL_24_5/USD:USD` among them), so a topic of the saved symbol never
+/// routed. The base is kept as the catalog cased it.
+pub(in crate::data::ferris) fn extended_wire_symbol(input: &Requested<'_>) -> Option<String> {
+    if input.kind != MarketType::Perp {
+        return None;
+    }
+    let requested = input.requested.trim();
+    let (pair, settlement) = match requested.split_once(':') {
+        Some((pair, settlement)) => (pair, Some(settlement)),
+        None => (requested, None),
+    };
+    let (base, quote) = pair.split_once('/')?;
+    let usd = |asset: &str| asset.eq_ignore_ascii_case("USD");
+    (is_bare(base) && usd(quote) && settlement.is_none_or(usd)).then(|| format!("{base}/USDC:USDC"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// An Extended catalog row as production listed it on 2026-12-10.
+    fn extended(base: &str, kind: &str, native: &str) -> MarketSelection {
+        let row = json!({
+            "exchange": "extended",
+            "symbol": format!("{base}/USD"),
+            "base": base,
+            "quote": "USD",
+            "type": kind,
+            "active": true,
+            "info": {"category": "perpetual"},
+            "marketId": format!("[\"extended\",\"{kind}\",null,null,\"{native}\"]"),
+            "exchangeMarketId": native,
+            "category": null,
+            "settle": "USD",
+            "settlementAssetId": "0x1",
+        });
+        MarketSelection::from_catalog(&row, "extended").expect("a catalog row")
+    }
+
+    fn key(market: &MarketSelection, channel: Channel) -> String {
+        market.topic(channel).expect("a topic").key()
+    }
+
+    #[test]
+    fn extended_perpetuals_name_their_product_under_the_streamed_symbol() {
+        // BTC and ETH are listed as spot too; SOL is not, and is routed
+        // the same way.
+        for (base, native) in [("BTC", "BTC-USD"), ("ETH", "ETH-USD"), ("SOL", "SOL-USD")] {
+            let market = extended(base, "perp", native);
+            // The saved form is unchanged: what loads is what was saved.
+            assert_eq!(market.request_symbol, format!("{base}/USD:USD"));
+            assert_eq!(market.category, None);
+            for channel in [Channel::Trades, Channel::OrderBook, Channel::Ohlcv] {
+                assert_eq!(
+                    key(&market, channel),
+                    format!(
+                        "{}:extended:{base}/USDC:USDC:{{\"type\":\"perp\"}}",
+                        channel.as_str()
+                    )
+                );
+            }
+            let rest = market.rest_target().expect("a REST target");
+            assert_eq!(rest.symbol, format!("{base}/USDC:USDC"));
+            assert_eq!(Value::Object(rest.params), json!({"type": "perp"}));
+        }
+    }
+
+    #[test]
+    fn one_extended_market_is_one_topic_however_it_was_saved() {
+        let picked = extended("BTC", "perp", "BTC-USD");
+        // A widget's saved copy, read back.
+        let saved = serde_json::to_value(&picked).expect("a saved selection");
+        let loaded = MarketSelection::from_value(&saved).expect("a selection");
+        assert_eq!(loaded, picked);
+        assert_eq!(loaded.identity(), picked.identity());
+        // One saved under the streamed symbol, or with the catalog's
+        // descriptive category, is the same topic and the same market.
+        let streamed = MarketSelection {
+            request_symbol: "BTC/USDC:USDC".into(),
+            ..picked.clone()
+        };
+        let described = MarketSelection {
+            category: Some("perpetual".into()),
+            ..picked.clone()
+        };
+        for other in [&streamed, &described] {
+            assert_eq!(key(other, Channel::Trades), key(&picked, Channel::Trades));
+            assert_eq!(other.identity(), picked.identity());
+            assert_eq!(other.route_key(), picked.route_key());
+        }
+        // The spot listing of the same pair is another market.
+        let spot = extended("BTC", "spot", "BTCSPOT-USD");
+        assert_eq!(
+            key(&spot, Channel::Trades),
+            "trades:extended:BTC/USD:{\"category\":\"spot\"}"
+        );
+        assert_ne!(spot.identity(), picked.identity());
+        assert_ne!(spot.route_key(), picked.route_key());
+    }
+
+    #[test]
+    fn extended_repairs_only_its_usd_perpetuals() {
+        let repaired = |kind, requested: &str| {
+            canonical_symbol("extended", kind, requested, Some("USD"), None, "")
+        };
+        assert_eq!(repaired(MarketType::Perp, "BTC/USD"), "BTC/USDC:USDC");
+        assert_eq!(
+            repaired(MarketType::Perp, "AAPL_24_5/USD:USD"),
+            "AAPL_24_5/USDC:USDC"
+        );
+        assert_eq!(repaired(MarketType::Perp, "BTC/USDC:USDC"), "BTC/USDC:USDC");
+        assert_eq!(repaired(MarketType::Perp, "BTC/EUR:EUR"), "BTC/EUR:EUR");
+        assert_eq!(repaired(MarketType::Spot, "BTC/USD"), "BTC/USD");
     }
 }

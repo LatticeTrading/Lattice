@@ -5,6 +5,15 @@
 //! [`Universe`](crate::data::ferris::universe::Universe) of the statistics
 //! polled, so nothing here asks for anything.
 //!
+//! A cell's change is its statistics' own
+//! ([`FeedSnap::day`](crate::data::ferris::universe::FeedSnap::day)): the
+//! venue's 24h percentage, or its mark price against the day's open where
+//! the venue publishes that instead. Only a cell whose statistics carry no
+//! change (an older backend, a venue without one) is measured from its
+//! hourly candles ([`Cell::hours`], [`Board::wanted`]), and one whose
+//! change is stale or unavailable has none, with why ([`Cell::unread`],
+//! [`Board::uncolored`]).
+//!
 //! Sizes are in US dollars, or tiles of different quote assets could not
 //! share a map:
 //!
@@ -29,7 +38,7 @@ use crate::{
     data::ferris::{
         MarketSelection, Product, StatsFieldName,
         market_stats::{StatsField, StatsMarket, bulk_unsupported},
-        universe::{Derived, Family, Row, Universe},
+        universe::{DayStat, Derived, Family, Row, Universe},
     },
     format,
 };
@@ -40,8 +49,8 @@ pub(super) const NONE: &str = "—";
 pub(super) const FULL_CHANGE: f64 = 0.10;
 /// Quote assets taken for a dollar, as the universe's rates take them.
 const DOLLARS: [&str; 4] = ["USD", "USDT", "USDC", "USDT0"];
-/// The price a change is measured to, in order of preference: what last
-/// traded, as the candles it is measured from are of trades.
+/// The price a change is measured to where it is measured from candles,
+/// in order of preference: what last traded, as the candles are of trades.
 const PRICES: [StatsFieldName; 3] = [
     StatsFieldName::LastPrice,
     StatsFieldName::MarkPrice,
@@ -74,6 +83,12 @@ pub(super) struct Cell {
     pub price: Option<f64>,
     /// How much its price is above a day ago's (`0.05`: five percent).
     pub change: Option<f64>,
+    /// Its statistics carry no 24h change: it is measured from the
+    /// market's hourly candles, which are asked for.
+    pub hours: bool,
+    /// Why its statistics' change is not shown, when they carry one that
+    /// is stale or unavailable.
+    pub unread: Option<Rc<str>>,
     /// What traded in 24 hours, in US dollars.
     pub volume: Option<f64>,
     /// Its open interest, in US dollars.
@@ -157,12 +172,15 @@ pub(super) struct Board {
     pub waiting: bool,
     /// Some have answered, with statistics or an error.
     pub answered: bool,
+    /// How many of the markets shown have a change in their statistics
+    /// that cannot be shown right now, and why the first of them has none.
+    pub uncolored: Option<(usize, Rc<str>)>,
 }
 
 impl Board {
     /// The `count` largest markets of `universe` by `measure`. `listed` is
     /// the exchange's catalog by catalog id, and `was` what each market
-    /// traded at a day ago, for those known.
+    /// traded at a day ago, for those whose statistics carry no change.
     pub fn project(
         universe: &Universe,
         measure: Measure,
@@ -187,6 +205,11 @@ impl Board {
         let left_out = universe.rows.len() - cells.len();
         cells.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| a.id.cmp(&b.id)));
         cells.truncate(count);
+        let unread = cells.iter().filter(|cell| cell.unread.is_some()).count();
+        let uncolored = cells
+            .iter()
+            .find_map(|cell| cell.unread.clone())
+            .map(|why| (unread, why));
         Self {
             cells,
             sized_by,
@@ -196,14 +219,17 @@ impl Board {
             messages: universe.messages.clone(),
             waiting: universe.waiting,
             answered: universe.answered,
+            uncolored,
         }
     }
 
-    /// The markets shown whose candles a request can name, in the map's
-    /// order: whose price a day ago is wanted.
+    /// The markets shown whose change is measured from candles
+    /// ([`Cell::hours`]) and whose candles a request can name, in the
+    /// map's order: whose price a day ago is wanted.
     pub fn wanted(&self) -> Vec<change::Wanted> {
         self.cells
             .iter()
+            .filter(|cell| cell.hours)
             .filter_map(|cell| {
                 Some(change::Wanted {
                     id: cell.id.clone(),
@@ -231,9 +257,17 @@ fn cell(
     .filter(|weight| *weight > 0.0)?;
     let id: Rc<str> = market.market_id.as_str().into();
     let price = price(market);
-    let change = price
-        .zip(was.get(&id).copied())
-        .and_then(|(price, was)| change::change(price, was));
+    let day = universe.feed(row).day(market, universe.evaluated_at);
+    let (change, hours, unread) = match day.change {
+        DayStat::Known(change) => (Some(change), false, None),
+        DayStat::Missing => {
+            let change = price
+                .zip(was.get(&id).copied())
+                .and_then(|(price, was)| change::change(price, was));
+            (change, true, None)
+        }
+        DayStat::Absent(why) => (None, false, Some(why)),
+    };
     let selection = listed.get(&market.market_id).cloned();
     let tags = selection.as_ref().map_or_else(
         || product_tag(market.product).to_owned(),
@@ -246,6 +280,8 @@ fn cell(
         tags: tags.into(),
         price,
         change,
+        hours,
+        unread,
         volume,
         interest,
         weight,

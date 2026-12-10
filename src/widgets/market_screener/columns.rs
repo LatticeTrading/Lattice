@@ -33,6 +33,9 @@ pub(super) enum Column {
     MarkPrice,
     LastPrice,
     IndexPrice,
+    /// The 24h price change (Lattice's own column, 2026-12-10: the old
+    /// app's statistics carried none).
+    Change24h,
     Funding1h,
     Funding8h,
     Funding1d,
@@ -84,17 +87,20 @@ enum Kind {
     Volume(Denomination),
     UsdVolume,
     OpenInterest(Denomination),
+    /// The 24h price change, in percent.
+    Change,
 }
 
 /// Every column, in the default order: exchange and symbol lead, the
 /// quote asset trails.
-pub(super) const ORDER: [Column; 17] = [
+pub(super) const ORDER: [Column; 18] = [
     Column::Exchange,
     Column::Symbol,
     Column::Family,
     Column::MarkPrice,
     Column::LastPrice,
     Column::IndexPrice,
+    Column::Change24h,
     Column::Funding1h,
     Column::Funding8h,
     Column::Funding1d,
@@ -110,11 +116,12 @@ pub(super) const ORDER: [Column; 17] = [
 
 /// The columns the settings toggle, in their order there: every column
 /// but exchange, symbol and quote, which always show.
-pub(super) const METRICS: [Column; 14] = [
+pub(super) const METRICS: [Column; 15] = [
     Column::Family,
     Column::MarkPrice,
     Column::LastPrice,
     Column::IndexPrice,
+    Column::Change24h,
     Column::Funding1h,
     Column::Funding8h,
     Column::Funding1d,
@@ -185,6 +192,7 @@ impl Column {
             Self::MarkPrice => "markPrice",
             Self::LastPrice => "lastPrice",
             Self::IndexPrice => "indexPrice",
+            Self::Change24h => "change24h",
             Self::Funding1h => "funding1h",
             Self::Funding8h => "funding8h",
             Self::Funding1d => "funding1d",
@@ -218,6 +226,7 @@ impl Column {
             Self::MarkPrice => Kind::Price(F::MarkPrice),
             Self::LastPrice => Kind::Price(F::LastPrice),
             Self::IndexPrice => Kind::Price(F::IndexPrice),
+            Self::Change24h => Kind::Change,
             Self::Funding1h => Kind::Funding(F::Funding, OneHour),
             Self::Funding8h => Kind::Funding(F::Funding, EightHours),
             Self::Funding1d => Kind::Funding(F::Funding, OneDay),
@@ -241,6 +250,7 @@ impl Column {
             Self::MarkPrice => "Mark price",
             Self::LastPrice => "Last price",
             Self::IndexPrice => "Index price",
+            Self::Change24h => "24h Change",
             Self::Funding1h => "Funding 1h",
             Self::Funding8h => "Funding 8h",
             Self::Funding1d => "Funding 1d",
@@ -281,9 +291,9 @@ impl Column {
     }
 
     /// Whether its values are percentages, which a small `%` follows
-    /// (funding).
+    /// (funding, the 24h change).
     pub fn percent(self) -> bool {
-        matches!(self.kind(), Kind::Funding(..))
+        matches!(self.kind(), Kind::Funding(..) | Kind::Change)
     }
 
     /// Whether its unit depends on the market (volumes and open interest:
@@ -298,6 +308,7 @@ impl Column {
             Kind::Price(field) | Kind::Funding(field, _) => Some(field),
             Kind::Volume(_) => Some(StatsFieldName::Volume24h),
             Kind::OpenInterest(_) => Some(StatsFieldName::OpenInterest),
+            Kind::Change => Some(StatsFieldName::PriceChange24h),
             _ => None,
         }
     }
@@ -364,6 +375,11 @@ enum Detail {
     /// Neither denomination, nor a price to convert the other with.
     Unconvertible,
     Price(StatsFieldName),
+    /// The venue's own 24h percentage.
+    Change,
+    /// The mark price against the day's opening price, for a venue that
+    /// publishes the open and no percentage.
+    ChangeFromOpen,
 }
 
 /// `column`'s value for `row`.
@@ -541,6 +557,40 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
             },
             None => Metric::EMPTY,
         },
+        Kind::Change => {
+            let day = fields.price_change24h.as_ref().and_then(StatsField::usable);
+            let Some(day) = day else {
+                return Metric::EMPTY;
+            };
+            // The venue's own percentage, as sent. Where it publishes the
+            // day's opening price instead (Hyperliquid, Perpl), this
+            // market's mark price against that open, whose freshness the
+            // cell then shares.
+            let mark = fields
+                .mark_price
+                .as_ref()
+                .filter(|_| day.change_percent.is_none() && day.open_price.is_some());
+            let percent = match mark {
+                None => day.change_percent.filter(|percent| percent.is_finite()),
+                Some(mark) => {
+                    let price = mark
+                        .usable()
+                        .and_then(|price| price.amount.as_str().trim().parse::<f64>().ok());
+                    day.change(price).map(|fraction| fraction * 100.0)
+                }
+            };
+            Metric {
+                amount: percent.map(Amount::Number),
+                unit: Cow::Borrowed("%"),
+                basis: "price-change-24h",
+                conversion: mark,
+                detail: if mark.is_some() {
+                    Detail::ChangeFromOpen
+                } else {
+                    Detail::Change
+                },
+            }
+        }
         Kind::Exchange | Kind::Symbol | Kind::Quote | Kind::Family => Metric::EMPTY,
     }
 }
@@ -632,6 +682,23 @@ pub(super) fn number_cell(universe: &Universe, row: &Row, column: Column) -> Num
             ..NumberCell::BLANK
         };
     };
+    if let (Kind::Change, Amount::Number(percent)) = (kind, amount) {
+        // Signed, to the hundredth; a change that rounds to nothing has
+        // no sign and no color.
+        let written = format::signed_percent(percent / 100.0);
+        let text = written.trim_end_matches('%').to_owned();
+        let tone = match text.as_bytes().first() {
+            Some(b'+') => Tone::Positive,
+            Some(b'-') => Tone::Negative,
+            _ => Tone::Plain,
+        };
+        return NumberCell {
+            text,
+            tone,
+            percent: true,
+            stale,
+        };
+    }
     let amount = amount.text();
     match kind {
         Kind::UsdVolume => NumberCell {
@@ -705,6 +772,7 @@ impl<'a> Envelope<'a> {
                 fields.price(name).map(Self::of)
             }
             StatsFieldName::OpenInterest => fields.open_interest.as_ref().map(Self::of),
+            StatsFieldName::PriceChange24h => fields.price_change24h.as_ref().map(Self::of),
             StatsFieldName::Volume24h => fields.volume24h.as_ref().map(Self::of),
         }
     }
@@ -864,6 +932,26 @@ fn detail(universe: &Universe, row: &Row, value: &Metric<'_>) -> String {
             .and_then(StatsField::usable)
             .map(|price| format!("{} per {}.", price.quote_asset, price.base_asset))
             .unwrap_or_default(),
+        Detail::Change => "The last traded price against the price 24 hours ago (a rolling \
+                           window). Exchange-reported."
+            .to_owned(),
+        Detail::ChangeFromOpen => {
+            let open = fields
+                .price_change24h
+                .as_ref()
+                .and_then(StatsField::usable)
+                .and_then(|day| day.open_price);
+            let mark = fields.mark_price.as_ref();
+            format!(
+                "Calculated: (mark price − price 24 hours ago) / price 24 hours ago; the \
+                 exchange publishes that price ({}) and no percentage. Mark price: {}; \
+                 received: {}.",
+                open.map_or_else(|| "unknown".to_owned(), |open| open.to_string()),
+                mark.and_then(|field| field.value.as_ref())
+                    .map_or("unknown", |price| price.amount.as_str()),
+                format::iso_time(mark.and_then(|field| field.received_timestamp)),
+            )
+        }
     }
 }
 

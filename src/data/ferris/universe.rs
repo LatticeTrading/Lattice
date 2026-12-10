@@ -9,6 +9,11 @@
 //! Market Screener shows one; the app's market directory
 //! ([`crate::data::Markets`]) reads the volumes it ranks markets by from
 //! another.
+//!
+//! [`FeedSnap::day`] reads a market's last 24 hours out of its statistics
+//! (the `priceChange24h` field) for the widgets that show them, member by
+//! member: what the venue fills, what it never does, and what cannot be
+//! shown right now and why.
 
 use std::{cmp::Ordering, collections::HashMap, rc::Rc};
 
@@ -72,6 +77,191 @@ impl FeedSnap {
             FieldState::Stale
         } else {
             FieldState::Available
+        }
+    }
+}
+
+/// One figure of a market's last 24 hours, as its statistics have it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DayStat {
+    Known(f64),
+    /// The statistics do not carry it: the backend or the venue has none
+    /// for this product, or the venue never fills this member. Whatever a
+    /// widget read it from before the statistics carried any is where it
+    /// still comes from.
+    Missing,
+    /// They carry it, and it is not to be shown right now; why. Shown as
+    /// absent with its reason, never as zero.
+    Absent(Rc<str>),
+}
+
+impl DayStat {
+    pub fn known(&self) -> Option<f64> {
+        match self {
+            Self::Known(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn is_missing(&self) -> bool {
+        *self == Self::Missing
+    }
+
+    /// Why it is not shown, when the statistics say.
+    pub fn reason(&self) -> Option<&Rc<str>> {
+        match self {
+            Self::Absent(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
+/// A market's last 24 hours, as its statistics have them
+/// ([`FeedSnap::day`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayStats {
+    /// How far the price is from where it was 24 hours ago, as a fraction
+    /// (`0.05`: five percent up).
+    pub change: DayStat,
+    /// The change is the mark price against the day's opening price, for a
+    /// venue that publishes the open and no percentage (Hyperliquid,
+    /// Perpl); else it is the venue's own percentage.
+    pub from_open: bool,
+    /// The highest and the lowest price traded in the 24 hours.
+    pub high: DayStat,
+    pub low: DayStat,
+}
+
+impl DayStats {
+    /// The statistics carry none of it.
+    pub const MISSING: Self = Self {
+        change: DayStat::Missing,
+        from_open: false,
+        high: DayStat::Missing,
+        low: DayStat::Missing,
+    };
+
+    /// They carry it, and none of it is to be shown right now.
+    fn absent(why: String) -> Self {
+        let why: Rc<str> = why.into();
+        Self {
+            change: DayStat::Absent(why.clone()),
+            from_open: false,
+            high: DayStat::Absent(why.clone()),
+            low: DayStat::Absent(why),
+        }
+    }
+
+    /// Whether any of the three is not in the statistics.
+    pub fn any_missing(&self) -> bool {
+        self.change.is_missing() || self.high.is_missing() || self.low.is_missing()
+    }
+}
+
+impl FeedSnap {
+    /// Its exchange's name for people.
+    fn venue(&self) -> &str {
+        Venue::listed(&self.scope.exchange).map_or(self.scope.exchange.as_str(), |venue| venue.name)
+    }
+
+    /// `market`'s last 24 hours as of `now_ms`, read from its 24h price
+    /// change (`market` is one of this feed's snapshot).
+    ///
+    /// Everything is [`DayStat::Missing`] when the scope does not ask for
+    /// the field (its exchange does not advertise it for the product: an
+    /// older backend, Variational, Phoenix, TxFlow, Binance's options) or
+    /// the venue marks it unsupported for this market. Each member the
+    /// venue fills is known while the field is available, and
+    /// [`DayStat::Absent`] with why while it is stale; one it leaves null
+    /// is missing either way, so what a venue never fills does not come
+    /// and go with its freshness. A field that is unavailable is absent
+    /// whole. The change is the venue's own percentage; where it publishes
+    /// the day's opening price and no percentage, the mark price against
+    /// that open
+    /// ([`PriceChange::change`](super::market_stats::PriceChange::change)).
+    pub fn day(&self, market: &StatsMarket, now_ms: f64) -> DayStats {
+        if !self.scope.fields.contains(&StatsFieldName::PriceChange24h) {
+            return DayStats::MISSING;
+        }
+        let venue = self.venue();
+        let Some(field) = market.fields.price_change24h.as_ref() else {
+            return DayStats::absent(format!(
+                "{venue}'s statistics have no 24h price change for this market."
+            ));
+        };
+        let meta = field.meta();
+        let said = meta.reason.map(str::trim).filter(|why| !why.is_empty());
+        let stale: Option<Rc<str>> = match self.effective(Some(meta), now_ms) {
+            FieldState::Available => None,
+            FieldState::Unsupported | FieldState::NotApplicable => return DayStats::MISSING,
+            FieldState::Stale => Some(
+                format!(
+                    "{venue}'s 24h price change has not been refreshed since {}.",
+                    format::iso_time(meta.received_timestamp)
+                )
+                .into(),
+            ),
+            _ => {
+                let why = said.map_or_else(String::new, |why| format!(" ({why})"));
+                return DayStats::absent(format!(
+                    "{venue} has no 24h price change for this market right now{why}."
+                ));
+            }
+        };
+        let Some(value) = field.value.as_ref() else {
+            return DayStats::absent(stale.map_or_else(
+                || format!("{venue}'s statistics name no 24h price change for this market."),
+                |why| why.to_string(),
+            ));
+        };
+        let stat = |figure: Option<f64>| match (figure, &stale) {
+            (None, _) => DayStat::Missing,
+            (Some(_), Some(why)) => DayStat::Absent(why.clone()),
+            (Some(figure), None) => DayStat::Known(figure),
+        };
+        let (change, from_open) = if value.change_percent.is_some() {
+            (stat(value.change(None)), false)
+        } else if value.open_price.is_some() {
+            // A stale open says so itself, whatever the mark price is.
+            match (&stale, self.mark(market, now_ms)) {
+                (Some(why), _) => (DayStat::Absent(why.clone()), true),
+                (None, DayStat::Known(mark)) => (stat(value.change(Some(mark))), true),
+                (None, other) => (other, true),
+            }
+        } else {
+            (DayStat::Missing, false)
+        };
+        DayStats {
+            change,
+            from_open,
+            high: stat(value.high()),
+            low: stat(value.low()),
+        }
+    }
+
+    /// `market`'s mark price as of `now_ms`, for a change measured from
+    /// the day's open: missing where its statistics carry no mark price at
+    /// all (a spot market), absent with why while it is not fresh.
+    fn mark(&self, market: &StatsMarket, now_ms: f64) -> DayStat {
+        let field = match market.fields.mark_price.as_ref() {
+            Some(field) if self.scope.fields.contains(&StatsFieldName::MarkPrice) => field,
+            _ => return DayStat::Missing,
+        };
+        match self.effective(Some(field.meta()), now_ms) {
+            FieldState::Available => field
+                .value
+                .as_ref()
+                .and_then(|price| price.amount.as_str().trim().parse::<f64>().ok())
+                .filter(|price| price.is_finite() && *price > 0.0)
+                .map_or(DayStat::Missing, DayStat::Known),
+            FieldState::Unsupported | FieldState::NotApplicable => DayStat::Missing,
+            _ => DayStat::Absent(
+                format!(
+                    "{} has no fresh mark price to measure this market's 24h change to.",
+                    self.venue()
+                )
+                .into(),
+            ),
         }
     }
 }

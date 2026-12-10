@@ -110,7 +110,8 @@ pub trait SocketProtocol: 'static {
     /// socket subscribed (or is unsubscribing): for a frame that names its
     /// topic only partly (a Ferris acknowledgement has no channel), the
     /// protocol may pick the one known key it can be, never a guess between
-    /// several.
+    /// several. An acknowledgement that fits several is all of theirs to
+    /// say so ([`Inbound::AcknowledgedOne`]).
     fn decode(&self, frame: &WebSocketData, known: &dyn Fn(&str) -> bool)
     -> Inbound<Self::Message>;
     /// The part of a topic key that another name for the same data would
@@ -138,6 +139,15 @@ pub enum Inbound<M> {
     /// The server ended the subscription with this key (or confirmed an
     /// unsubscribe the socket sent).
     Dropped(String),
+    /// The server confirmed the subscription with one of these keys, and
+    /// its frame does not say which (topics that differ by something an
+    /// acknowledgement leaves out). Each of them is sent one: this one
+    /// goes to the first, in this order, that still waits for its own.
+    AcknowledgedOne(Vec<String>),
+    /// The server confirmed an unsubscribe of one of these keys, and its
+    /// frame does not say which: the first, in this order, with one in
+    /// flight.
+    DroppedOne(Vec<String>),
     /// The answer to a ping.
     Pong,
     /// A warning (`fatal: false`) or error from the server, about a topic
@@ -939,6 +949,34 @@ impl<P: SocketProtocol> Core<P> {
                             "the server ended this subscription",
                         ));
                         set_phase(topic, TopicPhase::Failed, &mut after);
+                    }
+                    None
+                }
+                Inbound::AcknowledgedOne(keys) => {
+                    let waiting = keys.into_iter().find(|key| {
+                        state.topics.get(key).is_some_and(|topic| {
+                            matches!(
+                                topic.phase,
+                                TopicPhase::Connecting | TopicPhase::Subscribing
+                            )
+                        })
+                    });
+                    if let Some(topic) = waiting.and_then(|key| state.topics.get_mut(&key)) {
+                        set_phase(topic, TopicPhase::Subscribed, &mut after);
+                    }
+                    None
+                }
+                Inbound::DroppedOne(keys) => {
+                    let confirmed = keys
+                        .into_iter()
+                        .find(|key| state.unsubscribes.contains_key(key));
+                    if let Some(key) = confirmed
+                        && let Some(unsubscribing) = state.unsubscribes.get_mut(&key)
+                    {
+                        unsubscribing.pending -= 1;
+                        if unsubscribing.pending == 0 {
+                            state.unsubscribes.remove(&key);
+                        }
                     }
                     None
                 }

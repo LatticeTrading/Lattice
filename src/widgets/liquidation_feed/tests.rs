@@ -3,21 +3,28 @@ use std::{rc::Rc, sync::Arc};
 use nsh_core::{
     platform::{Idiom, Os},
     prelude::*,
-    time::unix_ms,
 };
-use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    session::{Closed, Kept, MAX_KEPT, MAX_SHOWN, Status, Sum},
+    session::{
+        Closed, Counted, Event, Filter, Kept, LeaseKey, MAX_KEPT, MAX_SHOWN, MAX_TOPICS, Named,
+        Status, Sum, Totals, plan,
+    },
     settings::{LiquidationFeedSettings, MIN_SIZES, Window, size_label},
-    view::{price_text, total_text, value_text, waiting_text},
+    view::{
+        WHAT_SHOWS, left_out_text, price_text, side_text, size_text, sources_text, total_text,
+        value_text, waiting_text, warnings,
+    },
 };
 use crate::{
     data::{
         DataServices,
-        ferris::{FerrisConfig, MarketSelection, Side, Trade, TradeRow},
+        ferris::{
+            Capabilities, FerrisConfig, Forced, Liquidation, LiquidationRow, MarketSelection,
+        },
     },
     layout,
     shell::clock::Clock,
@@ -139,164 +146,543 @@ fn settings_save_what_differs_and_read_leniently() {
     assert_eq!(listed.markets(), [bybit()]);
     assert_eq!((listed.min_size(), listed.window()), (0, Window::Hour));
     assert_eq!(LiquidationFeedSettings::from(json!("feed")), defaults);
+
+    // Binance is watched whole until told otherwise; a save from before
+    // there was such a member has none, and reads as that.
+    assert_eq!(defaults.exchanges(), ["binance"]);
+    assert_eq!(listed.exchanges(), ["binance"]);
+    let unwatched = defaults.clone().watching("Binance", false);
+    assert!(unwatched.exchanges().is_empty());
+    assert_eq!(saved(&unwatched), json!({ "exchanges": [] }));
+    assert_eq!(LiquidationFeedSettings::from(saved(&unwatched)), unwatched);
+    assert_eq!(unwatched.clone().watching("binance", true), defaults);
+    // An exchange is watched once, by its id.
+    let two = defaults.clone().with_exchanges(vec![
+        " Binance ".into(),
+        "okx".into(),
+        "BINANCE".into(),
+        " ".into(),
+    ]);
+    assert_eq!(two.exchanges(), ["binance", "okx"]);
+    assert_eq!(saved(&two), json!({ "exchanges": ["binance", "okx"] }));
+    assert_eq!(LiquidationFeedSettings::from(saved(&two)), two);
+    // What cannot be read is the default; what is no id is dropped.
+    for damaged in [json!("all"), json!([7, null]), json!({ "binance": true })] {
+        let read = LiquidationFeedSettings::from(json!({ "exchanges": damaged }));
+        assert_eq!(read, defaults);
+    }
+    let mixed = LiquidationFeedSettings::from(json!({ "exchanges": [7, "okx"] }));
+    assert_eq!(mixed.exchanges(), ["okx"]);
 }
 
 fn saved_market(market: &MarketSelection) -> Value {
     serde_json::to_value(market).unwrap()
 }
 
-/// When the liquidations of [`liquidations_are_kept_filtered_and_added_up`]
-/// are read.
+/// When the liquidations of the tests below are read.
 const NOW: f64 = 1_700_000_000_000.0;
 const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
 
-/// A feed's print numbered `sequence`, printed `ago` milliseconds before
-/// [`NOW`].
-fn print(
+/// What production's capabilities said of each source on 2026-12-10.
+const BINANCE_NOTE: &str = "One all-market stream for USD-M contracts; omit `symbol` and filter \
+                            rows by `marketId`. COIN-M is not qualified. The venue publishes at \
+                            most the latest liquidation order per symbol per second, so rows and \
+                            totals undercount. `price` is the order's average fill price, \
+                            `amount` its filled quantity. A new subscriber first receives up to \
+                            100 rows the shared topic still retains; there is no durable history.";
+const BYBIT_NOTE: &str = "One upstream topic per subscribed market on the category's shared \
+                          public connection; the venue has no all-market stream. Rows arrive in \
+                          500 ms batches. `price` is the bankruptcy price of the liquidated \
+                          position, not an execution price. A new subscriber first receives up \
+                          to 100 rows the shared topic still retains; there is no durable history.";
+const FLAGGED_NOTE: &str = "Venue-flagged prints (`liquidation`, `deleverage`) of the market's \
+                            shared trades stream; subscribing adds no upstream stream when \
+                            trades are already running. A new subscriber first receives up to \
+                            100 rows the shared topic still retains; there is no durable history.";
+const HYPERLIQUID_NOTE: &str = "Hyperliquid publishes no public liquidation stream and does not \
+                                flag liquidation prints; counterparty addresses are not used to \
+                                infer one";
+const PHOENIX_NOTE: &str = "the Phoenix trades stream carries no instruction type; only REST \
+                            fills (instructionType LiquidateViaMarketOrder) identify liquidations";
+
+/// The capabilities as production sent them on 2026-12-10, of what the
+/// feed reads: Binance one stream of every market's (partial), Bybit,
+/// Extended and Lighter a topic per market, Hyperliquid and Phoenix none,
+/// and KuCoin without a word of the channel.
+fn capabilities_json() -> Value {
+    let channel = |state: &str, reason: Value, scope: &str, products: Value, message: &str| {
+        json!({
+            "state": state, "reason": reason, "message": message,
+            "supportedProducts": products, "marketScope": scope, "mode": "websocket",
+        })
+    };
+    let exchange = |id: &str, liquidations: Option<Value>| {
+        let mut realtime = json!({ "trades": {
+            "state": "supported", "supportedProducts": ["perp", "spot", "future"],
+            "marketScope": "marketSpecific", "mode": "websocket",
+        } });
+        if let Some(liquidations) = liquidations {
+            realtime["liquidations"] = liquidations;
+        }
+        json!({ "exchange": id, "features": { "realtime": realtime } })
+    };
+    let (contracts, perps, none) = (json!(["future", "perp"]), json!(["perp"]), json!([]));
+    let per_market = "marketSpecific";
+    let supported = |products: &Value, message: &str| {
+        channel(
+            "supported",
+            Value::Null,
+            per_market,
+            products.clone(),
+            message,
+        )
+    };
+    let denied = |message: &str| {
+        let reason = json!("venue_data_unavailable");
+        channel("unsupported", reason, per_market, none.clone(), message)
+    };
+    let partial = json!("partial_support");
+    let binance = channel(
+        "partial",
+        partial,
+        "allMarkets",
+        contracts.clone(),
+        BINANCE_NOTE,
+    );
+    json!({ "exchanges": [
+        exchange("binance", Some(binance)),
+        exchange("bybit", Some(supported(&contracts, BYBIT_NOTE))),
+        exchange("extended", Some(supported(&perps, FLAGGED_NOTE))),
+        exchange("lighterxyz", Some(supported(&perps, FLAGGED_NOTE))),
+        exchange("hyperliquid", Some(denied(HYPERLIQUID_NOTE))),
+        exchange("phoenix", Some(denied(PHOENIX_NOTE))),
+        exchange("kucoin", None),
+    ] })
+}
+
+fn capabilities() -> Capabilities {
+    serde_json::from_value(capabilities_json()).expect("capabilities")
+}
+
+/// Bybit's BTC/USDT perpetual as `exchange` lists one.
+fn on(exchange: &str) -> MarketSelection {
+    MarketSelection {
+        exchange: exchange.into(),
+        ..bybit()
+    }
+}
+
+#[test]
+fn each_exchange_has_one_source_as_its_capabilities_say() {
+    let capabilities = capabilities();
+    let markets = [
+        hyperliquid(),
+        bybit(),
+        binance(),
+        on("extended"),
+        on("lighterxyz"),
+        on("phoenix"),
+        on("kucoin"),
+    ];
+    // Binance twice, and Bybit, which has no stream of every market's.
+    let whole = [
+        "binance".to_owned(),
+        "bybit".to_owned(),
+        "Binance".to_owned(),
+    ];
+    let planned = plan(&capabilities, &markets, &whole);
+    let stream = LeaseKey::Exchange("binance".into());
+    let lease = |at: usize| planned.lines[at].lease.clone();
+
+    // The exchange watched whole comes first, once; then the markets.
+    assert_eq!(planned.lines.len(), 8);
+    assert_eq!(planned.lines[0].watched.name(), "Binance (all markets)");
+    assert_eq!(
+        (lease(0), &planned.lines[0].filter),
+        (Some(stream.clone()), &Filter::All)
+    );
+    // Hyperliquid publishes none: nothing is leased for it.
+    assert_eq!(lease(1), None);
+    // Bybit: the market's own topic.
+    assert_eq!(lease(2), Some(LeaseKey::Channel(bybit().identity())));
+    // A market of Binance is read from the exchange's one stream, by the
+    // venue's id of it (this selection has no catalog id).
+    assert_eq!(lease(3), Some(stream.clone()));
+    let own = Filter::Market {
+        id: None,
+        native: "BTCUSDT".into(),
+    };
+    assert_eq!(planned.lines[3].filter, own);
+    // Extended and Lighter mark the same prints among their trades: the
+    // channel alone is read, never both.
+    assert_eq!(lease(4), Some(LeaseKey::Channel(on("extended").identity())));
+    assert_eq!(
+        lease(5),
+        Some(LeaseKey::Channel(on("lighterxyz").identity()))
+    );
+    // Phoenix marks them in its REST history alone: not available.
+    assert_eq!(lease(6), None);
+    // An exchange the capabilities say nothing of: nothing is leased for
+    // it either, and its trades are not read for marked prints.
+    assert_eq!(lease(7), None);
+    // Each lease once: Binance's stream serves two lines.
+    assert_eq!(planned.leases.len(), 4);
+    let streams = planned.leases.iter().filter(|(key, _)| *key == stream);
+    assert_eq!(streams.count(), 1);
+    assert_eq!((planned.topics, planned.unwatched), (3, 0));
+
+    // What is said of each exchange, once: its source's limits as the
+    // capabilities state them, or that it publishes none and why.
+    let note = |name: &str| {
+        let found = planned.notes.iter().find(|note| note.exchange == name);
+        found.unwrap_or_else(|| panic!("no note of {name}"))
+    };
+    assert_eq!(planned.notes.len(), 7);
+    let streamed = note("Binance");
+    assert!(streamed.partial && !streamed.silent);
+    assert_eq!(streamed.text, BINANCE_NOTE);
+    assert!(!note("Bybit").partial && !note("Bybit").silent);
+    assert!(note("Hyperliquid").silent && note("Phoenix").silent && note("KuCoin").silent);
+    assert_eq!(note("Hyperliquid").text, HYPERLIQUID_NOTE);
+    let said = warnings(&planned);
+    assert_eq!(
+        said,
+        [
+            format!("No liquidations from Hyperliquid: {HYPERLIQUID_NOTE}."),
+            format!("No liquidations from Phoenix: {PHOENIX_NOTE}."),
+            "KuCoin publishes no liquidations.".to_owned(),
+        ]
+    );
+    // The limits, the exchanges that share a source named together; not
+    // the ones that publish none.
+    let limits = sources_text(&planned.notes);
+    assert_eq!(limits.len(), 3, "{limits:?}");
+    assert_eq!(limits[0], format!("Binance: {BINANCE_NOTE}"));
+    assert_eq!(limits[1], format!("Bybit: {BYBIT_NOTE}"));
+    assert_eq!(limits[2], format!("Extended, Lighter: {FLAGGED_NOTE}"));
+
+    // Capabilities that say nothing of the channel: no exchange is watched
+    // whole and nothing is leased, and the feed says so of each.
+    let bare = plan(&Capabilities::default(), &[hyperliquid(), bybit()], &whole);
+    assert_eq!(bare.lines.len(), 2);
+    assert!(bare.lines.iter().all(|line| line.lease.is_none()));
+    assert!(bare.leases.is_empty());
+    assert_eq!(
+        warnings(&bare),
+        [
+            "Hyperliquid publishes no liquidations.",
+            "Bybit publishes no liquidations."
+        ]
+    );
+
+    // The markets that take a subscription each are held to the most a
+    // feed watches, the first in the settings; a market of Binance takes
+    // none, and is watched however many there are.
+    let coin = |at: usize| MarketSelection {
+        symbol: format!("C{at}/USDT"),
+        base: format!("C{at}"),
+        request_symbol: format!("C{at}/USDT:USDT"),
+        exchange_symbol: format!("C{at}USDT"),
+        ..bybit()
+    };
+    let many: Vec<MarketSelection> = (0..MAX_TOPICS + 5).map(coin).chain([binance()]).collect();
+    let capped = plan(&capabilities, &many, &[]);
+    assert_eq!((capped.topics, capped.unwatched), (MAX_TOPICS + 5, 5));
+    assert_eq!(capped.leases.len(), MAX_TOPICS + 1);
+    assert!(capped.lines[MAX_TOPICS - 1].lease.is_some());
+    assert!(capped.lines[MAX_TOPICS].lease.is_none());
+    assert_eq!(capped.lines[MAX_TOPICS + 5].lease, Some(stream));
+    let said = warnings(&capped);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].starts_with(
+            "5 of the 30 markets that need a stream of their own are not watched: a feed \
+             watches at most 25 of them"
+        ),
+        "{said:?}"
+    );
+}
+
+/// A row of the channel, numbered `sequence`.
+fn row(sequence: u64, liquidation: Value) -> LiquidationRow {
+    LiquidationRow {
+        liquidation: Liquidation::from_value(&liquidation, NOW).expect("a row"),
+        sequence,
+    }
+}
+
+/// A Bybit row as production sent one on 2026-12-09, with `changed`.
+fn bybit_row(changed: Value) -> Value {
+    let mut row = json!({
+        "exchange": "bybit",
+        "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"HYPEUSDT\"]",
+        "exchangeMarketId": "HYPEUSDT",
+        "symbol": "HYPE/USDT",
+        "kind": "liquidation",
+        "side": "buy",
+        "positionSide": "short",
+        "price": 64.488,
+        "priceType": "bankruptcy",
+        "amount": 1.0,
+        "amountUnit": "base",
+        "amountCurrency": "HYPE",
+        "notional": 64.488,
+        "notionalCurrency": "USDT",
+        "timestamp": NOW,
+        "id": null,
+    });
+    for (name, value) in changed.as_object().into_iter().flatten() {
+        row[name] = value.clone();
+    }
+    row
+}
+
+#[test]
+fn a_liquidation_shows_what_its_exchange_gave_and_nothing_worked_out() {
+    let (bybit_id, binance_id): (Rc<str>, Rc<str>) = ("bybit".into(), "binance".into());
+    let named = Named::of(&bybit());
+
+    // A market's own topic: the row is the market's, its price a
+    // bankruptcy price, its worth the row's own.
+    let own = Event::of_row(3, &bybit_id, Some(&named), &row(7, bybit_row(json!({}))));
+    assert_eq!(own.key(), (3, 7));
+    assert_eq!(
+        (&*own.pair, &*own.name),
+        ("BTC/USDT", "Bybit BTC/USDT PERP USDT-M")
+    );
+    assert_eq!(
+        (own.kind, own.closed),
+        (Forced::Liquidation, Some(Closed::Short))
+    );
+    assert_eq!((own.price, own.bankruptcy), (Some(64.488), true));
+    assert_eq!((own.value, own.at()), (Some(64.488), NOW));
+    assert_eq!((side_text(&own), size_text(&own).as_str()), ("Short", "1"));
+
+    // No worth on the row (Bybit's inverse contracts): none here either,
+    // though it has a price and an amount, which counts contracts.
+    let inverse = bybit_row(json!({ "amountUnit": "contracts", "notional": null, "amount": 120 }));
+    let inverse = Event::of_row(3, &bybit_id, Some(&named), &row(8, inverse));
+    assert_eq!((inverse.price, inverse.value), (Some(64.488), None));
+    assert_eq!(size_text(&inverse), "120 cts");
+
+    // An exchange's one stream: each row names its market, and an
+    // average fill is no bankruptcy price.
+    let all = bybit_row(json!({
+        "marketId": "[\"binance\",\"perp\",null,null,\"EDENUSDT\"]",
+        "exchangeMarketId": "EDENUSDT", "symbol": "EDEN/USDT",
+        "side": "sell", "positionSide": "long", "priceType": "averageFill",
+    }));
+    let all = Event::of_row(0, &binance_id, None, &row(1, all));
+    assert_eq!((&*all.pair, &*all.name), ("EDEN/USDT", "Binance EDEN/USDT"));
+    assert_eq!((&*all.native, all.closed), ("EDENUSDT", Some(Closed::Long)));
+    assert!(!all.bankruptcy);
+    // A market the backend's catalog does not hold yet goes by its
+    // venue's id, its amount in no unit known.
+    let unlisted = bybit_row(json!({
+        "marketId": null, "symbol": null, "exchangeMarketId": "NEWUSDT",
+        "amountUnit": "unknown", "amount": 724, "notional": null,
+    }));
+    let unlisted = Event::of_row(0, &binance_id, None, &row(2, unlisted));
+    assert_eq!(
+        (&*unlisted.pair, unlisted.market_id.clone()),
+        ("NEWUSDT", None)
+    );
+    assert_eq!(
+        (size_text(&unlisted).as_str(), unlisted.value),
+        ("724 ?", None)
+    );
+
+    // A deleverage closes no one side, and Lighter's has no price: its
+    // worth is the venue's own.
+    let deleverage = bybit_row(json!({
+        "kind": "deleverage", "positionSide": null, "price": null, "priceType": "fill",
+        "notional": 1250.5,
+    }));
+    let deleverage = Event::of_row(1, &bybit_id, Some(&named), &row(0, deleverage));
+    assert_eq!(
+        (deleverage.kind, deleverage.closed),
+        (Forced::Deleverage, None)
+    );
+    assert_eq!((deleverage.price, deleverage.value), (None, Some(1250.5)));
+    assert_eq!(side_text(&deleverage), "ADL");
+}
+
+/// A liquidation of the market its venue calls `native`, the `sequence`th
+/// of the lease in `slot`, that happened `ago` milliseconds before
+/// [`NOW`]: of the position `closed` (none: a deleverage), worth `value`.
+fn event(
+    slot: u64,
     sequence: u64,
     ago: f64,
-    side: Side,
-    price: f64,
-    amount: f64,
-    liquidation: bool,
-) -> Rc<TradeRow> {
-    Rc::new(TradeRow {
-        trade: Trade {
-            id: sequence.to_string(),
-            side,
-            price,
-            amount,
-            timestamp: NOW - ago,
-            liquidation,
-        },
+    native: &str,
+    closed: Option<Closed>,
+    value: Option<f64>,
+) -> Event {
+    Event {
+        slot,
         sequence,
-    })
+        exchange: "binance".into(),
+        pair: native.into(),
+        name: native.into(),
+        market_id: None,
+        native: native.into(),
+        kind: if closed.is_some() {
+            Forced::Liquidation
+        } else {
+            Forced::Deleverage
+        },
+        closed,
+        price: Some(1.0),
+        bankruptcy: false,
+        amount: 1.0,
+        unit: None,
+        value,
+        at: NOW - ago,
+    }
 }
 
 #[test]
 fn liquidations_are_kept_filtered_and_added_up() {
-    let (btc, eth) = (Rc::new(hyperliquid()), Rc::new(bybit()));
-    let watched = || {
-        [
-            (0, btc.identity(), btc.clone()),
-            (1, eth.identity(), eth.clone()),
-        ]
-    };
-    let worth = |kept: &Kept, min: f64| -> Vec<f64> {
-        kept.shown(min).iter().map(|event| event.value()).collect()
-    };
-    let sum = |value: f64, count: u32| Sum { value, count };
-
-    // Of a feed's prints the liquidations are kept: not an ordinary print,
-    // and not one from before the longest window.
-    let prints = [
-        print(0, 3.0 * HOUR, Side::Sell, 60_000.0, 0.5, true),
-        print(1, 2.0 * MINUTE, Side::Buy, 61_000.0, 2.0, true),
-        print(2, MINUTE, Side::Buy, 61_000.0, 1.0, false),
-        print(3, 25.0 * HOUR, Side::Sell, 59_000.0, 1.0, true),
-        print(4, 30_000.0, Side::Sell, 2_000.0, 0.25, true),
-    ];
-    let mut kept = Kept::default();
-    assert_eq!(kept.add(0, &btc, &prints, 0, NOW), 5);
-    assert_eq!(kept.count(), 3);
-    // A forced sell closed a long, a forced buy a short; each is worth its
-    // price times its amount. The newest is first.
-    let shown = kept.shown(0.0);
-    assert_eq!(
-        shown.iter().map(|event| event.closed()).collect::<Vec<_>>(),
-        [Closed::Long, Closed::Short, Closed::Long]
+    // Binance whole (the lease in slot 0), its BTC/USDT read from the same
+    // stream, and Bybit's BTC/USDT (slot 1).
+    let planned = plan(
+        &capabilities(),
+        &[binance(), bybit()],
+        &["binance".to_owned()],
     );
-    assert_eq!(worth(&kept, 0.0), [500.0, 122_000.0, 30_000.0]);
-    assert_eq!(shown[0].key(), (0, 4));
-    assert!(Rc::ptr_eq(&shown[1].market, &btc));
+    let lines: Vec<Counted> = [Some(0), Some(0), Some(1)]
+        .into_iter()
+        .zip(planned.lines.iter().cloned())
+        .collect();
+    let keys = |events: Vec<Event>| -> Vec<(u64, u64)> { events.iter().map(Event::key).collect() };
+    let sum = |value: f64, count: u32| Sum { value, count };
+    let (long, short) = (Some(Closed::Long), Some(Closed::Short));
 
-    // What was read is not read again; a print that arrives late goes
-    // where it printed.
-    assert_eq!(kept.add(0, &btc, &prints, 5, NOW), 5);
-    assert_eq!(kept.count(), 3);
-    let late = [
-        prints[4].clone(),
-        print(5, 90_000.0, Side::Buy, 100.0, 1.0, true),
-    ];
-    assert_eq!(kept.add(0, &btc, &late, 5, NOW), 6);
-    assert_eq!(worth(&kept, 0.0), [500.0, 100.0, 122_000.0, 30_000.0]);
+    // Kept in the order they happened, whatever order they came in; not
+    // one from before the longest window.
+    let mut kept = Kept::default();
+    for event in [
+        event(0, 0, 3.0 * HOUR, "BTCUSDT", long, Some(30_000.0)),
+        event(0, 1, 2.0 * MINUTE, "BTCUSDT", short, Some(122_000.0)),
+        event(0, 2, 30_000.0, "ETHUSDT", long, Some(500.0)),
+        event(1, 0, 10_000.0, "BTCUSDT", long, Some(4_000.0)),
+        event(0, 3, 25.0 * HOUR, "BTCUSDT", long, Some(59_000.0)),
+        // No worth published, and a deleverage.
+        event(0, 4, 90_000.0, "BTCUSDT", long, None),
+        event(1, 1, 20_000.0, "BTCUSDT", None, Some(900.0)),
+    ] {
+        kept.insert(event, NOW);
+    }
+    assert_eq!(kept.count(), 6);
+    // The newest first; two leases' rows are told apart by their slots.
+    assert_eq!(
+        keys(kept.shown(0.0)),
+        [(1, 0), (1, 1), (0, 2), (0, 4), (0, 1), (0, 0)]
+    );
+    // The minimum size hides what is worth less, and what has no worth
+    // published: it is not known to be worth as much.
+    assert_eq!(keys(kept.shown(1_000.0)), [(1, 0), (0, 1), (0, 0)]);
+    assert_eq!(keys(kept.shown(122_000.0)), [(0, 1)]);
+    assert!(kept.shown(1_000_000.0).is_empty());
 
-    // The minimum size hides what is worth less.
-    assert_eq!(worth(&kept, 1_000.0), [122_000.0, 30_000.0]);
-    assert_eq!(worth(&kept, 122_000.0), [122_000.0]);
-    assert!(worth(&kept, 1_000_000.0).is_empty());
-
-    // Another market's are told apart by its slot, whatever their numbers.
-    let others = [print(4, 10_000.0, Side::Sell, 3_000.0, 10.0, true)];
-    assert_eq!(kept.add(1, &eth, &others, 0, NOW), 5);
-    assert_eq!(kept.shown(0.0)[0].key(), (1, 4));
-    assert_ne!(kept.shown(0.0)[0], kept.shown(0.0)[1]);
-
-    // The totals: each market's and every market's, each side's, over the
-    // window, of what is worth the minimum or more.
-    let hour = kept.totals(watched(), 0.0, NOW - Window::Hour.millis());
+    // The totals over the hour: each line's, and everything watched once,
+    // though the exchange's line and its market's both count a
+    // liquidation of that market.
+    let hour = kept.totals(&lines, 0.0, NOW - Window::Hour.millis());
     assert_eq!(
         (hour.longs, hour.shorts),
-        (sum(30_500.0, 2), sum(122_100.0, 2))
+        (sum(4_500.0, 2), sum(122_000.0, 1))
     );
     assert_eq!(
         (hour.of(Closed::Long), hour.of(Closed::Short)),
         (hour.longs, hour.shorts)
     );
-    assert_eq!(hour.markets.len(), 2);
+    assert_eq!(hour.lines.len(), 3);
+    assert_eq!(hour.lines[0].watched.name(), "Binance (all markets)");
     assert_eq!(
-        (hour.markets[0].longs, hour.markets[0].shorts),
-        (sum(500.0, 1), sum(122_100.0, 2))
+        (hour.lines[0].longs, hour.lines[0].shorts),
+        (sum(500.0, 1), sum(122_000.0, 1))
     );
     assert_eq!(
-        (hour.markets[1].longs, hour.markets[1].shorts),
-        (sum(30_000.0, 1), Sum::default())
+        (hour.lines[1].longs, hour.lines[1].shorts),
+        (Sum::default(), sum(122_000.0, 1))
     );
-    assert_eq!(hour.markets[1].key, eth.identity());
+    assert_eq!(
+        (hour.lines[2].longs, hour.lines[2].shorts),
+        (sum(4_000.0, 1), Sum::default())
+    );
+    // The one with no worth published is in no total, and the deleverage
+    // in neither side's: each is counted apart, and said.
+    assert_eq!((hour.unvalued, hour.deleverages), (1, 1));
+    assert_eq!(
+        left_out_text(&hour).as_deref(),
+        Some(
+            "1 liquidation has no worth published and is not in the totals. 1 deleverage \
+             closed no one side and is in neither total."
+        )
+    );
     // Four hours reach the liquidation three hours back.
-    let longer = kept.totals(watched(), 0.0, NOW - Window::FourHours.millis());
-    assert_eq!(longer.markets[0].longs, sum(30_500.0, 2));
-    assert_eq!(longer.longs, sum(60_500.0, 3));
-    // A minute reaches two of them.
-    let minute = kept.totals(watched(), 0.0, NOW - MINUTE);
+    let longer = kept.totals(&lines, 0.0, NOW - Window::FourHours.millis());
+    assert_eq!(longer.longs, sum(34_500.0, 3));
+    assert_eq!(longer.lines[1].longs, sum(30_000.0, 1));
+    // A minute reaches three of them.
+    let minute = kept.totals(&lines, 0.0, NOW - MINUTE);
     assert_eq!(
         (minute.longs, minute.shorts),
-        (sum(30_500.0, 2), Sum::default())
+        (sum(4_500.0, 2), Sum::default())
     );
-    let large = kept.totals(watched(), 1_000.0, NOW - Window::Day.millis());
+    assert_eq!((minute.unvalued, minute.deleverages), (0, 1));
+    // Of a minimum size: what is worth less, or not known to be worth as
+    // much, is neither counted nor said to be left out.
+    let large = kept.totals(&lines, 1_000.0, NOW - Window::Day.millis());
     assert_eq!(
         (large.longs, large.shorts),
-        (sum(60_000.0, 2), sum(122_000.0, 1))
+        (sum(34_000.0, 2), sum(122_000.0, 1))
     );
-    // A market that is not among those watched is not counted.
-    let alone = kept.totals([(1, eth.identity(), eth.clone())], 0.0, NOW - HOUR);
+    assert_eq!((large.unvalued, large.deleverages), (0, 0));
+    assert_eq!(left_out_text(&large), None);
     assert_eq!(
-        (alone.longs, alone.shorts),
-        (sum(30_000.0, 1), Sum::default())
+        left_out_text(&Totals {
+            unvalued: 1_200,
+            deleverages: 2,
+            ..Totals::default()
+        })
+        .as_deref(),
+        Some(
+            "1,200 liquidations have no worth published and are not in the totals. 2 \
+             deleverages closed no one side and are in neither total."
+        )
     );
 
-    // What leaves the longest window is let go, and so is a market's when
-    // it is no longer watched.
+    // What leaves the longest window is let go.
     kept.prune(NOW + 22.0 * HOUR);
-    assert_eq!(kept.count(), 4);
-    kept.keep_slots(&[1]);
-    assert_eq!(worth(&kept, 0.0), [30_000.0]);
+    assert_eq!(kept.count(), 5);
+    // The exchange no longer watched whole: what only its line counted
+    // goes, and its market's stay.
+    kept.keep_counted(&lines[1..]);
+    assert_eq!(keys(kept.shown(0.0)), [(1, 0), (1, 1), (0, 4), (0, 1)]);
+    // A lease let go takes its liquidations with it.
+    kept.keep_counted(&lines[2..]);
+    assert_eq!(keys(kept.shown(0.0)), [(1, 0), (1, 1)]);
     kept.prune(NOW + 25.0 * HOUR);
     assert_eq!(kept.count(), 0);
 
     // No more than the cap are kept, the oldest going first, and no more
     // than the list's rows show.
-    let many: Vec<_> = (0..MAX_KEPT as u64 + 10)
-        .map(|at| print(at, HOUR - at as f64, Side::Buy, 1.0, 1.0, true))
-        .collect();
-    kept.add(0, &btc, &many, 0, NOW);
+    for at in 0..MAX_KEPT as u64 + 10 {
+        kept.insert(
+            event(0, at, HOUR - at as f64, "BTCUSDT", short, Some(1.0)),
+            NOW,
+        );
+    }
     assert_eq!(kept.count(), MAX_KEPT);
     let shown = kept.shown(0.0);
     assert_eq!(shown.len(), MAX_SHOWN);
     assert_eq!(shown[0].key(), (0, MAX_KEPT as u64 + 9));
-    let all = kept.totals(watched(), 0.0, NOW - Window::Day.millis());
+    let all = kept.totals(&lines, 0.0, NOW - Window::Day.millis());
     assert_eq!(all.shorts, sum(MAX_KEPT as f64, MAX_KEPT as u32));
+    assert_eq!(all.lines[1].shorts, all.shorts);
 }
 
 #[test]
@@ -343,27 +729,41 @@ fn figures_and_messages_read_as_the_feed_writes_them() {
         "Shorts liquidated in the last 24h: 1.240M in 1,402 liquidations"
     );
 
-    // While no liquidation shows the feed says why, and what it can see.
+    // While no liquidation shows the feed says why, and what it can see:
+    // each source's limits as the capabilities state them.
     let status = |loading: bool, kept: usize| Status {
         loading,
         kept,
         ..Status::default()
     };
-    assert_eq!(waiting_text(&status(true, 3), 1, 0), None);
-    assert_eq!(
-        waiting_text(&status(true, 0), 0, 0).as_deref(),
-        Some("Connecting to the markets' trades…")
+    let planned = plan(
+        &capabilities(),
+        &[hyperliquid(), bybit()],
+        &["binance".to_owned()],
     );
-    let none = waiting_text(&status(false, 0), 0, 50_000).unwrap();
-    assert!(none.starts_with("No liquidations yet. Liquidations show for the markets watched"));
-    assert!(none.contains("there is no feed of every market's"));
+    let notes = &planned.notes;
+    assert_eq!(waiting_text(&status(true, 3), 1, 0, notes), None);
     assert_eq!(
-        waiting_text(&status(false, 3), 0, 50_000).as_deref(),
-        Some("None worth 50K or more yet: 3 smaller ones are hidden.")
+        waiting_text(&status(true, 0), 0, 0, notes).as_deref(),
+        Some("Connecting to the liquidation streams…")
+    );
+    let none = waiting_text(&status(false, 0), 0, 50_000, notes).unwrap();
+    assert_eq!(
+        none,
+        format!("No liquidations yet. {WHAT_SHOWS} Binance: {BINANCE_NOTE} Bybit: {BYBIT_NOTE}")
+    );
+    assert!(none.contains("at most the latest liquidation order per symbol per second"));
+    assert_eq!(
+        waiting_text(&status(false, 0), 0, 0, &[]),
+        Some(format!("No liquidations yet. {WHAT_SHOWS}"))
     );
     assert_eq!(
-        waiting_text(&status(true, 1), 0, 1_000_000).as_deref(),
-        Some("None worth 1M or more yet: 1 smaller one is hidden.")
+        waiting_text(&status(false, 3), 0, 50_000, notes).as_deref(),
+        Some("None worth 50K or more yet: 3 others are hidden.")
+    );
+    assert_eq!(
+        waiting_text(&status(true, 1), 0, 1_000_000, notes).as_deref(),
+        Some("None worth 1M or more yet: 1 other is hidden.")
     );
 }
 
@@ -400,44 +800,6 @@ fn Harness() -> impl IntoElement {
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
-}
-
-/// A request's JSON body.
-fn body(request: &HttpRequest) -> Value {
-    match &request.body {
-        HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
-        _ => Value::Null,
-    }
-}
-
-/// Answers `fetchTrades` with the last seconds' prints. Hyperliquid's: an
-/// ordinary one, a long of 30,000 liquidated and a short of 122,000.
-/// Bybit's: a long of 4,000 liquidated.
-fn stub_trades(request: HttpRequest, reply: StubReply) {
-    let now = unix_ms();
-    let liquidation = |id: &str, ago: f64, side: &str, price: f64, amount: f64| {
-        json!({
-            "id": id,
-            "timestamp": now - ago,
-            "price": price,
-            "amount": amount,
-            "side": side,
-            "type": "LIQUIDATION",
-        })
-    };
-    let trades = if body(&request)["exchange"] == "bybit" {
-        json!([liquidation("1", 10_000.0, "sell", 1_000.0, 4.0)])
-    } else {
-        json!([
-            { "id": "1", "timestamp": now - 40_000.0, "price": 59_000.5, "amount": 1.0, "side": "buy" },
-            liquidation("2", 30_000.0, "sell", 60_000.0, 0.5),
-            liquidation("3", 20_000.0, "buy", 61_000.0, 2.0),
-        ])
-    };
-    let mut response = StubResponse::default();
-    response.status = 200;
-    response.body = serde_json::to_vec(&trades).expect("trades are JSON");
-    reply.send(response);
 }
 
 /// Whether a view on screen matches `selector`.
@@ -481,12 +843,16 @@ fn saved_settings(storage: &MemoryStorage) -> Option<Value> {
     of_tab(&workspace)
 }
 
-/// The harness in a window `width` points wide over the stubbed Ferris,
-/// with its storage and its network.
+/// The harness in a window `width` points wide over a stubbed Ferris
+/// whose capabilities are [`capabilities_json`], with its storage and its
+/// network. Its socket connects nowhere, so no liquidation arrives.
 fn start(width: f32) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&capabilities_json()).expect("capabilities are JSON");
     let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchTrades"),
-        StubRoute::Handler(Arc::new(stub_trades)),
+        format!("GET {FERRIS}/v1/capabilities"),
+        StubRoute::Response(discovered),
     )]));
     let storage = MemoryStorage::new([]);
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -498,55 +864,43 @@ fn start(width: f32) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
     (Headless::start(config).unwrap(), storage, network)
 }
 
+/// What the harness watches, as the totals' lines name each.
+const BINANCE: &str = "Binance (all markets)";
+const HYPERLIQUID: &str = "Hyperliquid BTC/USDC PERP USDC-M";
+const BYBIT: &str = "Bybit BTC/USDT PERP USDT-M";
+
+/// The selector of `name`'s line of the totals with nothing in it.
+fn empty_line(name: &str) -> String {
+    format!("label:{name}: longs 0 in 0 liquidations, shorts 0 in 0 liquidations")
+}
+
 /// The selector of a side's total in the bar, by what it says.
 fn total(closed: &str, window: &str, sum: &str) -> String {
     format!("label:{closed} liquidated in the last {window}: {sum}")
 }
 
 #[test]
-fn a_feed_shows_its_markets_liquidations_and_follows_its_settings() {
-    let (mut app, storage, network) = start(1280.0);
+fn a_feed_lays_out_its_blocks_and_follows_its_settings() {
+    let (mut app, storage, _) = start(1280.0);
     let saved = move || saved_settings(&storage);
 
-    // The liquidations among each market's recent prints, with what each
-    // was worth, and not the ordinary print; one snapshot a market.
-    app.wait_for("122.0K").unwrap();
-    app.wait_for("4.000K").unwrap();
-    for shown in [
-        "60,000.0", "61,000.0", "1,000.00", "30.00K", "BTC/USDC", "BTC/USDT",
-    ] {
-        assert!(app.shows(shown), "{shown}");
+    // Binance whole and the two markets have a line each, and the bar adds
+    // each side up over the hour: nothing yet.
+    app.wait_for(&empty_line(BINANCE)).unwrap();
+    for watched in [HYPERLIQUID, BYBIT] {
+        assert!(on_screen(&app, &empty_line(watched)), "{watched}");
     }
-    assert!(!app.shows("59,000.5"));
-    let asked = network
-        .requests()
-        .into_iter()
-        .filter(|request| request.url.ends_with("/v1/fetchTrades"))
-        .count();
-    assert_eq!(asked, 2);
-    // The bar adds each side up over the hour; each market has its line.
-    app.wait_for(&total("Longs", "1h", "34.00K in 2 liquidations"))
-        .unwrap();
-    assert!(on_screen(
-        &app,
-        &total("Shorts", "1h", "122.0K in 1 liquidation")
-    ));
-    for line in [
-        "label:Hyperliquid BTC/USDC PERP USDC-M: longs 30.00K in 1 liquidation, shorts 122.0K in \
-         1 liquidation",
-        "label:Bybit BTC/USDT PERP USDT-M: longs 4.000K in 1 liquidation, shorts 0 in 0 \
-         liquidations",
-    ] {
-        assert!(on_screen(&app, line), "{line}");
+    for side in ["Longs", "Shorts"] {
+        let sum = total(side, "1h", "0 in 0 liquidations");
+        assert!(on_screen(&app, &sum), "{sum}");
     }
-    // Nothing is said while liquidations show, and no market is asked for.
-    assert!(!on_screen(&app, "id:liquidation-feed-waiting"));
+    // No stream has failed, and no market is asked for.
     assert!(!on_screen(&app, "id:liquidation-feed-failed"));
     assert!(!on_screen(&app, "id:liquidation-feed-add"));
 
     // The blocks meet edge to edge: the bar across the top, 40 points with
     // its line, its two totals side by side from its left edge and as
-    // high as it is; then the markets' titles and a line each.
+    // high as it is.
     let [left, top, width, _] = bounds(&app, "liquidation-feed");
     let bar = bounds(&app, "liquidation-feed-bar");
     assert_eq!(bar, [left, top, width, 40.0]);
@@ -567,10 +921,11 @@ fn a_feed_shows_its_markets_liquidations_and_follows_its_settings() {
     for (shown, expected) in [
         ("Min size", roomy),
         ("Window", roomy),
-        ("(2)", roomy),
+        ("(0)", roomy),
         // Titles and tags are set in capitals.
         ("LONGS 1H", !roomy),
         ("TIME", true),
+        ("MARKET", true),
         ("SIDE", true),
         ("VALUE", true),
         ("PRICE", width > 400.0),
@@ -579,74 +934,61 @@ fn a_feed_shows_its_markets_liquidations_and_follows_its_settings() {
         assert_eq!(app.shows(shown), expected, "{shown} at {width}");
     }
     assert!((longs[2] - shorts[2]).abs() <= 1.0, "{longs:?} {shorts:?}");
+    // Under what the feed says, the lines' titles and a line each.
+    let notes = bounds(&app, "liquidation-feed-notes");
+    let markets = bounds(&app, "liquidation-feed-markets");
     assert_eq!(
-        bounds(&app, "liquidation-feed-markets"),
-        [left, top + 40.0, width, 29.0 + 2.0 * 28.0]
+        (markets[0], markets[2], markets[3]),
+        (left, width, 29.0 + 3.0 * 28.0)
     );
+    assert!(markets[1] >= notes[1] + notes[3], "{markets:?} {notes:?}");
 
     // The settings panel lists the markets, and says what the list means.
     app.press("Widget settings").unwrap();
     app.wait_for("id:liquidation-feed-settings").unwrap();
-    assert!(on_screen(
-        &app,
-        "label:Replace Hyperliquid BTC/USDC PERP USDC-M"
-    ));
-    assert!(on_screen(&app, "label:Replace Bybit BTC/USDT PERP USDT-M"));
-    assert!(
-        app.shows("Liquidations show for these markets only: there is no feed of every market's.")
-    );
+    for market in [HYPERLIQUID, BYBIT] {
+        assert!(on_screen(&app, &format!("label:Replace {market}")));
+    }
+    assert!(app.shows(WHAT_SHOWS));
 
-    // A minimum size hides and uncounts what is worth less.
+    // The minimum size and the totals' window are saved, and the bar
+    // names the window.
     app.press("Minimum size").unwrap();
     app.press("50K").unwrap();
     app.wait_until("the minimum size saved", WAIT, |_| {
         saved().is_some_and(|settings| settings["minSize"] == 50_000)
     })
     .unwrap();
-    app.wait_for(&total("Longs", "1h", "0 in 0 liquidations"))
-        .unwrap();
-    app.wait_for_gone("4.000K", WAIT).unwrap();
-    assert!(app.shows("122.0K") && !app.shows("60,000.0"));
-
-    // The window is the totals'.
     app.press("Totals window").unwrap();
     app.press("5m").unwrap();
-    app.wait_for(&total("Shorts", "5m", "122.0K in 1 liquidation"))
+    app.wait_for(&total("Shorts", "5m", "0 in 0 liquidations"))
         .unwrap();
-    assert_eq!(
-        saved().map(|settings| settings["window"].clone()),
-        Some(json!("5m"))
-    );
-
-    // With none of the size to show, the feed says so.
-    app.press("Minimum size").unwrap();
-    app.press("1M").unwrap();
-    app.wait_for("None worth 1M or more yet: 3 smaller ones are hidden.")
-        .unwrap();
-    app.wait_for_gone("61,000.0", WAIT).unwrap();
-    app.press("Minimum size").unwrap();
-    app.press("Any").unwrap();
-    app.wait_for("4.000K").unwrap();
-
-    // × stops watching a market: its liquidations go with it.
-    app.press("label:Remove Bybit BTC/USDT PERP USDT-M")
-        .unwrap();
-    app.wait_for_gone("4.000K", WAIT).unwrap();
-    app.wait_for(&total("Longs", "5m", "30.00K in 1 liquidation"))
-        .unwrap();
-    assert!(app.shows("122.0K"));
-
-    // With no market left the feed asks for one, and says what it follows.
-    app.press("label:Remove Hyperliquid BTC/USDC PERP USDC-M")
-        .unwrap();
-    app.wait_until("no market saved", WAIT, |_| {
-        saved().is_some_and(|settings| settings["markets"] == json!([]))
+    app.wait_until("the window saved", WAIT, |_| {
+        saved().is_some_and(|settings| settings["window"] == "5m")
     })
     .unwrap();
-    app.wait_for_gone("122.0K", WAIT).unwrap();
-    assert!(app.shows(
-        "Liquidations show for the markets watched here only: there is no feed of every market's."
-    ));
+
+    // Unchecked, Binance is no longer watched whole, and × stops watching
+    // a market: with one thing left to watch, the lines go.
+    app.press("id:liquidation-feed-settings-whole-binance")
+        .unwrap();
+    app.wait_for_gone(&empty_line(BINANCE), WAIT).unwrap();
+    assert!(on_screen(&app, &empty_line(BYBIT)));
+    app.press(&format!("label:Remove {BYBIT}")).unwrap();
+    app.wait_for_gone(&empty_line(BYBIT), WAIT).unwrap();
+    assert!(!on_screen(&app, "id:liquidation-feed-markets"));
+
+    // With nothing left the feed asks for a market, and says what it
+    // follows.
+    app.press(&format!("label:Remove {HYPERLIQUID}")).unwrap();
+    app.wait_until("nothing saved to watch", WAIT, |_| {
+        saved().is_some_and(|settings| {
+            settings["markets"] == json!([]) && settings["exchanges"] == json!([])
+        })
+    })
+    .unwrap();
+    app.wait_for("id:liquidation-feed-no-market").unwrap();
+    assert!(app.shows(WHAT_SHOWS));
     // One piece in the middle of the body, no wider than its most and
     // with room around it.
     let piece = bounds(&app, "liquidation-feed-no-market");
@@ -670,10 +1012,7 @@ fn a_feed_shows_its_markets_liquidations_and_follows_its_settings() {
 #[test]
 fn a_narrow_feed_keeps_what_matters_most() {
     let (mut app, ..) = start(360.0);
-    app.wait_for("122.0K").unwrap();
-    app.wait_for("4.000K").unwrap();
-    app.wait_for(&total("Longs", "1h", "34.00K in 2 liquidations"))
-        .unwrap();
+    app.wait_for(&empty_line(BINANCE)).unwrap();
     let [left, top, width, _] = bounds(&app, "liquidation-feed");
     assert!(width <= 400.0, "{width}");
 
@@ -686,17 +1025,17 @@ fn a_narrow_feed_keeps_what_matters_most() {
     assert_eq!((longs[0], longs[1], longs[3]), (left, top, 39.0));
     assert_eq!(shorts[0], longs[0] + longs[2]);
     assert_eq!(shorts[0] + shorts[2], left + width);
-    for hidden in ["Min size", "Window", "(2)", "(1)"] {
+    for hidden in ["Min size", "Window", "(0)"] {
         assert!(!app.shows(hidden), "{hidden}");
     }
     assert!(app.shows("LONGS 1H") && app.shows("SHORTS 1H"));
 
-    // With several markets the liquidations say when, where, which side
-    // and what they were worth: no price and no size.
-    for shown in ["TIME", "MARKET", "SIDE", "VALUE", "30.00K", "BTC/USDC"] {
+    // With several things watched the liquidations say when, where, which
+    // side and what they were worth: no price and no size.
+    for shown in ["TIME", "MARKET", "SIDE", "VALUE"] {
         assert!(app.shows(shown), "{shown}");
     }
-    for hidden in ["PRICE", "SIZE", "60,000.0", "61,000.0", "1,000.00"] {
+    for hidden in ["PRICE", "SIZE"] {
         assert!(!app.shows(hidden), "{hidden}");
     }
 
@@ -706,9 +1045,81 @@ fn a_narrow_feed_keeps_what_matters_most() {
     assert!(app.shows("Minimum size") && app.shows("Totals window"));
     // One market: its liquidations need no Market column, and have room
     // for their prices.
-    app.press("label:Remove Bybit BTC/USDT PERP USDT-M")
+    app.press("id:liquidation-feed-settings-whole-binance")
         .unwrap();
-    app.wait_for("60,000.0").unwrap();
-    assert!(app.shows("PRICE") && !app.shows("MARKET") && !app.shows("SIZE"));
+    app.wait_for_gone(&empty_line(BINANCE), WAIT).unwrap();
+    app.press(&format!("label:Remove {BYBIT}")).unwrap();
+    app.wait_for("PRICE").unwrap();
+    assert!(!app.shows("MARKET") && !app.shows("SIZE"));
     assert!(!on_screen(&app, "id:liquidation-feed-markets"));
+}
+
+#[test]
+fn a_feed_reads_each_exchange_as_its_capabilities_say() {
+    let (mut app, storage, network) = start(1280.0);
+    let saved = move || saved_settings(&storage);
+    let line = empty_line;
+
+    // Binance is watched whole, beside the two markets: a line each, and
+    // the liquidations name their markets.
+    app.wait_for(&line("Binance (all markets)")).unwrap();
+    for watched in [
+        "Hyperliquid BTC/USDC PERP USDC-M",
+        "Bybit BTC/USDT PERP USDT-M",
+    ] {
+        assert!(on_screen(&app, &line(watched)), "{watched}");
+    }
+    assert!(app.shows("MARKET") && app.shows("ALL MARKETS"));
+    let [left, top, width, _] = bounds(&app, "liquidation-feed");
+    // Hyperliquid publishes none, and the feed says so, with why.
+    let silent = format!("No liquidations from Hyperliquid: {HYPERLIQUID_NOTE}.");
+    app.wait_for(&silent).unwrap();
+    let notes = bounds(&app, "liquidation-feed-notes");
+    assert_eq!((notes[0], notes[1], notes[2]), (left, top + 40.0, width));
+    // The channel is the one source: no market's trades are asked for,
+    // Bybit's included.
+    app.wait_for("Connecting to the liquidation streams…")
+        .unwrap();
+    let asked = network
+        .requests()
+        .into_iter()
+        .filter(|request| request.url.ends_with("/v1/fetchTrades"))
+        .count();
+    assert_eq!(asked, 0);
+
+    // The settings panel says what each source is and what its limits
+    // are, as the capabilities state them, and offers Binance whole.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-feed-settings").unwrap();
+    for said in [
+        WHAT_SHOWS.to_owned(),
+        format!("Binance: {BINANCE_NOTE}"),
+        format!("Bybit: {BYBIT_NOTE}"),
+    ] {
+        assert!(app.shows(&said), "{said}");
+    }
+    assert!(on_screen(
+        &app,
+        "id:liquidation-feed-settings >> label:Watch every market of Binance"
+    ));
+    assert!(!on_screen(&app, "label:Watch every market of Bybit"));
+
+    // Unchecked, the exchange is no longer watched whole: its line and
+    // its limits go, and the choice is saved.
+    app.press("id:liquidation-feed-settings-whole-binance")
+        .unwrap();
+    app.wait_until("no exchange saved", WAIT, |_| {
+        saved().is_some_and(|settings| settings["exchanges"] == json!([]))
+    })
+    .unwrap();
+    app.wait_for_gone(&line("Binance (all markets)"), WAIT)
+        .unwrap();
+    app.wait_for_gone(&format!("Binance: {BINANCE_NOTE}"), WAIT)
+        .unwrap();
+    assert!(on_screen(&app, &line("Bybit BTC/USDT PERP USDT-M")));
+    // Checked again, it is the default again: nothing is saved of it.
+    app.press("id:liquidation-feed-settings-whole-binance")
+        .unwrap();
+    app.wait_for(&line("Binance (all markets)")).unwrap();
+    assert!(saved().is_some_and(|settings| settings.get("exchanges").is_none()));
 }

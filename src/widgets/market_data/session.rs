@@ -31,8 +31,18 @@ use crate::{
 /// How often the figures are made again while shown: the 24 hours move on,
 /// and a statistic turns stale without new data.
 const TICK: Duration = Duration::from_secs(1);
-/// The candles the last 24 hours are read from.
+/// The candles the price is streamed from, and the last 24 hours read
+/// from where the statistics do not carry them.
 const BARS: Timeframe = Timeframe::H1;
+
+/// The market's hourly candles as the session holds them.
+struct Leased {
+    market: MarketSelection,
+    /// Whether their history was asked for: the last 24 hours are read
+    /// from them only then.
+    history: bool,
+    feed: CandleFeed,
+}
 
 /// One scope the session polls, and its query's state.
 #[derive(Clone)]
@@ -95,35 +105,68 @@ impl MarketDataSession {
             })
         };
 
+        // The statistics of the market's exchange, for its product.
+        let feeds = signal(Vec::<Feed>::new());
+        let polled = computed(move || market.with(|market| (market.exchange.clone(), market.kind)));
+        // Whose scopes `feeds` lists; `None` until the capabilities said.
+        let scoped = signal(None::<Polled>);
+        follow_scopes(scope, ferris.clone(), found, polled, feeds, scoped);
+        let discovery_state = computed(move || {
+            found.with(|state| match (&state.data, &state.error) {
+                (None, None) => Discovery::Loading,
+                (None, Some(error)) => Discovery::Failed(error.message.clone()),
+                // Known once the scopes listed are this market's: until
+                // then nothing says what its statistics carry.
+                _ if scoped.with(|scoped| *scoped != Some(polled.get())) => Discovery::Loading,
+                _ => Discovery::Known,
+            })
+        });
+
+        // Whether a figure of the last 24 hours is not in the market's
+        // statistics (an older backend, a venue that publishes none, a
+        // member it never fills): the candles' history is asked for only
+        // then. Followed whether the widget shows or not.
+        let wants_history = computed(move || {
+            let known = discovery_state.get();
+            let snaps = snaps_of(feeds);
+            market.with(|market| stats_of(market, &known, &snaps, unix_ms()).wants_candles())
+        });
+
         // The market's hourly candles, leased for as long as it is the
-        // market shown: a hidden widget keeps them, so showing it is instant.
-        let candles: Rc<RefCell<Option<CandleFeed>>> = Rc::default();
+        // market shown: a hidden widget keeps them, so showing it is
+        // instant. The bar forming is the price, streamed; the bars before
+        // it are asked for only when a figure is theirs to say, and then
+        // kept for as long as the market is shown.
+        let candles: Rc<RefCell<Option<Leased>>> = Rc::default();
         {
-            let (ferris, candles, mark) = (ferris.clone(), candles.clone(), mark.clone());
+            let (candles, mark) = (candles.clone(), mark.clone());
             effect(move || {
                 let market = market.get();
+                let history = wants_history.get();
                 untracked(|| {
+                    let kept = candles.borrow().as_ref().is_some_and(|leased| {
+                        leased.market == market && (leased.history || !history)
+                    });
+                    if kept {
+                        return;
+                    }
                     let changed = mark.clone();
                     // Leased before the old one goes.
-                    let next = ferris.candles(&market, BARS, move || changed());
-                    let previous = candles.borrow_mut().replace(next);
+                    let feed = if history {
+                        ferris.candles(&market, BARS, move || changed())
+                    } else {
+                        ferris.live_candles(&market, BARS, move || changed())
+                    };
+                    let previous = candles.borrow_mut().replace(Leased {
+                        market,
+                        history,
+                        feed,
+                    });
                     drop(previous);
                 });
                 mark();
             });
         }
-
-        // The statistics of the market's exchange, for its product.
-        let feeds = signal(Vec::<Feed>::new());
-        let polled = computed(move || market.with(|market| (market.exchange.clone(), market.kind)));
-        follow_scopes(scope, ferris, found, polled, feeds);
-        let discovery_state = computed(move || {
-            found.with(|state| match (&state.data, &state.error) {
-                (None, None) => Discovery::Loading,
-                (None, Some(error)) => Discovery::Failed(error.message.clone()),
-                _ => Discovery::Known,
-            })
-        });
 
         let quote = signal(Quote::default());
         let stats = signal(
@@ -168,20 +211,7 @@ impl MarketDataSession {
                 effect(move || {
                     tick.get();
                     let now = unix_ms();
-                    let snaps: Vec<FeedSnap> = feeds.with(|feeds| {
-                        feeds
-                            .iter()
-                            .map(|feed| {
-                                feed.state.with(|state| {
-                                    FeedSnap::new(
-                                        feed.scope.clone(),
-                                        state.data.clone(),
-                                        state.error.clone(),
-                                    )
-                                })
-                            })
-                            .collect()
-                    });
+                    let snaps = snaps_of(feeds);
                     let known = discovery_state.get();
                     let next = market.with(|market| stats_of(market, &known, &snaps, now));
                     stats.set(next);
@@ -199,12 +229,13 @@ impl MarketDataSession {
                     let held = candles
                         .borrow()
                         .as_ref()
-                        .map_or_else(Held::default, |feed| held(feed, now));
-                    let (last, trouble) =
-                        stats.with_untracked(|stats| (stats.last, stats.trouble.clone()));
+                        .map_or_else(Held::default, |leased| held(leased, now));
+                    let (last, day, trouble) = stats.with_untracked(|stats| {
+                        (stats.last, stats.day.clone(), stats.trouble.clone())
+                    });
                     let live = live_of(heard.get(), held.last, last);
                     let next = market.with_untracked(|market| {
-                        Quote::of(market, live, &held, trouble.as_deref())
+                        Quote::of(market, live, &held, day.as_ref(), trouble.as_deref())
                     });
                     quote.try_set(next);
                 })
@@ -244,10 +275,30 @@ impl MarketDataSession {
     }
 }
 
-/// What `feed` holds as of `now` (Unix seconds).
-fn held(feed: &CandleFeed, now: f64) -> Held {
-    let (day, last) =
-        feed.with_candles(|bars| (day_of(bars, now), bars.last().map(|bar| bar.close)));
+/// The feeds' statistics as they stand (tracked).
+fn snaps_of(feeds: Signal<Vec<Feed>>) -> Vec<FeedSnap> {
+    feeds.with(|feeds| {
+        feeds
+            .iter()
+            .map(|feed| {
+                feed.state.with(|state| {
+                    FeedSnap::new(feed.scope.clone(), state.data.clone(), state.error.clone())
+                })
+            })
+            .collect()
+    })
+}
+
+/// What `leased` holds as of `now` (Unix seconds): the newest bar's close,
+/// and the last 24 hours where its history was asked for.
+fn held(leased: &Leased, now: f64) -> Held {
+    let feed = &leased.feed;
+    let (day, last) = feed.with_candles(|bars| {
+        (
+            leased.history.then(|| day_of(bars, now)).flatten(),
+            bars.last().map(|bar| bar.close),
+        )
+    });
     Held {
         day,
         last,
@@ -274,13 +325,15 @@ fn instrument(market: &MarketSelection) -> Option<&str> {
 /// again soon is instant), and a kept scope keeps its watch and its data.
 /// Every field is asked for, which is what the Market Screener and the
 /// search's ranking ask: a scope one of them polls is the same request.
-/// Runs under the session, so the watches live as long as it does.
+/// `scoped` says whose scopes `feeds` lists. Runs under the session, so
+/// the watches live as long as it does.
 fn follow_scopes(
     session: SessionScope,
     ferris: Ferris,
     discovery: ReadSignal<QueryState<Capabilities>>,
     polled: Memo<Polled>,
     feeds: Signal<Vec<Feed>>,
+    scoped: Signal<Option<Polled>>,
 ) {
     let watches: Watches = Rc::default();
     let followed: RefCell<Option<(Rc<Capabilities>, Polled)>> = RefCell::new(None);
@@ -333,6 +386,7 @@ fn follow_scopes(
                     })
                     .collect()
             }));
+            scoped.set(Some((exchange, kind)));
         });
     });
 }

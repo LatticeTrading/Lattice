@@ -5,7 +5,8 @@
 //! A selection is saved under the old app's member names. Its request
 //! symbol is what Ferris is asked for; a few venues' saved symbols are
 //! known aliases of what the server streams under (Apex `BTC/USDT` for
-//! `BTC/USDT:USDT`, KuCoin and Bitfinex pairs without their settlement),
+//! `BTC/USDT:USDT`, KuCoin and Bitfinex pairs without their settlement,
+//! Extended's `BTC/USD:USD` for `BTC/USDC:USDC`),
 //! and are repaired here, where the market is selected, never by loosening
 //! the socket's routing.
 //!
@@ -28,5 +29,7 @@ mod selection;
 
 pub(super) use catalog_row::{Derived, extended_symbol, hyperliquid_symbol};
 pub use routing::RestTarget;
-pub(super) use routing::{Requested, apex_symbol, bitfinex_symbol, kucoin_symbol};
+pub(super) use routing::{
+    Requested, apex_symbol, bitfinex_symbol, extended_wire_symbol, kucoin_symbol,
+};
 pub use selection::{MarketKey, MarketSelection, MarketType};

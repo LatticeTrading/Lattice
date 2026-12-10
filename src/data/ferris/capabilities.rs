@@ -45,7 +45,7 @@ pub struct Features {
     /// REST operations by feature name ([`Operation::feature`]).
     pub snapshot: BTreeMap<String, Feature>,
     /// Realtime channels by name (`trades`, `orderbook`, `ohlcv`,
-    /// `marketstats`).
+    /// `liquidations`, `marketstats`).
     pub realtime: BTreeMap<String, Feature>,
 }
 
@@ -193,6 +193,59 @@ impl Capabilities {
                 feature.availability(product)
             })
     }
+
+    /// Where `exchange`'s liquidations are read from (for markets of
+    /// `product` when given), by what its `liquidations` channel says:
+    ///
+    /// - advertised (`supported`, or `partial`: Binance, whose stream
+    ///   undercounts): the channel, one topic for every market where its
+    ///   `marketScope` is `allMarkets`, else one per market;
+    /// - denied, or not described at all: none, with the reason the
+    ///   backend gives where it gives one. That includes a venue whose
+    ///   prints are marked in its REST history alone (Phoenix): its live
+    ///   trades never will be.
+    pub fn liquidations(&self, exchange: &str, product: Option<Product>) -> LiquidationSource {
+        let feature = self.exchange(exchange).and_then(|exchange| {
+            exchange
+                .features
+                .realtime
+                .get(Channel::Liquidations.as_str())
+        });
+        let Some(feature) = feature else {
+            return LiquidationSource::None(None);
+        };
+        match feature.availability(product) {
+            Availability::Supported => LiquidationSource::Channel {
+                every_market: feature.market_scope.as_deref() == Some("allMarkets"),
+                partial: feature.state == CapabilityState::Partial,
+                note: feature.message.clone(),
+            },
+            Availability::Unknown | Availability::Unsupported => {
+                LiquidationSource::None(feature.message.clone().or_else(|| feature.reason.clone()))
+            }
+        }
+    }
+}
+
+/// Where an exchange's liquidations are read from
+/// ([`Capabilities::liquidations`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiquidationSource {
+    /// Ferris's `liquidations` channel.
+    Channel {
+        /// One topic carries every market's
+        /// ([`Ferris::exchange_liquidations`]), and a topic that names a
+        /// market is refused; else each market has its own
+        /// ([`Ferris::liquidations`]).
+        every_market: bool,
+        /// The channel does not carry every liquidation (Binance
+        /// publishes at most one per market per second).
+        partial: bool,
+        /// What the backend says of the source and its limits.
+        note: Option<String>,
+    },
+    /// The exchange publishes none, and why where the backend says.
+    None(Option<String>),
 }
 
 /// What a feature needs of a market's exchange: an operation, a realtime

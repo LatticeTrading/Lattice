@@ -319,9 +319,15 @@ pub static VENUES: &[Venue] = &[
         name: "Extended",
         defillama: Some("extended"),
         logo: logo!("extended"),
-        // Its routed symbol is a 400 there (checked live 2026-11-14).
+        // BTC/USD and ETH/USD are listed as spot and as perpetuals, so a
+        // topic or request without the product is refused as ambiguous
+        // (checked live 2026-12-10).
+        routes_by_type: &[MarketType::Perp],
+        // Its candle history is asked for by catalog id, as the old app
+        // sent it; the routed symbol was a 400 there on 2026-11-14.
         candles_by_type: true,
         derive_symbol: Some(market::extended_symbol),
+        repair_symbol: Some(market::extended_wire_symbol),
         stats_profiles: PERP,
         settlement_volume: SettlementVolume::Always,
         ..DEFAULT

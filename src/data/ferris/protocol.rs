@@ -4,10 +4,16 @@
 //!
 //! ```json
 //! {"op":"subscribe","channel":"trades","exchange":"binance","symbol":"BTC/USDT","params":{}}
+//! {"op":"subscribe","channel":"liquidations","exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}
+//! {"op":"subscribe","channel":"liquidations","exchange":"binance","params":{}}
 //! {"op":"subscribe","channel":"marketstats","exchange":"binance","params":{},"marketIds":null,"fields":["funding"]}
 //! {"op":"unsubscribe", ...the same members...}
 //! {"op":"ping"}
 //! ```
+//!
+//! A `liquidations` topic of a venue whose source is one stream for every
+//! market (Binance) has no `symbol` ([`FerrisTopic::all_markets`]); the
+//! server names it `"symbol":"*"`, and so does its key here.
 //!
 //! Server frames carry a `type`: `pong`; `subscribed` / `alreadySubscribed`
 //! / `unsubscribed` with the `topic`; `warning` / `error` with `code`,
@@ -22,6 +28,12 @@
 //! market is selected, never by loosening routing here. The socket does
 //! report it: the unrouted key, and the acknowledged topic of the same
 //! channel and exchange it most likely belongs to, are in its status.
+//!
+//! An acknowledgement names no channel, so it is the one subscribed topic
+//! with its exchange, symbol and params. When several are (a market's
+//! `trades` and its `liquidations` differ by nothing else), it cannot say
+//! which: the socket is given them all and marks the first still waiting
+//! ([`Inbound::AcknowledgedOne`]), each of them getting one in its turn.
 
 use serde_json::{Map, Value, json};
 
@@ -38,6 +50,10 @@ pub enum Channel {
     /// Rejected by the deployed backend today (no ticker capability); kept
     /// so capability checks can name it.
     Ticker,
+    /// Forced executions (liquidations and deleverages), where the venue
+    /// publishes them: one topic per market, or one for every market
+    /// ([`FerrisTopic::all_markets`]). Since the backend of 2026-12-10.
+    Liquidations,
 }
 
 impl Channel {
@@ -47,6 +63,7 @@ impl Channel {
             Self::OrderBook => "orderbook",
             Self::Ohlcv => "ohlcv",
             Self::Ticker => "ticker",
+            Self::Liquidations => "liquidations",
         }
     }
 
@@ -57,10 +74,17 @@ impl Channel {
             Self::OrderBook => "Order book",
             Self::Ohlcv => "Candles",
             Self::Ticker => "Price",
+            Self::Liquidations => "Liquidations",
         }
     }
 
-    pub const ALL: [Self; 4] = [Self::Trades, Self::OrderBook, Self::Ohlcv, Self::Ticker];
+    pub const ALL: [Self; 5] = [
+        Self::Trades,
+        Self::OrderBook,
+        Self::Ohlcv,
+        Self::Ticker,
+        Self::Liquidations,
+    ];
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
@@ -71,6 +95,8 @@ impl Channel {
 
 /// The statistics channel, whose topics are scopes rather than symbols.
 const MARKET_STATS: &str = "marketstats";
+/// The symbol the server gives a topic of every market of an exchange.
+pub const ALL_MARKETS: &str = "*";
 
 /// What can be subscribed to.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +137,14 @@ impl FerrisTopic {
             symbol: symbol.to_owned(),
             params: params_object(params)?,
         })
+    }
+
+    /// `channel` of every market of `exchange` at once, for a channel a
+    /// venue serves as one stream (Binance's `liquidations`): a market
+    /// topic with no symbol of its own, which the server names
+    /// [`ALL_MARKETS`].
+    pub fn all_markets(channel: Channel, exchange: &str, params: Value) -> Result<Self, ApiError> {
+        Self::market(channel, exchange, ALL_MARKETS, params)
     }
 
     /// The statistics projection of `fields` for the `market_ids` (none:
@@ -197,7 +231,11 @@ impl FerrisTopic {
                 params,
             } => Subject {
                 exchange: exchange.clone(),
-                name: symbol.clone(),
+                name: if symbol == ALL_MARKETS {
+                    "All markets".to_owned()
+                } else {
+                    symbol.clone()
+                },
                 detail: described([channel.label().to_owned(), params_label(params)]),
             },
             Self::MarketStats {
@@ -223,6 +261,17 @@ impl FerrisTopic {
 
     fn frame(&self, op: &str) -> String {
         match self {
+            Self::Market {
+                channel,
+                exchange,
+                symbol,
+                params,
+            } if symbol == ALL_MARKETS => json!({
+                "op": op,
+                "channel": channel.as_str(),
+                "exchange": exchange,
+                "params": params,
+            }),
             Self::Market {
                 channel,
                 exchange,
@@ -314,7 +363,7 @@ pub struct FerrisPush {
 }
 
 impl FerrisPush {
-    /// `trades`, `orderbook`, `ohlcv` or `marketstats`.
+    /// `trades`, `orderbook`, `ohlcv`, `liquidations` or `marketstats`.
     pub fn channel(&self) -> &str {
         &self.channel
     }
@@ -388,22 +437,33 @@ impl SocketProtocol for FerrisProtocol {
             .and_then(Value::as_str)
             .or(kind)
             .and_then(Channel::parse);
-        let key = incoming_key(&frame, channel, known);
+        let mut keys = incoming_keys(&frame, channel, known);
+        // The one topic a frame is about; none when it fits several.
+        let single = |keys: &mut Vec<String>| match keys.len() {
+            1 => keys.pop(),
+            _ => None,
+        };
         match kind {
             Some("pong") => Inbound::Pong,
-            Some("subscribed" | "alreadySubscribed") => {
-                key.map_or(Inbound::Ignored, Inbound::Acknowledged)
-            }
-            Some("unsubscribed") => key.map_or(Inbound::Ignored, Inbound::Dropped),
+            Some("subscribed" | "alreadySubscribed") => match keys.len() {
+                0 => Inbound::Ignored,
+                1 => Inbound::Acknowledged(keys.remove(0)),
+                _ => Inbound::AcknowledgedOne(keys),
+            },
+            Some("unsubscribed") => match keys.len() {
+                0 => Inbound::Ignored,
+                1 => Inbound::Dropped(keys.remove(0)),
+                _ => Inbound::DroppedOne(keys),
+            },
             Some(kind @ ("warning" | "error")) => Inbound::Issue {
-                key,
+                key: single(&mut keys),
                 fatal: kind == "error",
                 code: text_of("code"),
                 message: text_of("message"),
             },
-            Some(MARKET_STATS) => data(MARKET_STATS, key, frame),
+            Some(MARKET_STATS) => data(MARKET_STATS, single(&mut keys), frame),
             _ => match channel {
-                Some(channel) => data(channel.as_str(), key, frame),
+                Some(channel) => data(channel.as_str(), single(&mut keys), frame),
                 None => Inbound::Ignored,
             },
         }
@@ -420,58 +480,174 @@ fn data(channel: &str, key: Option<String>, frame: Map<String, Value>) -> Inboun
     }
 }
 
-/// The key of the topic a server frame echoes, normalized as subscriptions
-/// are; `None` when it echoes none (or one that is not valid). A market
-/// topic in a frame without a channel (acknowledgements, issues) is the one
-/// `known` topic on any channel with its exchange, symbol and params, when
-/// exactly one is.
-fn incoming_key(
+/// The keys of the topics a server frame may be about, normalized as
+/// subscriptions are: none when it echoes no topic (or one that is not
+/// valid), and one when it names its channel or is a statistics topic. A
+/// market topic in a frame without a channel (acknowledgements, issues)
+/// is every `known` topic with its exchange, symbol and params, in the
+/// channels' order: usually one, and several when a market's topics
+/// differ by channel alone (its `trades` and its `liquidations`).
+fn incoming_keys(
     frame: &Map<String, Value>,
     channel: Option<Channel>,
     known: &dyn Fn(&str) -> bool,
-) -> Option<String> {
-    let topic = frame.get("topic")?.as_object()?;
-    let exchange = topic.get("exchange")?.as_str()?;
-    let params = topic.get("params").cloned().unwrap_or(Value::Null);
-    // Statistics topics carry fields and never a symbol.
-    if let Some(fields) = topic.get("fields").and_then(Value::as_array)
-        && !topic.contains_key("symbol")
-    {
-        let strings = |items: &Vec<Value>| -> Option<Vec<String>> {
-            items
-                .iter()
-                .map(|item| item.as_str().map(str::to_owned))
-                .collect()
+) -> Vec<String> {
+    let read = || -> Option<Vec<String>> {
+        let topic = frame.get("topic")?.as_object()?;
+        let exchange = topic.get("exchange")?.as_str()?;
+        let params = topic.get("params").cloned().unwrap_or(Value::Null);
+        // Statistics topics carry fields and never a symbol.
+        if let Some(fields) = topic.get("fields").and_then(Value::as_array)
+            && !topic.contains_key("symbol")
+        {
+            let strings = |items: &Vec<Value>| -> Option<Vec<String>> {
+                items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            };
+            let market_ids = match topic.get("marketIds") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(ids) => strings(ids.as_array()?)?,
+            };
+            let stats = FerrisTopic::market_stats(exchange, params, market_ids, strings(fields)?);
+            return Some(stats.ok().map(|topic| topic.key()).into_iter().collect());
+        }
+        let symbol = topic.get("symbol")?.as_str()?;
+        let key_on = |channel: Channel| {
+            FerrisTopic::market(channel, exchange, symbol, params.clone())
+                .ok()
+                .map(|topic| topic.key())
         };
-        let market_ids = match topic.get("marketIds") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(ids) => strings(ids.as_array()?)?,
-        };
-        return FerrisTopic::market_stats(exchange, params, market_ids, strings(fields)?)
-            .ok()
-            .map(|topic| topic.key());
-    }
-    let symbol = topic.get("symbol")?.as_str()?;
-    let key_on = |channel: Channel| {
-        FerrisTopic::market(channel, exchange, symbol, params.clone())
-            .ok()
-            .map(|topic| topic.key())
+        let channel = channel.or_else(|| {
+            topic
+                .get("channel")
+                .and_then(Value::as_str)
+                .and_then(Channel::parse)
+        });
+        Some(match channel {
+            Some(channel) => key_on(channel).into_iter().collect(),
+            None => Channel::ALL
+                .into_iter()
+                .filter_map(key_on)
+                .filter(|key| known(key))
+                .collect(),
+        })
     };
-    let channel = channel.or_else(|| {
-        topic
-            .get("channel")
-            .and_then(Value::as_str)
-            .and_then(Channel::parse)
-    });
-    if let Some(channel) = channel {
-        return key_on(channel);
+    read().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decoded(frame: &Value, known: &[&str]) -> Inbound<FerrisPush> {
+        let known = |key: &str| known.contains(&key);
+        FerrisProtocol.decode(&WebSocketData::Text(frame.to_string()), &known)
     }
-    let mut candidates = Channel::ALL
-        .into_iter()
-        .filter_map(key_on)
-        .filter(|key| known(key));
-    match (candidates.next(), candidates.next()) {
-        (Some(key), None) => Some(key),
-        _ => None,
+
+    #[test]
+    fn a_liquidations_topic_names_its_market_or_every_market() {
+        let market = FerrisTopic::market(
+            Channel::Liquidations,
+            "Bybit",
+            "BTC/USDT:USDT",
+            json!({ "category": "linear" }),
+        )
+        .unwrap();
+        assert_eq!(
+            market.key(),
+            r#"liquidations:bybit:BTC/USDT:USDT:{"category":"linear"}"#
+        );
+        let frame: Value = serde_json::from_str(&market.frame("subscribe")).unwrap();
+        assert_eq!(
+            frame,
+            json!({
+                "op": "subscribe", "channel": "liquidations", "exchange": "bybit",
+                "symbol": "BTC/USDT:USDT", "params": { "category": "linear" },
+            })
+        );
+
+        // One stream for every market: no symbol is sent, and the server
+        // names the topic `*` (as production acknowledged it, 2026-12-10).
+        let all = FerrisTopic::all_markets(Channel::Liquidations, "binance", Value::Null).unwrap();
+        assert_eq!(all.key(), "liquidations:binance:*:{}");
+        let frame: Value = serde_json::from_str(&all.frame("unsubscribe")).unwrap();
+        assert_eq!(
+            frame,
+            json!({
+                "op": "unsubscribe", "channel": "liquidations", "exchange": "binance",
+                "params": {},
+            })
+        );
+        assert_eq!(all.subject().name, "All markets");
+        let topic = json!({ "exchange": "binance", "symbol": "*", "params": {} });
+        let acknowledged = json!({ "type": "subscribed", "op": "subscribe", "topic": topic });
+        assert!(matches!(
+            decoded(&acknowledged, &["liquidations:binance:*:{}"]),
+            Inbound::Acknowledged(key) if key == all.key()
+        ));
+        // Its frames route by that key, snapshot and update alike.
+        let frame = json!({
+            "type": "liquidations", "topic": topic, "mode": "snapshot", "data": [],
+        });
+        match decoded(&frame, &[]) {
+            Inbound::Data {
+                route: Route::Topic(key),
+                message,
+            } => {
+                assert_eq!(key, all.key());
+                assert_eq!(message.channel(), "liquidations");
+                assert_eq!(message.envelope()["mode"], "snapshot");
+            }
+            _ => panic!("a liquidations frame is data for its topic"),
+        }
+    }
+
+    #[test]
+    fn an_acknowledgement_that_fits_two_channels_names_both() {
+        // A market's trades and its liquidations differ by channel alone,
+        // which an acknowledgement does not say.
+        let topic = json!({ "exchange": "extended", "symbol": "BTC/USDC:USDC", "params": { "type": "perp" } });
+        let trades = r#"trades:extended:BTC/USDC:USDC:{"type":"perp"}"#;
+        let liquidations = r#"liquidations:extended:BTC/USDC:USDC:{"type":"perp"}"#;
+        let acknowledged = json!({ "type": "subscribed", "op": "subscribe", "topic": topic });
+        let dropped = json!({ "type": "unsubscribed", "op": "unsubscribe", "topic": topic });
+
+        // One of them subscribed: it is that one's.
+        assert!(matches!(
+            decoded(&acknowledged, &[liquidations]),
+            Inbound::Acknowledged(key) if key == liquidations
+        ));
+        assert!(matches!(
+            decoded(&dropped, &[trades]),
+            Inbound::Dropped(key) if key == trades
+        ));
+        // Both: either's, for the socket to give to the one still waiting.
+        assert!(matches!(
+            decoded(&acknowledged, &[trades, liquidations]),
+            Inbound::AcknowledgedOne(keys) if keys == [trades, liquidations]
+        ));
+        assert!(matches!(
+            decoded(&dropped, &[liquidations, trades]),
+            Inbound::DroppedOne(keys) if keys == [trades, liquidations]
+        ));
+        // Neither: nobody's.
+        assert!(matches!(decoded(&acknowledged, &[]), Inbound::Ignored));
+        // An issue is pinned on a topic only when it can be just one.
+        let refused =
+            json!({ "type": "error", "code": "UPSTREAM_ERROR", "message": "down", "topic": topic });
+        assert!(matches!(
+            decoded(&refused, &[trades, liquidations]),
+            Inbound::Issue {
+                key: None,
+                fatal: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decoded(&refused, &[trades]),
+            Inbound::Issue { key: Some(key), .. } if key == trades
+        ));
     }
 }

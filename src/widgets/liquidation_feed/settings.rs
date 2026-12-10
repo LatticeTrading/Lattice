@@ -1,13 +1,21 @@
 //! The Liquidation Feed's settings, saved in its tab's record: `markets`
-//! (the markets watched), `minSize` (the least a liquidation is worth to
+//! (the markets watched), `exchanges` (the exchanges watched whole, every
+//! market of them at once), `minSize` (the least a liquidation is worth to
 //! be shown and counted) and `window` (how far back the totals reach).
 //!
 //! Each is left out of the saved form while it holds its default
-//! (Hyperliquid's BTC/USDC perpetual; every size; an hour), and read
-//! leniently: an unreadable market is dropped, a repeated one kept once, a
-//! size that is not one of those offered read as the next one under it, a
-//! member of the wrong type read as its default. An explicit empty list is
-//! kept: the feed then asks for a market.
+//! (Hyperliquid's BTC/USDC perpetual; Binance; every size; an hour), and
+//! read leniently: an unreadable market is dropped, a repeated one kept
+//! once, an exchange that is no text dropped, a size that is not one of
+//! those offered read as the next one under it, a member of the wrong type
+//! read as its default. An explicit empty list is kept: with no market and
+//! no exchange the feed asks for a market.
+//!
+//! `exchanges` is newer than the rest (2026-12-10): a save from before it
+//! has none and reads as the default, and a build from before it ignores
+//! the member. An exchange is watched whole only where its capabilities
+//! say it has one stream of every market's liquidations (Binance); named
+//! here without that, it is watched for nothing.
 //!
 //! A market is told apart by its identity ([`MarketSelection::identity`]).
 
@@ -16,9 +24,13 @@ use serde_json::Value;
 
 use crate::data::ferris::{MarketKey, MarketSelection};
 
-/// The minimum sizes offered: what a liquidation is worth (its price times
-/// its amount), in its market's quote currency. Zero is every liquidation.
+/// The minimum sizes offered: what a liquidation is worth (the notional
+/// its venue or Ferris gives it), in its market's quote currency. Zero is
+/// every liquidation.
 pub(super) const MIN_SIZES: [u32; 7] = [0, 1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000];
+/// The exchanges watched whole until told otherwise: the one with a
+/// stream of every market's liquidations.
+const DEFAULT_EXCHANGES: [&str; 1] = ["binance"];
 
 /// A minimum size as its select shows it: `Any`, `10K`, `1M`.
 pub(super) fn size_label(size: u32) -> String {
@@ -105,6 +117,10 @@ pub(crate) struct LiquidationFeedSettings {
     /// The markets watched, each once; `None` is the default market.
     #[serde(skip_serializing_if = "Option::is_none")]
     markets: Option<Vec<MarketSelection>>,
+    /// The exchanges watched whole, by id, each once; `None` is
+    /// [`DEFAULT_EXCHANGES`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exchanges: Option<Vec<String>>,
     /// The least a liquidation is worth to be shown and counted, one of
     /// [`MIN_SIZES`]; `None` is every liquidation.
     #[serde(rename = "minSize", skip_serializing_if = "Option::is_none")]
@@ -126,6 +142,18 @@ impl From<Value> for LiquidationFeedSettings {
             // reads as the default.
             if list.is_empty() || !markets.is_empty() {
                 settings = settings.with_markets(markets);
+            }
+        }
+        if let Some(Value::Array(list)) = members.get("exchanges") {
+            let exchanges: Vec<String> = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            // An empty list is a choice; one naming no exchange reads as
+            // the default.
+            if list.is_empty() || !exchanges.is_empty() {
+                settings = settings.with_exchanges(exchanges);
             }
         }
         if let Some(size) = members.get("minSize").and_then(Value::as_f64)
@@ -216,5 +244,37 @@ impl LiquidationFeedSettings {
     pub fn with_window(mut self, window: Window) -> Self {
         self.window = (window != Window::default()).then_some(window);
         self
+    }
+
+    /// The exchanges watched whole, by id, in order.
+    pub fn exchanges(&self) -> Vec<String> {
+        self.exchanges
+            .clone()
+            .unwrap_or_else(|| DEFAULT_EXCHANGES.map(str::to_owned).to_vec())
+    }
+
+    /// These settings watching `exchanges` whole (each once, by its id in
+    /// lower case; what is no id is dropped).
+    pub fn with_exchanges(mut self, exchanges: Vec<String>) -> Self {
+        let mut kept: Vec<String> = Vec::new();
+        for exchange in exchanges {
+            let id = exchange.trim().to_ascii_lowercase();
+            if !id.is_empty() && !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        self.exchanges = (kept != DEFAULT_EXCHANGES).then_some(kept);
+        self
+    }
+
+    /// These settings watching `exchange` whole (`whole`), or no longer.
+    pub fn watching(self, exchange: &str, whole: bool) -> Self {
+        let id = exchange.trim().to_ascii_lowercase();
+        let mut exchanges = self.exchanges();
+        exchanges.retain(|kept| *kept != id);
+        if whole {
+            exchanges.push(id);
+        }
+        self.with_exchanges(exchanges)
     }
 }

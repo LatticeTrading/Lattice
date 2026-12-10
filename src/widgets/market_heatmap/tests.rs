@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::{
@@ -28,7 +28,7 @@ use crate::{
             universe::{FeedSnap, Universe},
         },
     },
-    layout,
+    format, layout,
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
@@ -529,10 +529,9 @@ fn placed_tiles_cover_the_map_and_a_point_past_its_far_edges() {
 /// nothing listens where its socket would connect.
 const FERRIS: &str = "https://ferris.test";
 
-/// A workspace of one Market Heatmap, as new, with its data services as
-/// the shell provides them.
-#[component]
-fn Harness() -> impl IntoElement {
+/// A workspace of one widget of each of `kinds`, as new, with its data
+/// services as the shell provides them.
+fn workspace_of(kinds: &[WidgetKind]) -> View {
     let services = DataServices::provide_with(FerrisConfig {
         http_base: FERRIS.to_owned(),
         ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -541,7 +540,9 @@ fn Harness() -> impl IntoElement {
     provide_context(Clock::restore());
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, WidgetKind::MarketHeatmap);
+    for kind in kinds {
+        layout::spawn(&mut workspace, *kind);
+    }
     let workspace = signal(workspace);
     let picker = Picker::new();
     services
@@ -552,6 +553,23 @@ fn Harness() -> impl IntoElement {
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+}
+
+/// A workspace of one Market Heatmap.
+#[component]
+fn Harness() -> impl IntoElement {
+    workspace_of(&[WidgetKind::MarketHeatmap])
+}
+
+/// A Market Heatmap beside the two other widgets that poll every field of
+/// a scope: a Market Data and a Market Screener.
+#[component]
+fn SideBySide() -> impl IntoElement {
+    workspace_of(&[
+        WidgetKind::MarketHeatmap,
+        WidgetKind::MarketData,
+        WidgetKind::MarketScreener,
+    ])
 }
 
 /// A request's JSON body.
@@ -779,4 +797,278 @@ fn the_map_shows_an_exchanges_markets_and_reads_out_the_tile_pointed_at() {
     app.wait_for_gone("id:market-heatmap-scale", WAIT).unwrap();
     let strip = bounds(&app, "market-heatmap-strip");
     assert_eq!(strip[3], 29.0);
+}
+
+/// When the stubbed statistics of the tests below were received.
+const RECEIVED: f64 = 1_700_000_000_000.0;
+
+/// A statistics field available with `value`, received at `received`.
+fn available(value: Value, received: f64) -> Value {
+    json!({ "state": "available", "value": value, "receivedTimestamp": received })
+}
+
+/// A 24h price change with the members given, the rest null.
+fn day_value(percent: Option<f64>, open: Option<f64>, range: Option<(f64, f64)>) -> Value {
+    json!({
+        "changePercent": percent,
+        "highPrice": range.map(|(_, high)| high),
+        "lowPrice": range.map(|(low, _)| low),
+        "openPrice": open,
+        "previousClosePrice": null,
+    })
+}
+
+/// The stubbed exchanges, their statistics carrying a 24h price change
+/// and a mark price too, as a backend from 2026-12-10 on advertises them.
+fn day_capabilities() -> Value {
+    let mut exchanges = vec![stub_exchange("bybit"), stub_exchange("binance")];
+    for exchange in &mut exchanges {
+        for product in ["perp", "future"] {
+            for field in ["priceChange24h", "markPrice"] {
+                exchange["marketStats"]["fields"][product][field] = json!({ "state": "supported" });
+            }
+        }
+    }
+    json!({ "exchanges": exchanges })
+}
+
+/// What each stubbed market's statistics say of its last 24 hours, by its
+/// base asset, received at `received`: BTC the venue's own percentage, ETH
+/// the day's opening price alone (and a mark price a twentieth above it,
+/// while it last traded half as high again), SOL nothing the venue fills,
+/// and DOGE nothing right now.
+fn day_fields(base: &str, received: f64) -> Value {
+    match base {
+        "BTC" => json!({ "priceChange24h": available(
+            day_value(Some(5.0), Some(57_142.9), Some((57_000.0, 61_000.0))),
+            received,
+        ) }),
+        "ETH" => json!({
+            "priceChange24h": available(day_value(None, Some(2_000.0), None), received),
+            "markPrice": available(
+                json!({ "amount": "2100", "baseAsset": "ETH", "quoteAsset": "USDT" }),
+                received,
+            ),
+        }),
+        "SOL" => json!({ "priceChange24h": available(day_value(None, None, None), received) }),
+        _ => json!({ "priceChange24h": {
+            "state": "unavailable", "value": null, "reason": "missing-upstream-row",
+        } }),
+    }
+}
+
+/// `snapshot` with each market's fields of [`day_fields`] added.
+fn with_day(mut snapshot: Value, received: f64) -> Value {
+    for market in snapshot["markets"].as_array_mut().into_iter().flatten() {
+        let base = market["base"].as_str().unwrap_or_default().to_owned();
+        let fields = day_fields(&base, received);
+        for (name, field) in fields.as_object().into_iter().flatten() {
+            market["fields"][name] = field.clone();
+        }
+    }
+    snapshot
+}
+
+/// The universe of Bybit's perpetuals with their 24h price changes,
+/// evaluated `after` milliseconds after they were received.
+fn day_universe(after: f64) -> Universe {
+    let capabilities: Capabilities = serde_json::from_value(day_capabilities()).unwrap();
+    let feeds = stats_scopes(&capabilities, &PRODUCTS, &StatsFieldName::ALL)
+        .into_iter()
+        .filter(|scope| scope.exchange == "bybit" && scope.partition.product == Product::Perp)
+        .map(|scope| {
+            assert!(scope.fields.contains(&StatsFieldName::PriceChange24h));
+            let params = Value::Object(scope.params.clone());
+            let snapshot = with_day(stub_snapshot("bybit", &params, RECEIVED), RECEIVED);
+            let snapshot: StatsSnapshot = serde_json::from_value(snapshot).unwrap();
+            FeedSnap::new(Rc::new(scope), Some(Rc::new(snapshot)), None)
+        })
+        .collect();
+    Universe::build(feeds, RECEIVED + after)
+}
+
+#[test]
+fn a_cell_is_colored_by_its_statistics_where_they_carry_a_change() {
+    let id = |base: &str| -> Rc<str> { format!("bybit:perp:{base}USDT").into() };
+    let listed: HashMap<String, Rc<MarketSelection>> = ["BTC", "ETH", "SOL", "DOGE"]
+        .map(|base| (id(base).to_string(), Rc::new(selection("bybit", base))))
+        .into();
+    let find = |board: &Board, name: &str| -> Cell {
+        let found = board.cells.iter().find(|cell| &*cell.name == name);
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    };
+    // Candles that would say otherwise, were they asked: SOL's alone are.
+    let was: HashMap<Rc<str>, f64> = [(id("BTC"), 1.0), (id("ETH"), 1.0), (id("SOL"), 80.0)].into();
+
+    let fresh = day_universe(1_000.0);
+    let board = Board::project(&fresh, Measure::Volume, 10, &listed, &was);
+    // The venue's own percentage, whatever the last price is of the open.
+    let btc = find(&board, "BTC");
+    assert_eq!(
+        (
+            btc.change_text().as_str(),
+            btc.tone(),
+            btc.hours,
+            &btc.unread
+        ),
+        ("+5.00%", Tone::Up, false, &None)
+    );
+    // The day's open alone: the mark price against it, not the last price.
+    let eth = find(&board, "ETH");
+    assert_eq!(
+        (eth.change_text().as_str(), eth.hours, &eth.unread),
+        ("+5.00%", false, &None)
+    );
+    // A member the venue does not fill is the candles' to say: the one
+    // market whose hours are asked for.
+    let sol = find(&board, "SOL");
+    assert_eq!((sol.change_text().as_str(), sol.hours), ("+25.00%", true));
+    let wanted = board.wanted();
+    assert_eq!(wanted.len(), 1, "{wanted:?}");
+    assert_eq!(&*wanted[0].id, "bybit:perp:SOLUSDT");
+    assert_eq!(board.uncolored, None);
+    let unasked = Board::project(&fresh, Measure::Volume, 10, &listed, &HashMap::new());
+    assert_eq!(find(&unasked, "SOL").tone(), Tone::Unknown);
+
+    // A change the venue has none of right now is absent with its reason,
+    // never nothing moved, and no candles are asked for in its place.
+    let by_interest = Board::project(&fresh, Measure::OpenInterest, 10, &listed, &was);
+    let doge = find(&by_interest, "DOGE");
+    assert_eq!(
+        (doge.change, doge.tone(), doge.hours),
+        (None, Tone::Unknown, false)
+    );
+    let why = doge.unread.as_deref().expect("why it has no change");
+    assert!(why.contains("missing-upstream-row"), "{why}");
+    assert_eq!(
+        by_interest.uncolored,
+        Some((1, doge.unread.clone().unwrap()))
+    );
+    assert!(by_interest.wanted().is_empty());
+
+    // Statistics past their freshness window: what the venue filled is
+    // absent and says since when; what it never fills is the candles' as
+    // before.
+    let old = day_universe(61_000.0);
+    let board = Board::project(&old, Measure::Volume, 10, &listed, &was);
+    for name in ["BTC", "ETH"] {
+        let cell = find(&board, name);
+        assert_eq!((cell.change, cell.hours), (None, false), "{name}");
+        let why = cell.unread.as_deref().expect("why it has no change");
+        assert!(why.contains("not been refreshed since"), "{why}");
+    }
+    assert_eq!(board.uncolored.as_ref().map(|(count, _)| *count), Some(2));
+    assert_eq!(find(&board, "SOL").change_text(), "+25.00%");
+    assert_eq!(board.wanted().len(), 1);
+}
+
+/// [`stub_ferris`], its statistics carrying each market's last 24 hours
+/// ([`day_fields`]).
+fn stub_ferris_with_day(request: HttpRequest, reply: StubReply) {
+    if !request.url.ends_with("/v1/fetchMarketStats") {
+        return stub_ferris(request, reply);
+    }
+    let asked = body(&request);
+    let exchange = asked["exchange"].as_str().unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+    let received = now - 5_000.0;
+    let answer = with_day(
+        stub_snapshot(exchange, &asked["params"], received),
+        received,
+    );
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
+    reply.send(response);
+}
+
+#[test]
+fn a_map_of_an_exchange_whose_statistics_carry_the_change_asks_for_no_candles() {
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&day_capabilities()).expect("the capabilities are JSON");
+    let network = Arc::new(StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Response(discovered),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris_with_day)),
+        ),
+    ]));
+    let asked = {
+        let network = network.clone();
+        move |endpoint: &str| -> Vec<Value> {
+            let requests = network.requests().into_iter();
+            requests
+                .filter(|request| request.url.ends_with(endpoint))
+                .map(|request| body(&request))
+                .collect()
+        }
+    };
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<SideBySide>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let started = Instant::now();
+    let mut app = Headless::start(config).unwrap();
+
+    // The map is colored from its statistics: BTC's own percentage and
+    // ETH's mark price against its open. The Market Data beside it reads
+    // BTC's change, high and low out of the same statistics.
+    app.wait_for(
+        "label:BTC/USDT PERP USDT-M, +5.00% in 24 hours, volume $5.000B, open interest $2.000B",
+    )
+    .unwrap();
+    app.wait_for(
+        "label:ETH/USDT PERP USDT-M, +5.00% in 24 hours, volume $2.000B, open interest $1.500B",
+    )
+    .unwrap();
+    app.wait_for("57,000.0").unwrap();
+    app.wait_for("61,000.0").unwrap();
+    assert!(app.shows("Bybit · Perpetuals · 3 of 4 by 24h volume (1 without)"));
+
+    // One request per scope between the three widgets, the new field in
+    // it: asking for it split nothing.
+    let polled = asked("/v1/fetchMarketStats");
+    let scope = |body: &Value| (body["exchange"].to_string(), body["params"].to_string());
+    let mut bodies: Vec<&Value> = Vec::new();
+    for body in &polled {
+        if !bodies.contains(&body) {
+            bodies.push(body);
+        }
+    }
+    for body in &bodies {
+        let same = bodies.iter().filter(|other| scope(other) == scope(body));
+        assert_eq!(same.count(), 1, "{bodies:?}");
+        let fields = body["fields"].as_array().expect("its fields");
+        assert!(fields.contains(&json!("priceChange24h")), "{body}");
+    }
+    // (The stubbed statistics are polled every five seconds.)
+    let linear = polled
+        .iter()
+        .filter(|body| body["exchange"] == "bybit" && body["params"] == json!({ "type": "perp" }));
+    let polls = 1 + (started.elapsed().as_secs() / 5) as usize;
+    assert!(linear.count() <= polls, "{polled:?}");
+
+    // SOL's statistics fill no member: its hours are the one history
+    // asked for, by the map. No other market's are, by either widget.
+    app.wait_for(&format!(
+        "label:SOL/USDT PERP USDT-M, 0.00% in 24 hours, volume {}, open interest —",
+        format::compact_usd(5e8)
+    ))
+    .unwrap();
+    let hours = asked("/v1/fetchOHLCV");
+    assert_eq!(hours.len(), 1, "{hours:?}");
+    assert!(
+        hours[0]["symbol"]
+            .as_str()
+            .is_some_and(|symbol| symbol.starts_with("SOL")),
+        "{hours:?}"
+    );
 }

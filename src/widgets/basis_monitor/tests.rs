@@ -22,7 +22,10 @@ use crate::{
         DataServices,
         ferris::{
             Capabilities, FerrisConfig, MarketSelection, MarketType, Product, StatsFieldName,
-            StatsSnapshot, stats_scopes, universe::FeedSnap,
+            StatsSnapshot,
+            market_stats::{Funding, NextPayment, scheduled_payment},
+            stats_scopes,
+            universe::FeedSnap,
         },
         net::ApiError,
     },
@@ -281,20 +284,20 @@ fn the_countdown_runs_to_the_next_multiple_of_the_interval_from_midnight_utc() {
     // 2023-11-14T22:13:20Z.
     const AT: f64 = 1_700_000_000_000.0;
     // Eight hours pay at 00:00, 08:00 and 16:00: next at midnight.
-    let eight = session::next_funding(8.0 * HOUR, AT).unwrap();
+    let eight = scheduled_payment(8.0 * HOUR, AT).unwrap();
     assert_eq!(eight, 1_700_006_400_000.0);
     assert_eq!(session::countdown_text(eight - AT), "01:46:40");
     // An hour pays at the top of the hour: next at 23:00.
-    let hour = session::next_funding(HOUR, AT).unwrap();
+    let hour = scheduled_payment(HOUR, AT).unwrap();
     assert_eq!(hour, 1_700_002_800_000.0);
     assert_eq!(session::countdown_text(hour - AT), "00:46:40");
     // Four hours: 00:00 again. At a payment's moment, the one after it.
-    assert_eq!(session::next_funding(4.0 * HOUR, AT), Some(eight));
-    assert_eq!(session::next_funding(HOUR, hour), Some(hour + HOUR));
+    assert_eq!(scheduled_payment(4.0 * HOUR, AT), Some(eight));
+    assert_eq!(scheduled_payment(HOUR, hour), Some(hour + HOUR));
     // An interval that does not divide a day has no known schedule.
-    assert_eq!(session::next_funding(7.0 * HOUR, AT), None);
-    assert_eq!(session::next_funding(0.0, AT), None);
-    assert_eq!(session::next_funding(f64::NAN, AT), None);
+    assert_eq!(scheduled_payment(7.0 * HOUR, AT), None);
+    assert_eq!(scheduled_payment(0.0, AT), None);
+    assert_eq!(scheduled_payment(f64::NAN, AT), None);
 
     // To the second above, never negative.
     assert_eq!(session::countdown_text(8.0 * HOUR), "08:00:00");
@@ -860,5 +863,73 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
         app.shows(
             "No market is watched. Add a perpetual or a future to see its basis and funding."
         )
+    );
+}
+
+#[test]
+fn the_countdown_runs_to_the_exchanges_own_time_while_that_is_ahead() {
+    const HOUR: f64 = 3_600_000.0;
+    // 2023-11-14T22:13:20Z: eight hours next pay at midnight.
+    const AT: f64 = 1_700_000_000_000.0;
+    const MIDNIGHT: f64 = 1_700_006_400_000.0;
+    let read = |next: Value| -> Funding {
+        serde_json::from_value(json!({
+            "rate": "0.0001",
+            "paymentIntervalMs": 8.0 * HOUR,
+            "nextPaymentTimestamp": next,
+        }))
+        .expect("a funding reads whatever its next payment is")
+    };
+    // The venue's own time, wherever its schedule puts it.
+    let own = AT + 0.5 * HOUR;
+    assert_eq!(
+        read(json!(own)).next_payment(AT),
+        Some(NextPayment::Published(own))
+    );
+    assert_eq!(
+        read(json!(own.to_string())).next_payment(AT),
+        Some(NextPayment::Published(own))
+    );
+    // One already past, at this very moment or before, is not counted
+    // down to; nor is none (Hyperliquid, Extended) or what is no time.
+    for next in [
+        json!(AT),
+        json!(AT - HOUR),
+        Value::Null,
+        json!("soon"),
+        json!(-1),
+        json!({ "at": own }),
+    ] {
+        assert_eq!(
+            read(next.clone()).next_payment(AT),
+            Some(NextPayment::Scheduled(MIDNIGHT)),
+            "{next}"
+        );
+    }
+    // A venue that says neither a time nor an interval has no countdown.
+    let silent: Funding = serde_json::from_value(json!({ "rate": "0.0001" })).unwrap();
+    assert_eq!(silent.next_payment(AT), None);
+
+    // The rows count down to it: Bybit's own time ten minutes on, then,
+    // once it has passed with no new figure, the schedule's midnight.
+    let markets = [perp("bybit", "BTC", "USDT")];
+    let published = snaps_with(
+        |exchange| {
+            let mut snapshot = stub_snapshot(exchange, AT);
+            if exchange == "bybit" {
+                snapshot["markets"][0]["fields"]["funding"]["value"]["nextPaymentTimestamp"] =
+                    json!(AT + 600_000.0);
+            }
+            Some(snapshot)
+        },
+        |_| None,
+    );
+    assert_eq!(
+        rows(&markets, &published, AT + 5_000.0)[0].countdown,
+        "00:09:55"
+    );
+    assert_eq!(
+        rows(&markets, &published, AT + 601_000.0)[0].countdown,
+        "01:36:39"
     );
 }

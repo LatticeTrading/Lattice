@@ -1,6 +1,6 @@
 //! Market statistics: `POST /v1/fetchMarketStats` returns every market of
-//! one exchange scope with its prices, funding, 24h volume and open
-//! interest, each field with its own state and timestamps.
+//! one exchange scope with its prices, funding, 24h volume, open interest
+//! and 24h price change, each field with its own state and timestamps.
 //!
 //! - What an exchange serves is in its capabilities' `marketStats`
 //!   ([`ExchangeCapabilities::market_stats`]): the fields each product
@@ -15,7 +15,8 @@
 //!   per scope, so every widget asking for a scope shares one request.
 //!
 //! Decimal values (prices, funding rates) stay the exact strings the API
-//! sends ([`Decimal`]); volumes and open interest are JSON numbers.
+//! sends ([`Decimal`]); volumes, open interest and the 24h price change
+//! are JSON numbers.
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
@@ -37,18 +38,20 @@ pub enum StatsFieldName {
     LastSettledFunding,
     MarkPrice,
     OpenInterest,
+    PriceChange24h,
     Volume24h,
 }
 
 impl StatsFieldName {
     /// Every field, in the API's (alphabetical) order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Funding,
         Self::IndexPrice,
         Self::LastPrice,
         Self::LastSettledFunding,
         Self::MarkPrice,
         Self::OpenInterest,
+        Self::PriceChange24h,
         Self::Volume24h,
     ];
 
@@ -60,6 +63,7 @@ impl StatsFieldName {
             Self::LastSettledFunding => "lastSettledFunding",
             Self::MarkPrice => "markPrice",
             Self::OpenInterest => "openInterest",
+            Self::PriceChange24h => "priceChange24h",
             Self::Volume24h => "volume24h",
         }
     }
@@ -73,6 +77,7 @@ impl StatsFieldName {
             Self::LastSettledFunding => "last settled funding",
             Self::MarkPrice => "mark price",
             Self::OpenInterest => "open interest",
+            Self::PriceChange24h => "24h price change",
             Self::Volume24h => "24h volume",
         }
     }
@@ -493,6 +498,8 @@ pub struct StatsFields {
     #[serde(default)]
     pub open_interest: Option<StatsField<OpenInterest>>,
     #[serde(default)]
+    pub price_change24h: Option<StatsField<PriceChange>>,
+    #[serde(default)]
     pub volume24h: Option<StatsField<Volume>>,
 }
 
@@ -526,6 +533,7 @@ impl StatsFields {
                 self.price(field).map(StatsField::meta)
             }
             StatsFieldName::OpenInterest => self.open_interest.as_ref().map(StatsField::meta),
+            StatsFieldName::PriceChange24h => self.price_change24h.as_ref().map(StatsField::meta),
             StatsFieldName::Volume24h => self.volume24h.as_ref().map(StatsField::meta),
         }
     }
@@ -601,6 +609,75 @@ pub struct Funding {
     pub kind: Option<String>,
     #[serde(default)]
     pub payment_interval_ms: Option<f64>,
+    /// When the venue says it is next paid (Unix milliseconds). Several
+    /// venues say nothing (Hyperliquid, Extended, Lighter, Perpl), and
+    /// anything that is no time reads as nothing: see
+    /// [`Self::next_payment`].
+    #[serde(default, deserialize_with = "lenient_time")]
+    pub next_payment_timestamp: Option<f64>,
+}
+
+/// A time in Unix milliseconds, read leniently: a positive number, or
+/// text that is one; anything else is none, never an error (a statistics
+/// snapshot must not fail for a member only a countdown reads).
+fn lenient_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    let time = match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    };
+    Ok(time.filter(|time| time.is_finite() && *time > 0.0))
+}
+
+/// A day, in milliseconds.
+const DAY_MS: f64 = 86_400_000.0;
+
+/// When funding paid every `interval_ms` is next paid after `now` (both
+/// Unix milliseconds) on the schedule venues keep: the next multiple of
+/// the interval from midnight UTC (00:00, 08:00 and 16:00 for eight hours;
+/// the top of the hour for one). `None` for an interval that does not
+/// divide a day, whose schedule is not known.
+pub fn scheduled_payment(interval_ms: f64, now: f64) -> Option<f64> {
+    let scheduled =
+        interval_ms.is_finite() && interval_ms >= 1_000.0 && DAY_MS % interval_ms == 0.0;
+    (scheduled && now.is_finite()).then(|| ((now / interval_ms).floor() + 1.0) * interval_ms)
+}
+
+/// When a funding is next paid, and who says so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NextPayment {
+    /// The venue's own time (`nextPaymentTimestamp`).
+    Published(f64),
+    /// Counted from the payment interval ([`scheduled_payment`]).
+    Scheduled(f64),
+}
+
+impl NextPayment {
+    /// The time, in Unix milliseconds.
+    pub fn at(self) -> f64 {
+        match self {
+            Self::Published(at) | Self::Scheduled(at) => at,
+        }
+    }
+}
+
+impl Funding {
+    /// When it is next paid after `now` (Unix milliseconds): the venue's
+    /// own time while that is still ahead, else the next payment its
+    /// interval makes on the UTC schedule. A published time that has
+    /// passed is a figure not refreshed since, not a payment to count
+    /// down to. `None` when the venue says neither a time nor an interval
+    /// with a known schedule.
+    pub fn next_payment(&self, now: f64) -> Option<NextPayment> {
+        self.next_payment_timestamp
+            .filter(|at| *at > now)
+            .map(NextPayment::Published)
+            .or_else(|| {
+                self.payment_interval_ms
+                    .and_then(|interval| scheduled_payment(interval, now))
+                    .map(NextPayment::Scheduled)
+            })
+    }
 }
 
 /// A funding rate restated per period, in percent (API-supplied; the
@@ -646,6 +723,63 @@ pub struct OpenInterest {
     pub open_interest_amount: Option<f64>,
     #[serde(default)]
     pub open_interest_value: Option<f64>,
+}
+
+/// A market's last 24 hours as one ticker observation of its venue gives
+/// them. Each member is a number or null: a venue fills the ones it
+/// publishes (Hyperliquid and Perpl the open alone, Nado the percentage
+/// alone, Bybit's options the high and low), and Ferris derives none.
+/// Decoded as [`Volume`] and [`OpenInterest`] are: a member that is
+/// neither a number nor null fails the snapshot.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceChange {
+    /// The last traded price against the price 24 hours ago, signed, in
+    /// percent (`5.771` is +5.771%).
+    #[serde(default)]
+    pub change_percent: Option<f64>,
+    /// The highest and the lowest price traded in the 24 hours.
+    #[serde(default)]
+    pub high_price: Option<f64>,
+    #[serde(default)]
+    pub low_price: Option<f64>,
+    /// The price at the start of the 24 hours.
+    #[serde(default)]
+    pub open_price: Option<f64>,
+    /// The last trade before them.
+    #[serde(default)]
+    pub previous_close_price: Option<f64>,
+}
+
+/// A number that can be a price: finite and above zero.
+fn priced(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value > 0.0)
+}
+
+impl PriceChange {
+    /// How far the price is from where it was 24 hours ago, as a fraction
+    /// (`0.05`: five percent up): the venue's own percentage, else, for a
+    /// venue that publishes the day's opening price and no percentage
+    /// (Hyperliquid, Perpl), `mark` against that open, which is how
+    /// Hyperliquid's own site measures it. `None` when the venue gives
+    /// neither, or no mark price to hold against the open.
+    pub fn change(&self, mark: Option<f64>) -> Option<f64> {
+        if let Some(percent) = self.change_percent.filter(|percent| percent.is_finite()) {
+            return Some(percent / 100.0);
+        }
+        let (open, mark) = (priced(self.open_price)?, priced(mark)?);
+        Some((mark - open) / open).filter(|change| change.is_finite())
+    }
+
+    /// The highest price of the 24 hours, where the venue publishes it.
+    pub fn high(&self) -> Option<f64> {
+        priced(self.high_price)
+    }
+
+    /// The lowest price of the 24 hours, where the venue publishes it.
+    pub fn low(&self) -> Option<f64> {
+        priced(self.low_price)
+    }
 }
 
 /// A decimal kept exactly as sent (`"0.00005"`). A number is accepted too
