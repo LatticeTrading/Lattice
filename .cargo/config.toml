@@ -1,4 +1,4 @@
-# wgpu-hal 29.0.4 with one fix (`vendor/wgpu-hal/src/gles/adapter.rs`,
+# wgpu-hal 30.0.2 with one fix (`vendor/wgpu-hal/src/gles/adapter.rs`,
 # `SHADER_BINDING_LAYOUT`): on NVIDIA's Linux OpenGL driver, which NSH's
 # shader renderer opens first, every uniform block read binding 0, so the
 # chart's, the order book's and the depth chart's shaders got NSH's built-ins

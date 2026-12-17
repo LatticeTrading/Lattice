@@ -853,7 +853,7 @@ fn grip(
                 min: Some(MIN_WIDTH),
                 max: Some(MAX_WIDTH),
                 now: Some(geometry.with(|g| g.width(column)).round()),
-                text: None,
+                ..Default::default()
             })
         })
         .accessibility_actions(vec![

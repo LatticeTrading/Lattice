@@ -61,12 +61,11 @@ pub fn text_field(value: Signal<String>) -> Input {
         .bg(theme::BACKGROUND)
         .placeholder_color(theme::TEXT_FAINT)
         .caret_color(theme::ACCENT)
-        // Windows' text box takes the selection as plain RGB, dropping
-        // alpha, so the tint is laid over the field's background up front.
-        .selection_color(|| {
-            nsh_core::element::color(theme::BACKGROUND.get())
-                .blend(nsh_core::element::color(theme::ACCENT.opacity(0.35).get()))
-        })
+        // Since NSH 0.10 every platform draws a translucent selection color
+        // as written, over what is behind the field, and an opaque one at
+        // 30%: the tint is given with its alpha rather than laid over the
+        // field's background up front, as Windows' text box needed before.
+        .selection_color(|| nsh_core::element::color(theme::ACCENT.opacity(0.35).get()))
         .auto_correct(false)
         .auto_capitalize(AutoCapitalize::None)
 }

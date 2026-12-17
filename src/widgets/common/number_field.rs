@@ -80,9 +80,7 @@ pub(crate) fn number_field(
         .border_color(theme::BORDER)
         .hover(|s| s.border_color(theme::TEXT_FAINT))
         .focus(|s| s.border_color(theme::ACCENT))
-        .selection_color(|| {
-            color(theme::SURFACE.get()).blend(color(theme::ACCENT.opacity(0.35).get()))
-        })
+        .selection_color(|| color(theme::ACCENT.opacity(0.35).get()))
         .keyboard_type(KeyboardType::Number)
         .on_focus(move || focused.set(true))
         .on_submit(move |_: &str| submit())
