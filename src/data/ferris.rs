@@ -41,6 +41,11 @@
 //!   protocol's TVL now, by chain and over time, each a shared query
 //!   ([`Ferris::defillama_protocols_query`],
 //!   [`Ferris::defillama_protocol_query`]).
+//! - The Fear & Greed Index ([`fear_greed`]): alternative.me's daily
+//!   score of the crypto market's mood, which Ferris proxies and caches:
+//!   the latest reading, the ones a day, a week and a month before it, and
+//!   every day's since 2018, one shared query
+//!   ([`Ferris::fear_greed_query`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
@@ -50,6 +55,7 @@ pub mod candles;
 mod capabilities;
 pub mod catalog;
 pub mod defillama;
+pub mod fear_greed;
 pub mod liquidations;
 mod market;
 pub mod market_stats;

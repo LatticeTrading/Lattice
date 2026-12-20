@@ -26,6 +26,7 @@ mod chart;
 mod correlation_matrix;
 mod defi_protocols;
 mod depth_chart;
+mod fear_greed;
 mod funding_arb;
 mod funding_rates;
 mod liquidation_feed;
@@ -59,6 +60,7 @@ registry::registry! {
     correlation_matrix::CorrelationMatrix,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
+    fear_greed::FearGreed,
     funding_arb::FundingArb,
     funding_rates::FundingRates,
     liquidation_feed::LiquidationFeed,
