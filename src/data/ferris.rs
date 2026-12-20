@@ -41,6 +41,13 @@
 //!   protocol's TVL now, by chain and over time, each a shared query
 //!   ([`Ferris::defillama_protocols_query`],
 //!   [`Ferris::defillama_protocol_query`]).
+//! - Ethos Network ([`ethos`]): reputation markets and people's
+//!   credibility scores, which Ferris proxies and caches: every market,
+//!   one market's price over time, one person and their score's history,
+//!   and a search of people, each a shared query
+//!   ([`Ferris::ethos_markets_query`], [`Ferris::ethos_candles_query`],
+//!   [`Ferris::ethos_user_query`], [`Ferris::ethos_score_query`],
+//!   [`Ferris::ethos_people_query`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
@@ -50,6 +57,7 @@ pub mod candles;
 mod capabilities;
 pub mod catalog;
 pub mod defillama;
+pub mod ethos;
 pub mod liquidations;
 mod market;
 pub mod market_stats;

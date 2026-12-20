@@ -26,6 +26,9 @@ mod chart;
 mod correlation_matrix;
 mod defi_protocols;
 mod depth_chart;
+mod ethos_market;
+mod ethos_markets;
+mod ethos_score;
 mod funding_arb;
 mod funding_rates;
 mod liquidation_feed;
@@ -59,6 +62,9 @@ registry::registry! {
     correlation_matrix::CorrelationMatrix,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
+    ethos_market::EthosMarket,
+    ethos_markets::EthosMarkets,
+    ethos_score::EthosScore,
     funding_arb::FundingArb,
     funding_rates::FundingRates,
     liquidation_feed::LiquidationFeed,

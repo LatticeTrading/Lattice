@@ -19,6 +19,9 @@ pub(crate) mod books;
 mod clicks;
 #[cfg(test)]
 pub(crate) mod defillama;
+pub(crate) mod ethos;
+#[cfg(test)]
+pub(crate) mod ethos_bench;
 mod exchange_logo;
 mod market_chooser;
 mod market_picker;
