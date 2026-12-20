@@ -11,8 +11,10 @@
 //! candles is on its way. Over the plot's view, where a press is their
 //! own, float the badges beside the header ([`badges`]: the one that says
 //! the interval charted and opens the menu of them, [`timeframe::badge`],
-//! the one that opens the indicators' menu, [`indicators::badge`], and the
-//! one that turns fast mode on and off, [`fast::badge`]),
+//! the one that opens the indicators' menu, [`indicators::badge`], the
+//! one that turns fast mode on and off, [`fast::badge`], and the one that
+//! says how the candles are drawn and opens the menu of the styles,
+//! [`style::badge`]),
 //! the indicators' legend under the header
 //! ([`indicators::legend`]) and in their panes
 //! ([`indicators::pane_legends`]) and, while the toolbar is closed and the plot
@@ -28,7 +30,8 @@ use super::{
     drawings::{self, Editor},
     fast, indicators,
     session::ChartSession,
-    timeframe,
+    settings::Interval,
+    style, timeframe,
 };
 use crate::{
     exchanges, theme,
@@ -51,6 +54,14 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     // How far under the header the indicators' rows reach.
     let legend =
         computed(move || saved.with(|chart| indicators::legend_height(chart.indicators())));
+    // A candle is named by its day and time however it is drawn (as a
+    // line too); a tick by its time of day, as the plot names a line's
+    // point.
+    let interval = computed(move || saved.with(ChartSettings::interval));
+    let times = computed(move || match interval.get() {
+        Interval::Tick => Times::ByMode,
+        Interval::Candles(_) => Times::DayTime,
+    });
     let look = PlotLook {
         id: "chart",
         grid: computed(move || saved.with(ChartSettings::grid)),
@@ -58,7 +69,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         status: computed(move || status.get().text()),
         pointer: Some(picker.clone()),
         legend,
-        times: computed(Times::default),
+        times,
         values: crate::format::price_text,
     };
     let over = view()
@@ -69,13 +80,15 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(plot::header(move || title.get()).test_id("chart-header"))
         .child(loading_older(session.loading_older, legend));
     // Where the badges beside the header start: the timeframe's, as wide
-    // as the interval it says, then the indicators', then fast mode's.
-    let interval = computed(move || saved.with(ChartSettings::interval));
+    // as the interval it says, then the indicators', then fast mode's,
+    // then the style's, as wide as the style it says.
+    let drawn = computed(move || saved.with(ChartSettings::style));
     let lefts = badges::lefts(&session.plot, title, move || {
         [
             timeframe::badge_width(interval.get()),
             indicators::BADGE_WIDTH,
             fast::BADGE_WIDTH,
+            style::badge_width(drawn.get()),
         ]
     });
     // The plot, and laid over its view (after it, so over its surfaces)
@@ -96,6 +109,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(timeframe::badge(tab, move || lefts.get()[0]))
         .child(indicators::badge(tab, pick, move || lefts.get()[1]))
         .child(fast::badge(tab, move || lefts.get()[2]))
+        .child(style::badge(tab, move || lefts.get()[3]))
         .child(drawings::toolbar_badge(tab, &session.plot));
     view()
         .flex_1()

@@ -1,9 +1,10 @@
 //! The badges that float on the chart's plot beside its header, right of
 //! the exchange it ends with: the timeframe's ([`super::timeframe`]),
-//! right of it the indicators' ([`super::indicators`]), and right of that
-//! fast mode's ([`super::fast`]). The first two say what they are for and
-//! open a menu below them ([`floating`]); the third turns its mode on and
-//! off ([`switch`]). Each is small, bordered and see-through until the
+//! right of it the indicators' ([`super::indicators`]), right of that
+//! fast mode's ([`super::fast`]), and last the style's
+//! ([`super::style`]). The first two and the last say what they are for
+//! and open a menu below them ([`floating`]); the third turns its mode on
+//! and off ([`switch`]). Each is small, bordered and see-through until the
 //! pointer is over it, as the badge that opens the drawing toolbar is.
 //! They are laid over the plot's view, after it, so a press on one is its
 //! own. In a pane too narrow for the header they stay inside the plot's

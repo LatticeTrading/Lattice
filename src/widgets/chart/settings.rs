@@ -5,21 +5,23 @@
 //! `drawings` (what was drawn on the chart, on whatever market:
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
-//! over them: [`Indicator`]) and `fastMode` (whether its newest candle is
-//! made from the market's trades: [`super::fast`]).
+//! over them: [`Indicator`]), `fastMode` (whether its newest candle is
+//! made from the market's trades: [`super::fast`]) and `style` (how its
+//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual, `1m`, all three shown, linked to blue, no drawing,
-//! no indicator, fast mode off) and read leniently: an unreadable market or a member of
+//! no indicator, fast mode off, plain candles) and read leniently: an unreadable market or a member of
 //! the wrong type reads as its default, a timeframe under one of the old
 //! app's other spellings (`1`, `60`, `1T`) as the one it meant and an
 //! unknown one as `1m`, a link color Lattice does not know as the default
-//! one, and a drawing or an indicator that cannot be read is left out.
+//! one, a style it does not know as plain candles, and a drawing or an
+//! indicator that cannot be read is left out.
 
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use super::{drawings::Drawing, indicators::Indicator};
+use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
     link::LinkColor,
@@ -130,6 +132,9 @@ pub(crate) struct ChartSettings {
     /// `None` leaves it the venue's.
     #[serde(rename = "fastMode", skip_serializing_if = "Option::is_none")]
     fast: Option<bool>,
+    /// How its candles are drawn; `None` is as plain candles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style: Option<Style>,
 }
 
 /// A link that is not the default one, as it is saved: its color's id, or
@@ -172,6 +177,13 @@ impl From<Value> for ChartSettings {
                     .get("fastMode")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+            )
+            .with_style(
+                members
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .and_then(Style::from_id)
+                    .unwrap_or_default(),
             )
     }
 }
@@ -282,6 +294,16 @@ impl ChartSettings {
 
     pub fn with_fast(mut self, fast: bool) -> Self {
         self.fast = fast.then_some(true);
+        self
+    }
+
+    /// How its candles are drawn (a tick chart is a line either way).
+    pub fn style(&self) -> Style {
+        self.style.unwrap_or_default()
+    }
+
+    pub fn with_style(mut self, style: Style) -> Self {
+        self.style = (style != Style::default()).then_some(style);
         self
     }
 }

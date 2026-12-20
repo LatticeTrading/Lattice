@@ -25,6 +25,7 @@ use super::{
     fast::{Forming, print_price},
     indicators::{self, COLORS, Computed, Indicator},
     settings::{ChartSettings, Interval},
+    style::{Redrawn, Style, heikin_ashi},
 };
 use crate::{
     data::{
@@ -88,6 +89,244 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert!(ChartSettings::from(saved(&fast)).fast());
     assert_eq!(saved(&fast.with_fast(false)), json!({}));
     assert!(!ChartSettings::from(json!({ "fastMode": "yes" })).fast());
+}
+
+#[test]
+fn the_style_is_saved_only_when_it_is_not_plain_candles() {
+    let saved = |settings: &ChartSettings| serde_json::to_value(settings).unwrap();
+    // A chart saved before there were styles is plain candles, and saves
+    // as it did.
+    let old = json!({ "timeframe": "15m", "showGrid": false, "fastMode": true });
+    let read = ChartSettings::from(old.clone());
+    assert_eq!(read.style(), Style::Candles);
+    assert_eq!(saved(&read), old);
+    assert_eq!(ChartSettings::default().style(), Style::Candles);
+    assert_eq!(
+        saved(&ChartSettings::default().with_style(Style::Candles)),
+        json!({})
+    );
+
+    // Every other style is saved by its id and read back, beside what
+    // else is saved.
+    let ids = Style::ALL.map(Style::id);
+    assert_eq!(
+        ids,
+        ["candles", "heikin-ashi", "hollow", "bars", "line", "area"]
+    );
+    for style in Style::ALL.into_iter().skip(1) {
+        let settings = read.clone().with_style(style);
+        let value = saved(&settings);
+        assert_eq!(value["style"], style.id());
+        assert_eq!(value["timeframe"], "15m");
+        assert_eq!(ChartSettings::from(value), settings);
+        assert_eq!(saved(&settings.with_style(Style::Candles)), old);
+    }
+
+    // One Lattice does not know, or of the wrong type, is plain candles.
+    for odd in [json!("renko"), json!("Heikin-Ashi"), json!(2), json!(null)] {
+        let read = ChartSettings::from(json!({ "style": odd }));
+        assert_eq!(read, ChartSettings::default());
+    }
+
+    // Heikin-Ashi is candles of other bars; the rest are the plot's modes.
+    assert_eq!(Style::Candles.mode(), Mode::Candles);
+    assert_eq!(Style::HeikinAshi.mode(), Mode::Candles);
+    assert_eq!(Style::Hollow.mode(), Mode::Hollow);
+    assert_eq!(Style::Bars.mode(), Mode::Bars);
+    assert_eq!(Style::Line.mode(), Mode::Line);
+    assert_eq!(Style::Area.mode(), Mode::Area);
+}
+
+/// A one-minute bar at `time`.
+fn ohlc(time: f64, open: f64, high: f64, low: f64, close: f64) -> Candle {
+    Candle {
+        time,
+        open,
+        high,
+        low,
+        close,
+        volume: Some(time),
+    }
+}
+
+/// Four candles whose Heikin-Ashi bars are worked out by hand in
+/// `heikin_ashi_bars_are_the_standard_formulas`.
+fn four_candles() -> Vec<Candle> {
+    vec![
+        ohlc(0.0, 10.0, 14.0, 8.0, 12.0),
+        ohlc(60.0, 12.0, 18.0, 11.0, 17.0),
+        ohlc(120.0, 17.0, 17.5, 9.0, 10.0),
+        ohlc(180.0, 10.0, 11.0, 9.5, 10.5),
+    ]
+}
+
+#[test]
+fn heikin_ashi_bars_are_the_standard_formulas() {
+    let bars = four_candles();
+    let mut drawn = vec![ohlc(9.0, 1.0, 1.0, 1.0, 1.0)];
+    heikin_ashi(&bars, &mut drawn);
+    assert_eq!(
+        drawn,
+        [
+            // Closes at (10 + 14 + 8 + 12) / 4; the first opens at the
+            // mean of its own candle's open and close, (10 + 12) / 2.
+            ohlc(0.0, 11.0, 14.0, 8.0, 11.0),
+            // Closes at (12 + 18 + 11 + 17) / 4, opens at (11 + 11) / 2;
+            // its high and low are the candle's.
+            ohlc(60.0, 11.0, 18.0, 11.0, 14.5),
+            // Closes at (17 + 17.5 + 9 + 10) / 4, opens at (11 + 14.5) / 2.
+            ohlc(120.0, 12.75, 17.5, 9.0, 13.375),
+            // Closes at (10 + 11 + 9.5 + 10.5) / 4 and opens at
+            // (12.75 + 13.375) / 2, above its candle's high: its own high.
+            ohlc(180.0, 13.0625, 13.0625, 9.5, 10.25),
+        ]
+    );
+    // A bar reaches at least as far as its candle, whose close is within
+    // it, and keeps its time and volume.
+    for (bar, candle) in drawn.iter().zip(&bars) {
+        assert!(bar.high >= candle.high && bar.low <= candle.low);
+        assert!((bar.low..=bar.high).contains(&candle.close));
+        assert_eq!((bar.time, bar.volume), (candle.time, candle.volume));
+    }
+    // No candle, no bar.
+    heikin_ashi(&[], &mut drawn);
+    assert!(drawn.is_empty());
+}
+
+#[test]
+fn a_style_redraws_its_bars_only_when_one_changed() {
+    let mut bars = four_candles();
+    let redrawn = Redrawn::default();
+    let made = |bars: &[Candle]| {
+        let mut made = Vec::new();
+        heikin_ashi(bars, &mut made);
+        made
+    };
+    // Only Heikin-Ashi draws other bars than the venue's.
+    for style in Style::ALL {
+        let drawn = redrawn.of(style, &bars).map(|drawn| drawn.to_vec());
+        assert_eq!(drawn.is_some(), style == Style::HeikinAshi, "{style:?}");
+    }
+    assert_eq!(
+        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        Some(&made(&bars)[..])
+    );
+    // A frame with nothing marked (a pan, a zoom) keeps what was made:
+    // these bars are other ones, of which nothing was said.
+    let before = made(&bars);
+    bars[3].close = 20.0;
+    assert_eq!(
+        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        Some(&before[..])
+    );
+    // Marked (the feed changed: fast mode's print on the newest candle),
+    // they are made again.
+    redrawn.mark();
+    let after = made(&bars);
+    assert_ne!(after, before);
+    assert_eq!(after[3].close, (10.0 + 11.0 + 9.5 + 20.0) / 4.0);
+    assert_eq!(
+        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        Some(&after[..])
+    );
+    // So are they for a series of another length, and after another
+    // style was drawn between.
+    bars.push(ohlc(240.0, 20.0, 21.0, 19.0, 20.5));
+    assert_eq!(
+        redrawn.of(Style::HeikinAshi, &bars).map(|d| d.len()),
+        Some(5)
+    );
+    assert!(redrawn.of(Style::Bars, &bars).is_none());
+    bars[0].open = 9.0;
+    assert_eq!(
+        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        Some(&made(&bars)[..])
+    );
+}
+
+#[test]
+fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
+    use indicators::Kind;
+    // Candles that fall hard after a climb: the Heikin-Ashi bar of the
+    // last opens far above its candle's high.
+    let mut bars: Vec<Candle> = (0..40)
+        .map(|bar| {
+            let open = 100.0 + f64::from(bar) * 10.0;
+            ohlc(
+                f64::from(bar) * 60.0,
+                open,
+                open + 12.0,
+                open - 2.0,
+                open + 10.0,
+            )
+        })
+        .collect();
+    bars.push(ohlc(2_400.0, 300.0, 301.0, 290.0, 295.0));
+    let view = Viewport::showing(24.0).panned(-23.0, bars.len());
+    let listed = [
+        indicator(Kind::Ema, &[5.0]),
+        indicator(Kind::Bands, &[5.0, 2.0]),
+    ];
+    let computed = Computed::of(&listed, &bars);
+    let scene = |style: Style| {
+        let redrawn = Redrawn::default();
+        let drawn = redrawn.of(style, &bars);
+        Scene::build_drawn(
+            &bars,
+            drawn.as_deref(),
+            &view,
+            style.mode(),
+            480.0,
+            200.0,
+            |_, _| None,
+        )
+    };
+    let plain = scene(Style::Candles);
+    // Only the newest candle is under the plot: the prices fit it.
+    assert!(close(plain.fit.low, 290.0 - 0.88) && close(plain.fit.high, 301.0 + 0.88));
+
+    let smoothed = scene(Style::HeikinAshi);
+    let mut drawn = Vec::new();
+    heikin_ashi(&bars, &mut drawn);
+    let last = drawn[40];
+    assert!(last.open > 400.0 && last.high == last.open, "{last:?}");
+    assert_eq!(last.close, (300.0 + 301.0 + 290.0 + 295.0) / 4.0);
+    // The fit makes room for the bar drawn, which reaches far above the
+    // candle: its top is on the plot, not clipped...
+    let room = (last.high - last.low) * 0.08;
+    assert_eq!(last.low, 290.0);
+    assert!(close(smoothed.fit.low, last.low - room));
+    assert!(close(smoothed.fit.high, last.high + room));
+    // (The tile's first bar is the one before the plot's left edge.)
+    let top = smoothed.tiles[0].values[5];
+    assert!((0.0..=1.0).contains(&top), "{top}");
+    assert!(close(f64::from(top), 0.08 / 1.16));
+    // ...and so is the venue's newest close, which the plot still marks,
+    // as it still says the venue's prices of the hovered bar.
+    assert_eq!(smoothed.last, plain.last);
+    assert_eq!(smoothed.last.map(|last| last.close), Some(295.0));
+    let marked = smoothed.prices.fraction(295.0);
+    assert!((0.0..=1.0).contains(&marked), "{marked}");
+    assert_eq!(smoothed.buckets, plain.buckets);
+    assert!(smoothed.redrawn && !plain.redrawn);
+
+    // The other styles draw the venue's candles: the same fit and
+    // buckets, and nothing redrawn.
+    for style in [Style::Hollow, Style::Bars, Style::Line, Style::Area] {
+        let scene = scene(style);
+        assert_eq!(scene.fit, plain.fit, "{style:?}");
+        assert_eq!(scene.buckets, plain.buckets, "{style:?}");
+        assert_eq!(scene.last, plain.last, "{style:?}");
+        assert!(!scene.redrawn, "{style:?}");
+    }
+
+    // The indicators are computed from the venue's candles whatever the
+    // style: the session gives them the same bars, and the bars a style
+    // draws are never theirs.
+    assert_eq!(Computed::of(&listed, &bars), computed);
+    assert_ne!(Computed::of(&listed, &drawn), computed);
+    let closes: Vec<f64> = bars.iter().map(|bar| bar.close).collect();
+    assert_eq!(Computed::of(&listed, &closing(&closes)), computed);
 }
 
 #[test]
@@ -3731,4 +3970,169 @@ fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
     app.press("id:chart-timeframe-tick").unwrap();
     app.wait_for("label:Timeframe Tick").unwrap();
     app.wait_for_gone("label:Fast mode", WAIT).unwrap();
+}
+
+#[test]
+fn the_style_badge_draws_the_candles_another_way() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    )]));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(storage.clone());
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    // The uniforms of the tile drawn last.
+    let layer = Arc::new(Mutex::new(Vec::<f32>::new()));
+    {
+        let layer = layer.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::Shader {
+                    layer: Some(drawn), ..
+                } = item
+                {
+                    let words = drawn.uniforms.iter().map(|word| f32::from_bits(*word));
+                    *layer.lock().unwrap() = words.collect();
+                }
+            }
+        });
+    }
+    // How the last tile was drawn (the view's fourth word and the second
+    // after the baseline), and its first bar's prices down the plot.
+    let look = || {
+        let words = layer.lock().unwrap();
+        (words[3], words[25])
+    };
+    let first = || layer.lock().unwrap()[28..32].to_vec();
+    // What the chart's tab saved as its style.
+    let saved = move || -> Option<Value> {
+        let entries = storage.entries();
+        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
+        member(&workspace, "style").cloned()
+    };
+    // What the newest price's tag says.
+    let marked = |app: &Headless| -> Option<String> {
+        let screen = app.screen();
+        let texts = screen.texts().into_iter();
+        let mut said = texts.filter(|text| {
+            let within = format!("id:chart-last-price >> text:{text}");
+            !text.is_empty() && screen.matches(&within).unwrap_or(false)
+        });
+        said.next().map(str::to_owned)
+    };
+    // Picks `style` in the badge's menu and waits for it to be saved.
+    let pick = |app: &mut Headless, style: Style| {
+        app.press("id:chart-style").unwrap();
+        app.wait_for("id:chart-style-menu").unwrap();
+        app.press(&format!("id:chart-style-{}", style.id()))
+            .unwrap();
+        app.wait_for_gone("id:chart-style-menu", WAIT).unwrap();
+        app.wait_for(&format!("label:Chart style {}", style.label()))
+            .unwrap();
+    };
+    let pause = Duration::from_millis(200);
+
+    // The badge is the last beside the header, right of fast mode's, and
+    // says plain candles, which saves nothing.
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for_gone("Loading historical candles...", WAIT)
+        .unwrap();
+    app.wait_for("1108.08").unwrap();
+    app.wait_for("label:Chart style Candles").unwrap();
+    assert!(app.shows("CANDLES"));
+    let fast = placed(&app, "chart-fast").expect("fast mode's badge");
+    let badge = placed(&app, "chart-style").expect("the badge");
+    assert_eq!((badge.size.width.0, badge.size.height.0), (54.0, 16.0));
+    assert_eq!(badge.origin.x.0, fast.origin.x.0 + fast.size.width.0 + 4.0);
+    assert_eq!(badge.origin.y.0, fast.origin.y.0);
+    assert_eq!(saved(), None);
+    app.hover("id:chart-plot").unwrap();
+    app.wait(pause).unwrap();
+    let (plain, price) = (first(), marked(&app).expect("the newest price"));
+    let hovered: Vec<String> = ["T ", "O ", "H ", "L ", "C "]
+        .iter()
+        .flat_map(|prefix| texts_starting(&app, prefix))
+        .collect();
+    assert_eq!(hovered.len(), 5);
+    assert_eq!(look(), (0.0, 0.0));
+    assert!(!app.shows("Real prices"));
+
+    // Its menu lists every style; Heikin-Ashi is candles of other bars,
+    // while the newest price and the hovered bar's prices stay the
+    // venue's, which the box says.
+    app.press("id:chart-style").unwrap();
+    app.wait_for("id:chart-style-menu").unwrap();
+    for style in Style::ALL {
+        let row = format!("chart-style-{}", style.id());
+        assert!(placed(&app, &row).is_some(), "{row}");
+    }
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone("id:chart-style-menu", WAIT).unwrap();
+    assert_eq!(saved(), None);
+    pick(&mut app, Style::HeikinAshi);
+    app.wait_until("the style saved", WAIT, |_| {
+        saved() == Some(json!("heikin-ashi"))
+    })
+    .unwrap();
+    app.wait_until("other bars", WAIT, |_| first() != plain)
+        .unwrap();
+    assert_eq!(look(), (0.0, 0.0));
+    assert!(app.shows("HEIKIN-ASHI"));
+    let wide = placed(&app, "chart-style").expect("the badge");
+    assert_eq!(wide.size.width.0, 78.0);
+    app.hover("id:chart-plot").unwrap();
+    app.wait_for("Real prices").unwrap();
+    for line in &hovered {
+        assert!(app.shows(line), "{line}");
+    }
+    assert_eq!(marked(&app), Some(price.clone()));
+
+    // Hollow candles and bars are the venue's candles, drawn another way.
+    pick(&mut app, Style::Hollow);
+    app.wait_until("hollow candles", WAIT, |_| look() == (0.0, 1.0))
+        .unwrap();
+    assert_eq!(first(), plain);
+    app.hover("id:chart-plot").unwrap();
+    app.wait(pause).unwrap();
+    assert!(!app.shows("Real prices"));
+    pick(&mut app, Style::Bars);
+    app.wait_until("bars", WAIT, |_| look() == (0.0, 2.0))
+        .unwrap();
+    assert_eq!(saved(), Some(json!("bars")));
+
+    // A line and an area are their closes, each still named by its day
+    // and time, as a candle is.
+    pick(&mut app, Style::Line);
+    app.wait_until("a line", WAIT, |_| look() == (1.0, 0.0))
+        .unwrap();
+    pick(&mut app, Style::Area);
+    app.wait_until("an area", WAIT, |_| look() == (1.0, 1.0))
+        .unwrap();
+    app.hover("id:chart-plot").unwrap();
+    app.wait(pause).unwrap();
+    assert!(app.shows(&hovered[0]), "{}", hovered[0]);
+    assert_eq!(marked(&app), Some(price));
+
+    // A tick chart is a line already: no badge, and its line is plain
+    // whatever the candles' style.
+    app.press("id:chart-timeframe").unwrap();
+    app.press("id:chart-timeframe-tick").unwrap();
+    app.wait_for("label:Timeframe Tick").unwrap();
+    app.wait_for_gone("label:Chart style Area", WAIT).unwrap();
+    assert_eq!(saved(), Some(json!("area")));
+
+    // Plain candles again save nothing.
+    app.press("id:chart-timeframe").unwrap();
+    app.press("id:chart-timeframe-1m").unwrap();
+    app.wait_for("label:Chart style Area").unwrap();
+    pick(&mut app, Style::Candles);
+    app.wait_until("nothing saved", WAIT, |_| saved().is_none())
+        .unwrap();
+    app.wait_until("plain candles", WAIT, |_| look() == (0.0, 0.0))
+        .unwrap();
 }

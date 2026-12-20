@@ -421,10 +421,12 @@ fn unavailable(frame: View) -> View {
 fn time_text(mode: Mode, times: Times, time: f64, prefs: ClockPrefs) -> String {
     let secs = time.floor() as i64;
     match (times, mode) {
-        (Times::ByMode, Mode::Line | Mode::Signed | Mode::SignedArea) => {
+        (Times::ByMode, Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area) => {
             clock::format_time(secs, prefs)
         }
-        (Times::ByMode, Mode::Candles) | (Times::DayTime, _) => clock::format_day_time(secs, prefs),
+        (Times::ByMode, Mode::Candles | Mode::Hollow | Mode::Bars) | (Times::DayTime, _) => {
+            clock::format_day_time(secs, prefs)
+        }
         (Times::Date, _) => clock::format_date(secs, prefs),
     }
 }
@@ -635,6 +637,9 @@ struct Cross {
     price: Option<String>,
     /// The hovered bar's time and open, high, low and close.
     lines: [String; 5],
+    /// The plot draws other bars than those prices are of
+    /// ([`Scene::redrawn`]), which the box says under them.
+    redrawn: bool,
 }
 
 impl Cross {
@@ -666,6 +671,7 @@ impl Cross {
                 format!("L {}", values(bar.low)),
                 format!("C {}", values(bar.close)),
             ],
+            redrawn: scene.redrawn,
         })
     }
 }
@@ -674,7 +680,8 @@ impl Cross {
 /// of panes under the plot) and one across at the pointer, the pointer's
 /// price on the axis, and the bar's prices in a box beside the pointer
 /// when `bar_prices` says so, under the widget's own rows (`legend` points
-/// of them) when it has some.
+/// of them) when it has some. Where the plot draws other bars than the
+/// series' (Heikin-Ashi), the prices are the series' and the box says so.
 fn crosshair(
     id: &str,
     cross: Memo<Option<Cross>>,
@@ -686,6 +693,10 @@ fn crosshair(
     const SIZE: f32 = 11.0;
     let of = move |read: fn(&Cross) -> f32| cross.with(|cross| cross.as_ref().map_or(0.0, read));
     let hidden = move || cross.with(Option::is_none);
+    // What the box says under the bar's prices where the plot draws other
+    // bars than they are of.
+    const REAL: &str = "Real prices";
+    let redrawn = move || cross.with(|cross| cross.as_ref().is_some_and(|cross| cross.redrawn));
     let line = || {
         view()
             .absolute()
@@ -729,6 +740,11 @@ fn crosshair(
                     .unwrap_or(0)
             })
         });
+        let longest = if redrawn() {
+            longest.max(REAL.len())
+        } else {
+            longest
+        };
         longest as f32 * SIZE * ADVANCE + 16.0
     };
     let lines = (0..5).map(move |at| {
@@ -753,7 +769,8 @@ fn crosshair(
         .top(move || {
             // Under the widget's rows while the plot has the room, never
             // off its bottom.
-            let lowest = TOP + size.get().1 - (5.0 * LABEL + 8.0);
+            let rows = if redrawn() { 6.0 } else { 5.0 };
+            let lowest = TOP + size.get().1 - (rows * LABEL + 8.0);
             let top = match legend.get() {
                 rows if rows > 0.0 => (UNDER_HEADER.1 + rows + 4.0).min(lowest),
                 _ => TOP + 8.0,
@@ -769,7 +786,15 @@ fn crosshair(
         .text_size(px(SIZE))
         .test_id(&format!("{id}-hover"))
         .style_when(move || hidden() || !bar_prices.get(), |s| s.hidden())
-        .children(lines);
+        .children(lines)
+        .child(
+            text(REAL)
+                .h(px(LABEL))
+                .inline_style(ui::middle())
+                .number_of_lines(1)
+                .text_color(theme::TEXT_MUTED)
+                .style_when(move || !redrawn(), |s| s.hidden()),
+        );
     [down, across, price, bar]
 }
 

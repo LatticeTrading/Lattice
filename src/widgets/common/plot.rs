@@ -5,7 +5,8 @@
 //! - [`viewport`]: where the plot looks ([`Viewport`]: its slots, its pan
 //!   and the price range once the user set one);
 //! - [`scene`]: what a series, a viewport and a plot size draw ([`Scene`]),
-//!   as candles or as a line ([`Mode`]);
+//!   as candles or as a line ([`Mode`]), or as other bars than the
+//!   series' where a widget draws those (the Chart's Heikin-Ashi);
 //! - [`shader`]: the WGSL program that draws a tile of a scene (which says
 //!   how NSH runs it);
 //! - [`view`]: the plot's view ([`plot_view`]): its tiles, axes, newest
@@ -168,11 +169,25 @@ impl Plot {
         mode: Mode,
         also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
     ) -> (Viewport, Scene) {
+        self.frame_drawn(bars, None, added, mode, also)
+    }
+
+    /// [`Self::frame_with`] for a widget that draws its bars another way
+    /// than they are: `drawn`, when given, is a bar for each of `bars` as
+    /// it is drawn, as [`Scene::build_drawn`] takes it.
+    pub fn frame_drawn(
+        &self,
+        bars: &[Candle],
+        drawn: Option<&[Candle]>,
+        added: u64,
+        mode: Mode,
+        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+    ) -> (Viewport, Scene) {
         let held = self.viewport.get_untracked().held(added, bars.len());
         let (width, height) = self.size.get_untracked();
         (
             held,
-            Scene::build_with(bars, &held, mode, width, height, also),
+            Scene::build_drawn(bars, drawn, &held, mode, width, height, also),
         )
     }
 

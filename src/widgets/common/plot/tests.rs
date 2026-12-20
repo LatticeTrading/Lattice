@@ -588,3 +588,205 @@ fn the_gpu_draws_a_line_through_the_closes() {
     assert_eq!(pixel(&frame, 10, 16), CLEAR);
     assert_eq!(pixel(&frame, 0, 48), CLEAR);
 }
+
+#[test]
+fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
+    // Four bars from 10 to 20, each drawn twice as far from 15.
+    let bars = [
+        candle(0.0, 12.0, 18.0, 10.0, 16.0),
+        candle(60.0, 16.0, 20.0, 14.0, 15.0),
+        candle(120.0, 15.0, 17.0, 11.0, 12.0),
+        candle(180.0, 12.0, 14.0, 10.0, 13.0),
+    ];
+    let twice = |price: f64| 15.0 + (price - 15.0) * 2.0;
+    let drawn: Vec<Candle> = bars
+        .iter()
+        .map(|bar| {
+            candle(
+                bar.time,
+                twice(bar.open),
+                twice(bar.high),
+                twice(bar.low),
+                twice(bar.close),
+            )
+        })
+        .collect();
+    let view = Viewport::showing(4.0);
+    let plain = Scene::build(&bars, &view, Mode::Candles, 96.0, 64.0);
+    let build = |drawn: Option<&[Candle]>| {
+        Scene::build_drawn(&bars, drawn, &view, Mode::Candles, 96.0, 64.0, |_, _| None)
+    };
+    let scene = build(Some(&drawn));
+    // The prices fit what is drawn, so none of it is cut off...
+    assert_eq!(plain.fit, Prices::fitting(10.0, 20.0));
+    assert_eq!(scene.fit, Prices::fitting(5.0, 25.0));
+    assert_eq!(scene.prices, scene.fit);
+    // ...and the tiles have the drawn bars' prices down the plot...
+    let down = |price: f64| scene.prices.fraction(price) as f32;
+    assert_eq!(
+        scene.tiles[0].values[..4],
+        [down(9.0), down(21.0), down(5.0), down(17.0)]
+    );
+    // ...while what the plot says of its series is the series': the
+    // hovered bar's prices and the newest close.
+    assert!(scene.redrawn && !plain.redrawn);
+    assert_eq!(scene.buckets, plain.buckets);
+    assert_eq!(scene.bucket_near(0.0).map(|(_, bar)| bar), Some(bars[0]));
+    assert_eq!(scene.last, plain.last);
+    assert_eq!(scene.last.map(|last| last.close), Some(13.0));
+    // What else a widget draws is still made room for.
+    let wider = Scene::build_drawn(
+        &bars,
+        Some(&drawn),
+        &view,
+        Mode::Candles,
+        96.0,
+        64.0,
+        |from, to| {
+            assert_eq!((from, to), (0, 4));
+            Some((0.0, 30.0))
+        },
+    );
+    assert_eq!(wider.fit, Prices::fitting(0.0, 30.0));
+    // No bars to draw instead, or not one for each bar: the series' own.
+    for own in [build(None), build(Some(&drawn[..3]))] {
+        assert!(!own.redrawn);
+        assert_eq!(own.fit, plain.fit);
+        assert_eq!(own.tiles, plain.tiles);
+    }
+
+    // Zoomed out, the drawn bars merge into the buckets the series' do,
+    // counted from its first bar: panning changes neither.
+    let bars = series(2_000);
+    let drawn: Vec<Candle> = bars
+        .iter()
+        .map(|bar| candle(bar.time, bar.open, bar.high + 100.0, bar.low, bar.close))
+        .collect();
+    let scene_at = |pan: f64| {
+        let view = Viewport::showing(1_000.0).panned(pan, 2_000);
+        Scene::build_drawn(
+            &bars,
+            Some(&drawn),
+            &view,
+            Mode::Candles,
+            500.0,
+            300.0,
+            |_, _| None,
+        )
+    };
+    let (newest, back) = (scene_at(0.0), scene_at(2.0));
+    assert_eq!((newest.bucket, back.bucket), (4, 4));
+    // Bucket 300 is bars 1200 to 1203: drawn from 1200 up to 1305.
+    let high_of = |scene: &Scene| {
+        let at = 300 - scene.first_bucket;
+        (scene.buckets[at].high, scene.tiles[0].values[at * 4 + 1])
+    };
+    assert_eq!(high_of(&newest).0, 1_205.0);
+    assert_eq!(
+        high_of(&newest).1,
+        newest.prices.fraction(1_305.0).clamp(-64.0, 64.0) as f32
+    );
+    assert_eq!(high_of(&back).0, 1_205.0);
+    assert_eq!(newest.fit.high, Prices::fitting(999.0, 2_101.0).high);
+}
+
+#[test]
+fn each_mode_tells_the_shader_how_it_is_drawn() {
+    let bars = series(8);
+    let view = Viewport::showing(8.0);
+    // The view's fourth word and the second after the baseline.
+    let said = |mode: Mode| {
+        let scene = Scene::build(&bars, &view, mode, 96.0, 64.0);
+        let layer = layer(&scene, false);
+        let word = |at: usize| f32::from_bits(layer.uniforms[at]);
+        (word(3), word(25), scene.tiles[0].values.len())
+    };
+    // Candles, whole, hollow or as bars: four prices a bar.
+    assert_eq!(said(Mode::Candles), (0.0, 0.0, 32));
+    assert_eq!(said(Mode::Hollow), (0.0, 1.0, 32));
+    assert_eq!(said(Mode::Bars), (0.0, 2.0, 32));
+    // A line, with its area or about a baseline: a close a bar.
+    assert_eq!(said(Mode::Line), (1.0, 0.0, 8));
+    assert_eq!(said(Mode::Area), (1.0, 1.0, 8));
+    assert_eq!(said(Mode::Signed), (2.0, 0.0, 8));
+    assert_eq!(said(Mode::SignedArea), (3.0, 0.0, 8));
+}
+
+#[test]
+fn the_gpu_draws_hollow_candles_and_bars() {
+    let mut scene = four_candles();
+    scene.mode = Mode::Hollow;
+    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0) else {
+        eprintln!("no GPU here: the chart's pixels were not checked");
+        return;
+    };
+    // The first candle rose: its body (rows 16 to 47, columns 5 to 20) is
+    // an outline a pixel thick, and its wick stops at it.
+    for (x, y) in [(5, 30), (20, 30), (12, 16), (12, 47), (5, 16), (20, 47)] {
+        assert_eq!(pixel(&frame, x, y), GREEN, "({x}, {y})");
+    }
+    for (x, y) in [(6, 30), (19, 30), (12, 17), (12, 46), (12, 30), (4, 30)] {
+        assert_eq!(pixel(&frame, x, y), CLEAR, "({x}, {y})");
+    }
+    assert_eq!(pixel(&frame, 12, 8), GREEN);
+    assert_eq!(pixel(&frame, 12, 55), GREEN);
+    assert_eq!(pixel(&frame, 11, 10), CLEAR);
+    // The second fell: whole, as a plain candle's.
+    assert_eq!(pixel(&frame, 36, 30), RED);
+    assert_eq!(pixel(&frame, 44, 43), RED);
+    assert_eq!(pixel(&frame, 45, 43), CLEAR);
+
+    scene.mode = Mode::Bars;
+    let frame = drawn(layer(&scene, false), 96.0, 64.0).expect("the GPU answered before");
+    // The first bar: its line down column 12 from the high to the low, a
+    // tick to the left on the row it opened at (the body's last) and one
+    // to the right on the row it closed at (its first).
+    for (x, y) in [(12, 8), (12, 30), (12, 55), (5, 47), (11, 47), (13, 16)] {
+        assert_eq!(pixel(&frame, x, y), GREEN, "({x}, {y})");
+    }
+    assert_eq!(pixel(&frame, 20, 16), GREEN);
+    for (x, y) in [(13, 47), (11, 16), (4, 47), (21, 16), (8, 30), (16, 30)] {
+        assert_eq!(pixel(&frame, x, y), CLEAR, "({x}, {y})");
+    }
+    assert_eq!(pixel(&frame, 12, 7), CLEAR);
+    assert_eq!(pixel(&frame, 12, 56), CLEAR);
+    // The second fell from 40 to 20 (rows 24 to 43), between 44 and 12.
+    assert_eq!(pixel(&frame, 36, 20), RED);
+    assert_eq!(pixel(&frame, 30, 24), RED);
+    assert_eq!(pixel(&frame, 42, 43), RED);
+    assert_eq!(pixel(&frame, 42, 24), CLEAR);
+    assert_eq!(pixel(&frame, 30, 43), CLEAR);
+    assert_eq!(pixel(&frame, 30, 30), CLEAR);
+}
+
+#[test]
+fn the_gpu_fills_the_area_under_a_line() {
+    // The line of `the_gpu_draws_a_line_through_the_closes`, level along
+    // row 16 and then down to row 48.
+    let tick = |time: f64, price: f64| candle(time, price, price, price, price);
+    let bars = [tick(0.0, 47.5), tick(1.0, 47.5), tick(2.0, 15.5)];
+    let view = Viewport {
+        prices: Some(Prices {
+            low: 0.0,
+            high: 64.0,
+        }),
+        ..Viewport::showing(3.0)
+    };
+    let scene = Scene::build(&bars, &view, Mode::Area, 144.0, 64.0);
+    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0) else {
+        eprintln!("no GPU here: the chart's pixels were not checked");
+        return;
+    };
+    // The line as it was, and nothing above it.
+    assert_eq!(pixel(&frame, 48, 16), BLUE);
+    assert_eq!(pixel(&frame, 48, 10), CLEAR);
+    assert_eq!(pixel(&frame, 100, 20), CLEAR);
+    // Under it its color, faint, and fainter toward the plot's bottom.
+    let [red, green, near, alpha] = pixel(&frame, 48, 22);
+    assert_eq!((red, green), (0, 0));
+    assert!(near == alpha && (40..80).contains(&alpha), "{alpha}");
+    let [.., far] = pixel(&frame, 48, 60);
+    assert!(far > 0 && far < alpha, "{far}");
+    // Nothing before the first point.
+    assert_eq!(pixel(&frame, 10, 40), CLEAR);
+}

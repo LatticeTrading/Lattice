@@ -1,7 +1,8 @@
 //! The chart's session ([`ChartSession`]): the feed its settings chart
 //! (candles, candles whose newest is made from trades in fast mode,
 //! [`FastBars`], or ticks) and its plot, whose viewport and scene its view
-//! shows (the widget's data, described in the parent module), its
+//! shows (the widget's data, described in the parent module) in the style
+//! its settings draw candles in ([`Style`], [`Redrawn`]), its
 //! indicators over that feed's bars ([`Computed`]) with the panes of the
 //! ones drawn under the bars (how tall each is, and with every scene what
 //! each shows), and when its series'
@@ -20,6 +21,7 @@ use super::{
     fast::FastBars,
     indicators::{self, Computed},
     settings::Interval,
+    style::{Redrawn, Style},
 };
 use crate::{
     data::{
@@ -188,9 +190,10 @@ impl Source {
         }
     }
 
-    fn mode(&self) -> Mode {
+    /// How the plot draws it: candles in `style`, ticks as a line.
+    fn mode(&self, style: Style) -> Mode {
         match self {
-            Self::Candles(..) | Self::Fast(..) => Mode::Candles,
+            Self::Candles(..) | Self::Fast(..) => style.mode(),
             Self::Ticks(_) => Mode::Line,
         }
     }
@@ -294,12 +297,16 @@ impl ChartSession {
         let appended = Rc::new(Cell::new(0_u64));
         // A bar or an indicator changed since the indicators were computed.
         let stale = Rc::new(Cell::new(true));
-        // What a change of either does: the indicators are stale, and the
-        // plot is marked.
+        // The bars as the style draws them, where that is not as they are.
+        let redrawn = Rc::new(Redrawn::default());
+        // What a change of either does: the indicators and the redrawn
+        // bars are stale, and the plot is marked.
         let changed: Rc<dyn Fn()> = {
             let (stale, mark) = (stale.clone(), plot.marker());
+            let redrawn = redrawn.clone();
             Rc::new(move || {
                 stale.set(true);
+                redrawn.mark();
                 mark();
             })
         };
@@ -353,6 +360,17 @@ impl ChartSession {
             });
         }
 
+        // The style is drawn at the next frame: the bars and the indicators
+        // are as they were.
+        {
+            let style = computed(move || settings.with(ChartSettings::style));
+            let mark = plot.marker();
+            effect(move || {
+                style.get();
+                mark();
+            });
+        }
+
         {
             let (plot, source) = (plot.clone(), source.clone());
             // The plot's `moves` a page of older candles was last asked for
@@ -362,7 +380,7 @@ impl ChartSession {
             let asked = Rc::new(Cell::new(0_u64));
             scope.while_visible(move || {
                 let (source, appended, asked) = (source.clone(), appended.clone(), asked.clone());
-                let stale = stale.clone();
+                let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let drawn = plot.clone();
                 plot.drive(move || {
                     let plot = &drawn;
@@ -372,6 +390,8 @@ impl ChartSession {
                     };
                     let now = source.appended();
                     let added = now.saturating_sub(appended.replace(now));
+                    let style = settings.with_untracked(ChartSettings::style);
+                    let mode = source.mode(style);
                     let ((held, next), computed, said) = source.with_bars(|bars| {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
@@ -385,14 +405,21 @@ impl ChartSession {
                             })
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
+                        // What the style draws instead of the bars, if it
+                        // does (a tick chart has no style).
+                        let redrawn = match source.candles() {
+                            Some(_) => redrawn.of(style, bars),
+                            None => None,
+                        };
                         // The fitted prices make room for their lines, and
                         // for those displaced ahead in the empty slots the
                         // plot shows right of the newest bar.
                         let ends = plot.viewport.get_untracked().held(added, bars.len());
                         let ends = ends.window(bars.len()).1.ceil().max(0.0) as usize;
-                        let frame = plot.frame_with(bars, added, source.mode(), |from, to| {
-                            computed.0.room(bars, from, to.max(ends))
-                        });
+                        let frame =
+                            plot.frame_drawn(bars, redrawn.as_deref(), added, mode, |from, to| {
+                                computed.0.room(bars, from, to.max(ends))
+                            });
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;
                         let scales = indicators::scales(&computed.0, &scene);

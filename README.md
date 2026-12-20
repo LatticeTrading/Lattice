@@ -8,7 +8,8 @@ The shell has the multi-page workspace, responsive grid with movable and
 resizable panes, tabs, themes, and versioned persistence (layout codes
 included). Market data comes from the Ferris backend through a shared data
 layer (HTTP, WebSocket, polling). Seven widgets are ported: the Chart
-(candles and ticks, with drawing tools: a trend line, a horizontal line,
+(candles and ticks, the candles drawn as candles, Heikin-Ashi, hollow
+candles, bars, a line or an area; with drawing tools: a trend line, a horizontal line,
 a rectangle, a Fibonacci retracement and a measurement; indicators: an
 SMA, an EMA, a TEMA, Bollinger Bands, Donchian Channels, a VWAP,
 Supertrend, Keltner Channels, a Hull moving average, the Ichimoku Cloud,
