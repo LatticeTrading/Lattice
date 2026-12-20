@@ -118,6 +118,21 @@ roles! {
     /// The sell side: a print that sold, an ask.
     ASK = "ask",
 
+    // Market sentiment: the five classes of the Fear & Greed Index, from
+    // fear to greed. A theme draws them from its own palette, as a run
+    // from its color for danger to its color for success; neighbors must
+    // stay told apart.
+    /// Extreme fear: the index at its lowest.
+    SENTIMENT_EXTREME_FEAR = "sentiment-extreme-fear",
+    /// Fear.
+    SENTIMENT_FEAR = "sentiment-fear",
+    /// Neither fear nor greed.
+    SENTIMENT_NEUTRAL = "sentiment-neutral",
+    /// Greed.
+    SENTIMENT_GREED = "sentiment-greed",
+    /// Extreme greed: the index at its highest.
+    SENTIMENT_EXTREME_GREED = "sentiment-extreme-greed",
+
     // Link colors: the five groups a widget's market can be linked to. A
     // theme draws them from its own palette; they must stay told apart,
     // which is why a chart's indicators are drawn in them too.

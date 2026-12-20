@@ -48,6 +48,11 @@
 //!   ([`Ferris::ethos_markets_query`], [`Ferris::ethos_candles_query`],
 //!   [`Ferris::ethos_user_query`], [`Ferris::ethos_score_query`],
 //!   [`Ferris::ethos_people_query`]).
+//! - The Fear & Greed Index ([`fear_greed`]): alternative.me's daily
+//!   score of the crypto market's mood, which Ferris proxies and caches:
+//!   the latest reading, the ones a day, a week and a month before it, and
+//!   every day's since 2018, one shared query
+//!   ([`Ferris::fear_greed_query`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
@@ -58,6 +63,7 @@ mod capabilities;
 pub mod catalog;
 pub mod defillama;
 pub mod ethos;
+pub mod fear_greed;
 pub mod liquidations;
 mod market;
 pub mod market_stats;
