@@ -27,8 +27,9 @@
 //!
 //! Settings ([`ChartSettings`]: the market, the timeframe, the grid, the
 //! hovered bar's prices, the link color, its drawings, whether their
-//! toolbar is open, its indicators, and fast mode) are saved in its tab
-//! record; the pane's gear opens its settings panel ([`panel`]).
+//! toolbar is open, its indicators, fast mode, and the style its candles
+//! are drawn in) are saved in its tab record; the pane's gear opens its
+//! settings panel ([`panel`]).
 //!
 //! Drawings ([`drawings`]): a toolbar down the plot's left side has the
 //! tools (a trend line, a horizontal line, a parallel channel, a
@@ -66,6 +67,16 @@
 //! the venue has not opened yet is made of its prints alone. Older candles
 //! stay the venue's.
 //!
+//! The style ([`style`]): the badge right of fast mode's says how a
+//! candle chart draws its candles and opens the menu of the ways: plain
+//! candles, Heikin-Ashi, hollow candles, bars, or their closes as a line
+//! or an area. It changes only what the bars look like: the indicators
+//! are computed from the venue's candles, the drawings stay on their
+//! times and prices, and the newest price's line and the hovered bar's
+//! prices are the venue's, which the hovered bar's box says under
+//! Heikin-Ashi. Fast mode's newest candle is drawn in the style as any
+//! other.
+//!
 //! The chart can be linked ([`crate::link`]): its pane header's link button
 //! picks a color (blue at first), and a market picked in the Everything
 //! Bar's search while the bar has that color becomes the chart's market
@@ -84,6 +95,7 @@ mod indicators;
 mod panel;
 mod session;
 mod settings;
+mod style;
 #[cfg(test)]
 mod tests;
 mod timeframe;

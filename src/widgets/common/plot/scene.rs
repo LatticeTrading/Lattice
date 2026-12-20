@@ -8,6 +8,13 @@
 //!   highest high, lowest low, last close). Buckets are counted from the
 //!   series' first bar, not from the plot's edge as the old engine's were,
 //!   so panning never changes which bars a bucket holds.
+//! - Bars drawn another way than they are ([`Scene::build_drawn`]: the
+//!   Chart's Heikin-Ashi): the widget gives a bar to draw for each bar of
+//!   the series, made from the whole series, and those are merged into
+//!   the same buckets afterwards. A drawn bar depends on the ones before
+//!   it, so making them from buckets would change them with the zoom; made
+//!   first, a bucket is the same bars and the same drawn bars wherever the
+//!   plot looks.
 //! - Tiles: a shader view takes 4096 bytes of uniforms, 248 candles, so the
 //!   plot is a row of tiles at most [`TILE_WIDTH`] points wide, each given
 //!   the buckets under it and one more on each side (a line's segments
@@ -43,6 +50,14 @@ pub(crate) enum Mode {
     /// [`Self::Signed`], with the area between the line and the baseline
     /// filled in the same colors, fading toward the baseline.
     SignedArea,
+    /// [`Self::Line`], with the area under it filled in its color down to
+    /// the plot's bottom, fading toward it.
+    Area,
+    /// [`Self::Candles`], a rising one's body an outline.
+    Hollow,
+    /// A line from each bar's high to its low, with a tick to its left at
+    /// its open and one to its right at its close.
+    Bars,
 }
 
 impl Mode {
@@ -101,6 +116,8 @@ pub(crate) struct Scene {
     /// one's number.
     pub buckets: Vec<Candle>,
     pub first_bucket: usize,
+    /// The tiles draw other bars than the buckets' ([`Self::build_drawn`]).
+    pub redrawn: bool,
     pub tiles: Vec<Tile>,
     pub last: Option<Last>,
     /// The price a signed line ([`Mode::is_signed`]) is colored about: 0
@@ -133,11 +150,31 @@ impl Scene {
         height: f32,
         also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
     ) -> Self {
+        Self::build_drawn(bars, None, view, mode, width, height, also)
+    }
+
+    /// [`Self::build_with`] for a widget that draws its bars another way
+    /// than they are (the Chart's Heikin-Ashi): `drawn`, when given, is a
+    /// bar for each of `bars` as it is drawn. The tiles and the fitted
+    /// range are of those, merged into the same buckets; the buckets the
+    /// scene keeps ([`Self::buckets`], which the crosshair reads) and the
+    /// newest close it marks stay `bars`' own.
+    pub fn build_drawn(
+        bars: &[Candle],
+        drawn: Option<&[Candle]>,
+        view: &Viewport,
+        mode: Mode,
+        width: f32,
+        height: f32,
+        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+    ) -> Self {
         let (left, right) = view.window(bars.len());
         let (width, height) = (width.max(1.0), height.max(1.0));
         let (pitch, capacity) = match mode {
-            Mode::Candles => (CANDLE_PITCH, CANDLE_CAPACITY),
-            Mode::Line | Mode::Signed | Mode::SignedArea => (LINE_PITCH, LINE_CAPACITY),
+            Mode::Candles | Mode::Hollow | Mode::Bars => (CANDLE_PITCH, CANDLE_CAPACITY),
+            Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area => {
+                (LINE_PITCH, LINE_CAPACITY)
+            }
         };
         let bucket = ((pitch * (right - left) / f64::from(width)).ceil() as usize).max(1);
         let (from, to) = (left / bucket as f64, right / bucket as f64);
@@ -147,8 +184,18 @@ impl Scene {
         let buckets: Vec<Candle> = (first_bucket..end)
             .map(|at| merged(&bars[at * bucket..((at + 1) * bucket).min(bars.len())]))
             .collect();
+        // What is drawn of them, where that is not the bars themselves.
+        let redrawn: Option<Vec<Candle>> =
+            drawn
+                .filter(|drawn| drawn.len() == bars.len())
+                .map(|drawn| {
+                    (first_bucket..end)
+                        .map(|at| merged(&drawn[at * bucket..((at + 1) * bucket).min(drawn.len())]))
+                        .collect()
+                });
+        let painted = redrawn.as_deref().unwrap_or(&buckets);
 
-        let showing = buckets
+        let showing = painted
             .iter()
             .zip(first_bucket..)
             .filter(|(_, at)| (*at as f64) < to && (*at + 1) as f64 > from)
@@ -188,15 +235,15 @@ impl Scene {
                 );
                 let start = index(u0.floor() - 1.0).clamp(first_bucket, end);
                 let stop = index(u1.floor() + 2.0).clamp(start, end);
-                let shown = &buckets[start - first_bucket..stop - first_bucket];
+                let shown = &painted[start - first_bucket..stop - first_bucket];
                 let shown = &shown[..shown.len().min(capacity)];
                 let values = match mode {
-                    Mode::Candles => shown
+                    Mode::Candles | Mode::Hollow | Mode::Bars => shown
                         .iter()
                         .flat_map(|bar| [bar.open, bar.high, bar.low, bar.close])
                         .map(down)
                         .collect(),
-                    Mode::Line | Mode::Signed | Mode::SignedArea => {
+                    Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area => {
                         shown.iter().map(|bar| down(bar.close)).collect()
                     }
                 };
@@ -221,6 +268,7 @@ impl Scene {
             bucket,
             prices,
             fit,
+            redrawn: redrawn.is_some(),
             buckets,
             first_bucket,
             tiles,
