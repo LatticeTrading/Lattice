@@ -1,6 +1,6 @@
 //! The chart's view: the drawing toolbar down its left side while it is
 //! open ([`drawings::toolbar`]), and beside it its plot, which is the
-//! shared one ([`plot_view`]: the tiles, the price and time axes, the
+//! shared one with panes ([`paned_view`]: the tiles, the price and time axes, the
 //! newest price's tag, the status, the crosshair and the pointer's
 //! handling), with what is the chart's own over it: its indicators' lines
 //! ([`indicators::layer`]), its drawings ([`drawings::layer`]), whose
@@ -12,7 +12,8 @@
 //! the one that opens the indicators' menu, [`indicators::badge`], and the
 //! one that turns fast mode on and off, [`fast::badge`]),
 //! the indicators' legend under the header
-//! ([`indicators::legend`]) and, while the toolbar is closed and the plot
+//! ([`indicators::legend`]) and in their panes
+//! ([`indicators::pane_legends`]) and, while the toolbar is closed and the plot
 //! is all of the chart, the badge that opens it
 //! ([`drawings::toolbar_badge`]).
 
@@ -31,7 +32,7 @@ use crate::{
     exchanges, theme,
     widgets::{
         TabContext,
-        common::plot::{self, PlotLook, Times, plot_view},
+        common::plot::{self, PlotLook, Times, paned_view},
     },
 };
 
@@ -43,7 +44,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let title = computed(move || saved.with(heading));
     // How far under the header the indicators' rows reach.
     let legend =
-        computed(move || indicators::legend_height(saved.with(|chart| chart.indicators().len())));
+        computed(move || saved.with(|chart| indicators::legend_height(chart.indicators())));
     let look = PlotLook {
         id: "chart",
         grid: computed(move || saved.with(ChartSettings::grid)),
@@ -80,8 +81,12 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(plot_view(&session.plot, look, over))
+        .child(paned_view(&session.plot, look, over, {
+            let tab = tab.clone();
+            move |pane, share| indicators::resize(&tab, pane, share)
+        }))
         .child(indicators::legend(session, tab))
+        .child(indicators::pane_legends(session, tab))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
         .child(indicators::badge(tab, move || lefts.get()[1]))
         .child(fast::badge(tab, move || lefts.get()[2]))

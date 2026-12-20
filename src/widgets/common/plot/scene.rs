@@ -15,6 +15,7 @@
 //!   the shader needs no price or index beyond 32-bit floats' precision.
 
 use super::{
+    panes::Pane,
     shader::{CANDLE_CAPACITY, LINE_CAPACITY},
     viewport::{Prices, Viewport},
 };
@@ -102,6 +103,9 @@ pub(crate) struct Scene {
     pub buckets: Vec<Candle>,
     pub first_bucket: usize,
     pub tiles: Vec<Tile>,
+    /// The panes under the plot, top to bottom: none until the plot gives
+    /// the scene its own ([`Self::with_panes`]).
+    pub panes: Vec<Pane>,
     pub last: Option<Last>,
     /// The price a signed line ([`Mode::is_signed`]) is colored about: 0
     /// until told otherwise.
@@ -224,6 +228,7 @@ impl Scene {
             buckets,
             first_bucket,
             tiles,
+            panes: Vec::new(),
             last: bars.last().map(|bar| Last {
                 close: bar.close,
                 rising: bar.close >= bar.open,
@@ -244,6 +249,46 @@ impl Scene {
             }
         }
         self
+    }
+
+    /// The scene with `panes` under the plot, top to bottom.
+    #[must_use]
+    pub fn with_panes(mut self, panes: Vec<Pane>) -> Self {
+        self.panes = panes;
+        self
+    }
+
+    /// How many points of panes are under the plot.
+    pub fn below(&self) -> f32 {
+        self.panes.iter().map(|pane| pane.height).sum()
+    }
+
+    /// The pane `y` points down from the plot's top is in.
+    pub fn pane_at(&self, y: f32) -> Option<&Pane> {
+        self.panes.iter().find(|pane| pane.holds(y))
+    }
+
+    /// The bars under the plot, by number: the first, and the one past the
+    /// last (what [`Self::build_with`] asks a widget about); none without
+    /// a bar there.
+    pub fn bars_shown(&self) -> Option<(usize, usize)> {
+        let (first, last) = self.shown()?;
+        Some((
+            first * self.bucket,
+            ((last + 1) * self.bucket).min(self.bars),
+        ))
+    }
+
+    /// The bucket bar `bar` of the series is in, where the scene has it.
+    pub fn bucket_holding(&self, bar: usize) -> Option<&Candle> {
+        let at = (bar / self.bucket).checked_sub(self.first_bucket)?;
+        self.buckets.get(at)
+    }
+
+    /// How wide a bucket is across the plot, in points.
+    pub fn pitch(&self) -> f64 {
+        let (from, to) = self.span();
+        f64::from(self.width) / (to - from)
     }
 
     /// Where `slot` is across the plot, in points from its left edge.
@@ -276,7 +321,7 @@ impl Scene {
 
     /// The bucket numbers that show, first to last; none without a bar
     /// under the plot.
-    fn showing(&self) -> Option<(usize, usize)> {
+    pub fn shown(&self) -> Option<(usize, usize)> {
         let (from, to) = self.span();
         let first = index(from.floor()).max(self.first_bucket);
         let last =
@@ -294,7 +339,7 @@ impl Scene {
     /// edge, else of the nearest one that shows (as the old crosshair
     /// snapped); none without a bar under the plot.
     fn nearest(&self, x: f32) -> Option<usize> {
-        let (first, last) = self.showing()?;
+        let (first, last) = self.shown()?;
         let (from, to) = self.span();
         let under = from + f64::from(x) / f64::from(self.width) * (to - from);
         Some(index(under.floor()).clamp(first, last))
@@ -335,7 +380,7 @@ impl Scene {
     /// time axis to name (the old axis' label slots): each one's middle x
     /// and open time, left to right, none twice.
     pub fn time_marks(&self, marks: usize) -> Vec<(f32, f64)> {
-        let Some((first, last)) = self.showing() else {
+        let Some((first, last)) = self.shown() else {
             return Vec::new();
         };
         let mut picked: Vec<usize> = (0..marks)

@@ -48,14 +48,17 @@
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
 //! says `INDICATORS`, opens the menu of them (a simple moving average,
 //! an exponential one, a triple exponential one, Bollinger Bands,
-//! Donchian Channels, a volume-weighted average price, Supertrend). Each
-//! one added is computed from the bars charted, whatever the market, and
-//! drawn over them in its color (a trend's line in the bars' colors, by
-//! the side of them it is on); the prices fitted to the bars make room for its
-//! lines. A legend under the header lists them, each with its values at
+//! Donchian Channels, a volume-weighted average price, Supertrend, Volume,
+//! the relative strength index). Each one added is computed from the bars
+//! charted, whatever the market, and drawn over them in its color (a
+//! trend's line in the bars' colors, by the side of them it is on) or in a
+//! pane of its own under them, as its settings say; the prices fitted to
+//! the bars make room for the lines that are on them. A legend lists
+//! them, under the header or in their panes, each with its values at
 //! the bar under the pointer and, with the pointer over its row, its
-//! controls: hiding it, its settings (its inputs and its color), removing
-//! it. The session computes them with the scene, again only when a bar or
+//! controls: hiding it, its settings (its inputs, its color and where it
+//! is drawn), removing it. Volume is not on a chart until it is added,
+//! and says so in its row where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says

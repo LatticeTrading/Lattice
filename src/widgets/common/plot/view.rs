@@ -9,12 +9,19 @@
 //! left and top, 74 from the right (the price axis) and 24 from the bottom
 //! (the time axis).
 //!
+//! A plot with panes ([`paned_view`], [`super::panes`]) has them between
+//! its area and its time axis, each under a divider with its values named
+//! right of it; the area keeps its insets, and [`area`] then spans the
+//! panes too.
+//!
 //! Pointer, on three surfaces laid over everything else:
 //! - the plot: moving shows the crosshair; dragging pans (and moves the
 //!   prices once they are free); the wheel zooms about the pointer, and
 //!   with Shift or Alt pans. A widget with tools of its own for the plot
 //!   (the Chart's drawing tools) hears the pointer first ([`Pointer`]) and
-//!   may take a press, which then pans nothing;
+//!   may take a press, which then pans nothing. It spans the panes, where
+//!   the crosshair names the pane's value and the widget's tools hear
+//!   nothing; a pane's divider is dragged to make it taller or shorter;
 //! - the price axis: dragging or the wheel scales the prices, which frees
 //!   them from fitting the bars; a double click fits them again;
 //! - the time axis: dragging or the wheel zooms; a double click fits the
@@ -26,6 +33,7 @@ use nsh_core::{prelude::*, shader::UniformValue};
 
 use super::{
     Plot,
+    panes::{MARKS, Pane},
     scene::{Mode, Scene},
     shader::{self, GRID_ROWS, Palette},
     viewport::{Prices, Viewport},
@@ -121,9 +129,9 @@ pub(crate) trait Pointer {
     fn grabs(&self) -> bool;
 }
 
-/// A view over the plot's area, inside its insets: what a widget lays its
-/// own layers of the plot in (its drawings), in the `over` it gives
-/// [`plot_view`].
+/// A view over the plot's area and the panes under it, inside its insets:
+/// what a widget lays its own layers of the plot in (its drawings), in the
+/// `over` it gives [`plot_view`]. The area is its top [`Plot::size`].
 pub(crate) fn area() -> View {
     view()
         .absolute()
@@ -136,6 +144,25 @@ pub(crate) fn area() -> View {
 /// The view of `plot`, as `look` says, with `over` (what the widget shows
 /// of its own, its [`header`]) over the plot and under the crosshair.
 pub(crate) fn plot_view(plot: &Rc<Plot>, look: PlotLook, over: View) -> View {
+    build(plot, look, over, None)
+}
+
+/// [`plot_view`] for a plot with panes ([`Plot::set_panes`]): `resized`
+/// hears the pane (by its number, top to bottom) whose divider was
+/// dragged and the share of the plot's height it takes since.
+pub(crate) fn paned_view(
+    plot: &Rc<Plot>,
+    look: PlotLook,
+    over: View,
+    resized: impl Fn(usize, f32) + 'static,
+) -> View {
+    build(plot, look, over, Some(Rc::new(resized)))
+}
+
+/// What a pane's divider tells of a drag: the pane and its share.
+type Resized = Rc<dyn Fn(usize, f32)>;
+
+fn build(plot: &Rc<Plot>, look: PlotLook, over: View, resized: Option<Resized>) -> View {
     let PlotLook {
         id,
         grid,
@@ -146,7 +173,11 @@ pub(crate) fn plot_view(plot: &Rc<Plot>, look: PlotLook, over: View) -> View {
         times,
         values,
     } = look;
-    let (scene, size) = (plot.scene, plot.size);
+    let (scene, size, strips) = (plot.scene, plot.size, plot.panes);
+    // How many points of panes are under the area.
+    let below =
+        computed(move || strips.with(|strips| strips.iter().map(|strip| strip.height).sum()));
+    let measured = plot.clone();
     let has_bars = computed(move || scene.with(|scene| scene.0.bars > 0));
     // Where the pointer is over the plot: over no view of it yet.
     let hover = plot.pointer;
@@ -169,12 +200,12 @@ pub(crate) fn plot_view(plot: &Rc<Plot>, look: PlotLook, over: View) -> View {
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT_MUTED)
         .on_layout(move |bounds: &Bounds<Points>| {
-            size.set((
-                (bounds.size.width.0 - LEFT - RIGHT).max(1.0),
-                (bounds.size.height.0 - TOP - BOTTOM).max(1.0),
-            ));
+            measured.measured(
+                bounds.size.width.0 - LEFT - RIGHT,
+                bounds.size.height.0 - TOP - BOTTOM,
+            );
         })
-        .child(tiles(id, scene, grid, has_bars))
+        .child(tiles(id, scene, grid, has_bars, below))
         .child(
             // The time axis' line.
             view()
@@ -189,12 +220,118 @@ pub(crate) fn plot_view(plot: &Rc<Plot>, look: PlotLook, over: View) -> View {
         .children(price_labels(scene, size, values))
         .children(time_labels(scene, times, prefs))
         .children(last_price(id, scene, size, values))
+        .children(resized.is_some().then(|| pane_marks(id, scene, size)))
         .child(over)
         .child(messages(id, status, has_bars))
-        .children(crosshair(id, cross, bar_prices, legend, size))
+        .children(crosshair(id, cross, bar_prices, legend, size, below))
         .child(plot_surface(id, plot.clone(), hover, pointer))
-        .child(price_axis_surface(id, plot.clone()))
+        .child(price_axis_surface(id, plot.clone(), below))
         .child(time_axis_surface(id, plot.clone()))
+        .children(resized.map(|resized| pane_dividers(id, plot.clone(), resized)))
+}
+
+/// The number of each pane of `scene`, top to bottom.
+fn pane_numbers(scene: Signal<Shared<Scene>>) -> impl Fn() -> Vec<usize> {
+    let count = computed(move || scene.with(|scene| scene.0.panes.len()));
+    move || (0..count.get()).collect()
+}
+
+/// What shows of each pane besides what its widget draws in it: the line
+/// at its top, across the view, and its values right of it.
+fn pane_marks(id: &'static str, scene: Signal<Shared<Scene>>, size: Signal<(f32, f32)>) -> View {
+    let pane = move |at: usize| {
+        let strip = computed(move || {
+            scene.with(|scene| {
+                let pane = scene.0.panes.get(at);
+                pane.map_or((0.0, 0.0), |pane| (pane.top, pane.height))
+            })
+        });
+        let labels = computed(move || {
+            scene.with(|scene| scene.0.panes.get(at).map_or_else(Vec::new, Pane::labels))
+        });
+        let marks = (0..MARKS).map(move |mark| {
+            let of = move || labels.with(|labels| labels.get(mark).cloned());
+            text(move || of().map_or_else(String::new, |(_, said)| said))
+                .absolute()
+                .left(move || px(LEFT + size.get().0 + 6.0))
+                .top(move || px(of().map_or(0.0, |(down, _)| down) - LABEL / 2.0))
+                .h(px(LABEL))
+                .inline_style(ui::middle())
+                .number_of_lines(1)
+                .text_size(px(11.0))
+                .style_when(move || of().is_none(), |s| s.hidden())
+        });
+        view()
+            .absolute()
+            .left(px(0.0))
+            .right(px(0.0))
+            .top(move || px(TOP + strip.get().0))
+            .h(move || px(strip.get().1))
+            .test_id(&format!("{id}-pane-{at}"))
+            .child(
+                view()
+                    .absolute()
+                    .left(px(LEFT))
+                    .right(px(0.0))
+                    .top(px(0.0))
+                    .h(px(1.0))
+                    .bg(theme::BORDER),
+            )
+            .children(marks)
+    };
+    view().absolute().size_full().child(each(
+        pane_numbers(scene),
+        |at: &usize| *at,
+        move |at, _| pane(at.get_untracked()),
+    ))
+}
+
+/// The surface over each pane's divider: dragging it makes the pane
+/// taller or shorter (the area takes or gives the room), and tells
+/// `resized` the share it takes once the drag ends.
+fn pane_dividers(id: &'static str, plot: Rc<Plot>, resized: Resized) -> AnyElement {
+    /// How tall the surface is, the divider in its middle.
+    const REACH: f32 = 7.0;
+    let (scene, strips) = (plot.scene, plot.panes);
+    each(
+        pane_numbers(scene),
+        |at: &usize| *at,
+        move |at, _| {
+            let at = at.get_untracked();
+            // The pane's height when a drag began.
+            let origin = Rc::new(Cell::new(None::<f32>));
+            let (began, ended, cancelled) = (origin.clone(), origin.clone(), origin.clone());
+            let (drag, release, resized) = (plot.clone(), plot.clone(), resized.clone());
+            let strip = move || strips.with(|strips| strips.get(at).copied().unwrap_or_default());
+            view()
+                .absolute()
+                .left(px(LEFT))
+                .right(px(0.0))
+                .top(move || px(TOP + strip().top - REACH / 2.0))
+                .h(px(REACH))
+                .cursor(Cursor::RowResize)
+                .label("Pane divider")
+                .test_id(&format!("{id}-pane-{at}-divider"))
+                .claim_touches(TouchClaim::on_start())
+                .keep_touches(true)
+                .on_responder_grant(move |_: &ResponderEvent| {
+                    began.set(Some(untracked(strip).height));
+                })
+                .on_responder_move(move |event: &ResponderEvent| {
+                    if let Some(start) = origin.get() {
+                        drag.resize_pane(at, start - event.gesture.delta.y.0);
+                    }
+                })
+                .on_responder_release(move |_: &ResponderEvent| {
+                    if ended.take().is_some()
+                        && let Some(share) = release.pane_share(at)
+                    {
+                        resized(at, share);
+                    }
+                })
+                .on_responder_terminate(move |_: &ResponderEvent| cancelled.set(None))
+        },
+    )
 }
 
 /// A plot's header, in its top left corner (the old chart's): what it
@@ -222,8 +359,10 @@ fn tiles(
     scene: Signal<Shared<Scene>>,
     grid: Memo<bool>,
     has_bars: Memo<bool>,
+    below: Memo<f32>,
 ) -> View {
-    let frame = area();
+    // The area, over the panes.
+    let frame = area().bottom(move || px(BOTTOM + below.get()));
     let Some(program) = shader::program() else {
         return unavailable(frame);
     };
@@ -491,8 +630,9 @@ struct Cross {
     y: f32,
     /// The pointer's x, which the bar's prices follow.
     pointer: f32,
-    /// The price under the pointer.
-    price: String,
+    /// The price under the pointer; in a pane, the pane's value there,
+    /// nothing in one that shows none.
+    price: Option<String>,
     /// The hovered bar's time and open, high, low and close.
     lines: [String; 5],
 }
@@ -509,12 +649,16 @@ impl Cross {
         values: fn(f64) -> String,
     ) -> Option<Self> {
         let (middle, bar) = scene.bucket_near(x)?;
-        let y = y.clamp(0.0, scene.height);
+        let y = y.clamp(0.0, scene.height + scene.below());
+        let price = match scene.pane_at(y) {
+            Some(pane) if y > scene.height => pane.said(y),
+            _ => Some(values(scene.prices.price_at(f64::from(y / scene.height)))),
+        };
         Some(Self {
             x: middle,
             y,
             pointer: x,
-            price: values(scene.prices.price_at(f64::from(y / scene.height))),
+            price,
             lines: [
                 format!("T {}", time_text(scene.mode, times, bar.time, prefs)),
                 format!("O {}", values(bar.open)),
@@ -526,16 +670,18 @@ impl Cross {
     }
 }
 
-/// The crosshair: a line down the hovered bar and one across at the
-/// pointer, the pointer's price on the axis, and the bar's prices in a box
-/// beside the pointer when `bar_prices` says so, under the widget's own
-/// rows (`legend` points of them) when it has some.
+/// The crosshair: a line down the hovered bar (through the `below` points
+/// of panes under the plot) and one across at the pointer, the pointer's
+/// price on the axis, and the bar's prices in a box beside the pointer
+/// when `bar_prices` says so, under the widget's own rows (`legend` points
+/// of them) when it has some.
 fn crosshair(
     id: &str,
     cross: Memo<Option<Cross>>,
     bar_prices: Memo<bool>,
     legend: Memo<f32>,
     size: Signal<(f32, f32)>,
+    below: Memo<f32>,
 ) -> [View; 4] {
     const SIZE: f32 = 11.0;
     let of = move |read: fn(&Cross) -> f32| cross.with(|cross| cross.as_ref().map_or(0.0, read));
@@ -550,7 +696,7 @@ fn crosshair(
         .left(move || px(LEFT + of(|cross| cross.x) - 0.5))
         .top(px(TOP))
         .w(px(1.0))
-        .h(move || px(size.get().1));
+        .h(move || px(size.get().1 + below.get()));
     let across = line()
         .left(px(LEFT))
         .top(move || px(TOP + of(|cross| cross.y) - 0.5))
@@ -558,17 +704,20 @@ fn crosshair(
         .h(px(1.0));
     let price = price_tag(
         move || {
-            cross.with(|cross| {
-                cross
-                    .as_ref()
-                    .map_or_else(String::new, |cross| cross.price.clone())
-            })
+            let price = cross.with(|cross| cross.as_ref().and_then(|cross| cross.price.clone()));
+            price.unwrap_or_default()
         },
         || theme::ACCENT.get(),
-        move || (TOP + of(|cross| cross.y) - 8.0).clamp(TOP, TOP + (size.get().1 - 16.0).max(0.0)),
+        move || {
+            let lowest = TOP + (size.get().1 + below.get() - 16.0).max(0.0);
+            (TOP + of(|cross| cross.y) - 8.0).clamp(TOP, lowest)
+        },
         size,
     )
-    .style_when(hidden, |s| s.hidden());
+    .style_when(
+        move || cross.with(|cross| cross.as_ref().is_none_or(|cross| cross.price.is_none())),
+        |s| s.hidden(),
+    );
     let width = move || {
         let longest = cross.with(|cross| {
             cross.as_ref().map_or(0, |cross| {
@@ -648,6 +797,12 @@ fn plot_surface(
     let origin = Rc::new(Cell::new(None::<Viewport>));
     // The press that is down is the widget's, not a pan.
     let taken = Rc::new(Cell::new(false));
+    // Whether a place is on the bars, over the panes: where the widget's
+    // tools are.
+    let strips = plot.panes;
+    let on_bars = move |at: (f32, f32)| {
+        strips.with_untracked(|strips| strips.first().is_none_or(|strip| at.1 < strip.top))
+    };
     let (grant, drag, wheel) = (plot.clone(), plot.clone(), plot);
     let (began, ended, cancelled) = (origin.clone(), origin.clone(), origin.clone());
     let (took, takes, gave, lost) = (taken.clone(), taken.clone(), taken.clone(), taken);
@@ -673,7 +828,7 @@ fn plot_surface(
             if let Some(pointer) = &moved
                 && event.pressed_button.is_none()
             {
-                pointer.hover(Some(at));
+                pointer.hover(on_bars(at).then_some(at));
             }
         })
         .on_mouse_leave(move |_: &MouseEvent| {
@@ -699,7 +854,7 @@ fn plot_surface(
         .keep_touches(true)
         .on_responder_grant(move |event: &ResponderEvent| {
             let at = (event.location.x.0, event.location.y.0);
-            if pressed.as_ref().is_some_and(|pointer| pointer.press(at)) {
+            if on_bars(at) && pressed.as_ref().is_some_and(|pointer| pointer.press(at)) {
                 took.set(true);
             } else {
                 began.set(Some(grant.viewport.get_untracked()));
@@ -750,7 +905,7 @@ fn plot_surface(
 
 /// The surface over the price axis: scaling the prices, and a double click
 /// to fit them to the bars again.
-fn price_axis_surface(id: &str, plot: Rc<Plot>) -> View {
+fn price_axis_surface(id: &str, plot: Rc<Plot>, below: Memo<f32>) -> View {
     // The prices a drag began at.
     let origin = Rc::new(Cell::new(None::<Prices>));
     let clicks = Clicks::default();
@@ -760,7 +915,7 @@ fn price_axis_surface(id: &str, plot: Rc<Plot>) -> View {
         .absolute()
         .right(px(0.0))
         .top(px(TOP))
-        .bottom(px(BOTTOM))
+        .bottom(move || px(BOTTOM + below.get()))
         .w(px(RIGHT))
         .cursor(Cursor::RowResize)
         .label("Price axis")

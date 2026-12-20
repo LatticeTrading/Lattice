@@ -1,11 +1,15 @@
-//! The indicators' legend: a row an indicator under the plot's header, in
-//! the order they were added, as TradingView lists a chart's under its
-//! pair.
+//! The indicators' legend: a row an indicator, in the order they were
+//! added, as TradingView lists a chart's: those drawn over the bars under
+//! the plot's header ([`legend`]), one drawn in a pane in its pane's top
+//! left corner ([`pane_legends`]).
 //!
 //! A row says what the indicator is (`EMA 20`: its kind and its inputs)
 //! and, in its color, the value of each of its lines at the bar under the
 //! pointer, or at the newest bar while the pointer is off the plot (a
-//! trend's line in the color of the side of the bars it is on there). With
+//! trend's line in the color of the side of the bars it is on there, what
+//! traded in a bar in the color of its rise or fall). One that has nothing
+//! to show of the chart says why, faintly, where its values would be
+//! (Volume on a tick chart, or of a market whose venue sends none). With
 //! the pointer over the row its controls show beside them: one hides the
 //! indicator or shows it again (hidden, it stays in the legend, dimmed,
 //! with that control), one opens its settings ([`super::panel`]) and one
@@ -18,9 +22,8 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{Indicator, change, icon, panel};
+use super::{Indicator, Placement, change, icon, panel, placed, said};
 use crate::{
-    format::price_text,
     theme, ui,
     widgets::{
         TabContext,
@@ -35,21 +38,19 @@ const PAD: f32 = 4.0;
 /// A control's side, and its icon's.
 const CONTROL: f32 = 16.0;
 const ICON: f32 = 12.0;
-/// What a line with no value at the bar says.
-const NO_VALUE: &str = "--";
 
-/// How many points under the plot's header the rows of `count` indicators
-/// take.
-pub(crate) fn legend_height(count: usize) -> f32 {
-    count as f32 * ROW
+/// How many points under the plot's header the rows of `indicators` take:
+/// those of the ones drawn over the bars.
+pub(crate) fn legend_height(indicators: &[Indicator]) -> f32 {
+    placed(indicators, Placement::Over).len() as f32 * ROW
 }
 
 /// The legend of the chart of `session` in `tab`: a row an indicator of
-/// its settings, under the plot's header and kept to the plot's area (a
-/// pane too small for them all cuts them short).
+/// its settings that is drawn over the bars, under the plot's header and
+/// kept to the plot's area (one too small for them all cuts them short).
 pub(crate) fn legend(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>) -> View {
     let saved = tab.settings;
-    let count = computed(move || saved.with(|settings| settings.indicators().len()));
+    let over = computed(move || saved.with(|chart| placed(chart.indicators(), Placement::Over)));
     let size = session.plot.size;
     let (left, top) = plot::UNDER_HEADER;
     let (area_left, area_top) = plot::AREA_ORIGIN;
@@ -65,10 +66,48 @@ pub(crate) fn legend(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>
         .overflow_hidden()
         .test_id("chart-legend")
         .child(each(
-            move || (0..count.get()).collect::<Vec<_>>(),
+            move || over.get(),
             |at: &usize| *at,
             move |at, _| row(&session, &tab, at.get_untracked()),
         ))
+}
+
+/// The rows of the indicators of the chart of `session` in `tab` that are
+/// drawn in panes, each in the top left corner of its own and kept to it.
+/// Each is laid over the plot's view by itself, as wide as it is, so the
+/// plot under the rest of its pane keeps the pointer.
+pub(crate) fn pane_legends(
+    session: &Rc<ChartSession>,
+    tab: &TabContext<ChartSettings>,
+) -> AnyElement {
+    let saved = tab.settings;
+    let below = computed(move || saved.with(|chart| placed(chart.indicators(), Placement::Below)));
+    let (size, strips) = (session.plot.size, session.plot.panes);
+    let (left, _) = plot::UNDER_HEADER;
+    let (area_left, area_top) = plot::AREA_ORIGIN;
+    let (session, tab) = (session.clone(), tab.clone());
+    each(
+        move || below.get(),
+        |at: &usize| *at,
+        move |at, _| {
+            let at = at.get_untracked();
+            // Its pane: as far down the panes as it is down the ones
+            // drawn below.
+            let strip = computed(move || {
+                let pane = below.with(|below| below.iter().position(|held| *held == at));
+                pane.and_then(|pane| strips.with(|strips| strips.get(pane).copied()))
+            });
+            view()
+                .absolute()
+                .left(px(left - PAD))
+                .top(move || px(area_top + strip.get().map_or(0.0, |strip| strip.top) + 4.0))
+                .max_w(move || px((size.get().0 - (left - PAD - area_left)).max(0.0)))
+                .max_h(move || px((strip.get().map_or(0.0, |strip| strip.height) - 4.0).max(0.0)))
+                .overflow_hidden()
+                .style_when(move || strip.get().is_none(), |s| s.hidden())
+                .child(row(&session, &tab, at))
+        },
+    )
 }
 
 /// The row of the settings' indicator `at`.
@@ -81,22 +120,15 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -
     let hidden =
         computed(move || shown.with(|shown| shown.as_ref().is_some_and(Indicator::hidden)));
     let (lines, scene, pointer) = (session.indicators, session.plot.scene, session.plot.pointer);
-    // Its lines' values at the bar under the pointer, else at the newest,
-    // and the side of the bars a trend's line is on there; nothing while
-    // it is hidden or not computed yet.
+    // Where the pointer is across the plot.
+    let across = computed(move || pointer.get().map(|(x, _)| x));
+    // What it says at the bar under the pointer, else at the newest;
+    // nothing while it is hidden or not computed yet.
     let values = computed(move || {
         let lines = lines.get();
         let said = shown.with(|shown| {
-            let lines_of = lines.0.lines_of(at, shown.as_ref()?)?;
-            let under = pointer
-                .get()
-                .and_then(|(x, _)| scene.with(|scene| scene.0.bar_near(x)));
-            let bar = under.or_else(|| lines.0.bars().checked_sub(1))?;
-            let values = lines_of
-                .iter()
-                .map(|line| line.at(bar).map_or_else(|| NO_VALUE.to_owned(), price_text));
-            let rising = lines_of.first().and_then(|line| line.rising_at(bar));
-            Some((values.collect::<Vec<_>>().join("  "), rising))
+            let x = across.get();
+            scene.with(|scene| said(&lines.0, at, shown.as_ref()?, &scene.0, x))
         });
         said.unwrap_or_default()
     });
@@ -187,19 +219,20 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -
                 }),
         )
         .child(
-            text(move || values.with(|(said, _)| said.clone()))
+            text(move || values.with(|said| said.text.clone()))
                 .flex_none()
                 .number_of_lines(1)
-                .text_color(move || match values.with(|(_, rising)| *rising) {
-                    Some(true) => theme::BID.get(),
-                    Some(false) => theme::ASK.get(),
-                    None => {
+                .text_color(move || match values.with(|said| (said.note, said.rising)) {
+                    (true, _) => theme::TEXT_FAINT.get(),
+                    (_, Some(true)) => theme::BID.get(),
+                    (_, Some(false)) => theme::ASK.get(),
+                    (_, None) => {
                         let color = shown.with(|shown| shown.as_ref().map(Indicator::color));
                         color.map_or_else(|| theme::TEXT_MUTED.get(), |color| color.role().get())
                     }
                 })
                 .style_when(
-                    move || values.with(|(said, _)| said.is_empty()),
+                    move || values.with(|said| said.text.is_empty()),
                     |s| s.hidden(),
                 )
                 .test_id(&format!("chart-indicator-{at}-values")),

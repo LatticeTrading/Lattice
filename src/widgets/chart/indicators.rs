@@ -1,12 +1,13 @@
-//! What the chart computes from its bars and draws over them
-//! ([`Indicator`]): a simple moving average, an exponential one, a triple
-//! exponential one, Bollinger Bands, Donchian Channels, a volume-weighted
-//! average price and Supertrend, each added from the menu that the badge
-//! beside the plot's header opens.
+//! What the chart computes from its bars and draws over them or in a pane
+//! under them ([`Indicator`]): a simple moving average, an exponential
+//! one, a triple exponential one, Bollinger Bands, Donchian Channels, a
+//! volume-weighted average price, Supertrend, Volume and the relative
+//! strength index, each added from the menu that the badge beside the
+//! plot's header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
-//! kind's [`Input`]s: a length, a multiplier, a period), a color and
-//! whether it shows. It is the chart's, not a market's: it is computed
+//! kind's [`Input`]s: a length, a multiplier, a period), a color, whether
+//! it shows and where it is drawn ([`Placement`]). It is the chart's, not a market's: it is computed
 //! from the bars of whatever the chart charts, candles or ticks (their
 //! closes, for a channel or a trend their highs and lows too, and for a
 //! volume-weighted average what traded in them). Indicators are
@@ -14,23 +15,40 @@
 //! added, which is the order the legend lists them in and the layer draws
 //! them in (later ones over earlier ones).
 //!
+//! Where one is drawn ([`Placement`]) starts as its kind's
+//! ([`Kind::placement`]: over the bars, but for the relative strength
+//! index) and is changed in its settings. Over the bars, one whose values
+//! are prices is on the bars' scale, which makes room for it; another
+//! (Volume, the index) stands along the bottom fifth of the plot's area on
+//! a scale of its own. Below, each has a pane of its own under the plot
+//! ([`crate::widgets::common::plot`]'s panes, top to bottom in the order
+//! added) with its own scale: an index's bounds, else what fits what shows
+//! of it. Each pane has its indicator's row of the legend in its top left
+//! corner, and its divider is dragged to make it taller or shorter. What
+//! is not its kind's placement, and a pane's height once dragged, are
+//! saved with the indicator (`placement`, `height`).
+//!
 //! Its parts:
 //!
 //! - [`series`]: an indicator's lines over a series ([`Line`]) and every
 //!   indicator's ([`Computed`]), which the chart's session computes when
 //!   a bar or an indicator changes;
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`]): what it computes;
-//! - [`layer`]: the canvas over the plot the lines are painted on;
-//! - [`legend`]: a row an indicator under the plot's header (its name, its
-//!   values at the bar under the pointer, and its controls: hiding it,
-//!   its settings, removing it);
-//! - [`panel`]: an indicator's settings (its inputs and its color);
+//!   [`donchian`], [`vwap`], [`supertrend`], [`volume`], [`rsi`]): what
+//!   it computes;
+//! - [`layer`]: the canvas over the plot and its panes the lines and
+//!   columns are painted on;
+//! - [`legend`]: a row an indicator, under the plot's header or in its
+//!   pane (its name, its values at the bar under the pointer, and its
+//!   controls: hiding it, its settings, removing it);
+//! - [`panel`]: an indicator's settings (its inputs, its color and where
+//!   it is drawn);
 //! - [`menu`]: the badge beside the header, and the menu of kinds it
 //!   opens.
 //!
 //! A new kind is its module with what it computes and its line in [`Kind`]
-//! (its id, its names, its inputs, its lines). The menu, the legend, the
+//! (its id, its names, its inputs, its lines, and where they are not
+//! prices its scale and where it starts). The menu, the legend, the
 //! settings, the layer and the chart's settings take it from there.
 
 mod bands;
@@ -40,10 +58,12 @@ mod layer;
 mod legend;
 mod menu;
 mod panel;
+mod rsi;
 mod series;
 mod sma;
 mod supertrend;
 mod tema;
+mod volume;
 mod vwap;
 
 use nsh_core::{element::ImageSrc, prelude::*};
@@ -54,12 +74,59 @@ use serde_json::Value;
 pub(crate) use self::layer::{Ink, paint};
 pub(crate) use self::{
     layer::layer,
-    legend::{legend, legend_height},
+    legend::{legend, legend_height, pane_legends},
     menu::{BADGE_WIDTH, badge},
-    series::{Computed, Line},
+    series::{Columns, Computed, Line},
 };
 use super::ChartSettings;
-use crate::{data::ferris::Candle, link::LinkColor, widgets::TabContext};
+use crate::{
+    data::ferris::Candle,
+    format::price_text,
+    link::LinkColor,
+    widgets::{
+        TabContext,
+        common::plot::{self, Pane, Prices, Scale, Scene},
+    },
+};
+
+/// How much of the plot's area's height one on a scale of its own takes
+/// over the bars, along the area's bottom: short enough to leave the bars
+/// free.
+const STRIP: f32 = 0.2;
+
+/// Where an indicator is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Placement {
+    /// Over the bars: on their prices where its values are prices, else
+    /// along the bottom of the plot's area on a scale of its own.
+    Over,
+    /// In a pane of its own under the plot, on a scale of its own.
+    Below,
+}
+
+impl Placement {
+    pub const ALL: [Self; 2] = [Self::Over, Self::Below];
+
+    /// What settings save it as.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Over => "overlay",
+            Self::Below => "pane",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|placement| placement.id() == id)
+    }
+
+    /// What an indicator's settings call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Over => "Over bars",
+            Self::Below => "Pane below",
+        }
+    }
+}
 
 /// The colors an indicator can be drawn in, in the order new ones take
 /// them: the theme's five that stay told apart (the link colors'), the
@@ -132,6 +199,17 @@ impl Input {
         least: 0.5,
         most: 10.0,
         step: 0.5,
+        names: &[],
+    };
+
+    /// How many changes between closes a strength index is taken over.
+    const INDEX_LENGTH: Self = Self {
+        id: "length",
+        label: "Length",
+        default: 14.0,
+        least: 2.0,
+        most: 500.0,
+        step: 1.0,
         names: &[],
     };
 
@@ -222,10 +300,16 @@ pub(crate) enum Kind {
     /// Supertrend: a line some average true ranges from the bars, under
     /// them while they rise and over them while they fall.
     Supertrend,
+    /// What traded in each bar, a column a bar in the color of its rise or
+    /// fall.
+    Volume,
+    /// The relative strength index: how much of the closes' recent
+    /// movement was upward, from 0 to 100.
+    Rsi,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -233,6 +317,8 @@ impl Kind {
         Self::Donchian,
         Self::Vwap,
         Self::Supertrend,
+        Self::Volume,
+        Self::Rsi,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -246,6 +332,8 @@ impl Kind {
             Self::Donchian => "donchian",
             Self::Vwap => "vwap",
             Self::Supertrend => "supertrend",
+            Self::Volume => "volume",
+            Self::Rsi => "rsi",
         }
     }
 
@@ -263,6 +351,8 @@ impl Kind {
             Self::Donchian => "DC",
             Self::Vwap => "VWAP",
             Self::Supertrend => "ST",
+            Self::Volume => "Vol",
+            Self::Rsi => "RSI",
         }
     }
 
@@ -276,37 +366,91 @@ impl Kind {
             Self::Donchian => "Donchian Channels",
             Self::Vwap => "Volume Weighted Average Price",
             Self::Supertrend => "Supertrend",
+            Self::Volume => "Volume",
+            Self::Rsi => "Relative Strength Index",
         }
     }
 
     /// What one is computed with, in the order its row names their values
-    /// and its settings list them: every kind has one at least.
+    /// and its settings list them; none for a kind that is computed with
+    /// nothing.
     pub fn inputs(self) -> &'static [Input] {
         match self {
             Self::Sma | Self::Ema | Self::Tema | Self::Donchian => &[Input::LENGTH],
             Self::Bands => &[Input::LENGTH, Input::DEVIATIONS],
             Self::Vwap => &[Input::ANCHOR],
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
+            Self::Volume => &[],
+            Self::Rsi => &[Input::INDEX_LENGTH],
         }
     }
 
     /// Whether one is drawn in a color of its own, which its settings
-    /// pick: a trend's line is in the bars' colors instead.
+    /// pick: a trend's line and what traded are in the bars' colors
+    /// instead.
     pub fn colored(self) -> bool {
-        !matches!(self, Self::Supertrend)
+        !matches!(self, Self::Supertrend | Self::Volume)
+    }
+
+    /// Where one is drawn until its settings say otherwise.
+    pub fn placement(self) -> Placement {
+        match self {
+            Self::Rsi => Placement::Below,
+            _ => Placement::Over,
+        }
+    }
+
+    /// Whether its values are prices, which over the bars are on the
+    /// bars' scale; another's are on a scale of its own wherever it is.
+    pub fn priced(self) -> bool {
+        !matches!(self, Self::Volume | Self::Rsi)
+    }
+
+    /// The lowest and highest value one takes, where it has bounds that
+    /// are its scale; none for one whose scale fits what shows of it.
+    pub fn bounds(self) -> Option<(f64, f64)> {
+        matches!(self, Self::Rsi).then_some(rsi::RANGE)
+    }
+
+    /// The values marked across its scale (levels it is read against).
+    pub fn guides(self) -> &'static [f64] {
+        match self {
+            Self::Rsi => &rsi::GUIDES,
+            _ => &[],
+        }
+    }
+
+    /// The columns one draws of the plot's buckets, where it draws those
+    /// and no line.
+    pub fn columns(self) -> Option<Columns> {
+        matches!(self, Self::Volume).then_some(volume::COLUMNS)
+    }
+
+    /// How one of its values is written, in the legend and on a pane's
+    /// axis.
+    pub fn text(self) -> fn(f64) -> String {
+        match self {
+            Self::Volume => volume::text,
+            Self::Rsi => rsi::text,
+            _ => price_text,
+        }
     }
 }
 
 /// One indicator on a chart: its kind, a value an input of its kind (in
-/// their order), its color, and whether it is hidden. Its values are
-/// numbers its inputs take ([`Input::fit`] makes no other), so two
-/// indicators are equal or they are not.
+/// their order), its color, whether it is hidden, where it is drawn, and
+/// the share of the plot's height its pane takes when it is drawn in one.
+/// Its values are numbers its inputs take ([`Input::fit`] makes no other,
+/// [`plot::share`] no other share), so two indicators are equal or they
+/// are not.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Indicator {
     kind: Kind,
     inputs: Vec<f64>,
     color: LinkColor,
     hidden: bool,
+    placement: Placement,
+    share: f32,
 }
 
 impl Eq for Indicator {}
@@ -331,7 +475,31 @@ impl Indicator {
             inputs: kind.inputs().iter().map(|input| input.default).collect(),
             color,
             hidden: false,
+            placement: kind.placement(),
+            share: plot::DEFAULT_SHARE,
         }
+    }
+
+    /// Where it is drawn.
+    pub fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    /// The share of the plot's height its pane takes, when it has one.
+    pub fn share(&self) -> f32 {
+        self.share
+    }
+
+    pub fn with_placement(mut self, placement: Placement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// It with its pane taking `share` of the plot's height, as far as a
+    /// pane goes.
+    pub fn with_share(mut self, share: f32) -> Self {
+        self.share = plot::share(share);
+        self
     }
 
     pub fn kind(&self) -> Kind {
@@ -388,8 +556,8 @@ impl Indicator {
         let closes = || bars.iter().map(|bar| bar.close).collect::<Vec<f64>>();
         // One value an input, whole where the input is: `new`, `read` and
         // `with_input` make no other. The first is a length, but for the
-        // kind that has a period.
-        let first = self.inputs[0];
+        // kind that has a period; a kind with none computes with none.
+        let first = self.inputs.first().copied().unwrap_or(0.0);
         let length = first as usize;
         match self.kind {
             Kind::Sma => vec![sma::line(&closes(), length)],
@@ -399,13 +567,17 @@ impl Indicator {
             Kind::Donchian => donchian::lines(bars, length),
             Kind::Vwap => vec![vwap::line(bars, vwap::Period::of(first))],
             Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
+            // Read from the plot's buckets, not computed.
+            Kind::Volume => Vec::new(),
+            Kind::Rsi => vec![rsi::line(&closes(), length)],
         }
     }
 
     /// The indicator saved as `saved`; none for a kind Lattice does not
     /// know. An input that is missing or no number is what it starts as,
-    /// one its input does not take the nearest it does, and a color
-    /// Lattice does not know the first.
+    /// one its input does not take the nearest it does, a color Lattice
+    /// does not know the first, and a placement that is missing (every
+    /// indicator saved before there were panes) or unknown its kind's.
     fn read(saved: &Value) -> Option<Self> {
         let kind = Kind::from_id(saved.get("type")?.as_str()?)?;
         let number = |input: &Input| saved.get(input.id).and_then(|value| input.read(value));
@@ -419,6 +591,15 @@ impl Indicator {
                 .collect(),
             color: color.and_then(LinkColor::from_id).unwrap_or(COLORS[0]),
             hidden: saved.get("hidden").and_then(Value::as_bool) == Some(true),
+            placement: saved
+                .get("placement")
+                .and_then(Value::as_str)
+                .and_then(Placement::from_id)
+                .unwrap_or_else(|| kind.placement()),
+            share: saved
+                .get("height")
+                .and_then(Value::as_f64)
+                .map_or(plot::DEFAULT_SHARE, |share| plot::share(share as f32)),
         })
     }
 
@@ -430,7 +611,9 @@ impl Indicator {
 }
 
 /// Saved as its kind (`type`), each input under its id (a whole one as a
-/// whole number, a choice as its name), its color's id, and `hidden` while it is.
+/// whole number, a choice as its name), its color's id, `hidden` while it
+/// is, its `placement` where that is not its kind's, and its pane's
+/// `height` (the share of the plot's it takes) once that was changed.
 impl Serialize for Indicator {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut saved = serializer.serialize_map(None)?;
@@ -448,8 +631,187 @@ impl Serialize for Indicator {
         if self.hidden {
             saved.serialize_entry("hidden", &true)?;
         }
+        if self.placement != self.kind.placement() {
+            saved.serialize_entry("placement", self.placement.id())?;
+        }
+        if self.share != plot::DEFAULT_SHARE {
+            // To the thousandth it is kept to, not as an `f32` widens.
+            let share = (f64::from(self.share) * 1_000.0).round() / 1_000.0;
+            saved.serialize_entry("height", &share)?;
+        }
         saved.end()
     }
+}
+
+/// The values `indicator` shows on a scale of its own on `scene`'s plot
+/// (`lines` being its): its kind's bounds, else what fits what shows of
+/// it, columns from nothing up; none while nothing of it shows (`ticks`
+/// says the series is a tick chart's, of which some show nothing).
+fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Prices> {
+    if indicator.hidden() {
+        return None;
+    }
+    let kind = indicator.kind();
+    if kind.columns().is_some_and(|columns| !columns.shows(ticks)) {
+        return None;
+    }
+    if let Some((low, high)) = kind.bounds() {
+        return Some(Prices { low, high });
+    }
+    if let Some(columns) = kind.columns() {
+        let (first, last) = scene.shown()?;
+        let shown = &scene.buckets[first - scene.first_bucket..=last - scene.first_bucket];
+        let most = shown.iter().filter_map(columns.of).reduce(f64::max)?;
+        // The tallest a little under the top.
+        let high = if most > 0.0 { most * 1.08 } else { 1.0 };
+        return Some(Prices { low: 0.0, high });
+    }
+    let (from, to) = scene.bars_shown()?;
+    let reaches = lines.iter().filter_map(|line| line.reach(from, to));
+    let (low, high) =
+        reaches.reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))?;
+    Some(Prices::fitting(low, high))
+}
+
+/// `indicator`'s scale of its own on `scene`'s plot, as a pane shows it.
+fn scale(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Scale> {
+    Some(Scale {
+        values: range(indicator, lines, scene, ticks)?,
+        marks: indicator.kind().guides().to_vec(),
+        text: indicator.kind().text(),
+    })
+}
+
+/// What each pane of the chart shows on `scene`'s plot, top to bottom: the
+/// scale of each of `computed`'s indicators that is drawn below, in their
+/// order. What the session gives the plot with each scene.
+pub(crate) fn scales(computed: &Computed, scene: &Scene) -> Vec<Option<Scale>> {
+    let below = computed
+        .each()
+        .filter(|(indicator, _)| indicator.placement() == Placement::Below);
+    below
+        .map(|(indicator, lines)| scale(indicator, lines, scene, computed.ticks()))
+        .collect()
+}
+
+/// The share of the plot's height each pane of a chart with `indicators`
+/// takes, top to bottom: one each of them that is drawn below.
+pub(crate) fn shares(indicators: &[Indicator]) -> Vec<f32> {
+    let below = indicators
+        .iter()
+        .filter(|indicator| indicator.placement() == Placement::Below);
+    below.map(Indicator::share).collect()
+}
+
+/// Which of `indicators` are drawn at `placement`, by their numbers.
+pub(crate) fn placed(indicators: &[Indicator], placement: Placement) -> Vec<usize> {
+    let all = indicators.iter().enumerate();
+    all.filter(|(_, indicator)| indicator.placement() == placement)
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Where each of `computed`'s indicators is drawn on `scene`'s plot, in
+/// their order, as the pane it is drawn on (in points down from the plot's
+/// area's top): one drawn below its pane of the scene, one over the bars
+/// the area itself on the bars' prices, or on a scale of its own the strip
+/// along the area's bottom. None where it has nowhere yet, or nothing to
+/// show.
+fn grounds<'a>(
+    computed: &'a Computed,
+    scene: &'a Scene,
+) -> impl Iterator<Item = (&'a Indicator, &'a [Line], Option<Pane>)> {
+    let mut panes = scene.panes.iter();
+    computed.each().map(move |(indicator, lines)| {
+        let ground = match indicator.placement() {
+            Placement::Below => panes.next().cloned(),
+            Placement::Over if indicator.kind().priced() => Some(Pane {
+                top: 0.0,
+                height: scene.height,
+                scale: Some(Scale {
+                    values: scene.prices,
+                    marks: Vec::new(),
+                    text: price_text,
+                }),
+            }),
+            Placement::Over => {
+                let height = (scene.height * STRIP).round();
+                Some(Pane {
+                    top: scene.height - height,
+                    height,
+                    scale: scale(indicator, lines, scene, computed.ticks()),
+                })
+            }
+        };
+        (indicator, lines, ground)
+    })
+}
+
+/// What an indicator's row says: its values, or why it has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Said {
+    pub text: String,
+    /// Whether the bar the values are of rose (a trend's side of the
+    /// bars, a column's color); none for values in the indicator's color.
+    pub rising: Option<bool>,
+    /// The text is no value but a note: why there is none.
+    pub note: bool,
+}
+
+/// What the row of `indicator` (the settings' number `at`) says on
+/// `scene`'s plot with the pointer `x` points from its left edge, or off
+/// it: each of its lines' values at the bar under the pointer, else at the
+/// newest; for one with columns the bucket's there, or plainly that the
+/// chart has none. None while it is hidden or not computed yet.
+pub(crate) fn said(
+    computed: &Computed,
+    at: usize,
+    indicator: &Indicator,
+    scene: &Scene,
+    x: Option<f32>,
+) -> Option<Said> {
+    const NO_VALUE: &str = "--";
+    let lines = computed.lines_of(at, indicator)?;
+    if indicator.hidden() {
+        return None;
+    }
+    let text = indicator.kind().text();
+    let newest = computed.bars().checked_sub(1);
+    if let Some(columns) = indicator.kind().columns() {
+        let note = |text: &str| Said {
+            text: text.to_owned(),
+            rising: None,
+            note: true,
+        };
+        if let Some(why) = columns
+            .on_ticks
+            .filter(|_| !columns.shows(computed.ticks()))
+        {
+            return Some(note(why));
+        }
+        if computed.bars() > 0 && !computed.valued(at) {
+            return Some(note(columns.missing));
+        }
+        let under = x.and_then(|x| scene.bucket_near(x));
+        let bucket = match under {
+            Some((_, bucket)) => bucket,
+            None => *scene.bucket_holding(newest?)?,
+        };
+        return Some(Said {
+            text: (columns.of)(&bucket).map_or_else(|| NO_VALUE.to_owned(), text),
+            rising: Some(bucket.close >= bucket.open),
+            note: false,
+        });
+    }
+    let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
+    let values = lines
+        .iter()
+        .map(|line| line.at(bar).map_or_else(|| NO_VALUE.to_owned(), text));
+    Some(Said {
+        text: values.collect::<Vec<_>>().join("  "),
+        rising: lines.first().and_then(|line| line.rising_at(bar)),
+        note: false,
+    })
 }
 
 /// Saves the chart of `tab` with its indicator `at` as `change` makes it,
@@ -471,6 +833,18 @@ fn change(
         }
     }
     tab.save(&settings.with_indicators(indicators));
+}
+
+/// Saves the chart of `tab` with its pane `pane` (by its number, top to
+/// bottom) taking `share` of the plot's height: what dragging the pane's
+/// divider does.
+pub(crate) fn resize(tab: &TabContext<ChartSettings>, pane: usize, share: f32) {
+    let below = tab
+        .settings
+        .with_untracked(|settings| placed(settings.indicators(), Placement::Below));
+    if let Some(at) = below.get(pane) {
+        change(tab, *at, |indicator| Some(indicator.with_share(share)));
+    }
 }
 
 /// The icon `markup` gives (an SVG's, tracked), `side` points across.

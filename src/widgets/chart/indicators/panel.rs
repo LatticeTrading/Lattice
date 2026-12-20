@@ -9,11 +9,13 @@
 //! - Color: a compact select of the colors an indicator can be drawn in
 //!   ([`COLORS`]), for a kind that is drawn in one of its own
 //!   ([`super::Kind::colored`]).
+//! - Placement: a compact select of where it is drawn ([`Placement`]):
+//!   over the bars, or in a pane of its own below them.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{COLORS, Indicator, Input, change};
+use super::{COLORS, Indicator, Input, Placement, change};
 use crate::{
     link::LinkColor,
     ui::{self, Side},
@@ -41,7 +43,8 @@ pub(super) fn panel(
         .flex_col()
         .py(px(4.0))
         .children(inputs.map(|(number, input)| input_row(tab.clone(), at, number, *input)))
-        .children(kind.colored().then(|| color_row(tab.clone(), at)));
+        .children(kind.colored().then(|| color_row(tab.clone(), at)))
+        .child(placement_row(tab.clone(), at));
     Some(ui::settings_panel(
         anchor,
         Side::Left,
@@ -134,4 +137,34 @@ fn color_row(tab: TabContext<ChartSettings>, at: usize) -> View {
         "Color",
     );
     ui::label_edge_row("Color").child(select)
+}
+
+/// "Placement": where the indicator `at` is drawn.
+fn placement_row(tab: TabContext<ChartSettings>, at: usize) -> View {
+    let saved = tab.settings;
+    let placement = move || {
+        saved.with(|settings| {
+            let indicator = settings.indicators().get(at);
+            indicator.map_or(Placement::Over, Indicator::placement)
+        })
+    };
+    let select = ui::compact_dropdown(
+        || {
+            Placement::ALL
+                .iter()
+                .map(|placement| SelectItem::new(placement.id(), placement.label()))
+                .collect()
+        },
+        move || SharedString::from(placement().id()),
+        move || placement().label().to_owned(),
+        move |id| {
+            if let Some(placement) = Placement::from_id(id) {
+                change(&tab, at, |indicator| {
+                    Some(indicator.with_placement(placement))
+                });
+            }
+        },
+        "Placement",
+    );
+    ui::label_edge_row("Placement").child(select)
 }

@@ -10,6 +10,7 @@ use nsh_core::{
 use nsh_engine::shader::{Frame, PixelFormat, Renderer, ShaderView};
 
 use super::{
+    panes::{self, Pane, Scale, Strip},
     scene::{Mode, Scene},
     shader::{self, Palette},
     timeline::Timeline,
@@ -293,6 +294,111 @@ fn a_widgets_own_series_is_read_at_its_bars_and_fitted_with_them() {
     // Nothing is asked about a plot without a bar.
     let none = |_, _| -> Option<(f64, f64)> { panic!("no bar is under the plot") };
     Scene::build_with(&[], &view, Mode::Candles, 500.0, 300.0, none);
+}
+
+#[test]
+fn panes_take_their_shares_under_the_area_which_keeps_the_rest() {
+    // A plot without panes is all area.
+    assert_eq!(panes::layout(300.0, &[]), (300.0, Vec::new()));
+    // One takes its share of the height, under the area.
+    let strip = |top: f32, height: f32| Strip { top, height };
+    assert_eq!(
+        panes::layout(300.0, &[0.2]),
+        (240.0, vec![strip(240.0, 60.0)])
+    );
+    // Several stack top to bottom, on whole points.
+    assert_eq!(
+        panes::layout(301.0, &[0.2, 0.1]),
+        (211.0, vec![strip(211.0, 60.0), strip(271.0, 30.0)])
+    );
+    // Together they leave the area two fifths: each gives up the same
+    // part of its own.
+    assert_eq!(
+        panes::layout(300.0, &[0.4, 0.4]),
+        (120.0, vec![strip(120.0, 90.0), strip(210.0, 90.0)])
+    );
+    // A share is kept within what a pane takes, to a thousandth.
+    assert_eq!(panes::share(0.01), 0.08);
+    assert_eq!(panes::share(0.9), 0.6);
+    assert_eq!(panes::share(0.2504), 0.25);
+    assert_eq!(panes::share(f32::NAN), panes::DEFAULT_SHARE);
+    // Whatever is asked, the area is left a point at least.
+    let (area, strips) = panes::layout(1.0, &[0.6]);
+    assert!(area >= 1.0 && strips.len() == 1);
+}
+
+#[test]
+fn a_pane_places_and_names_the_values_of_its_own_scale() {
+    let whole = |value: f64| format!("{value:.0}");
+    let pane = |height: f32, low: f64, high: f64, marks: &[f64]| Pane {
+        top: 240.0,
+        height,
+        scale: Some(Scale {
+            values: Prices { low, high },
+            marks: marks.to_vec(),
+            text: whole,
+        }),
+    };
+    // Values run from its bottom to its top, under the plot's area.
+    let index = pane(60.0, 0.0, 100.0, &[70.0, 30.0]);
+    assert_eq!(index.y_of(100.0), Some(240.0));
+    assert_eq!(index.y_of(0.0), Some(300.0));
+    assert_eq!(index.y_of(70.0), Some(258.0));
+    assert!(index.holds(240.0) && index.holds(300.0) && !index.holds(239.0));
+    // The crosshair says the value under the pointer.
+    assert_eq!(index.said(270.0).as_deref(), Some("50"));
+    assert_eq!(index.said(240.0).as_deref(), Some("100"));
+    // Its axis names its marks, top to bottom, by how far down it they
+    // are.
+    assert_eq!(
+        index.labels(),
+        [(18.0, "70".to_owned()), (42.0, "30".to_owned())]
+    );
+    // One with no marks of its own names three values of what it shows.
+    let fitted = pane(60.0, 0.0, 200.0, &[]);
+    assert_eq!(
+        fitted.labels(),
+        [
+            (15.0, "150".to_owned()),
+            (30.0, "100".to_owned()),
+            (45.0, "50".to_owned())
+        ]
+    );
+    // A label that would touch the one above it, or hang out of the
+    // pane, is left out.
+    let short = pane(30.0, 0.0, 200.0, &[]);
+    assert_eq!(short.labels(), [(15.0, "100".to_owned())]);
+    assert!(pane(60.0, 0.0, 100.0, &[100.0, 0.0]).labels().is_empty());
+
+    // A pane with nothing in it, or with a range that is none, places
+    // and names nothing.
+    let empty = Pane {
+        top: 240.0,
+        height: 60.0,
+        scale: None,
+    };
+    assert_eq!((empty.y_of(1.0), empty.said(250.0)), (None, None));
+    assert!(empty.labels().is_empty());
+    let flat = pane(60.0, 5.0, 5.0, &[]);
+    assert!(flat.y_of(5.0).is_none() && flat.labels().is_empty());
+
+    // A scene carries its panes: the one under a place, and how much of
+    // them is under the plot. Without them it is as it was.
+    let bars = series(100);
+    let view = Viewport::showing(50.0);
+    let bare = Scene::build(&bars, &view, Mode::Candles, 500.0, 240.0);
+    assert!(bare.panes.is_empty() && bare.below() == 0.0 && bare.pane_at(100.0).is_none());
+    let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 240.0)
+        .with_panes(vec![index, pane(40.0, 0.0, 1.0, &[])]);
+    assert_eq!(scene.below(), 100.0);
+    assert_eq!(scene.pane_at(250.0).map(|pane| pane.height), Some(60.0));
+    assert!(scene.pane_at(100.0).is_none());
+    // The bars and buckets a widget reads its own series at.
+    assert_eq!(scene.bars_shown(), Some((50, 100)));
+    assert_eq!(scene.shown(), Some((50, 99)));
+    assert_eq!(scene.pitch(), 10.0);
+    assert_eq!(scene.bucket_holding(99), Some(&bars[99]));
+    assert_eq!(scene.bucket_holding(10), None);
 }
 
 /// Opaque colors that tell the layers apart.

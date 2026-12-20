@@ -2,7 +2,9 @@
 //! (candles, candles whose newest is made from trades in fast mode,
 //! [`FastBars`], or ticks) and its plot, whose viewport and scene its view
 //! shows (the widget's data, described in the parent module), its
-//! indicators over that feed's bars ([`Computed`]), and when its series'
+//! indicators over that feed's bars ([`Computed`]) with the panes of the
+//! ones drawn under the bars (how tall each is, and with every scene what
+//! each shows), and when its series'
 //! slots are, which its drawings are placed by
 //! ([`ChartSession::with_times`]).
 
@@ -13,7 +15,12 @@ use std::{
 
 use nsh_core::prelude::*;
 
-use super::{ChartSettings, fast::FastBars, indicators::Computed, settings::Interval};
+use super::{
+    ChartSettings,
+    fast::FastBars,
+    indicators::{self, Computed},
+    settings::Interval,
+};
 use crate::{
     data::{
         SessionScope,
@@ -337,9 +344,12 @@ impl ChartSession {
         // The indicators follow the settings' too.
         {
             let listed = computed(move || settings.with(|settings| settings.indicators().to_vec()));
+            let plot = plot.clone();
             effect(move || {
-                listed.with(|_| ());
+                // A pane each of them that is drawn below.
+                let shares = listed.with(|listed| indicators::shares(listed));
                 changed();
+                untracked(|| plot.set_panes(&shares));
             });
         }
 
@@ -366,15 +376,23 @@ impl ChartSession {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
                         let fresh = stale.replace(false).then(|| {
-                            Shared::new(settings.with_untracked(|settings| {
+                            let computed = settings.with_untracked(|settings| {
                                 Computed::of(settings.indicators(), bars)
-                            }))
+                            });
+                            Shared::new(match source {
+                                Source::Ticks(_) => computed.of_ticks(),
+                                _ => computed,
+                            })
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
                         // The fitted prices make room for their lines.
                         let frame = plot.frame_with(bars, added, source.mode(), |from, to| {
                             computed.0.reach(from, to)
                         });
+                        // Each pane shows what fits its indicator there.
+                        let (held, scene) = frame;
+                        let scales = indicators::scales(&computed.0, &scene);
+                        let frame = (held, plot.paned(scene, scales));
                         (frame, fresh, source.status(bars.is_empty()))
                     });
                     // A chart without indicators stays without, untold.

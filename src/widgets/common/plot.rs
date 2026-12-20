@@ -15,6 +15,9 @@
 //!   header ([`header_end`], [`UNDER_HEADER`]);
 //! - [`timeline`]: when a series' slots are ([`Timeline`]), for what a
 //!   widget fixes to a time;
+//! - [`panes`]: the panes under the plot's area, each with a scale of its
+//!   own on the plot's slots ([`Pane`]), for what a widget draws beside
+//!   its series on another scale (the Chart's indicators);
 //! - [`Plot`]: a plot's state, which its widget's session keeps, and when
 //!   it is drawn.
 //!
@@ -26,7 +29,15 @@
 //! once when the viewport moves or the plot is resized. A hidden plot does
 //! none of it. The viewport lives in the session, so a plot is where it
 //! was left when its page shows again.
+//!
+//! A widget that wants panes says how much of the plot's height each takes
+//! ([`Plot::set_panes`]), gives each frame's scene what each shows
+//! ([`Plot::paned`]) and shows its plot with [`paned_view`]. [`Plot::size`]
+//! stays the area's, over the panes, so what is placed by it stays on the
+//! bars. A widget that asks for none (every one but the Chart) has a plot
+//! as it was before there were panes.
 
+mod panes;
 mod scene;
 mod shader;
 #[cfg(test)]
@@ -35,18 +46,22 @@ mod timeline;
 mod view;
 mod viewport;
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use nsh_core::prelude::*;
 
 pub(crate) use self::{
+    panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     scene::{Mode, Scene},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
-        header_end, plot_view,
+        header_end, paned_view, plot_view,
     },
-    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, Viewport},
+    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, Prices, Viewport},
 };
 use super::Shared;
 use crate::data::ferris::Candle;
@@ -57,8 +72,16 @@ pub(crate) struct Plot {
     pub scene: Signal<Shared<Scene>>,
     /// Where the plot looks.
     pub viewport: Signal<Viewport>,
-    /// The plot's size in points, which the view measures.
+    /// The size of the plot's area in points, which the view measures:
+    /// what is left of its room over its panes.
     pub size: Signal<(f32, f32)>,
+    /// Where its panes are under its area, top to bottom: none for a plot
+    /// without.
+    pub panes: Signal<Vec<Strip>>,
+    /// The share of the room each pane takes, as the widget asked.
+    shares: RefCell<Vec<f32>>,
+    /// The room the view measured for the area and the panes together.
+    room: Cell<(f32, f32)>,
     /// Where the pointer is over the plot, in points from its top left,
     /// which the view says: what the crosshair follows, and what a widget
     /// shows of its own for the bar under it.
@@ -92,6 +115,9 @@ impl Plot {
             scene: signal(Shared::new(Scene::empty(mode))),
             viewport: signal(Viewport::showing(visible)),
             size: signal((1.0_f32, 1.0_f32)),
+            panes: signal(Vec::new()),
+            shares: RefCell::default(),
+            room: Cell::new((1.0, 1.0)),
             pointer: signal(None),
             moves: Cell::new(0),
             dirty,
@@ -150,6 +176,66 @@ impl Plot {
         )
     }
 
+    /// Has the plot's area and its panes share `width` by `height` points:
+    /// what the view measured for them.
+    pub(super) fn measured(&self, width: f32, height: f32) {
+        self.room.set((width.max(1.0), height.max(1.0)));
+        self.arrange();
+    }
+
+    /// Gives the plot a pane a share of `shares`, each that much of its
+    /// height ([`share`]), top to bottom; none takes them away. The area
+    /// keeps the rest.
+    pub fn set_panes(&self, shares: &[f32]) {
+        if *self.shares.borrow() != shares {
+            *self.shares.borrow_mut() = shares.to_vec();
+            self.arrange();
+        }
+    }
+
+    /// Makes pane `at` `height` points tall, as far as a pane goes: what
+    /// dragging its divider does. [`Self::pane_share`] is what it takes
+    /// then.
+    pub(super) fn resize_pane(&self, at: usize, height: f32) {
+        let (_, room) = self.room.get();
+        match self.shares.borrow_mut().get_mut(at) {
+            Some(held) => *held = share(height / room),
+            None => return,
+        }
+        self.arrange();
+    }
+
+    /// The share of the plot's height pane `at` takes.
+    pub(super) fn pane_share(&self, at: usize) -> Option<f32> {
+        self.shares.borrow().get(at).map(|held| share(*held))
+    }
+
+    /// Divides the room between the area and the panes.
+    fn arrange(&self) {
+        let (width, room) = self.room.get();
+        let (area, strips) = panes::layout(room, &self.shares.borrow());
+        batch(|| {
+            self.panes.try_set(strips);
+            self.size.try_set((width, area));
+        });
+    }
+
+    /// `scene` with the plot's panes, each showing what `scales` gives it
+    /// (top to bottom; a pane with nothing in it none): what a widget with
+    /// panes shows of [`Self::frame`]'s scene.
+    pub fn paned(&self, scene: Scene, scales: Vec<Option<Scale>>) -> Scene {
+        let mut scales = scales.into_iter();
+        let panes = self.panes.with_untracked(|strips| {
+            let panes = strips.iter().map(|strip| Pane {
+                top: strip.top,
+                height: strip.height,
+                scale: scales.next().flatten(),
+            });
+            panes.collect::<Vec<_>>()
+        });
+        scene.with_panes(panes)
+    }
+
     /// Shows what [`Self::frame`] made. Call it in the `batch` that sets
     /// what else the view shows.
     pub fn show(&self, held: Viewport, scene: Scene) {
@@ -187,11 +273,12 @@ impl Plot {
                 }
             });
         }
-        // A drag, a zoom or a resize: at once.
-        let (viewport, size) = (self.viewport, self.size);
+        // A drag, a zoom or a resize (the plot's, or a pane's): at once.
+        let (viewport, size, panes) = (self.viewport, self.size, self.panes);
         effect(move || {
             viewport.get();
             size.get();
+            panes.with(|_| ());
             untracked(|| draw());
         });
     }

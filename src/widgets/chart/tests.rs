@@ -39,7 +39,7 @@ use crate::{
         WidgetKind,
         common::{
             books::testing::{Record, same},
-            plot::{Mode, Scene, Timeline, Viewport},
+            plot::{Mode, Pane, Scene, Timeline, Viewport},
         },
         picker::Picker,
     },
@@ -1396,7 +1396,7 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
         "indicators": [
             { "type": "ema", "length": "9", "color": "purple" },
             { "type": "tema", "length": 9000.4, "color": "red", "hidden": "yes" },
-            { "type": "rsi", "length": 14 },
+            { "type": "macd", "length": 14 },
             { "type": "bb", "length": 0, "mult": 2.2, "hidden": true },
             "ema",
         ],
@@ -1623,6 +1623,9 @@ fn indicator_lines_are_painted_through_their_buckets() {
         quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
         rising: shade(0.45),
         falling: shade(0.95),
+        rose: shade(0.25),
+        fell: shade(0.75),
+        guide: shade(0.15),
     };
     let painted = |listed: &[Indicator], scene: &Scene| {
         let computed = Computed::of(listed, &bars);
@@ -1952,6 +1955,617 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         .unwrap();
     app.wait(pause).unwrap();
     assert!(!app.shows("EMA 50") && placed(&app, "chart-indicator-0").is_none());
+}
+
+/// The colors the indicators' layer paints in, each told apart.
+fn indicator_ink() -> indicators::Ink {
+    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
+    indicators::Ink {
+        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
+        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
+        rising: shade(0.45),
+        falling: shade(0.95),
+        rose: shade(0.25),
+        fell: shade(0.75),
+        guide: shade(0.15),
+    }
+}
+
+#[test]
+fn an_indicators_placement_is_saved_where_it_is_not_its_kinds() {
+    use indicators::{Kind, Placement};
+    let saved = |listed: Vec<Indicator>| {
+        let settings = ChartSettings::default().with_indicators(listed);
+        let value = serde_json::to_value(&settings).unwrap();
+        // What is saved reads back as it was.
+        assert_eq!(ChartSettings::from(value.clone()), settings);
+        value["indicators"].clone()
+    };
+
+    // Each kind starts where it is drawn by default: over the bars, but
+    // for the strength index, which has a pane.
+    for kind in Kind::ALL {
+        let expected = match kind {
+            Kind::Rsi => Placement::Below,
+            _ => Placement::Over,
+        };
+        let new = Indicator::new(kind, &[]);
+        assert_eq!(new.placement(), expected, "{}", kind.name());
+        // There, nothing is saved of where it is or how tall its pane.
+        let value = &saved(vec![new])[0];
+        assert_eq!(value.get("placement"), None, "{}", kind.name());
+        assert_eq!(value.get("height"), None, "{}", kind.name());
+    }
+    assert_eq!(
+        saved(vec![
+            Indicator::new(Kind::Volume, &[]),
+            Indicator::new(Kind::Rsi, &[]),
+        ]),
+        json!([
+            { "type": "volume", "color": "yellow" },
+            { "type": "rsi", "length": 14, "color": "yellow" },
+        ])
+    );
+
+    // Moved, it is saved where it is, and its pane's height once that is
+    // not a pane's own.
+    let moved = vec![
+        Indicator::new(Kind::Volume, &[]).with_placement(Placement::Below),
+        Indicator::new(Kind::Rsi, &[]).with_placement(Placement::Over),
+        Indicator::new(Kind::Ema, &[])
+            .with_placement(Placement::Below)
+            .with_share(0.3),
+        Indicator::new(Kind::Rsi, &[]).with_share(2.0),
+    ];
+    assert_eq!(
+        saved(moved.clone()),
+        json!([
+            { "type": "volume", "color": "yellow", "placement": "pane" },
+            { "type": "rsi", "length": 14, "color": "yellow", "placement": "overlay" },
+            {
+                "type": "ema", "length": 20, "color": "yellow",
+                "placement": "pane", "height": 0.3,
+            },
+            { "type": "rsi", "length": 14, "color": "yellow", "height": 0.6 },
+        ])
+    );
+    // A pane each that is drawn below, top to bottom, with its share.
+    assert_eq!(indicators::shares(&moved), [0.2, 0.3, 0.6]);
+    assert_eq!(indicators::placed(&moved, Placement::Over), [1]);
+    assert_eq!(indicators::legend_height(&moved), 18.0);
+
+    // An indicator saved before there were panes has no placement: it is
+    // where its kind is, and saved again as it was.
+    let old = json!({
+        "indicators": [
+            { "type": "ema", "length": 20, "color": "yellow" },
+            { "type": "bb", "length": 20, "mult": 2.5, "color": "blue", "hidden": true },
+            { "type": "vwap", "anchor": "week", "color": "orange" },
+        ],
+    });
+    let read = ChartSettings::from(old.clone());
+    assert!(
+        read.indicators()
+            .iter()
+            .all(|indicator| indicator.placement() == Placement::Over)
+    );
+    assert!(indicators::shares(read.indicators()).is_empty());
+    assert_eq!(serde_json::to_value(&read).unwrap(), old);
+
+    // Read leniently: an unknown placement is its kind's, a height out of
+    // a pane's range the nearest in it, one that is no number a pane's
+    // own.
+    let lenient = ChartSettings::from(json!({
+        "indicators": [
+            { "type": "ema", "placement": "sideways", "height": "tall" },
+            { "type": "rsi", "placement": 3, "height": 0.001 },
+        ],
+    }));
+    let read = lenient.indicators();
+    assert_eq!(
+        (read[0].placement(), read[0].share()),
+        (Placement::Over, 0.2)
+    );
+    assert_eq!(
+        (read[1].placement(), read[1].share()),
+        (Placement::Below, 0.08)
+    );
+}
+
+#[test]
+fn the_strength_index_is_wilders_over_the_closes() {
+    use indicators::Kind;
+    let rsi = |closes: &[f64], length: f64| {
+        let mut lines = indicator(Kind::Rsi, &[length]).lines(&closing(closes));
+        assert_eq!(lines.len(), 1);
+        lines.remove(0)
+    };
+    // Over two changes: the first value is at bar 2, half of what moved
+    // having been up; then the means are smoothed, a rise of 2 making
+    // them 1.25 up and 0.25 down.
+    let line = rsi(&[10.0, 11.0, 10.0, 12.0, 12.0], 2.0);
+    assert!(line.at(1).is_none());
+    assert!(close(line.at(2).unwrap(), 50.0));
+    assert!(close(line.at(3).unwrap(), 100.0 * 1.25 / 1.5));
+    // A bar that did not move halves both: the index stays.
+    assert!(close(line.at(4).unwrap(), 100.0 * 1.25 / 1.5));
+    // Bars that only rose read 100, ones that only fell 0, ones that
+    // never moved 50.
+    let rising: Vec<f64> = (0..30).map(f64::from).collect();
+    assert!(close(rsi(&rising, 14.0).at(29).unwrap(), 100.0));
+    assert!(rsi(&rising, 14.0).at(13).is_none());
+    let falling: Vec<f64> = (0..30).map(|bar| 100.0 - f64::from(bar)).collect();
+    assert!(close(rsi(&falling, 14.0).at(14).unwrap(), 0.0));
+    assert!(close(rsi(&[5.0; 20], 14.0).at(19).unwrap(), 50.0));
+    // Too few bars have none.
+    assert!(runs(&rsi(&rising[..14], 14.0), &[None; 14]));
+    // It is never off its scale.
+    let jagged: Vec<f64> = (0..200)
+        .map(|bar| 100.0 + f64::from(bar * 37 % 23))
+        .collect();
+    let line = rsi(&jagged, 14.0);
+    assert!((14..200).all(|bar| (0.0..=100.0).contains(&line.at(bar).unwrap())));
+
+    assert_eq!(Indicator::new(Kind::Rsi, &[]).title(), "RSI 14");
+    assert_eq!(Kind::Rsi.bounds(), Some((0.0, 100.0)));
+    assert_eq!(Kind::Rsi.guides(), [70.0, 30.0]);
+    assert!(!Kind::Rsi.priced() && !Kind::Volume.priced());
+}
+
+#[test]
+fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
+    use indicators::{Kind, Placement};
+    let ink = indicator_ink();
+    // `plotted`'s hundred bars on a plot of fifty: each traded its number
+    // and one, the even ones rising and the odd ones falling.
+    let (mut bars, _) = plotted();
+    for (bar, candle) in bars.iter_mut().enumerate() {
+        candle.volume = Some(bar as f64 + 1.0);
+        if bar % 2 == 1 {
+            (candle.open, candle.close) = (200.0, 100.0);
+        }
+    }
+    let view = Viewport::showing(50.0);
+    let scene = || Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
+    let paned = |computed: &Computed, height: f32| {
+        let scene = scene();
+        let scales = indicators::scales(computed, &scene);
+        let mut top = scene.height;
+        let panes = scales.into_iter().map(|scale| {
+            let pane = Pane { top, height, scale };
+            top += height;
+            pane
+        });
+        scene.with_panes(panes.collect())
+    };
+    let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
+
+    // Volume over the bars: a column a bucket the scene has (the fifty
+    // under the plot and the one before them) along the bottom fifth of
+    // the plot (23 of its 116 points), the tallest that shows a little
+    // under the strip's top, each seven tenths of its slot wide and in
+    // the color of its bar's rise or fall.
+    let volume = Indicator::new(Kind::Volume, &[]);
+    let computed = Computed::of(std::slice::from_ref(&volume), &bars);
+    assert!(!computed.is_blank());
+    let over = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    assert!(over.lines.is_empty() && over.texts.is_empty());
+    assert_eq!(over.boxes.len(), 51);
+    let ([left, top, width, height], color) = over.boxes[50];
+    let tall = 23.0 * 100.0 / 108.0;
+    assert!(
+        near(left, 491.5) && near(width, 7.0),
+        "{:?}",
+        over.boxes[50]
+    );
+    assert!(near(top, 116.0 - tall) && near(height, tall));
+    assert!(same(color, ink.fell));
+    assert!(same(over.boxes[49].1, ink.rose));
+    assert!(over.boxes.iter().all(|(place, _)| place[1] >= 93.0));
+    // It leaves the bars' fitted prices alone.
+    assert_eq!(computed.reach(0, 100), None);
+    // Its row says what traded in the bar under the pointer, else in the
+    // newest, in the color of that bar.
+    let said = |computed: &Computed, indicator: &Indicator, scene: &Scene, x: Option<f32>| {
+        indicators::said(computed, 0, indicator, scene, x).expect("its row's values")
+    };
+    let newest = said(&computed, &volume, &scene(), None);
+    assert_eq!(
+        (newest.text.as_str(), newest.rising),
+        ("100.00", Some(false))
+    );
+    let hovered = said(&computed, &volume, &scene(), Some(4.0));
+    assert_eq!(
+        (hovered.text.as_str(), hovered.rising, hovered.note),
+        ("51.00", Some(true), false)
+    );
+
+    // In a pane it fills the pane, under the plot, on a scale from
+    // nothing to a little over the most that shows.
+    let below = volume.clone().with_placement(Placement::Below);
+    let computed = Computed::of(std::slice::from_ref(&below), &bars);
+    let scene_below = paned(&computed, 50.0);
+    let scale = scene_below.panes[0]
+        .scale
+        .clone()
+        .expect("the pane's scale");
+    assert_eq!((scale.values.low, scale.values.high), (0.0, 108.0));
+    assert_eq!((scale.text)(1_500.0), "1.5k");
+    let pane = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
+    assert_eq!(pane.boxes.len(), 51);
+    let ([_, top, _, height], _) = pane.boxes[50];
+    assert!(near(top, 166.0 - 50.0 * 100.0 / 108.0) && near(top + height, 166.0));
+    assert!(pane.boxes.iter().all(|(place, _)| place[1] >= 116.0));
+
+    // Where the plot merges bars, a column is what traded in all of its
+    // bucket's: the scene's sum, not a bar's.
+    let many: Vec<Candle> = (0..2_000)
+        .map(|bar| Candle {
+            time: f64::from(bar) * 60.0,
+            volume: Some(1.5),
+            ..bars[0]
+        })
+        .collect();
+    let merged = Scene::build(
+        &many,
+        &Viewport::showing(1_000.0),
+        Mode::Candles,
+        500.0,
+        116.0,
+    );
+    assert_eq!(merged.bucket, 4);
+    let computed = Computed::of(std::slice::from_ref(&volume), &many);
+    assert_eq!(said(&computed, &volume, &merged, None).text, "6.00");
+    let record = Record::of(&indicators::paint(&merged, &computed, &ink).finish());
+    assert!(near(record.boxes[0].0[3], 23.0 / 1.08));
+
+    // Hidden, it paints nothing and says nothing.
+    let hidden = volume.clone().with_hidden(true);
+    let computed = Computed::of(std::slice::from_ref(&hidden), &bars);
+    assert!(computed.is_blank());
+    assert!(indicators::said(&computed, 0, &hidden, &scene(), None).is_none());
+
+    // The strength index in its pane: its line on 0 to 100 whatever
+    // shows, under the plot, with 70 and 30 dashed across the pane and
+    // named on its axis.
+    let rsi = Indicator::new(Kind::Rsi, &[]);
+    let computed = Computed::of(std::slice::from_ref(&rsi), &bars);
+    let scene_below = paned(&computed, 50.0);
+    let pane = &scene_below.panes[0];
+    assert_eq!(
+        pane.values().map(|range| (range.low, range.high)),
+        Some((0.0, 100.0))
+    );
+    assert_eq!(
+        pane.labels(),
+        [(15.0, "70.00".to_owned()), (35.0, "30.00".to_owned())]
+    );
+    let record = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
+    let guides: Vec<_> = record.lines.iter().filter(|line| line.dashed).collect();
+    assert_eq!(guides.len(), 2);
+    assert!(near(guides[0].from.1, 131.5) && near(guides[1].from.1, 151.5));
+    assert!(guides.iter().all(|line| same(line.color, ink.guide)));
+    let line: Vec<_> = record.lines.iter().filter(|line| !line.dashed).collect();
+    assert_eq!(line.len(), 50);
+    assert!(
+        line.iter()
+            .all(|ruled| (116.0..=166.0).contains(&ruled.from.1))
+    );
+    let yellow = ink.plain[LinkColor::Yellow.index()];
+    assert!(line.iter().all(|ruled| same(ruled.color, yellow)));
+    assert_eq!(computed.reach(0, 100), None);
+    // Over the bars it is in the strip along the bottom, without its
+    // levels, and still off the bars' prices.
+    let over = rsi.clone().with_placement(Placement::Over);
+    let computed = Computed::of(std::slice::from_ref(&over), &bars);
+    let record = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    assert_eq!(record.lines.len(), 50);
+    assert!(record.lines.iter().all(|ruled| !ruled.dashed));
+    assert!(
+        record
+            .lines
+            .iter()
+            .all(|ruled| (93.0..=116.0).contains(&ruled.from.1))
+    );
+    assert_eq!(computed.reach(0, 100), None);
+
+    // An average moved to a pane is on a scale fitted to what shows of
+    // it, and no longer asks the bars' prices for room.
+    let ema = indicator(Kind::Ema, &[3.0]);
+    let computed = Computed::of(std::slice::from_ref(&ema), &bars);
+    assert!(computed.reach(0, 100).is_some());
+    let moved = ema.with_placement(Placement::Below);
+    let computed = Computed::of(std::slice::from_ref(&moved), &bars);
+    assert_eq!(computed.reach(0, 100), None);
+    let scene_below = paned(&computed, 50.0);
+    let range = scene_below.panes[0].values().expect("a fitted range");
+    // The closes go 100 and 200 by turns: it swings a third of the way
+    // in from each.
+    assert!((125.0..134.0).contains(&range.low) && (166.0..175.0).contains(&range.high));
+    let record = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
+    assert_eq!(record.lines.len(), 50);
+    assert!(record.lines.iter().all(|ruled| ruled.from.1 >= 116.0));
+
+    // A pane whose indicator is not there yet (the settings change a
+    // frame before the plot's panes) paints nothing, and nothing breaks.
+    let record = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    assert!(record.lines.is_empty());
+}
+
+#[test]
+fn volume_says_plainly_where_there_is_none() {
+    use indicators::{Kind, Placement};
+    let ink = indicator_ink();
+    let view = Viewport::showing(50.0);
+    for placement in Placement::ALL {
+        let volume = Indicator::new(Kind::Volume, &[]).with_placement(placement);
+        let listed = std::slice::from_ref(&volume);
+        let boxes = |computed: &Computed, scene: Scene| {
+            let scales = indicators::scales(computed, &scene);
+            let top = scene.height;
+            let panes = scales.into_iter().map(|scale| Pane {
+                top,
+                height: 50.0,
+                scale,
+            });
+            let scene = scene.with_panes(panes.collect());
+            Record::of(&indicators::paint(&scene, computed, &ink).finish())
+                .boxes
+                .len()
+        };
+
+        // A venue that sends no volume: no column, no zero, and the row
+        // says why.
+        let (bars, scene) = plotted();
+        assert!(bars.iter().all(|bar| bar.volume.is_none()));
+        let computed = Computed::of(listed, &bars);
+        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
+        assert_eq!(
+            (said.text.as_str(), said.note, said.rising),
+            ("No volume from this market", true, None)
+        );
+        let hovered = indicators::said(&computed, 0, &volume, &scene, Some(40.0)).unwrap();
+        assert_eq!(hovered, said);
+        assert!(
+            indicators::scales(&computed, &scene)
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(boxes(&computed, scene), 0);
+
+        // A tick chart: its points are trades, not bars, so it has none
+        // whatever each traded.
+        let ticks: Vec<Candle> = bars
+            .iter()
+            .map(|bar| Candle {
+                volume: Some(2.0),
+                ..*bar
+            })
+            .collect();
+        let computed = Computed::of(listed, &ticks).of_ticks();
+        let scene = Scene::build(&ticks, &view, Mode::Line, 500.0, 116.0);
+        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
+        assert_eq!(
+            (said.text.as_str(), said.note),
+            ("No volume on a tick chart", true)
+        );
+        assert_eq!(boxes(&computed, scene), 0);
+
+        // Bars of which only some have it: a column each that has, and
+        // "--" at one that has not.
+        let mut some = ticks.clone();
+        for bar in &mut some[..75] {
+            bar.volume = None;
+        }
+        let computed = Computed::of(listed, &some);
+        let scene = Scene::build(&some, &view, Mode::Candles, 500.0, 116.0);
+        let said = |x| indicators::said(&computed, 0, &volume, &scene, x).unwrap();
+        assert_eq!((said(None).text.as_str(), said(None).note), ("2.00", false));
+        assert_eq!(
+            (said(Some(4.0)).text.as_str(), said(Some(4.0)).note),
+            ("--", false)
+        );
+        assert_eq!(boxes(&computed, scene), 25);
+
+        // Before any bar there is nothing to say yet.
+        let computed = Computed::of(listed, &[]);
+        let scene = Scene::build(&[], &view, Mode::Candles, 500.0, 116.0);
+        assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
+    }
+    // The other kinds chart ticks as they do bars.
+    let ema = indicator(Kind::Ema, &[3.0]);
+    let (bars, scene) = plotted();
+    let computed = Computed::of(std::slice::from_ref(&ema), &bars).of_ticks();
+    let said = indicators::said(&computed, 0, &ema, &scene, None).unwrap();
+    assert!(!said.note && said.text == "200.000");
+}
+
+#[test]
+fn indicators_move_between_the_bars_and_panes_of_their_own() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    )]));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(storage.clone());
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    // What each canvas last painted: its columns, its lines and how many
+    // of those are dashed.
+    let painted = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, usize)>::new()));
+    {
+        let painted = painted.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::Canvas { id, drawing } = item {
+                    let record = Record::of(drawing);
+                    let dashed = record.lines.iter().filter(|line| line.dashed).count();
+                    let counts = (record.boxes.len(), record.lines.len() - dashed, dashed);
+                    painted.lock().unwrap().insert(*id, counts);
+                }
+            }
+        });
+    }
+    // The columns, lines and dashed lines the indicators' layer shows.
+    let layer = |screen: &Screen| -> (usize, usize, usize) {
+        let nodes = screen.layout_nodes().into_iter();
+        let layer = nodes
+            .filter(|node| node.test_id.as_deref() == Some("chart-indicator-lines"))
+            .map(|node| node.id)
+            .next()
+            .expect("the indicators' layer");
+        painted
+            .lock()
+            .unwrap()
+            .get(&layer)
+            .copied()
+            .unwrap_or_default()
+    };
+    let saved = move || -> Vec<Value> {
+        let entries = storage.entries();
+        let workspace = entries.get("lattice.workspace.v1");
+        let workspace: Option<Value> =
+            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
+        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
+        listed
+            .and_then(|listed| listed.as_array().cloned())
+            .unwrap_or_default()
+    };
+    let after = |screen: &Screen, name: &str| -> Option<String> {
+        let texts = screen.texts();
+        let at = texts.iter().position(|text| *text == name)?;
+        texts.get(at + 1).map(|text| (*text).to_owned())
+    };
+
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for_gone("Loading historical candles...", WAIT)
+        .unwrap();
+    app.wait_for("1108.08").unwrap();
+    // The plot's surface: its area, and the panes once it has some.
+    let surface = placed(&app, "chart-plot").expect("the plot");
+    let (top, room) = (surface.origin.y.0, surface.size.height.0);
+    assert!(placed(&app, "chart-pane-0").is_none());
+
+    // Volume is not on a chart until it is added. It starts over the
+    // bars: a column each of the 220 slots that show and the one before,
+    // no pane, its row under the header with what traded in the newest.
+    app.press("Indicators").unwrap();
+    app.press("Add Volume").unwrap();
+    app.wait_until("volume", WAIT, |_| saved().len() == 1)
+        .unwrap();
+    assert_eq!(saved(), [json!({ "type": "volume", "color": "yellow" })]);
+    app.wait_until("its columns", WAIT, |screen| layer(screen) == (221, 0, 0))
+        .unwrap();
+    assert_eq!(after(app.screen(), "Vol").as_deref(), Some("1.00"));
+    let row = placed(&app, "chart-indicator-0").expect("its row");
+    assert_eq!(row.origin.y.0 - (top - 12.0), 32.0);
+    assert!(placed(&app, "chart-pane-0").is_none());
+    assert!(app.shows("1108.08"), "the bars' prices are as they were");
+
+    // Its settings move it to a pane of its own: a fifth of the plot's
+    // height under the area, which keeps the rest, with its row in the
+    // pane's corner and its values named on the pane's axis.
+    app.press("Vol settings").unwrap();
+    app.wait_for("id:chart-indicator-settings").unwrap();
+    assert!(!app.screen().matches("Color").unwrap());
+    app.press("Placement").unwrap();
+    app.press("Pane below").unwrap();
+    app.wait_until("its placement", WAIT, |_| {
+        saved()[0].get("placement") == Some(&json!("pane"))
+    })
+    .unwrap();
+    app.wait_for("id:chart-pane-0").unwrap();
+    let pane = placed(&app, "chart-pane-0").expect("its pane");
+    let tall = (room * 0.2).round();
+    assert_eq!(pane.size.height.0, tall);
+    assert_eq!(pane.origin.y.0 - top, room - tall);
+    app.wait_until("its columns", WAIT, |screen| layer(screen) == (221, 0, 0))
+        .unwrap();
+    let row = placed(&app, "chart-indicator-0").expect("its row");
+    assert_eq!(row.origin.y.0 - pane.origin.y.0, 4.0);
+    // A quarter, a half and three quarters down a scale from nothing to
+    // a little over the one that traded in each bar.
+    assert!(app.shows("0.8100") && app.shows("0.5400") && app.shows("0.2700"));
+
+    // The strength index starts in a pane: under the first, with its
+    // line, its two levels dashed across it and named on its axis.
+    app.press("Indicators").unwrap();
+    app.press("Add Relative Strength Index").unwrap();
+    app.wait_for("RSI 14").unwrap();
+    assert_eq!(
+        saved()[1],
+        json!({ "type": "rsi", "length": 14, "color": "yellow" })
+    );
+    app.wait_for("id:chart-pane-1").unwrap();
+    app.wait_until("its line and levels", WAIT, |screen| {
+        layer(screen) == (221, 220, 2)
+    })
+    .unwrap();
+    let first = placed(&app, "chart-pane-0").expect("the first pane");
+    let second = placed(&app, "chart-pane-1").expect("the second pane");
+    assert_eq!((first.size.height.0, second.size.height.0), (tall, tall));
+    assert_eq!(first.origin.y.0 - top, room - 2.0 * tall);
+    assert_eq!(second.origin.y.0, first.origin.y.0 + tall);
+    assert!(app.shows("70.00") && app.shows("30.00"));
+    let value: f64 = after(app.screen(), "RSI 14")
+        .and_then(|value| value.parse().ok())
+        .expect("its value");
+    assert!((0.0..=100.0).contains(&value));
+
+    // Dragging a pane's divider up makes it taller, the area giving the
+    // room, and its height is saved with its indicator.
+    app.drag(
+        "id:chart-pane-1-divider",
+        Point::new(px(0.0), px(-40.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_until("its height", WAIT, |_| saved()[1].get("height").is_some())
+        .unwrap();
+    let share = saved()[1]["height"].as_f64().expect("a share");
+    assert!(
+        (f64::from((tall + 40.0) / room) - share).abs() < 0.002,
+        "{share}"
+    );
+    let taller = placed(&app, "chart-pane-1").expect("the second pane");
+    assert_eq!(taller.size.height.0, (share as f32 * room).round());
+    assert_eq!(taller.origin.y.0 + taller.size.height.0, top + room);
+    assert_eq!(saved()[0].get("height"), None);
+
+    // Moved over the bars, the index gives its pane up and is drawn
+    // along the bottom of the area, without its levels.
+    app.press("RSI 14 settings").unwrap();
+    app.wait_for("id:chart-indicator-settings").unwrap();
+    app.press("Placement").unwrap();
+    app.press("Over bars").unwrap();
+    app.wait_until("its placement", WAIT, |_| {
+        saved()[1].get("placement") == Some(&json!("overlay"))
+    })
+    .unwrap();
+    app.wait_for_gone("id:chart-pane-1", WAIT).unwrap();
+    app.wait_until("its line alone", WAIT, |screen| {
+        layer(screen) == (221, 220, 0)
+    })
+    .unwrap();
+    assert!(!app.shows("70.00"));
+    let row = placed(&app, "chart-indicator-1").expect("its row");
+    assert_eq!(row.origin.y.0 - (top - 12.0), 32.0);
+
+    // Removed, they leave the plot as it was.
+    app.press("Remove RSI 14").unwrap();
+    app.wait_until("volume alone", WAIT, |_| saved().len() == 1)
+        .unwrap();
+    app.press("Remove Vol").unwrap();
+    app.wait_until("no indicator", WAIT, |_| saved().is_empty())
+        .unwrap();
+    app.wait_for_gone("id:chart-pane-0", WAIT).unwrap();
+    app.wait_until("nothing painted", WAIT, |screen| layer(screen) == (0, 0, 0))
+        .unwrap();
+    assert!(app.shows("1108.08"));
 }
 
 #[test]

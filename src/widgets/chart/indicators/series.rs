@@ -2,9 +2,10 @@
 //! indicator of a chart ([`Computed`]): what the chart's session computes
 //! from its bars when one of them or an indicator changes, which the
 //! layer draws, the legend reads and the plot's fitted prices make room
-//! for.
+//! for. An indicator that is read from the plot's buckets instead has
+//! columns ([`Columns`]) and no line.
 
-use super::Indicator;
+use super::{Indicator, Placement};
 use crate::data::ferris::Candle;
 
 /// One line of an indicator over a series: a value a bar from bar `first`
@@ -105,12 +106,38 @@ impl Line {
     }
 }
 
+/// What an indicator draws of each bucket of the plot, where it draws a
+/// column a bucket and no line: a value of the bucket as the plot merged
+/// its bars (what traded in it).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Columns {
+    /// The bucket's value; none where it has none.
+    pub of: fn(&Candle) -> Option<f64>,
+    /// What its row says where no bucket of the plot has a value.
+    pub missing: &'static str,
+    /// What its row says on a tick chart, where it has nothing to show of
+    /// single trades; none for one that shows them as it does bars.
+    pub on_ticks: Option<&'static str>,
+}
+
+impl Columns {
+    /// Whether it has something to show of a series that is a tick
+    /// chart's (`ticks`) or not.
+    pub fn shows(&self, ticks: bool) -> bool {
+        !(ticks && self.on_ticks.is_some())
+    }
+}
+
 /// A chart's indicators over its series: each as it was computed with its
-/// lines (none for a hidden one), in the settings' order, and how many
-/// bars the series had.
+/// lines (none for a hidden one), in the settings' order, how many bars
+/// the series had, and whether they are ticks.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Computed {
     bars: usize,
+    ticks: bool,
+    /// For each, whether any bar of the series has a value for its
+    /// columns; so for one that has none.
+    valued: Vec<bool>,
     all: Vec<(Indicator, Vec<Line>)>,
 }
 
@@ -119,6 +146,14 @@ impl Computed {
     pub fn of(indicators: &[Indicator], bars: &[Candle]) -> Self {
         Self {
             bars: bars.len(),
+            ticks: false,
+            valued: indicators
+                .iter()
+                .map(|indicator| {
+                    let columns = indicator.kind().columns();
+                    columns.is_none_or(|columns| bars.iter().any(|bar| (columns.of)(bar).is_some()))
+                })
+                .collect(),
             all: indicators
                 .iter()
                 .map(|indicator| (indicator.clone(), indicator.lines(bars)))
@@ -126,15 +161,35 @@ impl Computed {
         }
     }
 
+    /// They over a tick chart's points, each a trade and not a bar.
+    #[must_use]
+    pub fn of_ticks(mut self) -> Self {
+        self.ticks = true;
+        self
+    }
+
+    /// Whether the series is a tick chart's.
+    pub fn ticks(&self) -> bool {
+        self.ticks
+    }
+
+    /// Whether any bar of the series has a value for the columns of the
+    /// settings' indicator `at`.
+    pub fn valued(&self, at: usize) -> bool {
+        self.valued.get(at).copied().unwrap_or(true)
+    }
+
     /// Whether the chart has no indicator.
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
 
-    /// Whether none of them has a line to draw: there is none, or each is
-    /// hidden.
+    /// Whether none of them has a line or columns to draw: there is none,
+    /// or each is hidden.
     pub fn is_blank(&self) -> bool {
-        self.all.iter().all(|(_, lines)| lines.is_empty())
+        self.all.iter().all(|(indicator, lines)| {
+            lines.is_empty() && (indicator.hidden() || indicator.kind().columns().is_none())
+        })
     }
 
     /// How many bars the series they were computed over had.
@@ -157,10 +212,15 @@ impl Computed {
         (computed == indicator).then_some(lines.as_slice())
     }
 
-    /// The lowest and highest any of their lines goes over bars
-    /// `from..to`; none where none has a value.
+    /// The lowest and highest any of their lines on the bars' prices goes
+    /// over bars `from..to` (what the plot's fitted prices make room for);
+    /// none where none has a value. One in a pane, or on a scale of its
+    /// own, is not on them.
     pub fn reach(&self, from: usize, to: usize) -> Option<(f64, f64)> {
-        let lines = self.all.iter().flat_map(|(_, lines)| lines);
+        let priced = self.all.iter().filter(|(indicator, _)| {
+            indicator.kind().priced() && indicator.placement() == Placement::Over
+        });
+        let lines = priced.flat_map(|(_, lines)| lines);
         lines
             .filter_map(|line| line.reach(from, to))
             .reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))
