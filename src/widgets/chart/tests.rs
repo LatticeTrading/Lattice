@@ -1373,14 +1373,19 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
     );
     assert_eq!(ChartSettings::from(value), settings);
 
-    // The two after those: channels about an average with their range's
-    // length under a name of its own, and a Hull average over nine bars.
+    // The three after those: channels about an average with their range's
+    // length under a name of its own, a Hull average over nine bars, and
+    // the cloud's four lengths.
     let keltner = Indicator::new(Kind::Keltner, &[]);
     let hull = Indicator::new(Kind::Hull, &[]);
-    let titles = [&keltner, &hull].map(Indicator::title);
-    assert_eq!(titles, ["KC 20 2 10", "HMA 9"]);
-    let settings = ChartSettings::default()
-        .with_indicators(vec![keltner.with_input(1, 1.5).with_input(2, 14.0), hull]);
+    let cloud = Indicator::new(Kind::Ichimoku, &[]);
+    let titles = [&keltner, &hull, &cloud].map(Indicator::title);
+    assert_eq!(titles, ["KC 20 2 10", "HMA 9", "Ichimoku 9 26 52 26"]);
+    let settings = ChartSettings::default().with_indicators(vec![
+        keltner.with_input(1, 1.5).with_input(2, 14.0),
+        hull,
+        cloud.with_input(3, 30.0),
+    ]);
     let value = saved(&settings);
     assert_eq!(
         value,
@@ -1388,10 +1393,22 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
             "indicators": [
                 { "type": "kc", "length": 20, "mult": 1.5, "atr": 14, "color": "yellow" },
                 { "type": "hma", "length": 9, "color": "yellow" },
+                {
+                    "type": "ichimoku",
+                    "conversion": 9,
+                    "base": 26,
+                    "span": 52,
+                    "displacement": 30,
+                    "color": "yellow",
+                },
             ],
         })
     );
     assert_eq!(ChartSettings::from(value), settings);
+    let lenient = ChartSettings::from(json!({
+        "indicators": [{ "type": "ichimoku", "base": 0, "span": "long" }],
+    }));
+    assert_eq!(lenient.indicators()[0].title(), "Ichimoku 9 1 52 26");
 
     // Once every color is taken they go round again.
     let mut five: Vec<Indicator> = Vec::new();
@@ -1643,6 +1660,8 @@ fn indicator_lines_are_painted_through_their_buckets() {
         quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
         rising: shade(0.45),
         falling: shade(0.95),
+        filled_rising: shade(0.25),
+        filled_falling: shade(0.75),
     };
     let painted = |listed: &[Indicator], scene: &Scene| {
         let computed = Computed::of(listed, &bars);
@@ -1825,6 +1844,356 @@ fn a_hull_average_keeps_up_with_the_closes() {
             .at(5)
             .is_none()
     );
+}
+
+#[test]
+fn the_ichimoku_cloud_is_displaced_ahead_of_its_bars_and_back() {
+    use indicators::Kind;
+    // Bars of one price each, a price above the one before. The
+    // conversion line (over two) is half a price behind, the base line
+    // (over three) one, span B (over four) one and a half, and span A is
+    // midway between the first two. At a displacement of two the spans
+    // are a bar ahead of the bars they were computed from, one past the
+    // newest, and the closes are a bar back.
+    let rising = closing(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let cloud = indicator(Kind::Ichimoku, &[2.0, 3.0, 4.0, 2.0]);
+    let lines = cloud.lines(&rising);
+    let [conversion, base, lead, lag, back] = lines.as_slice() else {
+        panic!("a cloud is five lines: {lines:?}");
+    };
+    assert!(runs(
+        conversion,
+        &[
+            None,
+            Some(1.5),
+            Some(2.5),
+            Some(3.5),
+            Some(4.5),
+            Some(5.5),
+            None
+        ]
+    ));
+    assert!(runs(
+        base,
+        &[None, None, Some(2.0), Some(3.0), Some(4.0), Some(5.0), None]
+    ));
+    let ahead = [
+        None,
+        None,
+        None,
+        Some(2.25),
+        Some(3.25),
+        Some(4.25),
+        Some(5.25),
+        None,
+    ];
+    assert!(runs(lead, &ahead), "{lead:?}");
+    let ahead = [
+        None,
+        None,
+        None,
+        None,
+        Some(2.5),
+        Some(3.5),
+        Some(4.5),
+        None,
+    ];
+    assert!(runs(lag, &ahead), "{lag:?}");
+    let behind = [Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None];
+    assert!(runs(back, &behind), "{back:?}");
+    assert_eq!((lead.end(), lag.end(), back.end()), (7, 7, 5));
+
+    // The spans are in the bars' colors from end to end (A the rising
+    // ones'), the base line and the closes in the colors after the
+    // indicator's, the closes fainter; the area between the spans is
+    // what is filled.
+    assert_eq!(
+        (lead.rising_at(3), lead.rising_at(6)),
+        (Some(true), Some(true))
+    );
+    assert_eq!(lag.rising_at(5), Some(false));
+    assert!(conversion.rising_at(3).is_none() && back.is_quiet() && !base.is_quiet());
+    let after = [conversion, base, back].map(indicators::Line::color_after);
+    assert_eq!(after, [0, 1, 2]);
+    assert_eq!(
+        Kind::Ichimoku.fills(),
+        [indicators::Fill { above: 2, below: 3 }]
+    );
+    assert!(Kind::Bands.fills().is_empty());
+
+    // Highs and lows, not closes: each line is midway between the highest
+    // high and the lowest low of its bars.
+    let mut ranging = rising.clone();
+    for bar in &mut ranging {
+        (bar.high, bar.low) = (bar.close + 2.0, bar.close - 1.0);
+    }
+    let lines = cloud.lines(&ranging);
+    assert!(runs(&lines[0], &[None, Some(2.0), Some(3.0)]));
+    assert!(runs(&lines[1], &[None, None, Some(2.5)]));
+
+    // At a displacement of one nothing is displaced; as it starts, the
+    // spans are 25 bars ahead and the closes 25 back, and on fewer bars
+    // than a line needs it has no value.
+    let level = indicator(Kind::Ichimoku, &[2.0, 3.0, 4.0, 1.0]).lines(&rising);
+    assert!(runs(&level[2], &[None, None, Some(2.25)]) && level[2].end() == 6);
+    assert!(runs(&level[4], &[Some(1.0), Some(2.0)]));
+    let long = closing(&(0..60).map(f64::from).collect::<Vec<_>>());
+    let lines = Indicator::new(Kind::Ichimoku, &[]).lines(&long);
+    // Bar 25 is the first with a base line (12.5, and a conversion line
+    // of 21): span A is their mean, 25 bars on.
+    assert!(lines[0].at(7).is_none() && lines[0].at(8) == Some(4.0));
+    assert!(lines[1].at(24).is_none() && lines[1].at(25) == Some(12.5));
+    assert!(lines[2].at(49).is_none() && lines[2].at(50) == Some(16.75));
+    assert!(lines[3].at(75).is_none() && lines[3].at(76) == Some(25.5));
+    assert_eq!((lines[2].end(), lines[3].end()), (85, 85));
+    assert!(lines[4].at(0) == Some(25.0) && lines[4].at(34) == Some(59.0));
+    assert!(lines[4].at(35).is_none());
+    let short = Indicator::new(Kind::Ichimoku, &[]).lines(&rising);
+    assert!(
+        short[..4]
+            .iter()
+            .all(|line| line.end() <= 6 && line.at(5).is_none())
+    );
+    // Closes displaced back past the first bar are gone.
+    assert_eq!(short[4].end(), 0);
+
+    // A line displaced keeps where it starts over, and loses what would
+    // be before the first bar.
+    let cut = indicators::Line::from(1, vec![1.0, 2.0, 3.0, 4.0]).restarting(vec![3]);
+    let on = cut.clone().shifted(2);
+    assert!(runs(
+        &on,
+        &[None, None, None, Some(1.0), Some(2.0), Some(3.0)]
+    ));
+    assert!(on.restarts(4, 5) && !on.restarts(3, 4));
+    let back = cut.shifted(-3);
+    assert!(runs(&back, &[Some(3.0), Some(4.0), None]));
+    assert!(back.restarts(0, 0) || !back.restarts(0, 1));
+}
+
+#[test]
+fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
+    use indicators::Kind;
+    // A cloud whose every line is its bars' close, four bars ahead (or
+    // back): past the newest of ten bars are the closes of bars 6 to 9.
+    let cloud = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 5.0]);
+    let room = |closes: &[f64], from: usize, to: usize| {
+        let bars = closing(closes);
+        Computed::of(std::slice::from_ref(&cloud), &bars).room(&bars, from, to)
+    };
+    let spiked = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 30.0, 50.0, 10.0, 14.0];
+    // Over the bars alone it is what the lines reach there, as before.
+    assert_eq!(room(&spiked, 5, 10), Some((10.0, 50.0)));
+    assert_eq!(room(&spiked, 8, 10), Some((10.0, 14.0)));
+    let computed = Computed::of(std::slice::from_ref(&cloud), &closing(&spiked));
+    assert_eq!(computed.reach(8, 10), Some((10.0, 14.0)));
+    assert_eq!(computed.end(), 14);
+    // With the slots past the newest bar under the plot, the cloud there
+    // (10 to 50) is made room for no further than half the span of what
+    // shows over the bars (10 to 14) beyond it.
+    assert_eq!(room(&spiked, 8, 14), Some((10.0, 16.0)));
+    // One that is near the bars shows whole.
+    let near = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 9.0, 15.0, 10.0, 14.0];
+    assert_eq!(room(&near, 8, 14), Some((9.0, 15.0)));
+    // The bars that show count with the lines over them: bars 8 and 9
+    // reaching from 2 to 22 give the cloud ten more.
+    let mut wide = closing(&spiked);
+    for bar in &mut wide[8..] {
+        (bar.low, bar.high) = (2.0, 22.0);
+    }
+    let computed = Computed::of(std::slice::from_ref(&cloud), &wide);
+    assert_eq!(computed.room(&wide, 8, 14), Some((2.0, 32.0)));
+    // No slot past the lines' end adds anything.
+    assert_eq!(room(&spiked, 8, 40), Some((10.0, 16.0)));
+
+    // On the scene: fifty slots of which ten are past the newest bar.
+    // The bars that show are 100 to 200, and so are the lines over them.
+    // A cloud sixty bars ahead of bars that went to 1000 before the plot's
+    // left edge is far over them in those ten slots: it is made room for
+    // to 250, and no more.
+    let (mut bars, _) = plotted();
+    for bar in &mut bars[40..50] {
+        bar.high = 1_000.0;
+    }
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(50.0)
+    };
+    let ahead = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 61.0]);
+    let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
+    assert_eq!(computed.reach(100, 110), Some((550.0, 550.0)));
+    let alone = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
+    assert_eq!((alone.left, alone.right), (60.0, 110.0));
+    let fitted = Scene::build_with(&bars, &view, Mode::Candles, 500.0, 116.0, |from, to| {
+        assert_eq!((from, to), (60, 100));
+        computed.room(&bars, from, 110)
+    });
+    // Under them it asks for nothing: only the margin grows with the span.
+    assert!(
+        fitted.fit.low > 80.0 && alone.fit.low > 80.0,
+        "{:?}",
+        fitted.fit
+    );
+    assert!(alone.fit.high < 225.0, "{:?}", alone.fit);
+    assert!(
+        fitted.fit.high > 250.0 && fitted.fit.high < 275.0,
+        "{:?}",
+        fitted.fit
+    );
+}
+
+#[test]
+fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
+    use indicators::Kind;
+    // `plotted`'s hundred bars, each of one price, a price above the one
+    // before from 100.
+    let (mut bars, _) = plotted();
+    for (bar, candle) in bars.iter_mut().enumerate() {
+        let price = 100.0 + bar as f64;
+        (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
+    }
+    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
+    let ink = indicators::Ink {
+        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
+        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
+        rising: shade(0.45),
+        falling: shade(0.95),
+        filled_rising: shade(0.25),
+        filled_falling: shade(0.75),
+    };
+    let painted = |listed: &[Indicator], bars: &[Candle], scene: &Scene| {
+        let computed = Computed::of(listed, bars);
+        Record::of(&indicators::paint(scene, &computed, &ink).finish())
+    };
+    let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
+    let cloud = Indicator::new(Kind::Ichimoku, &[]);
+    let listed = std::slice::from_ref(&cloud);
+
+    // The plot's fifty slots, the last ten of them past the newest bar:
+    // slots 60 to 110, ten points each.
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(50.0)
+    };
+    let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
+    assert_eq!((scene.left, scene.right, scene.bucket), (60.0, 110.0, 1));
+    assert_eq!((scene.first_bucket, scene.buckets.len()), (59, 41));
+    let shown = painted(listed, &bars, &scene);
+
+    // The conversion and base lines go through the scene's 41 bars, in
+    // the indicator's color and the one after it.
+    let (yellow, blue, orange) = (
+        LinkColor::Yellow.index(),
+        LinkColor::Blue.index(),
+        LinkColor::Orange.index(),
+    );
+    assert_eq!(shown.ruled(ink.plain[yellow]).len(), 40);
+    assert_eq!(shown.ruled(ink.plain[blue]).len(), 40);
+    // The closes, 25 bars back and fainter, end at bar 74: slots 59 to 74.
+    let back = shown.ruled(ink.quiet[orange]);
+    assert_eq!(back.len(), 15);
+    assert!(near(back[14].from.0, 135.0), "{:?}", back[14]);
+    // Span A, 25 bars ahead, goes on past the newest bar to the slot past
+    // the plot's right edge (111): 53 slots from 59. Span B starts at
+    // slot 76 (bar 51's, 25 on).
+    let lead = shown.ruled(ink.rising);
+    assert_eq!(lead.len(), 52);
+    assert!(near(lead[0].from.0, -5.0) && near(lead[51].from.0, 505.0));
+    // Its value at slot 110 is bar 85's: 176.75 (the mean of 181 and
+    // 172.5 there), where the plot's prices put it.
+    assert!(
+        near(lead[51].from.1, scene.y_of(176.75) as f32),
+        "{:?}",
+        lead[51]
+    );
+    let lag = shown.ruled(ink.falling);
+    assert_eq!(lag.len(), 35);
+    assert!(near(lag[0].from.0, 165.0) && near(lag[34].from.0, 505.0));
+    assert_eq!(shown.lines.len(), 40 + 40 + 15 + 52 + 35);
+
+    // The cloud is one shape where both spans are (slots 76 to 111), A
+    // over B all the way: along A and back along B, under the lines (it
+    // is painted first), in the rising color.
+    assert_eq!(shown.areas.len(), 1);
+    let (corners, color) = &shown.areas[0];
+    assert!(same(*color, ink.filled_rising));
+    assert_eq!(corners.len(), 72);
+    assert!(near(corners[0].0, 165.0) && near(corners[35].0, 515.0));
+    assert!(near(corners[36].0, 515.0) && near(corners[71].0, 165.0));
+    // At slot 76 A is bar 51's 142.75 and B its 125.5.
+    assert!(near(corners[0].1, scene.y_of(142.75) as f32));
+    assert!(near(corners[71].1, scene.y_of(125.5) as f32));
+
+    // With the newest bar at the plot's right edge span A is painted
+    // from its first value (slot 50) to the two slots kept past the edge.
+    let edge = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
+    let shown = painted(listed, &bars, &edge);
+    assert_eq!(shown.ruled(ink.rising).len(), 51);
+    assert_eq!(shown.ruled(ink.plain[yellow]).len(), 50);
+    // An indicator without a displaced line is painted to the newest bar
+    // and no further, as it was.
+    let ema = indicator(Kind::Ema, &[3.0]);
+    let alone = painted(std::slice::from_ref(&ema), &bars, &scene);
+    assert_eq!(alone.lines.len(), 40);
+    assert!(alone.areas.is_empty());
+    assert!(near(alone.lines[39].from.0, 385.0));
+
+    // Where bars share a bucket (two each), a displaced line is read at
+    // each bucket's last slot past the newest bar too.
+    let wide = Viewport {
+        pan: -20.0,
+        ..Viewport::showing(100.0)
+    };
+    let merged = Scene::build(&bars, &wide, Mode::Candles, 100.0, 116.0);
+    assert_eq!((merged.bucket, merged.left, merged.right), (2, 20.0, 120.0));
+    let shown = painted(listed, &bars, &merged);
+    // Span A from bucket 25 (bar 50 is its first) to bucket 61, the one
+    // past the right edge. Its last line starts over bucket 60, at the
+    // value of slot 121: bar 96's.
+    let lead = shown.ruled(ink.rising);
+    assert_eq!(lead.len(), 36);
+    assert!(near(lead[0].from.0, 31.0) && near(lead[35].from.0, 101.0));
+    assert!(
+        near(lead[35].from.1, merged.y_of(187.75) as f32),
+        "{:?}",
+        lead[35]
+    );
+
+    // Bars that rise and then fall: A (the faster) is over B on the way
+    // up and under it once they have fallen, so the cloud is two shapes,
+    // one in each color, that meet where the spans cross.
+    let mut turning = bars.clone();
+    for (bar, candle) in turning.iter_mut().enumerate() {
+        let price = if bar < 60 {
+            100.0 + bar as f64
+        } else {
+            159.0 - 2.0 * (bar as f64 - 59.0)
+        };
+        (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
+    }
+    let scene = Scene::build(&turning, &view, Mode::Candles, 500.0, 116.0);
+    let shown = painted(listed, &turning, &scene);
+    assert_eq!(shown.areas.len(), 2);
+    let (rising, falling) = (&shown.areas[0], &shown.areas[1]);
+    assert!(same(rising.1, ink.filled_rising) && same(falling.1, ink.filled_falling));
+    // The first ends where the second starts: on both lines at once.
+    let along = rising.0.len() / 2;
+    let (cross, start) = (rising.0[along], falling.0[0]);
+    assert!(
+        near(cross.0, start.0) && near(cross.1, start.1),
+        "{cross:?} {start:?}"
+    );
+    assert!(rising.0.len() % 2 == 1 && falling.0.len() % 2 == 1);
+    assert!(cross.0 > rising.0[0].0 && cross.0 < falling.0[falling.0.len() / 2].0);
+    // Every corner of the first has A over B (up the plot): each corner
+    // along A is no lower than the one on B at the same slot.
+    let pairs = (0..along).map(|at| (rising.0[at], rising.0[rising.0.len() - 1 - at]));
+    assert!(pairs.clone().all(|(a, b)| near(a.0, b.0) && a.1 <= b.1));
+    assert!(pairs.count() > 1);
+
+    // A hidden cloud paints nothing.
+    let hidden = painted(&[cloud.with_hidden(true)], &bars, &scene);
+    assert!(hidden.lines.is_empty() && hidden.areas.is_empty());
 }
 
 #[test]

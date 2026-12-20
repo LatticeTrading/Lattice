@@ -1,8 +1,9 @@
 //! What the chart computes from its bars and draws over them
 //! ([`Indicator`]): a simple moving average, an exponential one, a triple
 //! exponential one, Bollinger Bands, Donchian Channels, a volume-weighted
-//! average price, Supertrend, Keltner Channels and a Hull moving average,
-//! each added from the menu that the badge beside the plot's header opens.
+//! average price, Supertrend, Keltner Channels, a Hull moving average and
+//! the Ichimoku Cloud, each added from the menu that the badge beside the
+//! plot's header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
 //! kind's [`Input`]s: a length, a multiplier, a period), a color and
@@ -16,13 +17,15 @@
 //!
 //! Its parts:
 //!
-//! - [`series`]: an indicator's lines over a series ([`Line`]) and every
-//!   indicator's ([`Computed`]), which the chart's session computes when
-//!   a bar or an indicator changes;
+//! - [`series`]: an indicator's lines over a series ([`Line`], which may
+//!   be displaced in time) and every indicator's ([`Computed`]), which the
+//!   chart's session computes when a bar or an indicator changes, and the
+//!   areas between lines a kind has filled ([`Fill`]);
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`]): what it
-//!   computes;
-//! - [`layer`]: the canvas over the plot the lines are painted on;
+//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`],
+//!   [`ichimoku`]): what it computes;
+//! - [`layer`]: the canvas over the plot the fills and the lines are
+//!   painted on;
 //! - [`legend`]: a row an indicator under the plot's header (its name, its
 //!   values at the bar under the pointer, and its controls: hiding it,
 //!   its settings, removing it);
@@ -31,13 +34,15 @@
 //!   opens.
 //!
 //! A new kind is its module with what it computes and its line in [`Kind`]
-//! (its id, its names, its inputs, its lines). The menu, the legend, the
+//! (its id, its names, its inputs, its lines, and what it has filled, if
+//! anything). The menu, the legend, the
 //! settings, the layer and the chart's settings take it from there.
 
 mod bands;
 mod donchian;
 mod ema;
 mod hull;
+mod ichimoku;
 mod keltner;
 mod layer;
 mod legend;
@@ -59,7 +64,7 @@ pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height},
     menu::{BADGE_WIDTH, badge},
-    series::{Computed, Line},
+    series::{Computed, Fill, Line},
 };
 use super::ChartSettings;
 use crate::{data::ferris::Candle, link::LinkColor, widgets::TabContext};
@@ -174,6 +179,35 @@ impl Input {
         ..Self::RANGE_LENGTH
     };
 
+    /// How many bars the Ichimoku Cloud's conversion line, its base line
+    /// and its leading span B are each midway of, and how many its spans
+    /// are displaced by.
+    const CONVERSION: Self = Self {
+        id: "conversion",
+        label: "Conversion",
+        default: 9.0,
+        ..Self::LENGTH
+    };
+    const BASE: Self = Self {
+        id: "base",
+        label: "Base",
+        default: 26.0,
+        ..Self::LENGTH
+    };
+    const SPAN: Self = Self {
+        id: "span",
+        label: "Span B",
+        default: 52.0,
+        ..Self::LENGTH
+    };
+    const DISPLACEMENT: Self = Self {
+        id: "displacement",
+        label: "Displacement",
+        default: 26.0,
+        most: 200.0,
+        ..Self::LENGTH
+    };
+
     /// `value` as one it takes: the nearest of its steps within its range,
     /// and what it starts as for what is no number.
     pub fn fit(&self, value: f64) -> f64 {
@@ -254,10 +288,14 @@ pub(crate) enum Kind {
     Keltner,
     /// The Hull moving average: a weighted one that keeps up with them.
     Hull,
+    /// The Ichimoku Cloud: the middles of the last bars' highs and lows
+    /// over three lengths, two of them displaced ahead with the area
+    /// between them filled, and the closes displaced back.
+    Ichimoku,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -267,6 +305,7 @@ impl Kind {
         Self::Supertrend,
         Self::Keltner,
         Self::Hull,
+        Self::Ichimoku,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -282,6 +321,7 @@ impl Kind {
             Self::Supertrend => "supertrend",
             Self::Keltner => "kc",
             Self::Hull => "hma",
+            Self::Ichimoku => "ichimoku",
         }
     }
 
@@ -301,6 +341,7 @@ impl Kind {
             Self::Supertrend => "ST",
             Self::Keltner => "KC",
             Self::Hull => "HMA",
+            Self::Ichimoku => "Ichimoku",
         }
     }
 
@@ -316,6 +357,7 @@ impl Kind {
             Self::Supertrend => "Supertrend",
             Self::Keltner => "Keltner Channels",
             Self::Hull => "Hull Moving Average",
+            Self::Ichimoku => "Ichimoku Cloud",
         }
     }
 
@@ -329,6 +371,21 @@ impl Kind {
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
             Self::Keltner => &[Input::LENGTH, Input::RANGES, Input::BAND_RANGE_LENGTH],
             Self::Hull => &[Input::HULL_LENGTH],
+            Self::Ichimoku => &[
+                Input::CONVERSION,
+                Input::BASE,
+                Input::SPAN,
+                Input::DISPLACEMENT,
+            ],
+        }
+    }
+
+    /// The areas between its lines that are filled, each by the numbers
+    /// of its two lines: none for most.
+    pub fn fills(self) -> &'static [Fill] {
+        match self {
+            Self::Ichimoku => &ichimoku::FILLS,
+            _ => &[],
         }
     }
 
@@ -444,6 +501,7 @@ impl Indicator {
             Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
             Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
             Kind::Hull => vec![hull::line(&closes(), length)],
+            Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
         }
     }
 
