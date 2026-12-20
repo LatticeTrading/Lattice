@@ -56,13 +56,21 @@ impl Period {
 
 /// Its line over `bars` (oldest first), starting over with each `period`.
 pub(super) fn line(bars: &[Candle], period: Period) -> Line {
+    averaged(bars, |bar| period.number(bar.time))
+}
+
+/// The volume-weighted average over `bars` (oldest first), a value a bar,
+/// starting over at each bar whose period (`period_of` its number) is
+/// another than the bar before's: what an average taken from one moment
+/// on ([`super::avwap`]) is too, of one period.
+pub(super) fn averaged(bars: &[Candle], period_of: impl Fn(&Candle) -> i64) -> Line {
     let mut values = Vec::with_capacity(bars.len());
     let mut restarts = Vec::new();
     let mut within = None;
     // What was paid and what traded in the period so far.
     let (mut paid, mut traded) = (0.0_f64, 0.0_f64);
     for (at, bar) in bars.iter().enumerate() {
-        let number = period.number(bar.time);
+        let number = period_of(bar);
         if within != Some(number) {
             if within.is_some() {
                 restarts.push(at);

@@ -4,7 +4,9 @@
 //! newest price's tag, the status, the crosshair and the pointer's
 //! handling), with what is the chart's own over it: its indicators' lines
 //! ([`indicators::layer`]), its drawings ([`drawings::layer`]), whose
-//! editor hears the plot's pointer first ([`Editor`]), the header (the
+//! editor hears the plot's pointer first ([`Editor`]) but for the click
+//! that picks an anchored indicator's bar ([`indicators::Picker`]), the
+//! header (the
 //! market charted and its exchange) and the note that a page of older
 //! candles is on its way. Over the plot's view, where a press is their
 //! own, float the badges beside the header ([`badges`]: the one that says
@@ -40,6 +42,10 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let saved = tab.settings;
     let status = session.status;
     let editor = Editor::new(session, tab);
+    // The pick of an anchored indicator's bar hears the pointer before
+    // the drawing tools do.
+    let picker = indicators::Picker::new(session, tab, editor.clone());
+    let pick = picker.pick();
     let title = computed(move || saved.with(heading));
     // How far under the header the indicators' rows reach.
     let legend =
@@ -49,7 +55,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         grid: computed(move || saved.with(ChartSettings::grid)),
         bar_prices: computed(move || saved.with(ChartSettings::ohlc)),
         status: computed(move || status.get().text()),
-        pointer: Some(editor.clone()),
+        pointer: Some(picker.clone()),
         legend,
         times: computed(Times::default),
         values: crate::format::price_text,
@@ -81,9 +87,9 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .relative()
         .flex_col()
         .child(plot_view(&session.plot, look, over))
-        .child(indicators::legend(session, tab))
+        .child(indicators::legend(session, tab, pick))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
-        .child(indicators::badge(tab, move || lefts.get()[1]))
+        .child(indicators::badge(tab, pick, move || lefts.get()[1]))
         .child(fast::badge(tab, move || lefts.get()[2]))
         .child(drawings::toolbar_badge(tab, &session.plot));
     view()

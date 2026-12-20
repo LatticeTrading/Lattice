@@ -10,7 +10,9 @@ included). Market data comes from the Ferris backend through a shared data
 layer (HTTP, WebSocket, polling). Seven widgets are ported: the Chart
 (candles and ticks, with drawing tools: a trend line, a horizontal line,
 a rectangle, a Fibonacci retracement and a measurement; indicators: an
-SMA, an EMA, a TEMA, Bollinger Bands and a VWAP; and a fast mode, which
+SMA, an EMA, a TEMA, Bollinger Bands, Donchian Channels, a VWAP,
+Supertrend, Keltner Channels, a Hull moving average, the Ichimoku Cloud
+and a VWAP anchored to a bar picked on the chart; and a fast mode, which
 makes the newest candle from the market's
 live trades), the Premium/Arb Chart (the difference between two
 markets' prices, on the Chart's plot), the Order Book (one or two markets'

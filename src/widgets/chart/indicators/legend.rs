@@ -5,7 +5,10 @@
 //! A row says what the indicator is (`EMA 20`: its kind and its inputs)
 //! and, in its color, the value of each of its lines at the bar under the
 //! pointer, or at the newest bar while the pointer is off the plot (a
-//! trend's line in the color of the side of the bars it is on there). With
+//! trend's line in the color of the side of the bars it is on there), and
+//! after them what it says about its lines ([`Note`]: why it has none, or
+//! the time they start from) or, while the pick of its anchor is armed
+//! ([`Pick`]), what the next click on the plot does. With
 //! the pointer over the row its controls show beside them: one hides the
 //! indicator or shows it again (hidden, it stays in the legend, dimmed,
 //! with that control), one opens its settings ([`super::panel`]) and one
@@ -18,9 +21,10 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{Indicator, change, icon, panel};
+use super::{Indicator, Note, Pick, change, icon, panel};
 use crate::{
     format::price_text,
+    shell::clock::{self, Clock},
     theme, ui,
     widgets::{
         TabContext,
@@ -37,6 +41,8 @@ const CONTROL: f32 = 16.0;
 const ICON: f32 = 12.0;
 /// What a line with no value at the bar says.
 const NO_VALUE: &str = "--";
+/// What a row says while the pick of its indicator's anchor is armed.
+const PICKING: &str = "Click a bar to anchor it";
 
 /// How many points under the plot's header the rows of `count` indicators
 /// take.
@@ -46,8 +52,13 @@ pub(crate) fn legend_height(count: usize) -> f32 {
 
 /// The legend of the chart of `session` in `tab`: a row an indicator of
 /// its settings, under the plot's header and kept to the plot's area (a
-/// pane too small for them all cuts them short).
-pub(crate) fn legend(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>) -> View {
+/// pane too small for them all cuts them short). `pick` is the pick of an
+/// anchored one's bar.
+pub(crate) fn legend(
+    session: &Rc<ChartSession>,
+    tab: &TabContext<ChartSettings>,
+    pick: Pick,
+) -> View {
     let saved = tab.settings;
     let count = computed(move || saved.with(|settings| settings.indicators().len()));
     let size = session.plot.size;
@@ -67,12 +78,12 @@ pub(crate) fn legend(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>
         .child(each(
             move || (0..count.get()).collect::<Vec<_>>(),
             |at: &usize| *at,
-            move |at, _| row(&session, &tab, at.get_untracked()),
+            move |at, _| row(&session, &tab, pick, at.get_untracked()),
         ))
 }
 
 /// The row of the settings' indicator `at`.
-fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -> View {
+fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, at: usize) -> View {
     let saved = tab.settings;
     let shown = computed(move || saved.with(|settings| settings.indicators().get(at).cloned()));
     let title = computed(move || {
@@ -100,6 +111,24 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -
         });
         said.unwrap_or_default()
     });
+    // What it says after its values: what the next click does while its
+    // anchor is being picked, else what it says about its lines.
+    let clock = use_context::<Clock>();
+    let note = computed(move || {
+        if pick.armed() == Some(at) {
+            return PICKING.to_owned();
+        }
+        let lines = lines.get();
+        let note = shown.with(|shown| lines.0.note_of(at, shown.as_ref()?));
+        match note {
+            Some(Note::Says(said)) => said.to_owned(),
+            Some(Note::From(time)) => {
+                let prefs = clock.map(Clock::get).unwrap_or_default();
+                format!("from {}", clock::format_day_time(time as i64, prefs))
+            }
+            None => String::new(),
+        }
+    });
     // Its settings panel is open.
     let open = signal(false);
     let gear = element_ref();
@@ -108,7 +137,7 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -
         let tab = tab.clone();
         dynamic(move || {
             (open.get() && visible.get())
-                .then(|| panel::panel(&tab, at, &gear, move || open.set(false)))
+                .then(|| panel::panel(&tab, at, pick, &gear, move || open.set(false)))
                 .flatten()
         })
     };
@@ -203,6 +232,20 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, at: usize) -
                     |s| s.hidden(),
                 )
                 .test_id(&format!("chart-indicator-{at}-values")),
+        )
+        .child(
+            text(move || note.get())
+                .flex_none()
+                .number_of_lines(1)
+                .text_color(move || {
+                    if pick.armed() == Some(at) {
+                        theme::ACCENT.get()
+                    } else {
+                        theme::TEXT_FAINT.get()
+                    }
+                })
+                .style_when(move || note.with(String::is_empty), |s| s.hidden())
+                .test_id(&format!("chart-indicator-{at}-note")),
         )
         .child(
             view()

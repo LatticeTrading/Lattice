@@ -8,7 +8,8 @@
 //! then at other bars than the ones they were computed from, and past the
 //! newest bar where it is displaced ahead, in the empty slots the plot
 //! has right of it. A kind may ask for the area between two of its lines
-//! to be filled ([`Fill`]).
+//! to be filled ([`Fill`]), and say something about its lines beside
+//! their values ([`Note`]: why it has none, where it starts).
 
 use super::Indicator;
 use crate::data::ferris::Candle;
@@ -44,6 +45,16 @@ pub(crate) struct Line {
 pub(crate) struct Fill {
     pub above: usize,
     pub below: usize,
+}
+
+/// What an indicator says about its lines over a series, beside their
+/// values in the legend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Note {
+    /// Why it draws as it does, or not at all.
+    Says(&'static str),
+    /// The time (Unix seconds, a bar's) its line starts from.
+    From(f64),
 }
 
 impl Line {
@@ -169,12 +180,14 @@ impl Line {
 }
 
 /// A chart's indicators over its series: each as it was computed with its
-/// lines (none for a hidden one), in the settings' order, and how many
-/// bars the series had.
+/// lines (none for a hidden one), in the settings' order, what each says
+/// about them, and how many bars the series had.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Computed {
     bars: usize,
     all: Vec<(Indicator, Vec<Line>)>,
+    /// What each says about its lines, in the same order.
+    notes: Vec<Option<Note>>,
 }
 
 impl Computed {
@@ -185,6 +198,10 @@ impl Computed {
             all: indicators
                 .iter()
                 .map(|indicator| (indicator.clone(), indicator.lines(bars)))
+                .collect(),
+            notes: indicators
+                .iter()
+                .map(|indicator| indicator.note(bars))
                 .collect(),
         }
     }
@@ -218,6 +235,13 @@ impl Computed {
     pub fn lines_of(&self, at: usize, indicator: &Indicator) -> Option<&[Line]> {
         let (computed, lines) = self.all.get(at)?;
         (computed == indicator).then_some(lines.as_slice())
+    }
+
+    /// What the settings' indicator `at`, which is `indicator` there, says
+    /// about its lines; nothing until it is computed as it is now.
+    pub fn note_of(&self, at: usize, indicator: &Indicator) -> Option<Note> {
+        let (computed, _) = self.all.get(at)?;
+        (computed == indicator).then(|| *self.notes.get(at)?)?
     }
 
     /// The bar past the last any of their lines has a value at: past the

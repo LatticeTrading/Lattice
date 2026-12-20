@@ -1373,18 +1373,32 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
     );
     assert_eq!(ChartSettings::from(value), settings);
 
-    // The three after those: channels about an average with their range's
-    // length under a name of its own, a Hull average over nine bars, and
-    // the cloud's four lengths.
+    // The four after those: channels about an average with their range's
+    // length under a name of its own, a Hull average over nine bars, the
+    // cloud's four lengths, and an anchored average, which has no input
+    // and is saved with its anchor (`from`) once it has one.
     let keltner = Indicator::new(Kind::Keltner, &[]);
     let hull = Indicator::new(Kind::Hull, &[]);
     let cloud = Indicator::new(Kind::Ichimoku, &[]);
-    let titles = [&keltner, &hull, &cloud].map(Indicator::title);
-    assert_eq!(titles, ["KC 20 2 10", "HMA 9", "Ichimoku 9 26 52 26"]);
+    let anchored = Indicator::new(Kind::Avwap, &[]);
+    let titles = [&keltner, &hull, &cloud, &anchored].map(Indicator::title);
+    assert_eq!(
+        titles,
+        ["KC 20 2 10", "HMA 9", "Ichimoku 9 26 52 26", "AVWAP"]
+    );
+    assert!(Kind::Avwap.anchored() && !Kind::Vwap.anchored());
+    assert_eq!(anchored.anchor(), None);
+    // Only an anchored kind takes an anchor, and only a time.
+    assert_eq!(hull.clone().with_anchor(120.0), hull);
+    assert_eq!(anchored.clone().with_anchor(f64::NAN), anchored);
+    let from = anchored.clone().with_anchor(1_700_000_040.0);
+    assert_eq!(from.anchor(), Some(1_700_000_040.0));
     let settings = ChartSettings::default().with_indicators(vec![
         keltner.with_input(1, 1.5).with_input(2, 14.0),
         hull,
         cloud.with_input(3, 30.0),
+        anchored,
+        from,
     ]);
     let value = saved(&settings);
     assert_eq!(
@@ -1401,14 +1415,25 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
                     "displacement": 30,
                     "color": "yellow",
                 },
+                { "type": "avwap", "color": "yellow" },
+                { "type": "avwap", "color": "yellow", "from": 1_700_000_040.0 },
             ],
         })
     );
     assert_eq!(ChartSettings::from(value), settings);
+    // An anchor that is no time is none, a whole one is a time, and a
+    // kind without one reads none.
     let lenient = ChartSettings::from(json!({
-        "indicators": [{ "type": "ichimoku", "base": 0, "span": "long" }],
+        "indicators": [
+            { "type": "avwap", "from": "yesterday" },
+            { "type": "avwap", "from": 120 },
+            { "type": "ema", "from": 120 },
+            { "type": "ichimoku", "base": 0, "span": "long" },
+        ],
     }));
-    assert_eq!(lenient.indicators()[0].title(), "Ichimoku 9 1 52 26");
+    let anchors: Vec<Option<f64>> = lenient.indicators().iter().map(Indicator::anchor).collect();
+    assert_eq!(anchors, [None, Some(120.0), None, None]);
+    assert_eq!(lenient.indicators()[3].title(), "Ichimoku 9 1 52 26");
 
     // Once every color is taken they go round again.
     let mut five: Vec<Indicator> = Vec::new();
@@ -1753,6 +1778,16 @@ fn indicator_lines_are_painted_through_their_buckets() {
     assert_eq!(sided.lines.len(), 49);
 }
 
+/// One-minute bars from time 0 of one price each (`prices`), in each of
+/// which `volume` traded.
+fn traded(prices: &[f64], volume: Option<f64>) -> Vec<Candle> {
+    let mut bars = closing(prices);
+    for bar in &mut bars {
+        bar.volume = volume;
+    }
+    bars
+}
+
 #[test]
 fn keltner_channels_are_an_average_and_bands_some_ranges_away() {
     use indicators::Kind;
@@ -2040,6 +2075,158 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         "{:?}",
         fitted.fit
     );
+}
+
+#[test]
+fn an_anchored_average_starts_at_its_anchors_bar_and_says_where() {
+    use indicators::{Kind, Note};
+    let anchored = |anchor: f64| Indicator::new(Kind::Avwap, &[]).with_anchor(anchor);
+    // One-minute bars of one price each, a unit traded in each.
+    let bars = traded(&[10.0, 20.0, 30.0, 40.0, 50.0, 60.0], Some(1.0));
+
+    // Without an anchor it has no line, and says so.
+    let unset = Indicator::new(Kind::Avwap, &[]);
+    assert!(unset.lines(&bars).is_empty());
+    assert_eq!(
+        unset.note(&bars),
+        Some(Note::Says("No anchor: pick a bar from its settings"))
+    );
+
+    // From the third bar's open it is the mean of the prices since, a
+    // unit each: nothing before it, and it says the time it starts from.
+    let third = anchored(120.0);
+    let lines = third.lines(&bars);
+    let [line] = lines.as_slice() else {
+        panic!("an anchored average is one line: {lines:?}");
+    };
+    let since = [None, None, Some(30.0), Some(35.0), Some(40.0), Some(45.0)];
+    assert!(runs(line, &since) && line.at(6).is_none());
+    assert!(!line.restarts(0, 5));
+    assert_eq!(third.note(&bars), Some(Note::From(120.0)));
+    // It weighs what traded, as the period's does: three units at 40
+    // after one at 30 is 37.5.
+    let mut heavy = bars.clone();
+    heavy[3].volume = Some(3.0);
+    assert!(runs(
+        &third.lines(&heavy)[0],
+        &[None, None, Some(30.0), Some(37.5)]
+    ));
+    // The same as the day's average of the bars from there on.
+    let day = indicator(Kind::Vwap, &[]).lines(&heavy[2..]);
+    let both = (2..6).all(|bar| third.lines(&heavy)[0].at(bar) == day[0].at(bar - 2));
+    assert!(both);
+
+    // An anchor within a bar starts at that bar, and says its open: the
+    // third's here, and on five-minute bars the candle it falls in.
+    let within = anchored(150.0);
+    assert!(runs(&within.lines(&bars)[0], &since));
+    assert_eq!(within.note(&bars), Some(Note::From(120.0)));
+    let mut five = traded(&[10.0, 20.0, 30.0], Some(1.0));
+    for (bar, candle) in five.iter_mut().enumerate() {
+        candle.time = bar as f64 * 300.0;
+    }
+    let lines = anchored(420.0).lines(&five);
+    assert!(runs(&lines[0], &[None, Some(20.0), Some(25.0)]));
+    assert_eq!(anchored(420.0).note(&five), Some(Note::From(300.0)));
+    // Within the newest bar it is that bar's.
+    assert!(runs(
+        &anchored(330.0).lines(&bars)[0],
+        &[None, None, None, None, None, Some(60.0)]
+    ));
+
+    // An anchor where the market has no bar (it was shut, or the venue
+    // has a gap) starts at the first bar after it, and says that time.
+    let mut gapped = bars.clone();
+    for candle in &mut gapped[3..] {
+        candle.time += 420.0;
+    }
+    let shut = anchored(300.0);
+    assert!(runs(
+        &shut.lines(&gapped)[0],
+        &[None, None, None, Some(40.0), Some(45.0)]
+    ));
+    assert_eq!(shut.note(&gapped), Some(Note::From(600.0)));
+
+    // Before the oldest bar loaded it draws nothing and says why: the
+    // average from a later bar would be another number. After the newest
+    // bar ended there is nothing to average yet.
+    let early = anchored(-60.0);
+    assert!(early.lines(&bars).is_empty());
+    assert_eq!(
+        early.note(&bars),
+        Some(Note::Says("Anchor is before the loaded history"))
+    );
+    let late = anchored(400.0);
+    assert!(late.lines(&bars).is_empty());
+    assert_eq!(
+        late.note(&bars),
+        Some(Note::Says("Anchor is after the newest bar"))
+    );
+    // Once the history reaches back to it, it shows.
+    let mut older = traded(&[5.0], Some(1.0));
+    older[0].time = -60.0;
+    older.extend(bars.iter().copied());
+    assert!(runs(
+        &early.lines(&older)[0],
+        &[Some(5.0), Some(7.5), Some(35.0 / 3.0)]
+    ));
+    assert_eq!(early.note(&older), Some(Note::From(-60.0)));
+
+    // A series that says nothing of what traded has no value, and says
+    // so; one in which nothing traded since says that.
+    let silent = closing(&[10.0, 20.0, 30.0]);
+    let lines = anchored(60.0).lines(&silent);
+    assert!(lines.iter().all(|line| line.reach(0, 3).is_none()));
+    assert_eq!(
+        anchored(60.0).note(&silent),
+        Some(Note::Says("This market reports no volume"))
+    );
+    let idle = traded(&[10.0, 20.0, 30.0], Some(0.0));
+    assert!(anchored(60.0).lines(&idle)[0].reach(0, 3).is_none());
+    assert_eq!(
+        anchored(60.0).note(&idle),
+        Some(Note::Says("Nothing traded since the anchor"))
+    );
+    // Volume from a later bar on: no value until then, and a line after.
+    let mut waking = idle.clone();
+    waking[2].volume = Some(2.0);
+    assert!(runs(
+        &anchored(60.0).lines(&waking)[0],
+        &[None, None, Some(30.0)]
+    ));
+    assert_eq!(anchored(60.0).note(&waking), Some(Note::From(60.0)));
+
+    // Ticks may share a time, and last next to nothing: an anchor at a
+    // time takes every print of it, and one between prints starts at the
+    // next.
+    let mut ticks = traded(&[10.0, 20.0, 30.0, 40.0], Some(1.0));
+    for (candle, time) in ticks.iter_mut().zip([0.0, 5.0, 5.0, 65.0]) {
+        candle.time = time;
+    }
+    assert!(runs(
+        &anchored(5.0).lines(&ticks)[0],
+        &[None, Some(20.0), Some(25.0)]
+    ));
+    assert!(runs(
+        &anchored(30.0).lines(&ticks)[0],
+        &[None, None, None, Some(40.0)]
+    ));
+
+    // Without a bar it says nothing yet; hidden, nothing at all. What it
+    // says is kept with its lines, for the indicator as it was computed.
+    assert!(third.lines(&[]).is_empty() && third.note(&[]).is_none());
+    let hidden = third.clone().with_hidden(true);
+    assert!(hidden.lines(&bars).is_empty() && hidden.note(&bars).is_none());
+    let listed = [indicator(Kind::Ema, &[2.0]), early.clone(), third.clone()];
+    let computed = Computed::of(&listed, &bars);
+    assert_eq!(computed.note_of(0, &listed[0]), None);
+    assert_eq!(
+        computed.note_of(1, &early),
+        Some(Note::Says("Anchor is before the loaded history"))
+    );
+    assert_eq!(computed.note_of(2, &third), Some(Note::From(120.0)));
+    assert_eq!(computed.note_of(2, &within), None);
+    assert_eq!(computed.note_of(3, &third), None);
 }
 
 #[test]
@@ -2434,6 +2621,196 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         .unwrap();
     app.wait(pause).unwrap();
     assert!(!app.shows("EMA 50") && placed(&app, "chart-indicator-0").is_none());
+}
+
+#[test]
+fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    )]));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(storage.clone());
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    // What each canvas ruled and filled when it was last painted, and how
+    // far right of its first line's end (the first indicator's first
+    // line: it ends at the newest bar) its rightmost line starts.
+    let drawn = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, f32)>::new()));
+    {
+        let drawn = drawn.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::Canvas { id, drawing } = item {
+                    let record = Record::of(drawing);
+                    let starts: Vec<f32> = record.lines.iter().map(|line| line.from.0).collect();
+                    let first = starts.windows(2).position(|pair| pair[1] < pair[0]);
+                    let first = first.map_or(f32::NAN, |last| starts[last]);
+                    let rightmost = starts.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let counts = (record.lines.len(), record.areas.len(), rightmost - first);
+                    drawn.lock().unwrap().insert(*id, counts);
+                }
+            }
+        });
+    }
+    // The lines and the filled shapes the indicators' layer shows, and
+    // how far past the newest bar the rightmost line starts.
+    let painted = |screen: &Screen| -> (usize, usize, f32) {
+        let nodes = screen.layout_nodes().into_iter();
+        let layer = nodes
+            .filter(|node| node.test_id.as_deref() == Some("chart-indicator-lines"))
+            .map(|node| node.id)
+            .next()
+            .expect("the indicators' layer");
+        let drawn = drawn.lock().unwrap().get(&layer).copied();
+        drawn.unwrap_or((0, 0, f32::NEG_INFINITY))
+    };
+    let layer = |screen: &Screen| -> (usize, usize) {
+        let (lines, areas, _) = painted(screen);
+        (lines, areas)
+    };
+    let saved = move || -> Vec<Value> {
+        let entries = storage.entries();
+        let workspace = entries.get("lattice.workspace.v1");
+        let workspace: Option<Value> =
+            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
+        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
+        listed
+            .and_then(|listed| listed.as_array().cloned())
+            .unwrap_or_default()
+    };
+    let pause = Duration::from_millis(200);
+    let by = |x: f32, y: f32| Point::new(px(x), px(y));
+
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for_gone("Loading historical candles...", WAIT)
+        .unwrap();
+    app.wait_for("1108.08").unwrap();
+
+    // Added from the menu it has no anchor yet, draws nothing, and its
+    // row says what the next click on the plot does.
+    app.press("Indicators").unwrap();
+    app.press("Add Anchored VWAP").unwrap();
+    app.wait_for("AVWAP").unwrap();
+    app.wait_for("Click a bar to anchor it").unwrap();
+    assert_eq!(saved(), [json!({ "type": "avwap", "color": "yellow" })]);
+    assert_eq!(layer(app.screen()), (0, 0));
+
+    // A drag still pans the plot, and picks nothing.
+    app.drag("id:chart-plot", by(60.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait(pause).unwrap();
+    assert!(app.shows("Click a bar to anchor it"));
+    assert_eq!(saved()[0].get("from"), None);
+
+    // Escape puts the pick away: the row says it has no anchor.
+    app.press_key("Escape").unwrap();
+    app.wait_for("No anchor: pick a bar from its settings")
+        .unwrap();
+    assert!(!app.shows("Click a bar to anchor it"));
+    // A click on the plot is then the plot's, and anchors nothing.
+    app.drag("id:chart-plot", by(0.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait(pause).unwrap();
+    assert_eq!(saved()[0].get("from"), None);
+
+    // Its settings say so too, and arm the pick again; the panel closes.
+    app.press("AVWAP settings").unwrap();
+    app.wait_for("id:chart-indicator-settings").unwrap();
+    assert!(app.shows("Anchor") && app.shows("Not set") && app.shows("Color"));
+    app.press("Pick the anchor on the chart").unwrap();
+    app.wait_for_gone("id:chart-indicator-settings", WAIT)
+        .unwrap();
+    app.wait_for("Click a bar to anchor it").unwrap();
+
+    // The click on the plot's middle anchors it at the bar there: a
+    // minute's open, saved with it. Its line is drawn from there on (not
+    // through all the plot's slots), and its row says from when.
+    app.drag("id:chart-plot", by(0.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait_until("its anchor", WAIT, |_| saved()[0].get("from").is_some())
+        .unwrap();
+    let first = saved()[0]["from"].as_f64().expect("a time");
+    assert_eq!(first % 60.0, 0.0);
+    app.wait_until("its line", WAIT, |screen| {
+        let (lines, areas) = layer(screen);
+        (20..219).contains(&lines) && areas == 0
+    })
+    .unwrap();
+    app.wait_for_gone("Click a bar to anchor it", WAIT).unwrap();
+    let notes = texts_starting(&app, "from ");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let drawn_from = layer(app.screen()).0;
+
+    // The next press is the plot's again: a drag pans it to older bars
+    // and leaves the anchor. Picked again from its settings, the click on
+    // the plot's middle moves the anchor to the older bar now there, and
+    // the line grows.
+    app.drag("id:chart-plot", by(100.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait(pause).unwrap();
+    assert_eq!(saved()[0]["from"].as_f64(), Some(first));
+    app.press("AVWAP settings").unwrap();
+    app.wait_for("id:chart-indicator-settings").unwrap();
+    assert!(!app.shows("Not set"));
+    app.press("Pick the anchor on the chart").unwrap();
+    app.wait_for("Click a bar to anchor it").unwrap();
+    app.drag("id:chart-plot", by(0.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait_until("its anchor moved", WAIT, |_| {
+        saved()[0]["from"].as_f64().is_some_and(|from| from < first)
+    })
+    .unwrap();
+    app.wait_until("a longer line", WAIT, |screen| layer(screen).0 > drawn_from)
+        .unwrap();
+
+    // Removed while its pick is armed, the pick goes with it.
+    app.press("AVWAP settings").unwrap();
+    app.press("Pick the anchor on the chart").unwrap();
+    app.wait_for("Click a bar to anchor it").unwrap();
+    app.press("Remove AVWAP").unwrap();
+    app.wait_until("no indicator", WAIT, |_| saved().is_empty())
+        .unwrap();
+    app.wait_for_gone("Click a bar to anchor it", WAIT).unwrap();
+
+    // A cloud has its four lengths in its settings, five lines and its
+    // filled area on the plot, more of them once the plot is panned past
+    // the newest bar.
+    app.press("Indicators").unwrap();
+    app.press("Add Ichimoku Cloud").unwrap();
+    app.wait_for("Ichimoku 9 26 52 26").unwrap();
+    app.wait_until("its lines and its cloud", WAIT, |screen| {
+        let (lines, areas) = layer(screen);
+        lines > 4 * 220 && areas >= 1
+    })
+    .unwrap();
+    // The plot was left looking at older bars (the drags above): every
+    // line goes to its right edge, none past another.
+    let (.., past) = painted(app.screen());
+    assert_eq!(past, 0.0);
+    app.press("Ichimoku 9 26 52 26 settings").unwrap();
+    app.wait_for("id:chart-indicator-settings").unwrap();
+    for name in ["Conversion", "Base", "Span B", "Displacement", "Color"] {
+        assert!(app.shows(name), "{name}");
+    }
+    app.press("Close Ichimoku settings").unwrap();
+    app.wait_for_gone("id:chart-indicator-settings", WAIT)
+        .unwrap();
+    assert!(texts_starting(&app, "from ").is_empty());
+    // Panned well past the newest bar (the plot is 512 points wide, 220
+    // slots), the spans go on 25 slots (58 points) right of it, in the
+    // slots no bar has.
+    app.drag("id:chart-plot", by(-400.0, 0.0), DragOptions::default())
+        .unwrap();
+    app.wait_until("the cloud past the newest bar", WAIT, |screen| {
+        let (_, areas, past) = painted(screen);
+        areas >= 1 && (58.0..58.4).contains(&past)
+    })
+    .unwrap();
 }
 
 #[test]

@@ -48,14 +48,20 @@
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
 //! says `INDICATORS`, opens the menu of them (a simple moving average,
 //! an exponential one, a triple exponential one, Bollinger Bands,
-//! Donchian Channels, a volume-weighted average price, Supertrend). Each
+//! Donchian Channels, a volume-weighted average price, Supertrend,
+//! Keltner Channels, a Hull moving average, the Ichimoku Cloud, a
+//! volume-weighted average price anchored to a moment). Each
 //! one added is computed from the bars charted, whatever the market, and
 //! drawn over them in its color (a trend's line in the bars' colors, by
 //! the side of them it is on); the prices fitted to the bars make room for its
-//! lines. A legend under the header lists them, each with its values at
+//! lines. A line may be displaced in time, past the newest bar too, and
+//! the area between two lines filled (the cloud). An anchored one starts
+//! at the bar the next click on the plot picks, and says in its row why
+//! it draws nothing where it cannot. A legend under the header lists
+//! them, each with its values at
 //! the bar under the pointer and, with the pointer over its row, its
-//! controls: hiding it, its settings (its inputs and its color), removing
-//! it. The session computes them with the scene, again only when a bar or
+//! controls: hiding it, its settings (its inputs, its anchor and its
+//! color), removing it. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says

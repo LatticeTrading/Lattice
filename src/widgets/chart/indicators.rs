@@ -1,13 +1,15 @@
 //! What the chart computes from its bars and draws over them
 //! ([`Indicator`]): a simple moving average, an exponential one, a triple
 //! exponential one, Bollinger Bands, Donchian Channels, a volume-weighted
-//! average price, Supertrend, Keltner Channels, a Hull moving average and
-//! the Ichimoku Cloud, each added from the menu that the badge beside the
-//! plot's header opens.
+//! average price, Supertrend, Keltner Channels, a Hull moving average, the
+//! Ichimoku Cloud and a volume-weighted average price anchored to a
+//! moment, each added from the menu that the badge beside the plot's
+//! header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
-//! kind's [`Input`]s: a length, a multiplier, a period), a color and
-//! whether it shows. It is the chart's, not a market's: it is computed
+//! kind's [`Input`]s: a length, a multiplier, a period), a color, whether
+//! it shows and, for a kind that is anchored ([`Kind::anchored`]), the
+//! time it is computed from, which is picked on the plot ([`pick`]). It is the chart's, not a market's: it is computed
 //! from the bars of whatever the chart charts, candles or ticks (their
 //! closes, for a channel or a trend their highs and lows too, and for a
 //! volume-weighted average what traded in them). Indicators are
@@ -19,25 +21,30 @@
 //!
 //! - [`series`]: an indicator's lines over a series ([`Line`], which may
 //!   be displaced in time) and every indicator's ([`Computed`]), which the
-//!   chart's session computes when a bar or an indicator changes, and the
-//!   areas between lines a kind has filled ([`Fill`]);
+//!   chart's session computes when a bar or an indicator changes, the
+//!   areas between lines a kind has filled ([`Fill`]) and what one says
+//!   about its lines ([`Note`]);
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
 //!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`],
-//!   [`ichimoku`]): what it computes;
+//!   [`ichimoku`], [`avwap`]): what it computes;
 //! - [`layer`]: the canvas over the plot the fills and the lines are
 //!   painted on;
 //! - [`legend`]: a row an indicator under the plot's header (its name, its
-//!   values at the bar under the pointer, and its controls: hiding it,
-//!   its settings, removing it);
-//! - [`panel`]: an indicator's settings (its inputs and its color);
+//!   values at the bar under the pointer, what it says about them, and
+//!   its controls: hiding it, its settings, removing it);
+//! - [`panel`]: an indicator's settings (its inputs, its anchor and its
+//!   color);
 //! - [`menu`]: the badge beside the header, and the menu of kinds it
-//!   opens.
+//!   opens;
+//! - [`pick`]: picking the bar an anchored indicator starts at, on the
+//!   plot.
 //!
 //! A new kind is its module with what it computes and its line in [`Kind`]
-//! (its id, its names, its inputs, its lines, and what it has filled, if
-//! anything). The menu, the legend, the
+//! (its id, its names, its inputs, its lines, and what it has filled or
+//! says, if anything). The menu, the legend, the
 //! settings, the layer and the chart's settings take it from there.
 
+mod avwap;
 mod bands;
 mod donchian;
 mod ema;
@@ -48,6 +55,7 @@ mod layer;
 mod legend;
 mod menu;
 mod panel;
+mod pick;
 mod series;
 mod sma;
 mod supertrend;
@@ -64,7 +72,8 @@ pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height},
     menu::{BADGE_WIDTH, badge},
-    series::{Computed, Fill, Line},
+    pick::{Pick, Picker},
+    series::{Computed, Fill, Line, Note},
 };
 use super::ChartSettings;
 use crate::{data::ferris::Candle, link::LinkColor, widgets::TabContext};
@@ -292,10 +301,13 @@ pub(crate) enum Kind {
     /// over three lengths, two of them displaced ahead with the area
     /// between them filled, and the closes displaced back.
     Ichimoku,
+    /// The anchored volume-weighted average price: what a unit traded
+    /// cost on average since a moment the user picked.
+    Avwap,
 }
 
 impl Kind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -306,6 +318,7 @@ impl Kind {
         Self::Keltner,
         Self::Hull,
         Self::Ichimoku,
+        Self::Avwap,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -322,6 +335,7 @@ impl Kind {
             Self::Keltner => "kc",
             Self::Hull => "hma",
             Self::Ichimoku => "ichimoku",
+            Self::Avwap => "avwap",
         }
     }
 
@@ -342,6 +356,7 @@ impl Kind {
             Self::Keltner => "KC",
             Self::Hull => "HMA",
             Self::Ichimoku => "Ichimoku",
+            Self::Avwap => "AVWAP",
         }
     }
 
@@ -358,11 +373,13 @@ impl Kind {
             Self::Keltner => "Keltner Channels",
             Self::Hull => "Hull Moving Average",
             Self::Ichimoku => "Ichimoku Cloud",
+            Self::Avwap => "Anchored VWAP",
         }
     }
 
     /// What one is computed with, in the order its row names their values
-    /// and its settings list them: every kind has one at least.
+    /// and its settings list them: none for a kind computed with its
+    /// anchor alone.
     pub fn inputs(self) -> &'static [Input] {
         match self {
             Self::Sma | Self::Ema | Self::Tema | Self::Donchian => &[Input::LENGTH],
@@ -377,6 +394,7 @@ impl Kind {
                 Input::SPAN,
                 Input::DISPLACEMENT,
             ],
+            Self::Avwap => &[],
         }
     }
 
@@ -389,6 +407,12 @@ impl Kind {
         }
     }
 
+    /// Whether one is computed from a moment the user picks (its anchor),
+    /// which is saved with it.
+    pub fn anchored(self) -> bool {
+        matches!(self, Self::Avwap)
+    }
+
     /// Whether one is drawn in a color of its own, which its settings
     /// pick: a trend's line is in the bars' colors instead.
     pub fn colored(self) -> bool {
@@ -397,15 +421,19 @@ impl Kind {
 }
 
 /// One indicator on a chart: its kind, a value an input of its kind (in
-/// their order), its color, and whether it is hidden. Its values are
-/// numbers its inputs take ([`Input::fit`] makes no other), so two
-/// indicators are equal or they are not.
+/// their order), its color, whether it is hidden, and its anchor where its
+/// kind has one. Its values are numbers its inputs take ([`Input::fit`]
+/// makes no other) and its anchor is a number, so two indicators are equal
+/// or they are not.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Indicator {
     kind: Kind,
     inputs: Vec<f64>,
     color: LinkColor,
     hidden: bool,
+    /// The time (Unix seconds, as a bar's) it is computed from, where its
+    /// kind is anchored ([`Kind::anchored`]) and one was picked.
+    anchor: Option<f64>,
 }
 
 impl Eq for Indicator {}
@@ -430,6 +458,7 @@ impl Indicator {
             inputs: kind.inputs().iter().map(|input| input.default).collect(),
             color,
             hidden: false,
+            anchor: None,
         }
     }
 
@@ -449,6 +478,21 @@ impl Indicator {
     /// Whether it is kept off the plot: it stays in the legend.
     pub fn hidden(&self) -> bool {
         self.hidden
+    }
+
+    /// The time it is computed from: none for a kind without an anchor,
+    /// and until one is picked.
+    pub fn anchor(&self) -> Option<f64> {
+        self.anchor
+    }
+
+    /// It computed from `time` (Unix seconds); as it was for a kind
+    /// without an anchor, and for what is no time.
+    pub fn with_anchor(mut self, time: f64) -> Self {
+        if self.kind.anchored() && time.is_finite() {
+            self.anchor = Some(time);
+        }
+        self
     }
 
     /// What the legend calls it: its kind and its inputs (`EMA 20`,
@@ -487,7 +531,7 @@ impl Indicator {
         let closes = || bars.iter().map(|bar| bar.close).collect::<Vec<f64>>();
         // One value an input, whole where the input is: `new`, `read` and
         // `with_input` make no other. The first is a length, but for the
-        // kind that has a period.
+        // kind that has a period (and the one that has none).
         let whole = |at: usize| self.inputs.get(at).map_or(1, |value| *value as usize);
         let first = self.inputs.first().copied().unwrap_or_default();
         let length = whole(0);
@@ -502,13 +546,25 @@ impl Indicator {
             Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
             Kind::Hull => vec![hull::line(&closes(), length)],
             Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
+            Kind::Avwap => avwap::lines(bars, self.anchor),
+        }
+    }
+
+    /// What it says about its lines over `bars` beside their values: why
+    /// it has none, or where they start. Nothing for most, and while it
+    /// is hidden.
+    pub fn note(&self, bars: &[Candle]) -> Option<Note> {
+        match self.kind {
+            Kind::Avwap if !self.hidden => avwap::note(bars, self.anchor),
+            _ => None,
         }
     }
 
     /// The indicator saved as `saved`; none for a kind Lattice does not
     /// know. An input that is missing or no number is what it starts as,
-    /// one its input does not take the nearest it does, and a color
-    /// Lattice does not know the first.
+    /// one its input does not take the nearest it does, a color Lattice
+    /// does not know the first, and an anchor (`from`) that is missing or
+    /// no time none.
     fn read(saved: &Value) -> Option<Self> {
         let kind = Kind::from_id(saved.get("type")?.as_str()?)?;
         let number = |input: &Input| saved.get(input.id).and_then(|value| input.read(value));
@@ -522,6 +578,10 @@ impl Indicator {
                 .collect(),
             color: color.and_then(LinkColor::from_id).unwrap_or(COLORS[0]),
             hidden: saved.get("hidden").and_then(Value::as_bool) == Some(true),
+            anchor: (kind.anchored())
+                .then(|| saved.get("from").and_then(Value::as_f64))
+                .flatten()
+                .filter(|time| time.is_finite()),
         })
     }
 
@@ -533,7 +593,8 @@ impl Indicator {
 }
 
 /// Saved as its kind (`type`), each input under its id (a whole one as a
-/// whole number, a choice as its name), its color's id, and `hidden` while it is.
+/// whole number, a choice as its name), its color's id, `hidden` while it
+/// is, and its anchor (`from`, Unix seconds) once it has one.
 impl Serialize for Indicator {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut saved = serializer.serialize_map(None)?;
@@ -550,6 +611,9 @@ impl Serialize for Indicator {
         saved.serialize_entry("color", self.color.id())?;
         if self.hidden {
             saved.serialize_entry("hidden", &true)?;
+        }
+        if let Some(anchor) = self.anchor {
+            saved.serialize_entry("from", &anchor)?;
         }
         saved.end()
     }
