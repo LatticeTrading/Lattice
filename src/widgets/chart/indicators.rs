@@ -1,8 +1,8 @@
 //! What the chart computes from its bars and draws over them
 //! ([`Indicator`]): a simple moving average, an exponential one, a triple
 //! exponential one, Bollinger Bands, Donchian Channels, a volume-weighted
-//! average price, Supertrend and Keltner Channels, each added from the menu
-//! that the badge beside the plot's header opens.
+//! average price, Supertrend, Keltner Channels and a Hull moving average,
+//! each added from the menu that the badge beside the plot's header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
 //! kind's [`Input`]s: a length, a multiplier, a period), a color and
@@ -20,7 +20,8 @@
 //!   indicator's ([`Computed`]), which the chart's session computes when
 //!   a bar or an indicator changes;
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`]): what it computes;
+//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`]): what it
+//!   computes;
 //! - [`layer`]: the canvas over the plot the lines are painted on;
 //! - [`legend`]: a row an indicator under the plot's header (its name, its
 //!   values at the bar under the pointer, and its controls: hiding it,
@@ -36,6 +37,7 @@
 mod bands;
 mod donchian;
 mod ema;
+mod hull;
 mod keltner;
 mod layer;
 mod legend;
@@ -148,6 +150,12 @@ impl Input {
         names: &vwap::PERIODS,
     };
 
+    /// How many bars a Hull moving average is over.
+    const HULL_LENGTH: Self = Self {
+        default: 9.0,
+        ..Self::LENGTH
+    };
+
     /// How many average true ranges a channel's band is from its basis.
     const RANGES: Self = Self {
         id: "mult",
@@ -244,10 +252,12 @@ pub(crate) enum Kind {
     /// Keltner Channels: their exponential moving average, and a band
     /// above and below it some average true ranges away.
     Keltner,
+    /// The Hull moving average: a weighted one that keeps up with them.
+    Hull,
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -256,6 +266,7 @@ impl Kind {
         Self::Vwap,
         Self::Supertrend,
         Self::Keltner,
+        Self::Hull,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -270,6 +281,7 @@ impl Kind {
             Self::Vwap => "vwap",
             Self::Supertrend => "supertrend",
             Self::Keltner => "kc",
+            Self::Hull => "hma",
         }
     }
 
@@ -288,6 +300,7 @@ impl Kind {
             Self::Vwap => "VWAP",
             Self::Supertrend => "ST",
             Self::Keltner => "KC",
+            Self::Hull => "HMA",
         }
     }
 
@@ -302,6 +315,7 @@ impl Kind {
             Self::Vwap => "Volume Weighted Average Price",
             Self::Supertrend => "Supertrend",
             Self::Keltner => "Keltner Channels",
+            Self::Hull => "Hull Moving Average",
         }
     }
 
@@ -314,6 +328,7 @@ impl Kind {
             Self::Vwap => &[Input::ANCHOR],
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
             Self::Keltner => &[Input::LENGTH, Input::RANGES, Input::BAND_RANGE_LENGTH],
+            Self::Hull => &[Input::HULL_LENGTH],
         }
     }
 
@@ -428,6 +443,7 @@ impl Indicator {
             Kind::Vwap => vec![vwap::line(bars, vwap::Period::of(first))],
             Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
             Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
+            Kind::Hull => vec![hull::line(&closes(), length)],
         }
     }
 

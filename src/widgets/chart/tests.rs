@@ -1373,18 +1373,21 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
     );
     assert_eq!(ChartSettings::from(value), settings);
 
-    // Channels about an average are saved with their range's length
-    // under a name of its own.
+    // The two after those: channels about an average with their range's
+    // length under a name of its own, and a Hull average over nine bars.
     let keltner = Indicator::new(Kind::Keltner, &[]);
-    assert_eq!(keltner.title(), "KC 20 2 10");
+    let hull = Indicator::new(Kind::Hull, &[]);
+    let titles = [&keltner, &hull].map(Indicator::title);
+    assert_eq!(titles, ["KC 20 2 10", "HMA 9"]);
     let settings = ChartSettings::default()
-        .with_indicators(vec![keltner.with_input(1, 1.5).with_input(2, 14.0)]);
+        .with_indicators(vec![keltner.with_input(1, 1.5).with_input(2, 14.0), hull]);
     let value = saved(&settings);
     assert_eq!(
         value,
         json!({
             "indicators": [
                 { "type": "kc", "length": 20, "mult": 1.5, "atr": 14, "color": "yellow" },
+                { "type": "hma", "length": 9, "color": "yellow" },
             ],
         })
     );
@@ -1775,6 +1778,53 @@ fn keltner_channels_are_an_average_and_bands_some_ranges_away() {
     let level = Indicator::new(Kind::Keltner, &[]).lines(&flat);
     assert!(level[0].at(18).is_none() && level[0].at(19) == Some(5.0));
     assert!(level[1].at(19) == Some(5.0) && level[2].at(29) == Some(5.0));
+}
+
+#[test]
+fn a_hull_average_keeps_up_with_the_closes() {
+    use indicators::Kind;
+    // On a steady rise a weighted average over n is (n - 1) / 3 behind:
+    // twice the one over two less the one over four is a third ahead, and
+    // its average over two is on the closes. It starts where the one over
+    // four has two values: the fifth bar.
+    let rising = closing(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    let hull = indicator(Kind::Hull, &[4.0]).lines(&rising);
+    let [line] = hull.as_slice() else {
+        panic!("a Hull average is one line: {hull:?}");
+    };
+    let on = [None, None, None, None, Some(5.0), Some(6.0), Some(7.0)];
+    assert!(runs(line, &on) && line.at(7).is_none() && !line.is_quiet());
+
+    // On closes that rise faster each bar: the averages over two are 6,
+    // 29/3 and 43/3 from the fourth bar, the ones over four 4.5, 7.5 and
+    // 11.5, so the differences are 7.5, 71/6 and 103/6, and their
+    // averages over two 187/18 and 277/18.
+    let faster = closing(&[1.0, 2.0, 4.0, 7.0, 11.0, 16.0]);
+    let hull = indicator(Kind::Hull, &[4.0]).lines(&faster);
+    let ahead = [
+        None,
+        None,
+        None,
+        None,
+        Some(187.0 / 18.0),
+        Some(277.0 / 18.0),
+    ];
+    assert!(runs(&hull[0], &ahead), "{hull:?}");
+
+    // As it starts, over nine bars (four, and smoothed over three), its
+    // first value is the eleventh bar's; an average over one bar is the
+    // closes.
+    let long = closing(&(0..20).map(f64::from).collect::<Vec<_>>());
+    let hull = Indicator::new(Kind::Hull, &[]).lines(&long);
+    assert!(hull[0].at(9).is_none() && close(hull[0].at(10).unwrap(), 10.0));
+    assert!(close(hull[0].at(19).unwrap(), 19.0));
+    let one = indicator(Kind::Hull, &[1.0]).lines(&faster);
+    assert!(runs(&one[0], &[Some(1.0), Some(2.0), Some(4.0)]));
+    assert!(
+        Indicator::new(Kind::Hull, &[]).lines(&faster)[0]
+            .at(5)
+            .is_none()
+    );
 }
 
 #[test]
