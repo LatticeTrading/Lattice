@@ -385,9 +385,13 @@ impl ChartSession {
                             })
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
-                        // The fitted prices make room for their lines.
+                        // The fitted prices make room for their lines, and
+                        // for those displaced ahead in the empty slots the
+                        // plot shows right of the newest bar.
+                        let ends = plot.viewport.get_untracked().held(added, bars.len());
+                        let ends = ends.window(bars.len()).1.ceil().max(0.0) as usize;
                         let frame = plot.frame_with(bars, added, source.mode(), |from, to| {
-                            computed.0.reach(from, to)
+                            computed.0.room(bars, from, to.max(ends))
                         });
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;

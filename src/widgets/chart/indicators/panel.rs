@@ -6,6 +6,9 @@
 //! - A row an input of the indicator's kind ([`Input`]): the compact
 //!   number field for one of whole numbers (a length), a compact select of
 //!   the values it takes for another (a multiplier, a period).
+//! - Anchor, for a kind that is anchored ([`super::Kind::anchored`]): the
+//!   time its anchor is at on the clock, and "Pick on chart", which closes
+//!   the panel and arms the pick of another bar ([`Pick`]).
 //! - Color: a compact select of the colors an indicator can be drawn in
 //!   ([`COLORS`]), for a kind that is drawn in one of its own
 //!   ([`super::Kind::colored`]).
@@ -15,9 +18,11 @@
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{COLORS, Indicator, Input, Placement, change};
+use super::{COLORS, Indicator, Input, Pick, Placement, change};
 use crate::{
     link::LinkColor,
+    shell::clock::{self, Clock},
+    theme,
     ui::{self, Side},
     widgets::{TabContext, chart::ChartSettings, common::number_field},
 };
@@ -27,10 +32,12 @@ const PANEL_WIDTH: Points = px(240.0);
 
 /// The settings panel of the indicator `at` of the chart in `tab`, below
 /// `anchor` (its row's gear); none once the chart has no such indicator.
-/// Its close button and Escape call `on_close`.
+/// Its close button and Escape call `on_close`, as picking its anchor on
+/// the chart (`pick`) does.
 pub(super) fn panel(
     tab: &TabContext<ChartSettings>,
     at: usize,
+    pick: Pick,
     anchor: &ElementRef,
     on_close: impl Fn() + Clone + 'static,
 ) -> Option<Overlay> {
@@ -43,6 +50,10 @@ pub(super) fn panel(
         .flex_col()
         .py(px(4.0))
         .children(inputs.map(|(number, input)| input_row(tab.clone(), at, number, *input)))
+        .children(
+            kind.anchored()
+                .then(|| anchor_row(tab, at, pick, on_close.clone())),
+        )
         .children(kind.colored().then(|| color_row(tab.clone(), at)))
         .child(placement_row(tab.clone(), at));
     Some(ui::settings_panel(
@@ -109,6 +120,69 @@ fn input_row(tab: TabContext<ChartSettings>, at: usize, number: usize, input: In
         );
         row.child(select)
     }
+}
+
+/// "Anchor": when the indicator `at` is computed from, and the button that
+/// has another bar picked on the chart (`pick`), closing the panel
+/// (`on_close`).
+fn anchor_row(
+    tab: &TabContext<ChartSettings>,
+    at: usize,
+    pick: Pick,
+    on_close: impl Fn() + 'static,
+) -> View {
+    let saved = tab.settings;
+    let clock = use_context::<Clock>();
+    let time = move || {
+        let anchor = saved.with(|settings| settings.indicators().get(at)?.anchor());
+        let Some(anchor) = anchor else {
+            return "Not set".to_owned();
+        };
+        // The day with its year, then the time of day: `Nov 14 2026 14:05`.
+        let prefs = clock.map(Clock::get).unwrap_or_default();
+        let date = clock::format_date(anchor as i64, prefs);
+        let day_time = clock::format_day_time(anchor as i64, prefs);
+        let (day, year) = date.rsplit_once(' ').unwrap_or((&date, ""));
+        let time = day_time.strip_prefix(day).unwrap_or(&day_time);
+        format!("{day} {year}{time}")
+    };
+    let picks = view()
+        .flex_none()
+        .px(px(8.0))
+        .py(px(3.0))
+        .border_1()
+        .border_color(theme::BORDER)
+        .text_color(theme::TEXT)
+        .role(AccessibilityRole::Button)
+        .label("Pick the anchor on the chart")
+        .test_id("chart-indicator-anchor-pick")
+        .hover(|s| s.bg(theme::SURFACE))
+        .active(|s| s.bg(theme::BORDER))
+        .on_press(move || {
+            pick.arm(at);
+            on_close();
+        })
+        .child(text("Pick on chart").number_of_lines(1));
+    view()
+        .flex_col()
+        .child(
+            ui::label_edge_row("Anchor").child(
+                text(time)
+                    .number_of_lines(1)
+                    .text_color(theme::TEXT_MUTED)
+                    .test_id("chart-indicator-anchor"),
+            ),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .justify_end()
+                .px(px(10.0))
+                .pb(px(6.0))
+                .text_size(px(11.0))
+                .child(picks),
+        )
 }
 
 /// "Color": the color the indicator `at` is drawn in.

@@ -24,15 +24,15 @@ struct Held {
     rising: bool,
 }
 
-/// Its line over `bars` (oldest first).
-pub(super) fn line(bars: &[Candle], length: usize, factor: f64) -> Line {
+/// The average true range of `bars` (oldest first) over `length`, as the
+/// module says it: one a bar from bar `length - 1` on, none while they
+/// are fewer. Keltner Channels ([`super::keltner`]) are that far from
+/// their basis too.
+pub(super) fn ranges(bars: &[Candle], length: usize) -> Vec<f64> {
     let length = length.max(1);
-    let first = length - 1;
-    let mut values = Vec::with_capacity((bars.len() + 1).saturating_sub(length));
-    let mut flips = Vec::new();
+    let mut ranges = Vec::with_capacity((bars.len() + 1).saturating_sub(length));
     // The average true range so far.
     let mut range = 0.0_f64;
-    let mut held: Option<Held> = None;
     for (at, bar) in bars.iter().enumerate() {
         let closed = at.checked_sub(1).map(|before| bars[before].close);
         let reach = closed.map_or(0.0, |closed| {
@@ -44,9 +44,24 @@ pub(super) fn line(bars: &[Candle], length: usize, factor: f64) -> Line {
         } else {
             (true_range - range) / length as f64
         };
-        if at < first {
-            continue;
+        if at + 1 >= length {
+            ranges.push(range);
         }
+    }
+    ranges
+}
+
+/// Its line over `bars` (oldest first).
+pub(super) fn line(bars: &[Candle], length: usize, factor: f64) -> Line {
+    let length = length.max(1);
+    let first = length - 1;
+    let ranges = ranges(bars, length);
+    let mut values = Vec::with_capacity(ranges.len());
+    let mut flips = Vec::new();
+    let mut held: Option<Held> = None;
+    for (at, bar) in bars.iter().enumerate().skip(first) {
+        let closed = at.checked_sub(1).map(|before| bars[before].close);
+        let range = ranges[at - first];
         let middle = (bar.high + bar.low) / 2.0;
         let (mut upper, mut lower) = (middle + factor * range, middle - factor * range);
         let rising = match (&held, closed) {

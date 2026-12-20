@@ -1,13 +1,16 @@
 //! What the chart computes from its bars and draws over them or in a pane
 //! under them ([`Indicator`]): a simple moving average, an exponential
 //! one, a triple exponential one, Bollinger Bands, Donchian Channels, a
-//! volume-weighted average price, Supertrend, Volume and the relative
-//! strength index, each added from the menu that the badge beside the
-//! plot's header opens.
+//! volume-weighted average price, Supertrend, Keltner Channels, a Hull
+//! moving average, the Ichimoku Cloud, a volume-weighted average price
+//! anchored to a moment, Volume and the relative strength index, each
+//! added from the menu that the badge beside the plot's header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
 //! kind's [`Input`]s: a length, a multiplier, a period), a color, whether
-//! it shows and where it is drawn ([`Placement`]). It is the chart's, not a market's: it is computed
+//! it shows, where it is drawn ([`Placement`]) and, for a kind that is
+//! anchored ([`Kind::anchored`]), the time it is computed from, which is
+//! picked on the plot ([`pick`]). It is the chart's, not a market's: it is computed
 //! from the bars of whatever the chart charts, candles or ticks (their
 //! closes, for a channel or a trend their highs and lows too, and for a
 //! volume-weighted average what traded in them). Indicators are
@@ -30,34 +33,45 @@
 //!
 //! Its parts:
 //!
-//! - [`series`]: an indicator's lines over a series ([`Line`]) and every
-//!   indicator's ([`Computed`]), which the chart's session computes when
-//!   a bar or an indicator changes;
+//! - [`series`]: an indicator's lines over a series ([`Line`], which may
+//!   be displaced in time) and every indicator's ([`Computed`]), which the
+//!   chart's session computes when a bar or an indicator changes, the
+//!   areas between lines a kind has filled ([`Fill`]) and what one says
+//!   about its lines ([`Note`]);
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`], [`volume`], [`rsi`]): what
-//!   it computes;
-//! - [`layer`]: the canvas over the plot and its panes the lines and
-//!   columns are painted on;
+//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`],
+//!   [`ichimoku`], [`avwap`], [`volume`], [`rsi`]): what it computes;
+//! - [`layer`]: the canvas over the plot and its panes the fills, the
+//!   lines and the columns are painted on;
 //! - [`legend`]: a row an indicator, under the plot's header or in its
-//!   pane (its name, its values at the bar under the pointer, and its
-//!   controls: hiding it, its settings, removing it);
-//! - [`panel`]: an indicator's settings (its inputs, its color and where
-//!   it is drawn);
+//!   pane (its name, its values at the bar under the pointer, what it
+//!   says about them, and its controls: hiding it, its settings, removing
+//!   it);
+//! - [`panel`]: an indicator's settings (its inputs, its anchor, its
+//!   color and where it is drawn);
 //! - [`menu`]: the badge beside the header, and the menu of kinds it
-//!   opens.
+//!   opens;
+//! - [`pick`]: picking the bar an anchored indicator starts at, on the
+//!   plot.
 //!
 //! A new kind is its module with what it computes and its line in [`Kind`]
-//! (its id, its names, its inputs, its lines, and where they are not
-//! prices its scale and where it starts). The menu, the legend, the
+//! (its id, its names, its inputs, its lines, what it has filled or
+//! says, if anything, and where its values are not prices its scale and
+//! where it starts). The menu, the legend, the
 //! settings, the layer and the chart's settings take it from there.
 
+mod avwap;
 mod bands;
 mod donchian;
 mod ema;
+mod hull;
+mod ichimoku;
+mod keltner;
 mod layer;
 mod legend;
 mod menu;
 mod panel;
+mod pick;
 mod rsi;
 mod series;
 mod sma;
@@ -76,7 +90,8 @@ pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height, pane_legends},
     menu::{BADGE_WIDTH, badge},
-    series::{Columns, Computed, Line},
+    pick::{Pick, Picker},
+    series::{Columns, Computed, Fill, Line, Note},
 };
 use super::ChartSettings;
 use crate::{
@@ -225,6 +240,59 @@ impl Input {
         names: &vwap::PERIODS,
     };
 
+    /// How many bars a Hull moving average is over.
+    const HULL_LENGTH: Self = Self {
+        default: 9.0,
+        ..Self::LENGTH
+    };
+
+    /// How many average true ranges a channel's band is from its basis.
+    const RANGES: Self = Self {
+        id: "mult",
+        label: "Multiplier",
+        default: 2.0,
+        least: 0.5,
+        most: 10.0,
+        step: 0.5,
+        names: &[],
+    };
+
+    /// How many bars a channel's average true range is taken over, where
+    /// its basis has a length of its own.
+    const BAND_RANGE_LENGTH: Self = Self {
+        id: "atr",
+        ..Self::RANGE_LENGTH
+    };
+
+    /// How many bars the Ichimoku Cloud's conversion line, its base line
+    /// and its leading span B are each midway of, and how many its spans
+    /// are displaced by.
+    const CONVERSION: Self = Self {
+        id: "conversion",
+        label: "Conversion",
+        default: 9.0,
+        ..Self::LENGTH
+    };
+    const BASE: Self = Self {
+        id: "base",
+        label: "Base",
+        default: 26.0,
+        ..Self::LENGTH
+    };
+    const SPAN: Self = Self {
+        id: "span",
+        label: "Span B",
+        default: 52.0,
+        ..Self::LENGTH
+    };
+    const DISPLACEMENT: Self = Self {
+        id: "displacement",
+        label: "Displacement",
+        default: 26.0,
+        most: 200.0,
+        ..Self::LENGTH
+    };
+
     /// `value` as one it takes: the nearest of its steps within its range,
     /// and what it starts as for what is no number.
     pub fn fit(&self, value: f64) -> f64 {
@@ -300,6 +368,18 @@ pub(crate) enum Kind {
     /// Supertrend: a line some average true ranges from the bars, under
     /// them while they rise and over them while they fall.
     Supertrend,
+    /// Keltner Channels: their exponential moving average, and a band
+    /// above and below it some average true ranges away.
+    Keltner,
+    /// The Hull moving average: a weighted one that keeps up with them.
+    Hull,
+    /// The Ichimoku Cloud: the middles of the last bars' highs and lows
+    /// over three lengths, two of them displaced ahead with the area
+    /// between them filled, and the closes displaced back.
+    Ichimoku,
+    /// The anchored volume-weighted average price: what a unit traded
+    /// cost on average since a moment the user picked.
+    Avwap,
     /// What traded in each bar, a column a bar in the color of its rise or
     /// fall.
     Volume,
@@ -309,7 +389,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -317,6 +397,10 @@ impl Kind {
         Self::Donchian,
         Self::Vwap,
         Self::Supertrend,
+        Self::Keltner,
+        Self::Hull,
+        Self::Ichimoku,
+        Self::Avwap,
         Self::Volume,
         Self::Rsi,
     ];
@@ -332,6 +416,10 @@ impl Kind {
             Self::Donchian => "donchian",
             Self::Vwap => "vwap",
             Self::Supertrend => "supertrend",
+            Self::Keltner => "kc",
+            Self::Hull => "hma",
+            Self::Ichimoku => "ichimoku",
+            Self::Avwap => "avwap",
             Self::Volume => "volume",
             Self::Rsi => "rsi",
         }
@@ -351,6 +439,10 @@ impl Kind {
             Self::Donchian => "DC",
             Self::Vwap => "VWAP",
             Self::Supertrend => "ST",
+            Self::Keltner => "KC",
+            Self::Hull => "HMA",
+            Self::Ichimoku => "Ichimoku",
+            Self::Avwap => "AVWAP",
             Self::Volume => "Vol",
             Self::Rsi => "RSI",
         }
@@ -366,6 +458,10 @@ impl Kind {
             Self::Donchian => "Donchian Channels",
             Self::Vwap => "Volume Weighted Average Price",
             Self::Supertrend => "Supertrend",
+            Self::Keltner => "Keltner Channels",
+            Self::Hull => "Hull Moving Average",
+            Self::Ichimoku => "Ichimoku Cloud",
+            Self::Avwap => "Anchored VWAP",
             Self::Volume => "Volume",
             Self::Rsi => "Relative Strength Index",
         }
@@ -373,16 +469,40 @@ impl Kind {
 
     /// What one is computed with, in the order its row names their values
     /// and its settings list them; none for a kind that is computed with
-    /// nothing.
+    /// nothing, or with its anchor alone.
     pub fn inputs(self) -> &'static [Input] {
         match self {
             Self::Sma | Self::Ema | Self::Tema | Self::Donchian => &[Input::LENGTH],
             Self::Bands => &[Input::LENGTH, Input::DEVIATIONS],
             Self::Vwap => &[Input::ANCHOR],
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
+            Self::Keltner => &[Input::LENGTH, Input::RANGES, Input::BAND_RANGE_LENGTH],
+            Self::Hull => &[Input::HULL_LENGTH],
+            Self::Ichimoku => &[
+                Input::CONVERSION,
+                Input::BASE,
+                Input::SPAN,
+                Input::DISPLACEMENT,
+            ],
+            Self::Avwap => &[],
             Self::Volume => &[],
             Self::Rsi => &[Input::INDEX_LENGTH],
         }
+    }
+
+    /// The areas between its lines that are filled, each by the numbers
+    /// of its two lines: none for most.
+    pub fn fills(self) -> &'static [Fill] {
+        match self {
+            Self::Ichimoku => &ichimoku::FILLS,
+            _ => &[],
+        }
+    }
+
+    /// Whether one is computed from a moment the user picks (its anchor),
+    /// which is saved with it.
+    pub fn anchored(self) -> bool {
+        matches!(self, Self::Avwap)
     }
 
     /// Whether one is drawn in a color of its own, which its settings
@@ -438,11 +558,12 @@ impl Kind {
 }
 
 /// One indicator on a chart: its kind, a value an input of its kind (in
-/// their order), its color, whether it is hidden, where it is drawn, and
-/// the share of the plot's height its pane takes when it is drawn in one.
-/// Its values are numbers its inputs take ([`Input::fit`] makes no other,
-/// [`plot::share`] no other share), so two indicators are equal or they
-/// are not.
+/// their order), its color, whether it is hidden, where it is drawn, the
+/// share of the plot's height its pane takes when it is drawn in one, and
+/// its anchor where its kind has one. Its values are numbers its inputs
+/// take ([`Input::fit`] makes no other, [`plot::share`] no other share)
+/// and its anchor is a number, so two indicators are equal or they are
+/// not.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Indicator {
     kind: Kind,
@@ -451,6 +572,9 @@ pub(crate) struct Indicator {
     hidden: bool,
     placement: Placement,
     share: f32,
+    /// The time (Unix seconds, as a bar's) it is computed from, where its
+    /// kind is anchored ([`Kind::anchored`]) and one was picked.
+    anchor: Option<f64>,
 }
 
 impl Eq for Indicator {}
@@ -477,6 +601,7 @@ impl Indicator {
             hidden: false,
             placement: kind.placement(),
             share: plot::DEFAULT_SHARE,
+            anchor: None,
         }
     }
 
@@ -520,6 +645,21 @@ impl Indicator {
         self.hidden
     }
 
+    /// The time it is computed from: none for a kind without an anchor,
+    /// and until one is picked.
+    pub fn anchor(&self) -> Option<f64> {
+        self.anchor
+    }
+
+    /// It computed from `time` (Unix seconds); as it was for a kind
+    /// without an anchor, and for what is no time.
+    pub fn with_anchor(mut self, time: f64) -> Self {
+        if self.kind.anchored() && time.is_finite() {
+            self.anchor = Some(time);
+        }
+        self
+    }
+
     /// What the legend calls it: its kind and its inputs (`EMA 20`,
     /// `BB 20 2`).
     pub fn title(&self) -> String {
@@ -557,8 +697,9 @@ impl Indicator {
         // One value an input, whole where the input is: `new`, `read` and
         // `with_input` make no other. The first is a length, but for the
         // kind that has a period; a kind with none computes with none.
-        let first = self.inputs.first().copied().unwrap_or(0.0);
-        let length = first as usize;
+        let whole = |at: usize| self.inputs.get(at).map_or(1, |value| *value as usize);
+        let first = self.inputs.first().copied().unwrap_or_default();
+        let length = whole(0);
         match self.kind {
             Kind::Sma => vec![sma::line(&closes(), length)],
             Kind::Ema => vec![ema::line(&closes(), length)],
@@ -567,17 +708,32 @@ impl Indicator {
             Kind::Donchian => donchian::lines(bars, length),
             Kind::Vwap => vec![vwap::line(bars, vwap::Period::of(first))],
             Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
+            Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
+            Kind::Hull => vec![hull::line(&closes(), length)],
+            Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
+            Kind::Avwap => avwap::lines(bars, self.anchor),
             // Read from the plot's buckets, not computed.
             Kind::Volume => Vec::new(),
             Kind::Rsi => vec![rsi::line(&closes(), length)],
         }
     }
 
+    /// What it says about its lines over `bars` beside their values: why
+    /// it has none, or where they start. Nothing for most, and while it
+    /// is hidden.
+    pub fn note(&self, bars: &[Candle]) -> Option<Note> {
+        match self.kind {
+            Kind::Avwap if !self.hidden => avwap::note(bars, self.anchor),
+            _ => None,
+        }
+    }
+
     /// The indicator saved as `saved`; none for a kind Lattice does not
     /// know. An input that is missing or no number is what it starts as,
     /// one its input does not take the nearest it does, a color Lattice
-    /// does not know the first, and a placement that is missing (every
-    /// indicator saved before there were panes) or unknown its kind's.
+    /// does not know the first, a placement that is missing (every
+    /// indicator saved before there were panes) or unknown its kind's, and
+    /// an anchor (`from`) that is missing or no time none.
     fn read(saved: &Value) -> Option<Self> {
         let kind = Kind::from_id(saved.get("type")?.as_str()?)?;
         let number = |input: &Input| saved.get(input.id).and_then(|value| input.read(value));
@@ -600,6 +756,10 @@ impl Indicator {
                 .get("height")
                 .and_then(Value::as_f64)
                 .map_or(plot::DEFAULT_SHARE, |share| plot::share(share as f32)),
+            anchor: (kind.anchored())
+                .then(|| saved.get("from").and_then(Value::as_f64))
+                .flatten()
+                .filter(|time| time.is_finite()),
         })
     }
 
@@ -612,8 +772,9 @@ impl Indicator {
 
 /// Saved as its kind (`type`), each input under its id (a whole one as a
 /// whole number, a choice as its name), its color's id, `hidden` while it
-/// is, its `placement` where that is not its kind's, and its pane's
-/// `height` (the share of the plot's it takes) once that was changed.
+/// is, its `placement` where that is not its kind's, its pane's `height`
+/// (the share of the plot's it takes) once that was changed, and its
+/// anchor (`from`, Unix seconds) once it has one.
 impl Serialize for Indicator {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut saved = serializer.serialize_map(None)?;
@@ -638,6 +799,9 @@ impl Serialize for Indicator {
             // To the thousandth it is kept to, not as an `f32` widens.
             let share = (f64::from(self.share) * 1_000.0).round() / 1_000.0;
             saved.serialize_entry("height", &share)?;
+        }
+        if let Some(anchor) = self.anchor {
+            saved.serialize_entry("from", &anchor)?;
         }
         saved.end()
     }
