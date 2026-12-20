@@ -1373,6 +1373,23 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
     );
     assert_eq!(ChartSettings::from(value), settings);
 
+    // Channels about an average are saved with their range's length
+    // under a name of its own.
+    let keltner = Indicator::new(Kind::Keltner, &[]);
+    assert_eq!(keltner.title(), "KC 20 2 10");
+    let settings = ChartSettings::default()
+        .with_indicators(vec![keltner.with_input(1, 1.5).with_input(2, 14.0)]);
+    let value = saved(&settings);
+    assert_eq!(
+        value,
+        json!({
+            "indicators": [
+                { "type": "kc", "length": 20, "mult": 1.5, "atr": 14, "color": "yellow" },
+            ],
+        })
+    );
+    assert_eq!(ChartSettings::from(value), settings);
+
     // Once every color is taken they go round again.
     let mut five: Vec<Indicator> = Vec::new();
     for _ in COLORS {
@@ -1712,6 +1729,52 @@ fn indicator_lines_are_painted_through_their_buckets() {
     assert_eq!(sided.ruled(ink.rising).len(), 25);
     assert_eq!(sided.ruled(ink.falling).len(), 24);
     assert_eq!(sided.lines.len(), 49);
+}
+
+#[test]
+fn keltner_channels_are_an_average_and_bands_some_ranges_away() {
+    use indicators::Kind;
+    // Bars of one price each, a price above the one before: each one's
+    // true range is 1 but the first's, which is 0.
+    let rising = closing(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    // The basis is the average over three: a bar behind the rise. The
+    // range over two is the mean of the first two (0.5), then half the
+    // way to each bar's: 0.75, 0.875, 0.9375. The bands are two of them
+    // from the basis, from the first bar with both.
+    let channels = indicator(Kind::Keltner, &[3.0, 2.0, 2.0]).lines(&rising);
+    let [basis, upper, lower] = channels.as_slice() else {
+        panic!("channels are three lines: {channels:?}");
+    };
+    assert!(runs(
+        basis,
+        &[None, None, Some(2.0), Some(3.0), Some(4.0), Some(5.0)]
+    ));
+    assert!(runs(
+        upper,
+        &[None, None, Some(3.5), Some(4.75), Some(5.875)]
+    ));
+    assert!(runs(
+        lower,
+        &[None, None, Some(0.5), Some(1.25), Some(2.125)]
+    ));
+    assert!(!basis.is_quiet() && upper.is_quiet() && lower.is_quiet());
+    assert!(basis.at(6) == Some(6.0) && upper.at(7).is_none());
+
+    // A range longer than the basis holds the bands back, not the basis:
+    // over four it is 0.75 at the fourth bar (three ranges of 1 in four).
+    let late = indicator(Kind::Keltner, &[2.0, 1.0, 4.0]).lines(&rising);
+    assert!(runs(&late[0], &[None, Some(1.5), Some(2.5), Some(3.5)]));
+    assert!(runs(&late[1], &[None, None, None, Some(4.25)]));
+    assert!(runs(&late[2], &[None, None, None, Some(2.75)]));
+
+    // As they start: over twenty bars, two ranges over ten away. Nothing
+    // on fewer bars than either needs.
+    let few = Indicator::new(Kind::Keltner, &[]).lines(&rising);
+    assert!(few.iter().all(|line| line.reach(0, 7).is_none()));
+    let flat = closing(&[5.0; 30]);
+    let level = Indicator::new(Kind::Keltner, &[]).lines(&flat);
+    assert!(level[0].at(18).is_none() && level[0].at(19) == Some(5.0));
+    assert!(level[1].at(19) == Some(5.0) && level[2].at(29) == Some(5.0));
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! What the chart computes from its bars and draws over them
 //! ([`Indicator`]): a simple moving average, an exponential one, a triple
 //! exponential one, Bollinger Bands, Donchian Channels, a volume-weighted
-//! average price and Supertrend, each added from the menu that the badge
-//! beside the plot's header opens.
+//! average price, Supertrend and Keltner Channels, each added from the menu
+//! that the badge beside the plot's header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
 //! kind's [`Input`]s: a length, a multiplier, a period), a color and
@@ -20,7 +20,7 @@
 //!   indicator's ([`Computed`]), which the chart's session computes when
 //!   a bar or an indicator changes;
 //! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`]): what it computes;
+//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`]): what it computes;
 //! - [`layer`]: the canvas over the plot the lines are painted on;
 //! - [`legend`]: a row an indicator under the plot's header (its name, its
 //!   values at the bar under the pointer, and its controls: hiding it,
@@ -36,6 +36,7 @@
 mod bands;
 mod donchian;
 mod ema;
+mod keltner;
 mod layer;
 mod legend;
 mod menu;
@@ -147,6 +148,24 @@ impl Input {
         names: &vwap::PERIODS,
     };
 
+    /// How many average true ranges a channel's band is from its basis.
+    const RANGES: Self = Self {
+        id: "mult",
+        label: "Multiplier",
+        default: 2.0,
+        least: 0.5,
+        most: 10.0,
+        step: 0.5,
+        names: &[],
+    };
+
+    /// How many bars a channel's average true range is taken over, where
+    /// its basis has a length of its own.
+    const BAND_RANGE_LENGTH: Self = Self {
+        id: "atr",
+        ..Self::RANGE_LENGTH
+    };
+
     /// `value` as one it takes: the nearest of its steps within its range,
     /// and what it starts as for what is no number.
     pub fn fit(&self, value: f64) -> f64 {
@@ -222,10 +241,13 @@ pub(crate) enum Kind {
     /// Supertrend: a line some average true ranges from the bars, under
     /// them while they rise and over them while they fall.
     Supertrend,
+    /// Keltner Channels: their exponential moving average, and a band
+    /// above and below it some average true ranges away.
+    Keltner,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Sma,
         Self::Ema,
         Self::Tema,
@@ -233,6 +255,7 @@ impl Kind {
         Self::Donchian,
         Self::Vwap,
         Self::Supertrend,
+        Self::Keltner,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -246,6 +269,7 @@ impl Kind {
             Self::Donchian => "donchian",
             Self::Vwap => "vwap",
             Self::Supertrend => "supertrend",
+            Self::Keltner => "kc",
         }
     }
 
@@ -263,6 +287,7 @@ impl Kind {
             Self::Donchian => "DC",
             Self::Vwap => "VWAP",
             Self::Supertrend => "ST",
+            Self::Keltner => "KC",
         }
     }
 
@@ -276,6 +301,7 @@ impl Kind {
             Self::Donchian => "Donchian Channels",
             Self::Vwap => "Volume Weighted Average Price",
             Self::Supertrend => "Supertrend",
+            Self::Keltner => "Keltner Channels",
         }
     }
 
@@ -287,6 +313,7 @@ impl Kind {
             Self::Bands => &[Input::LENGTH, Input::DEVIATIONS],
             Self::Vwap => &[Input::ANCHOR],
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
+            Self::Keltner => &[Input::LENGTH, Input::RANGES, Input::BAND_RANGE_LENGTH],
         }
     }
 
@@ -389,8 +416,9 @@ impl Indicator {
         // One value an input, whole where the input is: `new`, `read` and
         // `with_input` make no other. The first is a length, but for the
         // kind that has a period.
-        let first = self.inputs[0];
-        let length = first as usize;
+        let whole = |at: usize| self.inputs.get(at).map_or(1, |value| *value as usize);
+        let first = self.inputs.first().copied().unwrap_or_default();
+        let length = whole(0);
         match self.kind {
             Kind::Sma => vec![sma::line(&closes(), length)],
             Kind::Ema => vec![ema::line(&closes(), length)],
@@ -399,6 +427,7 @@ impl Indicator {
             Kind::Donchian => donchian::lines(bars, length),
             Kind::Vwap => vec![vwap::line(bars, vwap::Period::of(first))],
             Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
+            Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
         }
     }
 
