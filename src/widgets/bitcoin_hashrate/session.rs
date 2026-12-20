@@ -1,0 +1,371 @@
+//! The Bitcoin Hashrate's session: its two watches, its plot, and what its
+//! view says of the period plotted and of the epoch under way.
+//!
+//! - The hashrate of a period, with the retargets inside it, is one
+//!   watched request, shared with every widget plotting the same period
+//!   and asked again every ten minutes. The watch follows the settings:
+//!   another period is watched before the last one is let go.
+//! - The difficulty epoch is another, asked again every minute.
+//! - The difficulty is plotted from the retargets: a point a day of the
+//!   hashrate's, at the difficulty in force that day ([`difficulty_bars`]).
+//! - The plot and the epoch's figures are made again while the widget
+//!   shows; a hidden one keeps its watches and makes nothing.
+
+use std::rc::Rc;
+
+use nsh_core::prelude::*;
+
+use super::settings::{BitcoinHashrateSettings, Measure};
+use crate::{
+    data::{
+        SessionScope,
+        ferris::{
+            Candle, Ferris,
+            bitcoin::{Epoch, Hashrate, Period},
+        },
+    },
+    format,
+    shell::clock::{self, ClockPrefs},
+    widgets::common::{
+        bitcoin::{self as common, NONE, Refit, Sign, Standing, State, count, span},
+        plot::{Mode, Plot},
+    },
+};
+
+/// What the plot says in its middle while it has no point: asked for, not
+/// answered; answered with none; and not answered at all.
+pub(super) const LOADING: &str = "Loading hashrate…";
+pub(super) const EMPTY: &str = "No hashrate for this period.";
+pub(super) const UNAVAILABLE: &str = "Hashrate unavailable.";
+/// How many points the plot looks at until it is fitted to a series.
+const UNFITTED: f64 = 100.0;
+
+/// The difficulty over the days `hashrate` has a point for: each day at
+/// the difficulty of the last retarget before it. The days before the
+/// period's first retarget are at what that retarget moved it from; a
+/// period with no retarget is at the difficulty now.
+pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
+    let before = match hashrate.retargets.first() {
+        Some(first) => first
+            .change_percent
+            .map(|percent| first.difficulty / (1.0 + percent / 100.0))
+            .filter(|difficulty| difficulty.is_finite() && *difficulty > 0.0),
+        None => hashrate.current_difficulty,
+    };
+    common::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
+        let in_force = hashrate
+            .retargets
+            .iter()
+            .rev()
+            .find(|retarget| retarget.time_ms <= *time_ms)
+            .map(|retarget| retarget.difficulty)
+            .or(before)?;
+        Some((*time_ms, in_force))
+    }))
+}
+
+/// What `measure` plots of `hashrate`, oldest first.
+pub(super) fn bars_of(hashrate: &Hashrate, measure: Measure) -> Vec<Candle> {
+    match measure {
+        Measure::Hashrate => common::bars_of(hashrate.hashrates.iter().copied()),
+        Measure::Difficulty => difficulty_bars(hashrate),
+    }
+}
+
+/// What the widget says of the period plotted, under its header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Readout {
+    /// The latest figure plotted (`893.3 EH/s`).
+    pub value: String,
+    /// How far it moved over the period (`+68.75%`).
+    pub change: String,
+    /// What colors [`Self::change`], by what shows of it.
+    pub sign: Sign,
+}
+
+impl Readout {
+    /// The readout of `bars`, the series plotted of `measure`; dashes with
+    /// nothing plotted.
+    pub fn of(measure: Measure, bars: &[Candle]) -> Self {
+        let change = common::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent);
+        Self {
+            value: bars
+                .last()
+                .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
+            sign: Sign::of(&change),
+            change,
+        }
+    }
+}
+
+/// One of the epoch's figures, a cell each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EpochFigure {
+    /// What the next retarget is estimated to move the difficulty by.
+    Estimate,
+    /// When it is due.
+    Due,
+    /// What the last one moved it by.
+    Previous,
+    /// How far apart this epoch's blocks come.
+    BlockTime,
+}
+
+impl EpochFigure {
+    pub const ALL: [Self; 4] = [Self::Estimate, Self::Due, Self::Previous, Self::BlockTime];
+
+    /// What its test ids end in.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Estimate => "estimate",
+            Self::Due => "due",
+            Self::Previous => "previous",
+            Self::BlockTime => "block-time",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Estimate => "Next Retarget",
+            Self::Due => "Retarget In",
+            Self::Previous => "Last Retarget",
+            Self::BlockTime => "Block Time",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Estimate => {
+                "What the next retarget is estimated to change the difficulty by, at the pace \
+                 this epoch's blocks come, and the block it takes effect at."
+            }
+            Self::Due => "When the next retarget is estimated to come, and the time until then.",
+            Self::Previous => "What the last retarget changed the difficulty by.",
+            Self::BlockTime => {
+                "How far apart this epoch's blocks come on average. The difficulty is set so \
+                 that they come ten minutes apart."
+            }
+        }
+    }
+}
+
+/// A cell of the epoch's: what it reads, the note beside its title, and
+/// which way it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Cell {
+    pub text: String,
+    pub note: String,
+    pub sign: Sign,
+}
+
+impl Cell {
+    fn plain(text: Option<String>, note: Option<String>) -> Self {
+        Self {
+            text: text.unwrap_or_else(|| NONE.to_owned()),
+            note: note.unwrap_or_default(),
+            sign: Sign::Flat,
+        }
+    }
+
+    /// A change of `percent`, colored by what shows of it.
+    fn change(percent: Option<f64>, note: Option<String>) -> Self {
+        let text = percent.map_or_else(
+            || NONE.to_owned(),
+            |percent| format::signed_percent(percent / 100.0),
+        );
+        Self {
+            sign: Sign::of(&text),
+            text,
+            note: note.unwrap_or_default(),
+        }
+    }
+}
+
+/// What the view says of the epoch under way.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct EpochBoard {
+    /// How much of the epoch is mined, from 0 to 1; none until it is
+    /// known.
+    pub progress: Option<f64>,
+    /// What is said beside the track (`56.1% · 885 blocks left`).
+    pub progress_text: String,
+    /// The cells, one an [`EpochFigure`], in their order.
+    pub cells: Vec<Cell>,
+    /// When the next retarget is estimated to come, in Unix milliseconds.
+    pub due_at_ms: Option<f64>,
+}
+
+impl EpochBoard {
+    /// What `epoch` has to show; dashes for what is missing.
+    pub fn of(epoch: Option<&Epoch>) -> Self {
+        let progress = epoch.and_then(|epoch| epoch.progress_percent);
+        let left = epoch.and_then(|epoch| epoch.remaining_blocks);
+        let progress_text = match (progress, left) {
+            (None, None) => NONE.to_owned(),
+            (progress, left) => [
+                progress.map(|percent| format!("{percent:.1}%")),
+                left.map(|left| match count(left) {
+                    one if one == "1" => "1 block left".to_owned(),
+                    many => format!("{many} blocks left"),
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        };
+        let cells = EpochFigure::ALL
+            .into_iter()
+            .map(|figure| match figure {
+                EpochFigure::Estimate => Cell::change(
+                    epoch.and_then(|epoch| epoch.estimated_change_percent),
+                    epoch
+                        .and_then(|epoch| epoch.next_retarget_height)
+                        .map(|height| format!("at {}", count(height))),
+                ),
+                EpochFigure::Due => Cell::plain(
+                    epoch.and_then(|epoch| epoch.remaining_time_ms).map(span),
+                    None,
+                ),
+                EpochFigure::Previous => {
+                    Cell::change(epoch.and_then(|epoch| epoch.previous_change_percent), None)
+                }
+                EpochFigure::BlockTime => Cell::plain(
+                    epoch.and_then(|epoch| epoch.avg_block_time_ms).map(span),
+                    Some("target 10m".to_owned()),
+                ),
+            })
+            .collect();
+        Self {
+            progress: progress.map(|percent| (percent / 100.0).clamp(0.0, 1.0)),
+            progress_text,
+            cells,
+            due_at_ms: epoch.and_then(|epoch| epoch.estimated_retarget_at_ms),
+        }
+    }
+
+    /// The note beside `figure`'s title: its cell's, or for when the
+    /// retarget is due, the day and the time on the clock `prefs` set.
+    pub fn note(&self, figure: EpochFigure, prefs: ClockPrefs) -> String {
+        match (figure, self.due_at_ms) {
+            (EpochFigure::Due, Some(at)) => {
+                clock::format_day_time((at / 1000.0).floor() as i64, prefs)
+            }
+            _ => self
+                .cell(figure)
+                .map(|cell| cell.note.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The cell of `figure`.
+    pub fn cell(&self, figure: EpochFigure) -> Option<&Cell> {
+        let at = EpochFigure::ALL
+            .iter()
+            .position(|listed| *listed == figure)?;
+        self.cells.get(at)
+    }
+}
+
+/// A Bitcoin Hashrate's session state: its watches, its plot, and what
+/// its view says.
+pub(crate) struct BitcoinHashrateSession {
+    /// The hashrate of the period, as watched.
+    pub(super) hashrate: Signal<State<Hashrate>>,
+    /// How each stands.
+    pub(super) standing: Memo<Standing>,
+    pub(super) epoch_standing: Memo<Standing>,
+    /// Its plot. Where it looks starts over, on the whole period, when
+    /// another series is plotted, and follows the series as it grows until
+    /// the user moves it.
+    pub(super) plot: Rc<Plot>,
+    /// The latest figure and how far it moved, updated while it shows.
+    pub(super) readout: Signal<Readout>,
+    /// What the plot says in its middle while it has no point.
+    pub(super) status: Signal<&'static str>,
+    /// What is said of the epoch, made again while the widget shows.
+    pub(super) board: Signal<EpochBoard>,
+}
+
+impl BitcoinHashrateSession {
+    /// A session following `settings`, the session's copy of the tab's.
+    pub(super) fn new(
+        scope: SessionScope,
+        ferris: Ferris,
+        settings: Signal<BitcoinHashrateSettings>,
+    ) -> Self {
+        let period = computed(move || settings.with(BitcoinHashrateSettings::period));
+        let measure = computed(move || settings.with(BitcoinHashrateSettings::measure));
+        let hashrate = {
+            let ferris = ferris.clone();
+            common::following(scope, period, move |period: &Period| {
+                ferris.watch_bitcoin_hashrate(*period)
+            })
+        };
+        // The epoch is the same request whatever the settings.
+        let always = computed(|| ());
+        let epoch = common::following(scope, always, move |()| ferris.watch_bitcoin_epoch());
+        let standing =
+            computed(move || Standing::read(hashrate.get(), |hashrate| &hashrate.credit));
+        let epoch_standing = computed(move || Standing::read(epoch.get(), |epoch| &epoch.credit));
+
+        let plot = Plot::new(Mode::Line, UNFITTED);
+        let readout = signal(Readout::of(Measure::DEFAULT, &[]));
+        let status = signal(LOADING);
+        let board = signal(EpochBoard::of(None));
+        let refit: Rc<Refit<(Period, Measure)>> = Rc::default();
+        {
+            let plot = plot.clone();
+            scope.while_visible(move || {
+                effect(move || {
+                    let next = EpochBoard::of(common::data_of(epoch.get()).as_deref());
+                    if board.with_untracked(|board| *board != next) {
+                        board.set(next);
+                    }
+                });
+                // New data, another period or another measure: the plot
+                // draws again.
+                {
+                    let plot = plot.clone();
+                    effect(move || {
+                        if let Some(state) = hashrate.get() {
+                            state.with(|_| ());
+                        }
+                        period.get();
+                        measure.get();
+                        plot.mark();
+                    });
+                }
+                let (drawn, refit) = (plot.clone(), refit.clone());
+                plot.drive(move || {
+                    let plot = &drawn;
+                    let (period, measure) = (period.get_untracked(), measure.get_untracked());
+                    let (data, standing) =
+                        untracked(|| (common::data_of(hashrate.get()), standing.get()));
+                    let bars = data
+                        .as_deref()
+                        .map_or_else(Vec::new, |hashrate| bars_of(hashrate, measure));
+                    refit.fit(plot, (period, measure), bars.len());
+                    let (held, scene) = plot.frame(&bars, 0, Mode::Line);
+                    batch(|| {
+                        plot.show(held, scene);
+                        readout.try_set(Readout::of(measure, &bars));
+                        status.try_set(
+                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
+                        );
+                    });
+                });
+            });
+        }
+
+        Self {
+            hashrate,
+            standing,
+            epoch_standing,
+            plot,
+            readout,
+            status,
+            board,
+        }
+    }
+}

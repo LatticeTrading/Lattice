@@ -41,11 +41,19 @@
 //!   protocol's TVL now, by chain and over time, each a shared query
 //!   ([`Ferris::defillama_protocols_query`],
 //!   [`Ferris::defillama_protocol_query`]).
+//! - Bitcoin's network ([`bitcoin`]): fees, the mempool, mining pools,
+//!   hashrate and difficulty as mempool.space reports them, which Ferris
+//!   proxies and caches, each a shared query ([`Ferris::bitcoin_fees_query`],
+//!   [`Ferris::bitcoin_mempool_query`],
+//!   [`Ferris::bitcoin_mempool_history_query`],
+//!   [`Ferris::bitcoin_hashrate_query`], [`Ferris::bitcoin_epoch_query`],
+//!   [`Ferris::bitcoin_pools_query`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
 //! CCXT's; the shapes are typed by the services that use them.
 
+pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;

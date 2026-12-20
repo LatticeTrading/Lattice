@@ -4,7 +4,8 @@
 //! source of data ([`source_credit`]), what the widgets that draw
 //! order books share ([`books`]), what the ones that plot a series over
 //! time do ([`plot`]), what the ones that show an account do
-//! ([`accounts`]), the rows that connect a wallet and enable an exchange
+//! ([`accounts`]), what the ones that show Bitcoin's network do
+//! ([`bitcoin`]), the rows that connect a wallet and enable an exchange
 //! for it ([`access`], the Everything Bar's wallet panel's too), and how
 //! an order is typed and said wherever one is sent from ([`orders`]; the
 //! tests of the widgets that send one share [`trade_bench`]).
@@ -15,6 +16,7 @@
 
 pub(crate) mod access;
 pub(crate) mod accounts;
+pub(crate) mod bitcoin;
 pub(crate) mod books;
 mod clicks;
 #[cfg(test)]

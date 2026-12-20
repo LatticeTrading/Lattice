@@ -1,0 +1,1083 @@
+//! Bitcoin's network through Ferris: fees, the mempool, mining and
+//! difficulty, as mempool.space reports them.
+//!
+//! Ferris proxies mempool.space behind cached `GET` routes under
+//! `/v1/bitcoin` and projects their replies down to what a client shows;
+//! the app never asks mempool.space itself. The ones read here:
+//!
+//! - `GET /v1/bitcoin/fees` ([`Ferris::bitcoin_fees_query`]): the fee rates
+//!   mempool.space recommends for a transaction to confirm in the next
+//!   block, within half an hour, within an hour and with no hurry, the
+//!   lowest rate nodes relay, and the blocks it projects from the mempool
+//!   as it is, the next one first.
+//! - `GET /v1/bitcoin/mempool` ([`Ferris::bitcoin_mempool_query`]): what
+//!   waits unconfirmed: how many transactions, their virtual size, the fees
+//!   they pay, and the queue by fee rate (`feeHistogram`).
+//! - `GET /v1/bitcoin/mempool/history?period=`
+//!   ([`Ferris::bitcoin_mempool_history_query`]): the mempool over time, a
+//!   point a minute over two hours or a day, averages over longer.
+//! - `GET /v1/bitcoin/hashrate?period=` ([`Ferris::bitcoin_hashrate_query`]):
+//!   the network's hashrate, a point a day, and the difficulty retargets
+//!   inside the period.
+//! - `GET /v1/bitcoin/difficulty-adjustment`
+//!   ([`Ferris::bitcoin_epoch_query`]): how far the current difficulty
+//!   epoch is, and what the next retarget is estimated to be and when.
+//! - `GET /v1/bitcoin/mining/pools?period=`
+//!   ([`Ferris::bitcoin_pools_query`]): the pools ranked by the blocks they
+//!   found in the period.
+//!
+//! Units, which are easy to mix up: fee rates are satoshis per virtual
+//! byte (sat/vB) and are fractions well under 1 in a quiet mempool, so
+//! they are never rounded to whole numbers; fees and rewards are satoshis
+//! (100,000,000 to a bitcoin); `vsize` is virtual bytes (vB, a block holds
+//! about 1,000,000) and `size` plain bytes; hashrate is hashes per second;
+//! every time is Unix milliseconds. A `period` is one of the fixed values
+//! a route takes ([`Period`]); Ferris refuses any other.
+//!
+//! Every reply carries `source`, `sourceUrl`, `fetchedAt` and `stale`
+//! (`true` while Ferris serves its last good copy because mempool.space did
+//! not answer), read as its [`Credit`]: a view of this data names
+//! mempool.space and opens [`Credit::source_url`].
+//!
+//! Ferris keeps live data (fees, the mempool, the epoch, a history of two
+//! hours or a day) for 30 seconds and charts for ten minutes, and all its
+//! callers share 60 requests a minute to mempool.space. So a watched
+//! request is asked again as Ferris's own guidance says and never sooner:
+//! fees and the mempool every 30 seconds ([`LIVE_REFRESH`]), the epoch and
+//! a short history every minute ([`EPOCH_REFRESH`]), anything charted over
+//! longer every ten minutes ([`CHART_REFRESH`]).
+//!
+//! Replies are read leniently, member by member: a figure of the wrong
+//! type is no figure, a row without what names it is left out, and only a
+//! reply without its core list or object fails.
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::Ferris;
+use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
+
+/// How often watched fees and the watched mempool are asked again.
+pub const LIVE_REFRESH: Duration = Duration::from_secs(30);
+/// How often the watched epoch and a watched history of two hours or a day
+/// are asked again.
+pub const EPOCH_REFRESH: Duration = Duration::from_secs(60);
+/// How often a watched chart or ranking is asked again.
+pub const CHART_REFRESH: Duration = Duration::from_secs(10 * 60);
+/// What the data is credited to.
+pub const SOURCE: &str = "mempool.space";
+/// Where a view sends its reader when a reply names no page of its own.
+pub const SOURCE_URL: &str = "https://mempool.space";
+/// The satoshis in a bitcoin.
+pub const SATS_PER_BTC: f64 = 100_000_000.0;
+/// The virtual bytes a block holds.
+pub const BLOCK_VSIZE: f64 = 1_000_000.0;
+
+/// A stretch of time a route reports on, counted back from now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Period {
+    H2,
+    H24,
+    D3,
+    W1,
+    M1,
+    M3,
+    M6,
+    Y1,
+    Y2,
+    Y3,
+    Y4,
+    All,
+}
+
+impl Period {
+    /// Every period, shortest first.
+    pub const EVERY: [Self; 12] = [
+        Self::H2,
+        Self::H24,
+        Self::D3,
+        Self::W1,
+        Self::M1,
+        Self::M3,
+        Self::M6,
+        Self::Y1,
+        Self::Y2,
+        Self::Y3,
+        Self::Y4,
+        Self::All,
+    ];
+    /// The ones the mempool's history takes.
+    pub const MEMPOOL: [Self; 11] = [
+        Self::H2,
+        Self::H24,
+        Self::W1,
+        Self::M1,
+        Self::M3,
+        Self::M6,
+        Self::Y1,
+        Self::Y2,
+        Self::Y3,
+        Self::Y4,
+        Self::All,
+    ];
+    /// The ones the hashrate takes: its points are a day apart, so nothing
+    /// shorter than a month.
+    pub const HASHRATE: [Self; 7] = [
+        Self::M1,
+        Self::M3,
+        Self::M6,
+        Self::Y1,
+        Self::Y2,
+        Self::Y3,
+        Self::All,
+    ];
+    /// The ones the pool ranking takes.
+    pub const POOLS: [Self; 10] = [
+        Self::H24,
+        Self::D3,
+        Self::W1,
+        Self::M1,
+        Self::M3,
+        Self::M6,
+        Self::Y1,
+        Self::Y2,
+        Self::Y3,
+        Self::All,
+    ];
+
+    /// What a request and settings name it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::H2 => "2h",
+            Self::H24 => "24h",
+            Self::D3 => "3d",
+            Self::W1 => "1w",
+            Self::M1 => "1m",
+            Self::M3 => "3m",
+            Self::M6 => "6m",
+            Self::Y1 => "1y",
+            Self::Y2 => "2y",
+            Self::Y3 => "3y",
+            Self::Y4 => "4y",
+            Self::All => "all",
+        }
+    }
+
+    /// What the controls call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H2 => "2H",
+            Self::H24 => "24H",
+            Self::D3 => "3D",
+            Self::W1 => "1W",
+            Self::M1 => "1M",
+            Self::M3 => "3M",
+            Self::M6 => "6M",
+            Self::Y1 => "1Y",
+            Self::Y2 => "2Y",
+            Self::Y3 => "3Y",
+            Self::Y4 => "4Y",
+            Self::All => "All",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::EVERY.into_iter().find(|period| period.id() == id)
+    }
+
+    /// Whether Ferris keeps a series over it as live data (30 seconds),
+    /// not as a chart (ten minutes).
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::H2 | Self::H24)
+    }
+}
+
+/// What every reply says of itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Credit {
+    /// When Ferris got it from mempool.space, in Unix milliseconds.
+    pub fetched_at_ms: Option<f64>,
+    /// Ferris is serving its last good copy: mempool.space did not answer.
+    pub stale: bool,
+    /// The page of mempool.space the reply is credited to.
+    pub source_url: String,
+}
+
+impl Default for Credit {
+    fn default() -> Self {
+        Self {
+            fetched_at_ms: None,
+            stale: false,
+            source_url: SOURCE_URL.to_owned(),
+        }
+    }
+}
+
+impl Credit {
+    /// What `reply` says of itself. Its page is its `sourceUrl` while that
+    /// is a page of mempool.space's site (what a press opens outside the
+    /// app is never taken from a reply unchecked), else the site.
+    fn read(reply: &Value) -> Self {
+        let source_url = reply
+            .get("sourceUrl")
+            .and_then(Value::as_str)
+            .filter(|page| {
+                *page == SOURCE_URL
+                    || page
+                        .strip_prefix(SOURCE_URL)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .filter(|page| !page.chars().any(|c| c.is_whitespace() || c.is_control()))
+            .unwrap_or(SOURCE_URL)
+            .to_owned();
+        Self {
+            fetched_at_ms: number(reply, "fetchedAt"),
+            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
+            source_url,
+        }
+    }
+}
+
+/// The fee rates mempool.space recommends, in sat/vB.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recommended {
+    /// To confirm in the next block.
+    pub fastest: Option<f64>,
+    /// Within about half an hour.
+    pub half_hour: Option<f64>,
+    /// Within about an hour.
+    pub hour: Option<f64>,
+    /// With no hurry: twice the minimum, or the hour's when that is less.
+    pub economy: Option<f64>,
+    /// The lowest rate nodes relay: less never confirms.
+    pub minimum: Option<f64>,
+}
+
+/// A block mempool.space projects from the mempool as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectedBlock {
+    /// Its transactions' virtual size, in vB. The last block of a deep
+    /// queue stands for everything left and runs to many blocks' worth.
+    pub vsize: Option<f64>,
+    /// How many transactions it holds.
+    pub tx_count: Option<f64>,
+    /// The fees they pay together, in satoshis.
+    pub total_fees: Option<f64>,
+    /// The fee rate half its transactions pay more than, in sat/vB.
+    pub median_fee: Option<f64>,
+    /// Fee rates through it, lowest to highest, in sat/vB.
+    pub fee_range: Vec<f64>,
+}
+
+impl ProjectedBlock {
+    fn read(value: &Value) -> Option<Self> {
+        value.as_object()?;
+        let mut fee_range: Vec<f64> = value
+            .get("feeRange")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|rate| {
+                rate.as_f64()
+                    .filter(|rate| rate.is_finite() && *rate >= 0.0)
+            })
+            .collect();
+        fee_range.sort_by(f64::total_cmp);
+        Some(Self {
+            vsize: amount(value, "blockVsize"),
+            tx_count: amount(value, "txCount"),
+            total_fees: amount(value, "totalFees"),
+            median_fee: amount(value, "medianFee"),
+            fee_range,
+        })
+    }
+
+    /// How many blocks' worth of transactions it stands for: one, or more
+    /// for the last of a deep queue.
+    pub fn blocks(&self) -> f64 {
+        self.vsize
+            .map_or(1.0, |vsize| (vsize / BLOCK_VSIZE).ceil().max(1.0))
+    }
+}
+
+/// The fee market as Ferris last had it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fees {
+    pub recommended: Recommended,
+    /// The projected blocks, the next one first.
+    pub projected: Vec<ProjectedBlock>,
+    pub credit: Credit,
+}
+
+impl Fees {
+    /// The fees in `reply`; an error when it holds neither the rates nor
+    /// the projected blocks.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rates = reply.get("recommended").filter(|rates| rates.is_object());
+        let blocks = reply.get("projectedBlocks").and_then(Value::as_array);
+        if rates.is_none() && blocks.is_none() {
+            return Err(ApiError::invalid_response("the reply holds no fee rates"));
+        }
+        let rate = |name: &str| rates.and_then(|rates| amount(rates, name));
+        Ok(Self {
+            recommended: Recommended {
+                fastest: rate("fastest"),
+                half_hour: rate("halfHour"),
+                hour: rate("hour"),
+                economy: rate("economy"),
+                minimum: rate("minimum"),
+            },
+            projected: blocks
+                .into_iter()
+                .flatten()
+                .filter_map(ProjectedBlock::read)
+                .collect(),
+            credit: Credit::read(reply),
+        })
+    }
+}
+
+/// What waits unconfirmed, as Ferris last had it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mempool {
+    /// How many transactions wait.
+    pub count: Option<f64>,
+    /// Their virtual size together, in vB.
+    pub vsize: Option<f64>,
+    /// The fees they pay together, in satoshis.
+    pub total_fee: Option<f64>,
+    /// The queue by fee rate, highest first: a rate in sat/vB and the vB
+    /// waiting at it.
+    pub histogram: Vec<(f64, f64)>,
+    pub credit: Credit,
+}
+
+impl Mempool {
+    /// The mempool in `reply`; an error when it says neither how many
+    /// transactions wait nor how large they are.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let (count, vsize) = (amount(reply, "count"), amount(reply, "vsize"));
+        if count.is_none() && vsize.is_none() {
+            return Err(ApiError::invalid_response("the reply holds no mempool"));
+        }
+        let mut histogram: Vec<(f64, f64)> = reply
+            .get("feeHistogram")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|band| Some((at(band, 0)?, at(band, 1)?)))
+            .filter(|(rate, vsize)| *rate >= 0.0 && *vsize >= 0.0)
+            .collect();
+        histogram.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Ok(Self {
+            count,
+            vsize,
+            total_fee: amount(reply, "totalFee"),
+            histogram,
+            credit: Credit::read(reply),
+        })
+    }
+
+    /// The virtual bytes waiting at `rate` sat/vB or more: what is ahead of
+    /// a transaction paying it. Nothing without the queue.
+    pub fn ahead_of(&self, rate: f64) -> Option<f64> {
+        (!self.histogram.is_empty()).then(|| {
+            self.histogram
+                .iter()
+                .take_while(|(band, _)| *band >= rate)
+                .map(|(_, vsize)| vsize)
+                .sum()
+        })
+    }
+}
+
+/// The mempool at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MempoolPoint {
+    /// When, in Unix milliseconds.
+    pub time_ms: f64,
+    /// How many transactions waited (an average over a long period).
+    pub count: Option<f64>,
+    /// Their virtual size together, in vB.
+    pub vsize: Option<f64>,
+    /// What came in, in vB a second.
+    pub inflow: Option<f64>,
+    /// The lowest fee rate the node accepted, in sat/vB.
+    pub min_fee: Option<f64>,
+}
+
+/// The mempool over a period, as Ferris last had it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MempoolHistory {
+    /// The points, oldest first.
+    pub points: Vec<MempoolPoint>,
+    pub credit: Credit,
+}
+
+impl MempoolHistory {
+    /// The history in `reply`; an error when it holds no list of points.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("points")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply holds no mempool history"))?;
+        let mut points: Vec<MempoolPoint> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(MempoolPoint {
+                    time_ms: number(row, "timestamp")?,
+                    count: amount(row, "count"),
+                    vsize: amount(row, "vsize"),
+                    inflow: amount(row, "vbytesPerSecond"),
+                    min_fee: amount(row, "minFee"),
+                })
+            })
+            .collect();
+        // Oldest first, as a plot reads a series: mempool.space's minutes
+        // come a little out of order now and then.
+        points.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        points.dedup_by(|later, earlier| later.time_ms == earlier.time_ms);
+        Ok(Self {
+            points,
+            credit: Credit::read(reply),
+        })
+    }
+}
+
+/// One difficulty retarget.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Retarget {
+    /// When, in Unix milliseconds.
+    pub time_ms: f64,
+    /// The block it took effect at.
+    pub height: Option<f64>,
+    /// The difficulty from then on.
+    pub difficulty: f64,
+    /// How far it moved from the one before, in percent.
+    pub change_percent: Option<f64>,
+}
+
+/// The network's hashrate over a period, as Ferris last had it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hashrate {
+    /// A time in Unix milliseconds and the hashes a second then, a point a
+    /// day, oldest first.
+    pub hashrates: Vec<(f64, f64)>,
+    /// The retargets inside the period, oldest first.
+    pub retargets: Vec<Retarget>,
+    /// The hashrate now, in hashes a second.
+    pub current_hashrate: Option<f64>,
+    /// The difficulty now.
+    pub current_difficulty: Option<f64>,
+    pub credit: Credit,
+}
+
+impl Hashrate {
+    /// The hashrate in `reply`; an error when it holds no list of points.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("hashrates")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply holds no hashrate"))?;
+        let mut hashrates: Vec<(f64, f64)> = rows
+            .iter()
+            .filter_map(|row| Some((at(row, 0)?, at(row, 1)?)))
+            .filter(|(_, rate)| *rate >= 0.0)
+            .collect();
+        hashrates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hashrates.dedup_by(|later, earlier| later.0 == earlier.0);
+        let mut retargets: Vec<Retarget> = reply
+            .get("difficulty")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some(Retarget {
+                    time_ms: number(row, "timestamp")?,
+                    height: amount(row, "height"),
+                    difficulty: amount(row, "difficulty")?,
+                    change_percent: number(row, "changePercent"),
+                })
+            })
+            .collect();
+        retargets.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        Ok(Self {
+            hashrates,
+            retargets,
+            current_hashrate: amount(reply, "currentHashrate"),
+            current_difficulty: amount(reply, "currentDifficulty"),
+            credit: Credit::read(reply),
+        })
+    }
+}
+
+/// The current difficulty epoch, as Ferris last had it. An epoch is 2,016
+/// blocks, after which the difficulty is set again so that blocks come ten
+/// minutes apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Epoch {
+    /// How much of the epoch is mined, in percent.
+    pub progress_percent: Option<f64>,
+    /// What the next retarget is estimated to move the difficulty by, in
+    /// percent.
+    pub estimated_change_percent: Option<f64>,
+    /// When it is estimated to come, in Unix milliseconds.
+    pub estimated_retarget_at_ms: Option<f64>,
+    /// The blocks left until it.
+    pub remaining_blocks: Option<f64>,
+    /// The time left until it as of the reply, in milliseconds.
+    pub remaining_time_ms: Option<f64>,
+    /// What the last retarget moved the difficulty by, in percent.
+    pub previous_change_percent: Option<f64>,
+    /// The block the next retarget takes effect at.
+    pub next_retarget_height: Option<f64>,
+    /// How far apart this epoch's blocks have come, in milliseconds.
+    pub avg_block_time_ms: Option<f64>,
+    pub credit: Credit,
+}
+
+impl Epoch {
+    /// The epoch in `reply`; an error when it says neither how far the
+    /// epoch is nor what is left of it.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let progress = amount(reply, "progressPercent");
+        let remaining = amount(reply, "remainingBlocks");
+        if progress.is_none() && remaining.is_none() {
+            return Err(ApiError::invalid_response(
+                "the reply holds no difficulty epoch",
+            ));
+        }
+        Ok(Self {
+            progress_percent: progress.map(|percent| percent.min(100.0)),
+            estimated_change_percent: number(reply, "estimatedChangePercent"),
+            estimated_retarget_at_ms: amount(reply, "estimatedRetargetAt"),
+            remaining_blocks: remaining,
+            remaining_time_ms: amount(reply, "remainingTimeMs"),
+            previous_change_percent: number(reply, "previousChangePercent"),
+            next_retarget_height: amount(reply, "nextRetargetHeight"),
+            avg_block_time_ms: amount(reply, "avgBlockTimeMs"),
+            credit: Credit::read(reply),
+        })
+    }
+}
+
+/// One mining pool of a ranking.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pool {
+    /// What mempool.space's routes know it by (`foundryusa`).
+    pub slug: String,
+    pub name: String,
+    /// Its place by blocks found, from 1.
+    pub rank: Option<f64>,
+    /// The blocks it found in the period.
+    pub block_count: Option<f64>,
+    /// Its part of every block found in the period, from 0 to 1.
+    pub share: Option<f64>,
+    /// Its blocks that held the coinbase transaction only.
+    pub empty_blocks: Option<f64>,
+    /// How alike its blocks were to the ones mempool.space projected, in
+    /// percent (a block's "health").
+    pub avg_match_rate: Option<f64>,
+    /// How its blocks' fees compared with the projected ones', as a
+    /// fraction: `-0.02` is 2% less than expected.
+    pub avg_fee_delta: Option<f64>,
+}
+
+impl Pool {
+    fn read(value: &Value) -> Option<Self> {
+        let name = string(value, "name")?;
+        Some(Self {
+            slug: string(value, "slug").unwrap_or_else(|| name.to_lowercase()),
+            name,
+            rank: amount(value, "rank"),
+            block_count: amount(value, "blockCount"),
+            share: amount(value, "share"),
+            empty_blocks: amount(value, "emptyBlocks"),
+            avg_match_rate: amount(value, "avgMatchRate"),
+            avg_fee_delta: number(value, "avgFeeDelta"),
+        })
+    }
+}
+
+/// The mining pools over a period, as Ferris last had them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pools {
+    /// The pools, the one that found most blocks first.
+    pub pools: Vec<Pool>,
+    /// Every block found in the period.
+    pub block_count: Option<f64>,
+    /// The network's hashrate estimated from them, in hashes a second.
+    pub estimated_hashrate: Option<f64>,
+    pub credit: Credit,
+}
+
+impl Pools {
+    /// The ranking in `reply`; an error when it lists no pools.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("pools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no mining pools"))?;
+        Ok(Self {
+            pools: rows.iter().filter_map(Pool::read).collect(),
+            block_count: amount(reply, "blockCount"),
+            estimated_hashrate: amount(reply, "estimatedHashrate"),
+            credit: Credit::read(reply),
+        })
+    }
+}
+
+/// The finite number `value` holds as `name`.
+fn number(value: &Value, name: &str) -> Option<f64> {
+    value
+        .get(name)?
+        .as_f64()
+        .filter(|number| number.is_finite())
+}
+
+/// [`number`] for what is counted or measured: one below zero is no
+/// figure.
+fn amount(value: &Value, name: &str) -> Option<f64> {
+    number(value, name).filter(|number| *number >= 0.0)
+}
+
+/// The finite number at `place` of the list `value` is.
+fn at(value: &Value, place: usize) -> Option<f64> {
+    value
+        .get(place)?
+        .as_f64()
+        .filter(|number| number.is_finite())
+}
+
+/// The text `value` holds as `name`, when it says anything.
+fn string(value: &Value, name: &str) -> Option<String> {
+    let text = value.get(name)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// What the connection panel calls a request for `detail`.
+fn subject(detail: &str) -> Subject {
+    Subject {
+        exchange: String::new(),
+        name: "Bitcoin network".to_owned(),
+        detail: detail.to_owned(),
+    }
+}
+
+impl Ferris {
+    /// The request for `path` under `/v1/bitcoin`, read by `read`: shared
+    /// by everything asking the same, and asked again every `refresh`
+    /// while watched.
+    fn bitcoin_query<T: 'static>(
+        &self,
+        path: String,
+        refresh: Duration,
+        detail: &str,
+        read: fn(&Value) -> Result<T, ApiError>,
+    ) -> QuerySpec<T> {
+        let http = self.http.clone();
+        let key = format!("ferris:bitcoin:{path}");
+        QuerySpec::new(key, move || {
+            let (http, path) = (http.clone(), format!("/v1/bitcoin/{path}"));
+            async move { read(&http.get::<Value>(&path).await?) }
+        })
+        .refresh_every(refresh)
+        .subject(subject(detail))
+    }
+
+    /// The recommended fee rates and the projected blocks, asked again
+    /// every [`LIVE_REFRESH`] while watched.
+    pub fn bitcoin_fees_query(&self) -> QuerySpec<Fees> {
+        self.bitcoin_query(
+            "fees".to_owned(),
+            LIVE_REFRESH,
+            "Fee rates and projected blocks",
+            Fees::read,
+        )
+    }
+
+    /// Watches the fee market.
+    pub fn watch_bitcoin_fees(&self) -> Watch<Fees> {
+        self.queries.watch(self.bitcoin_fees_query())
+    }
+
+    /// What waits unconfirmed, asked again every [`LIVE_REFRESH`] while
+    /// watched.
+    pub fn bitcoin_mempool_query(&self) -> QuerySpec<Mempool> {
+        self.bitcoin_query("mempool".to_owned(), LIVE_REFRESH, "Mempool", Mempool::read)
+    }
+
+    /// Watches the mempool.
+    pub fn watch_bitcoin_mempool(&self) -> Watch<Mempool> {
+        self.queries.watch(self.bitcoin_mempool_query())
+    }
+
+    /// The mempool over `period`, asked again every [`EPOCH_REFRESH`]
+    /// while watched over two hours or a day, every [`CHART_REFRESH`] over
+    /// longer.
+    pub fn bitcoin_mempool_history_query(&self, period: Period) -> QuerySpec<MempoolHistory> {
+        let refresh = if period.is_live() {
+            EPOCH_REFRESH
+        } else {
+            CHART_REFRESH
+        };
+        self.bitcoin_query(
+            format!("mempool/history?period={}", period.id()),
+            refresh,
+            &format!("Mempool history · {}", period.label()),
+            MempoolHistory::read,
+        )
+    }
+
+    /// Watches the mempool over `period`.
+    pub fn watch_bitcoin_mempool_history(&self, period: Period) -> Watch<MempoolHistory> {
+        self.queries
+            .watch(self.bitcoin_mempool_history_query(period))
+    }
+
+    /// The hashrate over `period` with its retargets, asked again every
+    /// [`CHART_REFRESH`] while watched.
+    pub fn bitcoin_hashrate_query(&self, period: Period) -> QuerySpec<Hashrate> {
+        self.bitcoin_query(
+            format!("hashrate?period={}", period.id()),
+            CHART_REFRESH,
+            &format!("Hashrate and difficulty · {}", period.label()),
+            Hashrate::read,
+        )
+    }
+
+    /// Watches the hashrate over `period`.
+    pub fn watch_bitcoin_hashrate(&self, period: Period) -> Watch<Hashrate> {
+        self.queries.watch(self.bitcoin_hashrate_query(period))
+    }
+
+    /// The current difficulty epoch, asked again every [`EPOCH_REFRESH`]
+    /// while watched.
+    pub fn bitcoin_epoch_query(&self) -> QuerySpec<Epoch> {
+        self.bitcoin_query(
+            "difficulty-adjustment".to_owned(),
+            EPOCH_REFRESH,
+            "Difficulty epoch",
+            Epoch::read,
+        )
+    }
+
+    /// Watches the current difficulty epoch.
+    pub fn watch_bitcoin_epoch(&self) -> Watch<Epoch> {
+        self.queries.watch(self.bitcoin_epoch_query())
+    }
+
+    /// The mining pools ranked over `period`, asked again every
+    /// [`CHART_REFRESH`] while watched.
+    pub fn bitcoin_pools_query(&self, period: Period) -> QuerySpec<Pools> {
+        self.bitcoin_query(
+            format!("mining/pools?period={}", period.id()),
+            CHART_REFRESH,
+            &format!("Mining pools · {}", period.label()),
+            Pools::read,
+        )
+    }
+
+    /// Watches the mining pools ranked over `period`.
+    pub fn watch_bitcoin_pools(&self, period: Period) -> Watch<Pools> {
+        self.queries.watch(self.bitcoin_pools_query(period))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn periods_go_by_the_ids_ferris_takes() {
+        assert!(
+            Period::EVERY
+                .iter()
+                .all(|period| Period::from_id(period.id()) == Some(*period))
+        );
+        assert_eq!(Period::from_id("2H"), None);
+        assert_eq!(Period::from_id("5y"), None);
+        // Each route's own are among them, and only the short ones are
+        // live.
+        for period in Period::MEMPOOL
+            .iter()
+            .chain(&Period::HASHRATE)
+            .chain(&Period::POOLS)
+        {
+            assert!(Period::EVERY.contains(period));
+        }
+        assert!(!Period::MEMPOOL.contains(&Period::D3));
+        assert!(!Period::HASHRATE.contains(&Period::W1));
+        assert!(!Period::POOLS.contains(&Period::H2));
+        let live: Vec<Period> = Period::EVERY
+            .into_iter()
+            .filter(|period| period.is_live())
+            .collect();
+        assert_eq!(live, [Period::H2, Period::H24]);
+    }
+
+    #[test]
+    fn fees_keep_their_fractions_and_survive_damage() {
+        // As the live route answered on 2026-12-20, cut to two blocks.
+        let fees = Fees::read(&json!({
+            "source": "mempool.space", "sourceUrl": "https://mempool.space",
+            "fetchedAt": 1_797_759_126_700_u64, "stale": false,
+            "recommended": {
+                "fastest": 1.0, "halfHour": 0.5, "hour": 0.235, "economy": 0.2, "minimum": 0.1,
+            },
+            "projectedBlocks": [
+                { "blockSize": 1_860_374.0, "blockVsize": 997_877.75, "txCount": 5344,
+                  "totalFees": 791_090.0, "medianFee": 0.2364,
+                  "feeRange": [0.234, 0.236, 0.236, 0.236, 0.236, 1.203, 30.16] },
+                { "blockSize": 106_532_864.0, "blockVsize": 32_142_506.75, "txCount": 52_942,
+                  "totalFees": 3_842_845.0, "medianFee": 0.12,
+                  "feeRange": [0.1, 0.1, 0.104, 0.105, 0.12, 0.12, 0.12, 0.12, 0.12, 0.15, 0.175] },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(fees.recommended.hour, Some(0.235));
+        assert_eq!(fees.recommended.minimum, Some(0.1));
+        assert_eq!(fees.projected.len(), 2);
+        let next = &fees.projected[0];
+        assert_eq!(
+            (next.vsize, next.tx_count, next.total_fees, next.median_fee),
+            (
+                Some(997_877.75),
+                Some(5344.0),
+                Some(791_090.0),
+                Some(0.2364)
+            )
+        );
+        assert_eq!(
+            (next.fee_range.first(), next.fee_range.last()),
+            (Some(&0.234), Some(&30.16))
+        );
+        // The last block of a deep queue stands for many.
+        assert_eq!(next.blocks(), 1.0);
+        assert_eq!(fees.projected[1].blocks(), 33.0);
+        assert_eq!(fees.credit.fetched_at_ms, Some(1_797_759_126_700.0));
+        assert!(!fees.credit.stale);
+
+        // A figure of the wrong type is no figure; what is no block is
+        // left out; the rates alone are a reply.
+        let damaged = Fees::read(&json!({
+            "stale": true,
+            "recommended": { "fastest": "1", "halfHour": null, "hour": -2.0, "economy": 0.2 },
+            "projectedBlocks": [7, { "medianFee": 0.3, "feeRange": [2.0, "x", 0.5] }],
+        }))
+        .unwrap();
+        assert_eq!(
+            damaged.recommended,
+            Recommended {
+                economy: Some(0.2),
+                ..Recommended::default()
+            }
+        );
+        assert_eq!(damaged.projected.len(), 1);
+        assert_eq!(damaged.projected[0].fee_range, [0.5, 2.0]);
+        assert_eq!(damaged.projected[0].vsize, None);
+        assert!(damaged.credit.stale);
+        assert!(Fees::read(&json!({ "recommended": { "fastest": 1.0 } })).is_ok());
+        assert_eq!(
+            Fees::read(&json!({ "code": "UPSTREAM_ERROR" }))
+                .unwrap_err()
+                .code,
+            "INVALID_RESPONSE"
+        );
+    }
+
+    #[test]
+    fn the_mempool_says_what_is_ahead_of_a_fee_rate() {
+        let mempool = Mempool::read(&json!({
+            "source": "mempool.space", "sourceUrl": "https://mempool.space",
+            "fetchedAt": 1_797_759_126_796_u64, "stale": false,
+            "count": 102_949, "vsize": 39_103_561, "totalFee": 5_929_574.0,
+            "feeHistogram": [[0.10000101, 99_129.0], [30.2, 50_000.0], [1.0, 60_000.0],
+                             ["x", 1.0], [0.0, 28_552.0]],
+        }))
+        .unwrap();
+        assert_eq!(
+            (mempool.count, mempool.vsize, mempool.total_fee),
+            (Some(102_949.0), Some(39_103_561.0), Some(5_929_574.0))
+        );
+        // Highest rate first, whatever the reply's order.
+        assert_eq!(mempool.histogram.len(), 4);
+        assert_eq!(mempool.histogram[0], (30.2, 50_000.0));
+        assert_eq!(mempool.ahead_of(31.0), Some(0.0));
+        assert_eq!(mempool.ahead_of(1.0), Some(110_000.0));
+        assert_eq!(mempool.ahead_of(0.0), Some(237_681.0));
+
+        let bare = Mempool::read(&json!({ "count": 5 })).unwrap();
+        assert_eq!((bare.vsize, bare.total_fee), (None, None));
+        assert_eq!(bare.ahead_of(1.0), None);
+        assert!(Mempool::read(&json!({ "feeHistogram": [] })).is_err());
+    }
+
+    #[test]
+    fn a_mempool_history_reads_oldest_first() {
+        // Two hours and a day carry `totalFee`; longer periods do not, and
+        // average their counts.
+        let history = MempoolHistory::read(&json!({
+            "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mempool",
+            "fetchedAt": 1_797_759_127_000_u64, "stale": false, "period": "24h",
+            "points": [
+                { "timestamp": 1_797_758_698_000_u64, "count": 104_640.0, "vsize": 39_651_989.0,
+                  "vbytesPerSecond": 567.0, "minFee": 0.1, "totalFee": 7_029_332.0 },
+                { "timestamp": 1_797_758_578_000_u64, "count": 104_422.5, "vsize": 39_586_734.4,
+                  "vbytesPerSecond": 474.4, "minFee": 0.100_000_001_490_116_12 },
+                { "timestamp": 1_797_758_698_000_u64, "count": 1.0 },
+                { "count": 9.0 },
+                { "timestamp": 1_797_758_758_000_u64, "count": null, "vsize": "big" },
+            ],
+        }))
+        .unwrap();
+        let times: Vec<f64> = history.points.iter().map(|point| point.time_ms).collect();
+        assert_eq!(
+            times,
+            [
+                1_797_758_578_000.0,
+                1_797_758_698_000.0,
+                1_797_758_758_000.0
+            ]
+        );
+        assert_eq!(history.points[0].count, Some(104_422.5));
+        assert_eq!(history.points[0].inflow, Some(474.4));
+        assert_eq!(history.points[1].vsize, Some(39_651_989.0));
+        assert_eq!(
+            (history.points[2].count, history.points[2].vsize),
+            (None, None)
+        );
+        assert_eq!(
+            history.credit.source_url,
+            "https://mempool.space/graphs/mempool"
+        );
+        assert!(
+            MempoolHistory::read(&json!({ "points": [] }))
+                .unwrap()
+                .points
+                .is_empty()
+        );
+        assert!(MempoolHistory::read(&json!({ "period": "24h" })).is_err());
+    }
+
+    #[test]
+    fn a_hashrate_reads_its_points_and_its_retargets() {
+        let hashrate = Hashrate::read(&json!({
+            "source": "mempool.space",
+            "sourceUrl": "https://mempool.space/graphs/mining/hashrate-difficulty",
+            "fetchedAt": 1_797_759_142_103_u64, "stale": false, "period": "3m",
+            "currentHashrate": 9.218_451_765_141_103e20,
+            "currentDifficulty": 134_676_186_573_113.9,
+            "hashrates": [
+                [1_797_638_400_000_u64, 7.889_562_370_513_639e20],
+                [1_797_724_800_000_u64, 8.932_948_554_327_941e20],
+                [1_797_724_800_000_u64, 1.0],
+                [null, 2.0],
+            ],
+            "difficulty": [
+                { "timestamp": 1_797_059_800_000_u64, "height": 979_776,
+                  "difficulty": 134_676_186_573_113.9, "changePercent": -7.176_798_582_077_026 },
+                { "timestamp": 1_795_756_640_000_u64, "height": 977_760,
+                  "difficulty": 145_088_938_867_954.3, "changePercent": 7.613_694_667_816_162 },
+                { "timestamp": 1_795_756_640_001_u64, "height": 1 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(hashrate.hashrates.len(), 2);
+        assert_eq!(hashrate.hashrates[1].1, 8.932_948_554_327_941e20);
+        assert_eq!(hashrate.current_hashrate, Some(9.218_451_765_141_103e20));
+        assert_eq!(hashrate.current_difficulty, Some(134_676_186_573_113.9));
+        assert_eq!(hashrate.retargets.len(), 2);
+        assert_eq!(hashrate.retargets[0].height, Some(977_760.0));
+        assert_eq!(
+            hashrate.retargets[1].change_percent,
+            Some(-7.176_798_582_077_026)
+        );
+        assert!(Hashrate::read(&json!({ "difficulty": [] })).is_err());
+    }
+
+    #[test]
+    fn an_epoch_reads_how_far_it_is_and_what_comes() {
+        let epoch = Epoch::read(&json!({
+            "source": "mempool.space", "sourceUrl": "https://mempool.space/mining",
+            "fetchedAt": 1_797_759_127_329_u64, "stale": false,
+            "progressPercent": 56.101_190_476_190_474,
+            "estimatedChangePercent": -2.878_052_756_435_834,
+            "estimatedRetargetAt": 1_798_306_345_510_u64, "remainingBlocks": 885,
+            "remainingTimeMs": 547_218_510, "previousChangePercent": -7.176_806_430_652_192,
+            "previousRetargetAt": 1_797_059_800_000_u64, "nextRetargetHeight": 981_792,
+            "avgBlockTimeMs": 618_326, "adjustedAvgBlockTimeMs": 618_326,
+            "expectedBlocks": 1165.545,
+        }))
+        .unwrap();
+        assert_eq!(epoch.progress_percent, Some(56.101_190_476_190_474));
+        assert_eq!(epoch.estimated_change_percent, Some(-2.878_052_756_435_834));
+        assert_eq!(epoch.remaining_blocks, Some(885.0));
+        assert_eq!(epoch.remaining_time_ms, Some(547_218_510.0));
+        assert_eq!(epoch.next_retarget_height, Some(981_792.0));
+        assert_eq!(epoch.credit.source_url, "https://mempool.space/mining");
+        // A change may be below zero; what is counted may not.
+        let odd = Epoch::read(&json!({ "progressPercent": 120.0, "remainingBlocks": -3 })).unwrap();
+        assert_eq!(
+            (odd.progress_percent, odd.remaining_blocks),
+            (Some(100.0), None)
+        );
+        assert!(Epoch::read(&json!({ "estimatedChangePercent": 1.0 })).is_err());
+    }
+
+    #[test]
+    fn a_ranking_reads_its_pools_and_leaves_out_the_nameless() {
+        let pools = Pools::read(&json!({
+            "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/pools",
+            "fetchedAt": 1_797_759_143_169_u64, "stale": false, "period": "1w",
+            "blockCount": 951, "estimatedHashrate": 8.833_780_791_867_59e20,
+            "estimatedHashrate3d": 8.3e20, "estimatedHashrate1w": 9.0e20,
+            "pools": [
+                { "slug": "foundryusa", "name": "Foundry USA", "link": "https://foundrydigital.com",
+                  "rank": 1, "blockCount": 236, "share": 0.248_159_831_756_046_28,
+                  "emptyBlocks": 0, "avgMatchRate": 99.98, "avgFeeDelta": -0.018_919_38 },
+                { "slug": "nameless", "rank": 2 },
+                { "name": "Public Pool", "rank": 16, "blockCount": 1, "share": null,
+                  "emptyBlocks": "none", "avgMatchRate": 100.0, "avgFeeDelta": 0.02 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(pools.block_count, Some(951.0));
+        assert_eq!(pools.estimated_hashrate, Some(8.833_780_791_867_59e20));
+        assert_eq!(pools.pools.len(), 2);
+        let foundry = &pools.pools[0];
+        assert_eq!(
+            (foundry.slug.as_str(), foundry.rank, foundry.block_count),
+            ("foundryusa", Some(1.0), Some(236.0))
+        );
+        assert_eq!(foundry.avg_fee_delta, Some(-0.018_919_38));
+        let public = &pools.pools[1];
+        assert_eq!(public.slug, "public pool");
+        assert_eq!((public.share, public.empty_blocks), (None, None));
+        assert_eq!(public.avg_fee_delta, Some(0.02));
+        assert!(Pools::read(&json!({ "blockCount": 1 })).is_err());
+    }
+
+    #[test]
+    fn a_credit_opens_only_a_page_of_mempool_space() {
+        let page = |url: Value| Credit::read(&json!({ "sourceUrl": url })).source_url;
+        assert_eq!(
+            page(json!("https://mempool.space/mining")),
+            "https://mempool.space/mining"
+        );
+        assert_eq!(page(json!("https://mempool.space")), SOURCE_URL);
+        for other in [
+            json!("https://mempool.space.evil.example/x"),
+            json!("http://mempool.space/mining"),
+            json!("https://mempool.space/a b"),
+            json!("javascript:alert(1)"),
+            json!(7),
+        ] {
+            assert_eq!(page(other), SOURCE_URL);
+        }
+        assert_eq!(Credit::read(&json!({})), Credit::default());
+    }
+}

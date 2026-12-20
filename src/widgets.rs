@@ -21,6 +21,10 @@ mod registry;
 mod account_performance;
 mod account_summary;
 mod basis_monitor;
+mod bitcoin_fees;
+mod bitcoin_hashrate;
+mod bitcoin_mempool;
+mod bitcoin_mining_pools;
 mod book_imbalance;
 mod chart;
 mod correlation_matrix;
@@ -54,6 +58,10 @@ registry::registry! {
     account_performance::AccountPerformance,
     account_summary::AccountSummary,
     basis_monitor::BasisMonitor,
+    bitcoin_fees::BitcoinFees,
+    bitcoin_hashrate::BitcoinHashrate,
+    bitcoin_mempool::BitcoinMempool,
+    bitcoin_mining_pools::BitcoinMiningPools,
     book_imbalance::BookImbalance,
     chart::Chart,
     correlation_matrix::CorrelationMatrix,
