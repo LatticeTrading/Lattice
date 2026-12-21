@@ -282,18 +282,26 @@ fn a_widgets_own_series_is_read_at_its_bars_and_fitted_with_them() {
 
     // The fitted prices make room for what else the widget draws on the
     // bars under the plot, which it is asked about by their numbers.
-    let wider = Scene::build_with(&bars, &view, Mode::Candles, 500.0, 300.0, |from, to| {
-        assert_eq!((from, to), (1_000, 2_000));
-        Some((500.0, 2_500.0))
-    });
+    let wider = Scene::build_with(
+        &bars,
+        None,
+        &view,
+        Mode::Candles,
+        500.0,
+        300.0,
+        |from, to| {
+            assert_eq!((from, to), (1_000, 2_000));
+            Some((500.0, 2_500.0))
+        },
+    );
     assert_eq!(wider.fit, Prices::fitting(500.0, 2_500.0));
     assert_eq!(wider.prices, wider.fit);
     let within = |_, _| Some((1_200.0, 1_300.0));
-    let within = Scene::build_with(&bars, &view, Mode::Candles, 500.0, 300.0, within);
+    let within = Scene::build_with(&bars, None, &view, Mode::Candles, 500.0, 300.0, within);
     assert_eq!(within.fit, scene.fit);
     // Nothing is asked about a plot without a bar.
     let none = |_, _| -> Option<(f64, f64)> { panic!("no bar is under the plot") };
-    Scene::build_with(&[], &view, Mode::Candles, 500.0, 300.0, none);
+    Scene::build_with(&[], None, &view, Mode::Candles, 500.0, 300.0, none);
 }
 
 #[test]
@@ -653,7 +661,7 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
     let view = Viewport::showing(4.0);
     let plain = Scene::build(&bars, &view, Mode::Candles, 96.0, 64.0);
     let build = |drawn: Option<&[Candle]>| {
-        Scene::build_drawn(&bars, drawn, &view, Mode::Candles, 96.0, 64.0, |_, _| None)
+        Scene::build_with(&bars, drawn, &view, Mode::Candles, 96.0, 64.0, |_, _| None)
     };
     let scene = build(Some(&drawn));
     // The prices fit what is drawn, so none of it is cut off...
@@ -674,7 +682,7 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
     assert_eq!(scene.last, plain.last);
     assert_eq!(scene.last.map(|last| last.close), Some(13.0));
     // What else a widget draws is still made room for.
-    let wider = Scene::build_drawn(
+    let wider = Scene::build_with(
         &bars,
         Some(&drawn),
         &view,
@@ -703,7 +711,7 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
         .collect();
     let scene_at = |pan: f64| {
         let view = Viewport::showing(1_000.0).panned(pan, 2_000);
-        Scene::build_drawn(
+        Scene::build_with(
             &bars,
             Some(&drawn),
             &view,

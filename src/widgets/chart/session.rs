@@ -414,7 +414,7 @@ impl ChartSession {
                         let ends = plot.viewport.get_untracked().held(added, bars.len());
                         let ends = ends.window(bars.len()).1.ceil().max(0.0) as usize;
                         let frame =
-                            plot.frame_drawn(bars, redrawn.as_deref(), added, mode, |from, to| {
+                            plot.frame_with(bars, redrawn.as_deref(), added, mode, |from, to| {
                                 computed.0.room(
                                     redrawn.as_deref().unwrap_or(bars),
                                     from,

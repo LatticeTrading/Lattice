@@ -11,7 +11,7 @@
 //! - Heikin-Ashi: each candle averaged with the ones before it
 //!   ([`heikin_ashi`]). The plot draws those bars and fits its prices to
 //!   them, while everything it says of a bar stays the venue's
-//!   ([`Plot::frame_drawn`](crate::widgets::common::plot::Plot::frame_drawn)).
+//!   ([`Plot::frame_with`](crate::widgets::common::plot::Plot::frame_with)).
 //!   A Heikin-Ashi bar reaches at least as high and as low as its candle,
 //!   so the venue's newest price is never off a plot that fits them.
 //! - Hollow candles: a rising candle's body is an outline.

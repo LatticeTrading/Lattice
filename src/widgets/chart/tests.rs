@@ -286,7 +286,7 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
     let scene = |style: Style| {
         let redrawn = Redrawn::default();
         let drawn = redrawn.of(Some(style), &bars);
-        Scene::build_drawn(
+        Scene::build_with(
             &bars,
             drawn.as_deref(),
             &view,
@@ -2312,10 +2312,18 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     assert_eq!(computed.reach(100, 110), Some((550.0, 550.0)));
     let alone = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((alone.left, alone.right), (60.0, 110.0));
-    let fitted = Scene::build_with(&bars, &view, Mode::Candles, 500.0, 116.0, |from, to| {
-        assert_eq!((from, to), (60, 100));
-        computed.room(&bars, from, 110)
-    });
+    let fitted = Scene::build_with(
+        &bars,
+        None,
+        &view,
+        Mode::Candles,
+        500.0,
+        116.0,
+        |from, to| {
+            assert_eq!((from, to), (60, 100));
+            computed.room(&bars, from, 110)
+        },
+    );
     // Under them it asks for nothing: only the margin grows with the span.
     assert!(
         fitted.fit.low > 80.0 && alone.fit.low > 80.0,

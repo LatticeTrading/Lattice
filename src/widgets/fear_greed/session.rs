@@ -453,8 +453,8 @@ impl FearGreedSession {
                     }
                     // The whole scale shows, whatever the readings are:
                     // the bands stay where they are from range to range.
-                    let (held, scene) =
-                        plot.frame_with(&series, 0, Mode::Signed, |_, _| Some(fitted_scale()));
+                    let (held, scene) = plot
+                        .frame_with(&series, None, 0, Mode::Signed, |_, _| Some(fitted_scale()));
                     // Greed above the middle, fear below.
                     let scene = scene.with_baseline(MIDDLE);
                     batch(|| {

@@ -8,7 +8,7 @@
 //!   highest high, lowest low, last close). Buckets are counted from the
 //!   series' first bar, not from the plot's edge as the old engine's were,
 //!   so panning never changes which bars a bucket holds.
-//! - Bars drawn another way than they are ([`Scene::build_drawn`]: the
+//! - Bars drawn another way than they are ([`Scene::build_with`]: the
 //!   Chart's Heikin-Ashi): the widget gives a bar to draw for each bar of
 //!   the series, made from the whole series, and those are merged into
 //!   the same buckets afterwards. A drawn bar depends on the ones before
@@ -121,7 +121,7 @@ pub(crate) struct Scene {
     /// reads the newest bucket with the newest bars panned out of view (a
     /// legend with the pointer off the plot).
     pub newest: Option<Candle>,
-    /// The tiles draw other bars than the buckets' ([`Self::build_drawn`]).
+    /// The tiles draw other bars than the buckets' ([`Self::build_with`]).
     pub redrawn: bool,
     pub tiles: Vec<Tile>,
     /// The panes under the plot, top to bottom: none until the plot gives
@@ -142,32 +142,22 @@ impl Scene {
     /// What a plot of `width` by `height` points shows of `bars` through
     /// `view`.
     pub fn build(bars: &[Candle], view: &Viewport, mode: Mode, width: f32, height: f32) -> Self {
-        Self::build_with(bars, view, mode, width, height, |_, _| None)
+        Self::build_with(bars, None, view, mode, width, height, |_, _| None)
     }
 
     /// [`Self::build`] for a widget that draws more than the bars over
-    /// them (the Chart's indicators): `also` gets the bars under the plot
-    /// (the first's number and the one past the last's) and gives the
-    /// lowest and highest price of what else is drawn on them, if anything,
-    /// which the fitted range makes room for too.
+    /// them, or draws its bars another way than they are.
+    ///
+    /// - `drawn`, when given, is a bar for each of `bars` as it is drawn
+    ///   (the Chart's Heikin-Ashi). The tiles and the fitted range are of
+    ///   those, merged into the same buckets; the buckets the scene keeps
+    ///   ([`Self::buckets`], which the crosshair reads) and the newest
+    ///   close it marks stay `bars`' own.
+    /// - `also` gets the bars under the plot (the first's number and the
+    ///   one past the last's) and gives the lowest and highest price of
+    ///   what else is drawn on them (the Chart's indicators), if anything,
+    ///   which the fitted range makes room for too.
     pub fn build_with(
-        bars: &[Candle],
-        view: &Viewport,
-        mode: Mode,
-        width: f32,
-        height: f32,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
-    ) -> Self {
-        Self::build_drawn(bars, None, view, mode, width, height, also)
-    }
-
-    /// [`Self::build_with`] for a widget that draws its bars another way
-    /// than they are (the Chart's Heikin-Ashi): `drawn`, when given, is a
-    /// bar for each of `bars` as it is drawn. The tiles and the fitted
-    /// range are of those, merged into the same buckets; the buckets the
-    /// scene keeps ([`Self::buckets`], which the crosshair reads) and the
-    /// newest close it marks stay `bars`' own.
-    pub fn build_drawn(
         bars: &[Candle],
         drawn: Option<&[Candle]>,
         view: &Viewport,
