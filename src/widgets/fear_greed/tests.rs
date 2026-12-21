@@ -30,6 +30,7 @@ use crate::{
         common::{
             defillama::workspace_of,
             figures::{NONE, Sign},
+            plot::{GRID_ROWS, Prices},
         },
     },
 };
@@ -154,15 +155,17 @@ fn the_plot_shows_the_whole_scale_whatever_the_readings_are() {
     // the scale and a tenth past each end.
     let (low, high) = session::fitted_scale();
     assert!(low < 0.0 && high > 100.0);
-    // (8% of what it fits, above and below, as `Prices::fitting` adds).
-    let room = (high - low) * 0.08;
-    let (bottom, top) = (low - room, high + room);
+    let Prices {
+        low: bottom,
+        high: top,
+    } = Prices::fitting(low, high);
     assert!((bottom - PLOT_LOW).abs() < 1e-9, "{bottom}");
     assert!((top - PLOT_HIGH).abs() < 1e-9, "{top}");
-    // So the grid's six rows are on round values, and nothing is written
-    // past the scale's ends.
-    let lines: Vec<String> = (0..=6)
-        .map(|row| session::axis_text(top - f64::from(row) / 6.0 * (top - bottom)))
+    // So the grid's rows are on round values, and nothing is written past
+    // the scale's ends.
+    let rows = f64::from(GRID_ROWS);
+    let lines: Vec<String> = (0..=GRID_ROWS as u8)
+        .map(|row| session::axis_text(top - f64::from(row) / rows * (top - bottom)))
         .collect();
     assert_eq!(lines, ["", "90", "70", "50", "30", "10", ""]);
     assert_eq!(session::axis_text(0.2), "0");

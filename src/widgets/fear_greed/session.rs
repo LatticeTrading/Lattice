@@ -21,7 +21,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Viewport},
+        plot::{self, FIT_ROOM, Mode, Plot, Viewport},
         request::{Standing, Words},
     },
 };
@@ -38,9 +38,6 @@ pub(super) const MIDDLE: f64 = 50.0;
 /// grid (10, 30, 50, 70, 90).
 pub(super) const PLOT_LOW: f64 = LOWEST - 10.0;
 pub(super) const PLOT_HIGH: f64 = HIGHEST + 10.0;
-/// The room the plot leaves above and below what it fits, as a share of
-/// what it fits (`Prices::fitting`'s).
-const FIT_ROOM: f64 = 0.08;
 
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading the index...";

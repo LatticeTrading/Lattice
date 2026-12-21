@@ -60,6 +60,9 @@ use std::{
 
 use nsh_core::prelude::*;
 
+/// The grid's rows, which a widget's tests read the lines it writes on.
+#[cfg(test)]
+pub(crate) use self::shader::GRID_ROWS;
 pub(crate) use self::{
     block::{LINE, figure, plot_block},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
@@ -70,7 +73,7 @@ pub(crate) use self::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
         header_end, paned_view, plot_view,
     },
-    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, Prices, Viewport},
+    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };
 use super::Shared;
 use crate::data::ferris::Candle;

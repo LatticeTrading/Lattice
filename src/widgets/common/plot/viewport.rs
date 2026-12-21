@@ -17,6 +17,9 @@ const MAX_VISIBLE: f64 = 25_000.0;
 /// The slots a new plot of candles and a new one of ticks show.
 pub(crate) const DEFAULT_CANDLES: f64 = 220.0;
 pub(crate) const DEFAULT_TICKS: f64 = 700.0;
+/// The room a fitted range leaves above and below what it fits, as a share
+/// of what it fits (the old chart's 8%).
+pub(crate) const FIT_ROOM: f64 = 0.08;
 
 /// A price range, low to high.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,8 +34,8 @@ impl Prices {
     }
 
     /// The range that shows prices from `low` to `high` as the old chart
-    /// fitted them: 8% of room above and below, a flat range opened by 1%
-    /// of its price first.
+    /// fitted them: [`FIT_ROOM`] above and below, a flat range opened by
+    /// 1% of its price first.
     pub fn fitting(low: f64, high: f64) -> Self {
         let (mut low, mut high) = (low, high);
         if high <= low {
@@ -40,7 +43,7 @@ impl Prices {
             low -= spread;
             high += spread;
         }
-        let room = (high - low) * 0.08;
+        let room = (high - low) * FIT_ROOM;
         Self {
             low: low - room,
             high: high + room,
