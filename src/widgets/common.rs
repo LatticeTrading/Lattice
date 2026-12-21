@@ -1,14 +1,26 @@
 //! Building blocks several widgets use: the market picker, exchange logos,
 //! market tags, a settings panel's market box, the compact number field,
-//! double clicks, wheel steps, a canvas pen, the credit of an outside
-//! source of data ([`source_credit`]), what the widgets that draw
+//! the picker a badge opens to pick what a widget shows
+//! ([`search_picker`]), one of a few things its settings pick between,
+//! with the settings row, the bar's select and the badge over a plot that
+//! pick it ([`choice`]), double clicks, wheel steps, a canvas pen, the
+//! strip under a widget that ends in the credit of an outside source of
+//! data ([`credit_strip`], [`source_credit`]), what the widgets that draw
 //! order books share ([`books`]), what the ones that plot a series over
-//! time do ([`plot`]), what the ones that show an account do
-//! ([`accounts`]), what the ones that show Bitcoin's network do
-//! ([`bitcoin`]), the rows that connect a wallet and enable an exchange
-//! for it ([`access`], the Everything Bar's wallet panel's too), and how
-//! an order is typed and said wherever one is sent from ([`orders`]; the
-//! tests of the widgets that send one share [`trade_bench`]).
+//! time do ([`plot`]), what the ones that show an
+//! account do ([`accounts`]), and for the ones that show an outside
+//! source's data: how a request watched through Ferris is followed and
+//! stands ([`request`]), how a figure there is none of reads and how one
+//! that says a change is colored ([`figures`]), a grid of figures' cells
+//! ([`stats`]), a sortable table of a list's rows ([`table`]), and what
+//! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
+//! ([`ethos`]) share (their tests share [`ferris_bench`], a stubbed
+//! Ferris each source's bench gives its routes to: [`defillama`],
+//! [`ethos_bench`], `bitcoin::testing`). Then the rows that connect a
+//! wallet and enable an exchange for it, with the strips a widget says
+//! something in ([`access`], the Everything Bar's wallet panel's too), and
+//! how an order is typed and said wherever one is sent from ([`orders`];
+//! the tests of the widgets that send one share [`trade_bench`]).
 //! [`Shared`] (signals of big values) and [`Keyed`] (watches and leases kept
 //! in step with what is wanted) are the data layer's, named here too for
 //! the widgets that use them. What every widget needs (app-wide controls,
@@ -18,6 +30,7 @@ pub(crate) mod access;
 pub(crate) mod accounts;
 pub(crate) mod bitcoin;
 pub(crate) mod books;
+pub(crate) mod choice;
 mod clicks;
 #[cfg(test)]
 pub(crate) mod defillama;
@@ -25,6 +38,9 @@ pub(crate) mod ethos;
 #[cfg(test)]
 pub(crate) mod ethos_bench;
 mod exchange_logo;
+#[cfg(test)]
+pub(crate) mod ferris_bench;
+pub(crate) mod figures;
 mod market_chooser;
 mod market_picker;
 mod market_tags;
@@ -32,7 +48,11 @@ mod number_field;
 pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
+pub(crate) mod request;
+pub(crate) mod search_picker;
 mod source_credit;
+pub(crate) mod stats;
+pub(crate) mod table;
 #[cfg(test)]
 pub(crate) mod trade_bench;
 mod wheel;
@@ -45,7 +65,7 @@ pub(crate) use self::{
     market_tags::{market_tags, tag_segment, tag_text},
     number_field::number_field,
     pen::{FONT, Pen, SMALL_FONT, width_of},
-    source_credit::source_credit,
+    source_credit::{credit_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
 pub(crate) use crate::data::{Keyed, Shared};

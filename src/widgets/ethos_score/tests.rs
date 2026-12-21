@@ -1,20 +1,23 @@
+use std::time::Duration;
+
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE, UNKNOWN},
-    settings::{DEFAULT_USER, EthosScoreSettings, Style},
-    view,
+    session::{self, EMPTY, LOADING, PersonChoice, Readout, UNAVAILABLE, UNKNOWN},
+    settings::{DEFAULT_USER, EthosScoreSettings},
 };
 use crate::{
     data::ferris::ethos::{Markets, People, Person, Reviews, ScoreHistory, ScorePoint, Span},
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Sign, Standing},
-            ethos_bench::{asked, score_began, start, workspace_of},
-            plot::Mode,
+            choice::Choice,
+            ethos_bench::{self, UNPROFILED, score_began},
+            ferris_bench::{asked, reads, start, workspace_of},
+            figures::{NONE, Sign},
+            plot::Style,
         },
     },
 };
@@ -81,10 +84,11 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
     );
+    // No two spans are saved, or asked for, under one id.
     assert!(
         Span::ALL
-            .iter()
-            .all(|span| view::span_label(*span) != span.id())
+            .into_iter()
+            .all(|span| Span::from_id(span.id()) == Some(span))
     );
 }
 
@@ -161,19 +165,6 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
     );
     assert_eq!(session::signed_points(1186.0), "+1,186");
     assert_eq!(session::signed_points(-0.2), "0");
-
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
-
-    // What the plot says with nothing to plot.
-    assert_eq!(session::said(&Standing::Loading, false), LOADING);
-    assert_eq!(
-        session::said(&Standing::Failed(String::new()), false),
-        UNAVAILABLE
-    );
-    assert_eq!(session::said(&Standing::Unknown, false), UNKNOWN);
-    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
-    assert_eq!(session::said(&Standing::Behind(String::new()), true), "");
 }
 
 #[test]
@@ -220,7 +211,7 @@ fn the_strip_and_the_picker_say_who_ethos_knows() {
     let choices = session::choices_of(&found);
     let read: Vec<(&str, &str, &str, Option<f64>)> = choices
         .iter()
-        .map(|choice: &Choice| {
+        .map(|choice: &PersonChoice| {
             (
                 choice.userkey.as_str(),
                 choice.name.as_str(),
@@ -291,11 +282,10 @@ fn Unknown() -> impl IntoElement {
     )
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:ethos-score-{id} >> text:{read}"))
-        .unwrap()
+/// One charting a person whose profile Ferris fails to get.
+#[component]
+fn Unprofiled() -> impl IntoElement {
+    workspace_of(WidgetKind::EthosScore, Some(json!({ "user": UNPROFILED })))
 }
 
 /// How many points a stubbed person now at `score` moved over the span
@@ -306,23 +296,26 @@ fn moved(score: f64, duration: &str) -> String {
 
 #[test]
 fn the_plot_shows_the_span_its_settings_pick_with_its_levels() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
 
     // A year of Ethos's own score by default: the score now with its
     // level, how many points it moved, and who it is.
     app.wait_for("id:ethos-score-value >> text:2,386 Distinguished")
         .unwrap();
     app.wait_for("id:ethos-score-person >> text:Ethos").unwrap();
-    assert!(reads(&app, "span", "1Y"));
-    assert!(reads(&app, "change", "1Y"));
+    assert!(reads(&app, "ethos-score-span", "1Y"));
+    assert!(reads(&app, "ethos-score-change", "1Y"));
     assert!(
-        reads(&app, "change", &moved(2386.0, "1y")),
+        reads(&app, "ethos-score-change", &moved(2386.0, "1y")),
         "{}",
         moved(2386.0, "1y")
     );
     assert!(reads(
         &app,
-        "person-details",
+        "ethos-score-person-details",
         "@ethos_network · Reviews 1,204 positive, 31 neutral, 12 negative"
     ));
     assert!(
@@ -362,7 +355,7 @@ fn the_plot_shows_the_span_its_settings_pick_with_its_levels() {
         moved(2386.0, "30d")
     ))
     .unwrap();
-    assert!(reads(&app, "span", "30D") && reads(&app, "change", "30D"));
+    assert!(reads(&app, "ethos-score-span", "30D") && reads(&app, "ethos-score-change", "30D"));
     assert!(
         asked(&network)
             .contains(&"/v1/ethos/users/profileId%3A1/score-history?duration=30d".to_owned()),
@@ -396,7 +389,10 @@ fn the_plot_shows_the_span_its_settings_pick_with_its_levels() {
 
 #[test]
 fn the_person_badge_opens_the_picker_which_offers_markets_people_and_searches() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
     app.wait_for("id:ethos-score-value >> text:2,386 Distinguished")
         .unwrap();
 
@@ -443,10 +439,10 @@ fn the_person_badge_opens_the_picker_which_offers_markets_people_and_searches() 
         .unwrap();
     app.wait_for("id:ethos-score-person >> text:vitalik.eth")
         .unwrap();
-    assert!(reads(&app, "change", &moved(2623.0, "1y")));
+    assert!(reads(&app, "ethos-score-change", &moved(2623.0, "1y")));
     assert!(reads(
         &app,
-        "person-details",
+        "ethos-score-person-details",
         "@VitalikButerin · No reviews"
     ));
     let requests = asked(&network);
@@ -471,23 +467,88 @@ fn the_person_badge_opens_the_picker_which_offers_markets_people_and_searches() 
 #[test]
 fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
     // Ferris's last good copy is a hint over the plot, not an error.
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Stale>());
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Stale>(), ethos_bench::routes());
     app.wait_for("id:ethos-score-value >> text:2,000 Exemplary")
         .unwrap();
     app.wait_for("id:ethos-score-warning >> text:Ethos is not answering: this is the last copy of the score Lattice's backend has.")
         .unwrap();
     assert!(!app.shows("Could not load"));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unscored>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unscored>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-score-value >> text:1,230 Neutral")
         .unwrap();
-    assert!(reads(&app, "change", NONE));
+    assert!(reads(&app, "ethos-score-change", NONE));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unknown>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(UNKNOWN).unwrap();
     // Until Ethos names them, they go by their userkey.
-    assert!(reads(&app, "person", "profileId:999"));
-    assert!(reads(&app, "value", NONE));
-    assert!(!app.shows("Could not load"));
+    assert!(reads(&app, "ethos-score-person", "profileId:999"));
+    assert!(reads(&app, "ethos-score-value", NONE));
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
+}
+
+#[test]
+fn a_person_who_failed_to_load_is_warned_of_while_their_score_plots() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unprofiled>(),
+        ethos_bench::routes(),
+    );
+    app.wait_for("id:ethos-score-value >> text:1,500 Known")
+        .unwrap();
+    app.wait_for("id:ethos-score-warning >> text:Could not load the person: Ethos did not answer")
+        .unwrap();
+    // Until Ethos names them, they go by their userkey.
+    assert!(reads(&app, "ethos-score-person", UNPROFILED));
+}
+
+#[test]
+fn a_failed_list_of_the_people_with_a_market_says_so_not_that_a_search_failed() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Charting>(), Vec::new());
+    app.wait_for("id:ethos-score-person").unwrap();
+    app.press("id:ethos-score-person").unwrap();
+    app.wait_for("id:ethos-score-picker").unwrap();
+    // Nothing was typed, so nothing was searched.
+    app.wait_until("the list's failure", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|said| said.starts_with("Could not load the people with a market: "))
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_history_ethos_lost_is_a_failure_not_someone_unknown() {
+    // The person is there; only their history's route fails, with the
+    // `404` Ferris passes on from Ethos.
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::losing("users/*/score-history*", Duration::ZERO),
+    );
+    app.wait_for("id:ethos-score-warning >> text:Could not load the score: not found on Ethos")
+        .unwrap();
+    app.wait_for(UNAVAILABLE).unwrap();
+    assert!(!app.shows(UNKNOWN));
+}
+
+#[test]
+fn a_history_missing_before_the_person_answers_is_still_loading() {
+    // The history's `404` comes first: until the person's does too, it is
+    // not known that Ethos knows nobody under the userkey.
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unknown>(),
+        ethos_bench::losing("users/profileId%3A999", Duration::from_secs(1)),
+    );
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(app.shows(LOADING));
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
+    app.wait_for(UNKNOWN).unwrap();
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
 }

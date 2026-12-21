@@ -1,5 +1,6 @@
-//! The Bitcoin Mempool's session: its history's watch, its plot, and what
-//! its view says of the period plotted.
+//! The Bitcoin Mempool's session: its history's watch and its plot, which
+//! are the shared ones of a measure over a period ([`PeriodPlot`]), of
+//! what [`Measure`] states here.
 //!
 //! - The history of a period is one watched request, shared with every
 //!   widget plotting the same period and asked again while watched: every
@@ -10,23 +11,22 @@
 //! - The plot is made again while the widget shows; a hidden one keeps its
 //!   watch and draws nothing.
 
-use std::rc::Rc;
-
-use nsh_core::prelude::*;
-
-use super::settings::{BitcoinMempoolSettings, Measure};
+use super::settings::Measure;
 use crate::{
     data::{
-        SessionScope,
         ferris::{
-            Candle, Ferris,
+            Candle, Credit, Ferris,
             bitcoin::{MempoolHistory, Period},
         },
+        net::Watch,
     },
-    format,
     widgets::common::{
-        bitcoin::{self as common, NONE, Refit, Standing, State},
-        plot::{Mode, Plot},
+        bitcoin::{
+            count, fee_rate_unit,
+            period_plot::{PeriodMeasure, PeriodPlot},
+            vsize,
+        },
+        plot,
     },
 };
 
@@ -35,124 +35,42 @@ use crate::{
 pub(super) const LOADING: &str = "Loading mempool history…";
 pub(super) const EMPTY: &str = "No mempool history for this period.";
 pub(super) const UNAVAILABLE: &str = "Mempool history unavailable.";
-/// How many points the plot looks at until it is fitted to a series.
-const UNFITTED: f64 = 100.0;
 
-/// What `measure` plots of `history`: a bar a point that says it, oldest
-/// first.
-pub(super) fn bars_of(history: &MempoolHistory, measure: Measure) -> Vec<Candle> {
-    common::bars_of(
-        history
-            .points
-            .iter()
-            .filter_map(|point| Some((point.time_ms, measure.of(point)?))),
-    )
-}
+impl PeriodMeasure for Measure {
+    type History = MempoolHistory;
 
-/// What the widget says of the period plotted, under its header.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Readout {
-    /// The latest figure, with its unit (`39.65 MvB`).
-    pub value: String,
-    /// How far it moved over the period (`-20.38%`).
-    pub change: String,
-    /// How many points are plotted.
-    pub points: usize,
-}
+    const SAYS: [&'static str; 3] = [LOADING, UNAVAILABLE, EMPTY];
+    /// A backlog that grew is not a gain: the change has no color.
+    const GAINS: bool = false;
 
-impl Readout {
-    /// The readout of `bars`, the series plotted of `measure`; dashes with
-    /// nothing plotted, and no change from a period that began at nothing.
-    pub fn of(measure: Measure, bars: &[Candle]) -> Self {
-        Self {
-            value: bars
-                .last()
-                .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            change: common::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent),
-            points: bars.len(),
+    fn watch(ferris: &Ferris, period: Period) -> Watch<MempoolHistory> {
+        ferris.watch_bitcoin_mempool_history(period)
+    }
+
+    fn credit(history: &MempoolHistory) -> &Credit {
+        &history.credit
+    }
+
+    /// A bar a point that says it.
+    fn bars(self, history: &MempoolHistory) -> Vec<Candle> {
+        plot::bars_of(
+            history
+                .points
+                .iter()
+                .filter_map(|point| Some((point.time_ms, self.of(point)?))),
+        )
+    }
+
+    fn written(self, value: f64) -> String {
+        match self {
+            Self::Backlog => vsize(value),
+            Self::Count => format!("{} txs", count(value)),
+            Self::Inflow => format!("{} vB/s", count(value)),
+            Self::MinFee => fee_rate_unit(value),
         }
     }
 }
 
-/// A Bitcoin Mempool's session state: its history, its plot, and what its
-/// view says of the period plotted.
-pub(crate) struct BitcoinMempoolSession {
-    /// The history of the period, as watched.
-    pub(super) history: Signal<State<MempoolHistory>>,
-    /// How it stands.
-    pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole period, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest figure and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
-}
-
-impl BitcoinMempoolSession {
-    /// A session following `settings`, the session's copy of the tab's.
-    pub(super) fn new(
-        scope: SessionScope,
-        ferris: Ferris,
-        settings: Signal<BitcoinMempoolSettings>,
-    ) -> Self {
-        let period = computed(move || settings.with(BitcoinMempoolSettings::period));
-        let measure = computed(move || settings.with(BitcoinMempoolSettings::measure));
-        let history = common::following(scope, period, move |period: &Period| {
-            ferris.watch_bitcoin_mempool_history(*period)
-        });
-        let standing = computed(move || Standing::read(history.get(), |history| &history.credit));
-
-        let plot = Plot::new(Mode::Line, UNFITTED);
-        let readout = signal(Readout::of(Measure::DEFAULT, &[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<(Period, Measure)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another period or another measure: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        if let Some(state) = history.get() {
-                            state.with(|_| ());
-                        }
-                        period.get();
-                        measure.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (period, measure) = (period.get_untracked(), measure.get_untracked());
-                    let (data, standing) =
-                        untracked(|| (common::data_of(history.get()), standing.get()));
-                    let bars = data
-                        .as_deref()
-                        .map_or_else(Vec::new, |history| bars_of(history, measure));
-                    refit.fit(plot, (period, measure), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, Mode::Line);
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(measure, &bars));
-                        status.try_set(
-                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                    });
-                });
-            });
-        }
-
-        Self {
-            history,
-            standing,
-            plot,
-            readout,
-            status,
-        }
-    }
-}
+/// A Bitcoin Mempool's session state: its history's watch, and its plot
+/// with what its view says of the period plotted.
+pub(crate) type BitcoinMempoolSession = PeriodPlot<Measure>;

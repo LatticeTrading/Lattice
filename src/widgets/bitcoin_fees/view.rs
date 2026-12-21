@@ -27,7 +27,11 @@ use crate::{
     theme, ui,
     widgets::{
         TabContext,
-        common::bitcoin::{self as common, Standing},
+        common::{
+            access, bitcoin as common,
+            request::{self, Standing},
+            stats,
+        },
     },
 };
 
@@ -35,7 +39,7 @@ use crate::{
 const ID: &str = "bitcoin-fees";
 /// A rate's figure's size.
 const RATE_SIZE: f32 = 16.0;
-/// A block's row, and the titles over them.
+/// A block's row, and the titles over them, each with the line under it.
 const ROW_HEIGHT: f32 = 30.0;
 const TITLE_HEIGHT: f32 = 29.0;
 const CELL_PADDING: f32 = 8.0;
@@ -160,9 +164,15 @@ pub(super) fn fees_view(
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         .text_size(px(11.0))
-        .child(common::warning(ID, move || {
-            common::warnings(&[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")])
-        }))
+        .child(
+            access::warning(move || {
+                request::warnings(
+                    &common::WORDS,
+                    &[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")],
+                )
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(area)
         .child(strip(session))
 }
@@ -170,7 +180,7 @@ pub(super) fn fees_view(
 /// The recommended rates, a cell each.
 fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
     let columns = computed(move || columns_for(width.get(), Tier::ALL.len()));
-    common::stat_grid(format!("{ID}-rates"), columns, move || {
+    stats::stat_grid(format!("{ID}-rates"), columns, move || {
         Tier::ALL
             .into_iter()
             .map(|tier| {
@@ -178,8 +188,8 @@ fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                     move || board.with(|board| board.rate(tier).map(read).unwrap_or_default())
                 };
                 let known =
-                    move || board.with(|board| board.rate(tier).is_some_and(|rate| rate.is_some()));
-                common::stat(
+                    move || board.with(|board| board.rate(tier).is_some_and(|rate| rate.known));
+                stats::stat(
                     &format!("{ID}-rate-{}", tier.id()),
                     tier.title(),
                     read(|figure| figure.note.clone()),
@@ -202,7 +212,7 @@ fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
 /// What waits, a cell each.
 fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
     let columns = computed(move || columns_for(width.get(), Waiting::ALL.len()));
-    common::stat_grid(format!("{ID}-waiting"), columns, move || {
+    stats::stat_grid(format!("{ID}-waiting"), columns, move || {
         Waiting::ALL
             .into_iter()
             .map(|figure| {
@@ -210,9 +220,9 @@ fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                     move || board.with(|board| board.waits(figure).map(read).unwrap_or_default())
                 };
                 let known = move || {
-                    board.with(|board| board.waits(figure).is_some_and(|figure| figure.is_some()))
+                    board.with(|board| board.waits(figure).is_some_and(|figure| figure.known))
                 };
-                common::stat(
+                stats::stat(
                     &format!("{ID}-waiting-{}", figure.id()),
                     figure.title(),
                     read(|figure| figure.note.clone()),
@@ -251,9 +261,12 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
             .collect::<Vec<_>>()
     });
     // The strips say what is loading or wrong; this, that nothing waits.
-    let empty = move || match standing.get() {
-        Standing::Ready | Standing::Stale | Standing::Behind(_) if count.get() == 0 => NO_BLOCKS,
-        _ => "",
+    let empty = move || {
+        if standing.with(Standing::has_data) && count.get() == 0 {
+            NO_BLOCKS
+        } else {
+            ""
+        }
     };
     let nothing = view()
         .h(px(ROW_HEIGHT))
@@ -273,7 +286,9 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
     view()
         .w_full()
         .flex_none()
-        .h(move || px(TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
+        // The line over the table, its titles and a row a block (one for
+        // none).
+        .h(move || px(1.0 + TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
         .border_t_1()
         .border_color(theme::BORDER)
         .child(scroll().horizontal().size_full().child(body))
@@ -358,8 +373,8 @@ fn strip(session: &Rc<BitcoinFeesSession>) -> View {
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        match common::data_of(fees.get()) {
-            Some(fees) => common::as_of(&fees.credit, prefs)
+        match fees.with(|state| state.data.clone()) {
+            Some(fees) => request::as_of(&fees.credit, prefs)
                 .map(|at| format!("Fee rates in sat/vB · {at}"))
                 .unwrap_or_else(|| "Fee rates in sat/vB".to_owned()),
             None if standing.get() == Standing::Loading => LOADING.to_owned(),
@@ -367,7 +382,8 @@ fn strip(session: &Rc<BitcoinFeesSession>) -> View {
         }
     };
     let page = move || {
-        untracked(|| common::data_of(fees.get())).map(|fees| fees.credit.source_url.clone())
+        untracked(|| fees.with(|state| state.data.clone()))
+            .map(|fees| fees.credit.source_url.clone())
     };
     common::strip(ID, says, page)
 }

@@ -3,35 +3,35 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
-use nsh_core::{
-    element::Root,
-    platform::{Idiom, Os},
-    prelude::*,
-    time::Clock,
-};
-use nsh_engine::{EngineConfig, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use nsh_core::prelude::*;
+use nsh_engine::HttpRequest;
+use nsh_testing::{Headless, StubReply, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
     gauge::{self, Fit},
-    session::{
-        self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Sign, Standing, Summary,
-        UNAVAILABLE,
-    },
-    settings::{FearGreedSettings, Range, Show},
+    session::{self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, UNAVAILABLE},
+    settings::{FearGreedSettings, Show},
     view::SIDE_FROM,
 };
 use crate::{
-    data::{
-        ferris::fear_greed::{Band, FearGreed, REFRESH, Reading, SOURCE_URL},
-        net::ApiError,
-    },
+    data::ferris::fear_greed::{Band, FearGreed, REFRESH, Reading, SOURCE_URL},
+    layout,
     shell::clock::ClockPrefs,
-    widgets::{WidgetKind, common::defillama::workspace_of},
+    widgets::{
+        WidgetKind,
+        common::{
+            choice::Choice,
+            ferris_bench::{
+                FERRIS, Routes, answer, asked, reads, start, start_manual, workspace, workspace_of,
+            },
+            figures::{NONE, Sign},
+            plot::{GRID_ROWS, Prices, Range},
+        },
+    },
 };
 
 #[test]
@@ -82,8 +82,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|range| Range::from_id(range.id()) == Some(*range))
     );
-    // One of the two always shows.
-    assert!(Show::ALL.iter().all(|show| show.gauge() || show.chart()));
     assert!(!Show::Gauge.chart() && !Show::Chart.gauge());
 }
 
@@ -130,10 +128,10 @@ fn a_range_plots_back_from_the_latest_reading_and_fills_no_missing_day() {
     assert!(session::bars_of(&[], Range::Year).is_empty());
 
     // A bar reads back as its reading.
-    let last = session::shown_of(all.last().unwrap());
+    let last = session::reading_of(all.last().unwrap());
     assert_eq!(
-        (last.text.as_str(), last.band, last.time_ms),
-        ("99", Band::ExtremeGreed, 399.0 * DAY)
+        (last.value, last.band(), last.time_ms),
+        (99.0, Band::ExtremeGreed, 399.0 * DAY)
     );
 
     // How far it moved over what is plotted, in points of the index.
@@ -144,7 +142,7 @@ fn a_range_plots_back_from_the_latest_reading_and_fills_no_missing_day() {
     assert_eq!((moved.change.as_str(), moved.sign), ("-12", Sign::Down));
     let flat = session::bars_of(&history_of(&[(0.0, 50.0), (1.0, 50.0)]), Range::All);
     assert_eq!(Moved::of(&flat).change, "0");
-    assert_eq!(Moved::of(&flat[..1]).change, session::NONE);
+    assert_eq!(Moved::of(&flat[..1]).change, NONE);
     assert_eq!(Moved::of(&[]).sign, Sign::Flat);
 }
 
@@ -154,18 +152,21 @@ fn the_plot_shows_the_whole_scale_whatever_the_readings_are() {
     // the scale and a tenth past each end.
     let (low, high) = session::fitted_scale();
     assert!(low < 0.0 && high > 100.0);
-    // (8% of what it fits, above and below, as `Prices::fitting` adds).
-    let room = (high - low) * 0.08;
-    let (bottom, top) = (low - room, high + room);
+    let Prices {
+        low: bottom,
+        high: top,
+    } = Prices::fitting(low, high);
     assert!((bottom - PLOT_LOW).abs() < 1e-9, "{bottom}");
     assert!((top - PLOT_HIGH).abs() < 1e-9, "{top}");
-    // So the grid's six rows are on round values, and nothing is written
-    // past the scale's ends.
-    let lines: Vec<String> = (0..=6)
-        .map(|row| session::axis_text(top - f64::from(row) / 6.0 * (top - bottom)))
+    // So the grid's rows are on round values, and nothing is written past
+    // the scale's ends.
+    let rows = f64::from(GRID_ROWS);
+    let lines: Vec<String> = (0..=GRID_ROWS as u8)
+        .map(|row| session::axis_text(top - f64::from(row) / rows * (top - bottom)))
         .collect();
     assert_eq!(lines, ["", "90", "70", "50", "30", "10", ""]);
     assert_eq!(session::axis_text(0.2), "0");
+    assert_eq!(session::axis_text(-0.3), "0");
     assert_eq!(session::axis_text(100.4), "100");
     assert_eq!(session::value_text(12.6), "13");
 
@@ -189,95 +190,58 @@ fn index_of(current: f64, earlier: [Option<f64>; 3]) -> FearGreed {
         last_month: earlier[2].map(|value| reading(30.0, value)),
         next_update_at_ms: Some(20_808.0 * DAY + 300_000.0),
         history: Vec::new(),
-        fetched_at_ms: None,
         stale: false,
         source_url: SOURCE_URL.to_owned(),
     }
 }
 
 #[test]
-fn the_summary_names_each_reading_and_says_when_the_next_is_due() {
+fn the_index_names_each_reading_and_says_when_the_next_is_due() {
     let index = index_of(13.0, [Some(48.0), None, Some(80.0)]);
-    let summary = Summary::of(Some(&index));
-    let current = summary.current.as_ref().unwrap();
+    let current = index.current.unwrap();
+    assert_eq!(session::day_of(&current), "Dec 20 2026");
+    let yesterday = Earlier::Yesterday.of(&index).unwrap();
     assert_eq!(
-        (current.text.as_str(), current.label(), current.band),
-        ("13", "Extreme Fear", Band::ExtremeFear)
-    );
-    assert_eq!(current.day(), "Dec 20 2026");
-    let yesterday = summary.earlier(Earlier::Yesterday).unwrap();
-    assert_eq!(
-        (yesterday.text.as_str(), yesterday.label()),
-        ("48", "Neutral")
+        (session::value_text(yesterday.value), yesterday.band()),
+        ("48".to_owned(), Band::Neutral)
     );
     // One the history does not reach is none.
-    assert!(summary.earlier(Earlier::LastWeek).is_none());
+    assert!(Earlier::LastWeek.of(&index).is_none());
     assert_eq!(
-        summary.earlier(Earlier::LastMonth).unwrap().label(),
-        "Extreme Greed"
+        Earlier::LastMonth.of(&index).unwrap().band(),
+        Band::ExtremeGreed
     );
 
     // A reading's day is its UTC day; when the next is due is on the
     // user's clock.
     assert_eq!(
-        summary.line(ClockPrefs::default()),
+        session::dated(&index, ClockPrefs::default()),
         "Dec 20 2026 · Next Dec 21 00:05"
     );
     let west = ClockPrefs {
         hour12: false,
         offset: -360,
     };
-    assert_eq!(summary.line(west), "Dec 20 2026 · Next Dec 20 18:05");
-    let undated = Summary {
-        next_ms: None,
-        ..summary
+    assert_eq!(
+        session::dated(&index, west),
+        "Dec 20 2026 · Next Dec 20 18:05"
+    );
+    let undated = FearGreed {
+        next_update_at_ms: None,
+        ..index
     };
-    assert_eq!(undated.line(ClockPrefs::default()), "Dec 20 2026");
-    assert_eq!(Summary::of(None), Summary::default());
-    assert_eq!(Summary::default().line(ClockPrefs::default()), "");
+    assert_eq!(
+        session::dated(&undated, ClockPrefs::default()),
+        "Dec 20 2026"
+    );
+    assert_eq!(
+        session::dated(&FearGreed::default(), ClockPrefs::default()),
+        ""
+    );
     assert_eq!(
         Earlier::ALL.map(Earlier::label),
         ["Yesterday", "Last Week", "Last Month"]
     );
-}
-
-#[test]
-fn the_standing_says_what_is_wrong_and_only_a_failure_warns() {
-    let index = index_of(13.0, [None; 3]);
-    let failure = ApiError::network("offline");
-    let stale = FearGreed {
-        stale: true,
-        ..index.clone()
-    };
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&index), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
-    assert_eq!(
-        Standing::of(Some(&index), Some(&failure)),
-        Standing::Behind("offline".to_owned())
-    );
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert_eq!(Standing::Loading.said(false), LOADING);
-    assert_eq!(Standing::Failed(String::new()).said(false), UNAVAILABLE);
-    assert_eq!(Standing::Ready.said(false), EMPTY);
-    assert_eq!(Standing::Ready.said(true), "");
-    // An index that shows gets a hint; only one that does not is an error.
-    assert!(Standing::Ready.notice().is_none() && Standing::Loading.notice().is_none());
-    assert!(
-        Standing::Stale
-            .notice()
-            .is_some_and(|hint| hint.contains("alternative.me is not answering"))
-    );
-    assert!(
-        Standing::Behind("offline".to_owned())
-            .notice()
-            .is_some_and(|hint| hint.contains("offline"))
-    );
-    assert!(!Standing::Stale.is_failure() && !Standing::Behind(String::new()).is_failure());
-    assert!(Standing::Failed(String::new()).is_failure());
 }
 
 #[test]
@@ -320,8 +284,6 @@ fn the_gauge_fits_its_room_and_puts_a_value_along_its_ring() {
     );
 }
 
-/// A Ferris no test reaches.
-const FERRIS: &str = "https://ferris.test";
 /// The stubbed index's latest day (2026-12-20), in days since the epoch,
 /// and how many days of history it has before two it skipped.
 const LATEST_DAY: u64 = 20_807;
@@ -348,7 +310,7 @@ const DOWN: u8 = 2;
 
 /// What the stubbed Ferris says of the index, as the live one does (its
 /// shape read off it on 2026-12-20).
-fn reply(stale: bool) -> Value {
+fn index_reply(stale: bool) -> Value {
     let day_ms = |ago: u64| (LATEST_DAY - ago) * 86_400_000;
     let reading = |ago: u64| {
         json!({
@@ -377,63 +339,27 @@ fn reply(stale: bool) -> Value {
     })
 }
 
-/// The app rooted at `root` over a stubbed Ferris, the stub network, which
-/// keeps the requests made, and how the stub answers ([`FRESH`], [`STALE`]
-/// or [`DOWN`]), which a test may change.
-fn start(root: Root, answers: u8) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    start_on(root, answers, Clock::system())
-}
-
-/// [`start`] on a clock that moves only when the test moves it
-/// (`Headless::run_for`), for what happens over minutes.
-fn start_manual(root: Root, answers: u8) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    start_on(root, answers, Clock::manual(SystemTime::now()))
-}
-
-fn start_on(root: Root, answers: u8, clock: Clock) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    let answers = Arc::new(AtomicU8::new(answers));
-    let stub = {
-        let answers = answers.clone();
-        move |_request: HttpRequest, sent: StubReply| {
-            let (status, answer) = match answers.load(Ordering::SeqCst) {
-                DOWN => (
-                    502,
-                    json!({ "code": "UPSTREAM_ERROR", "message": "alternative.me did not answer" }),
-                ),
-                answers => (200, reply(answers == STALE)),
-            };
-            let mut response = StubResponse::default();
-            response.status = status;
-            response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
-            sent.send(response);
-        }
+/// The stubbed Ferris's route of the index, answering as `answers` says
+/// ([`FRESH`], [`STALE`] or [`DOWN`]), which a test may change.
+fn routes(answers: &Arc<AtomicU8>) -> Routes {
+    let answers = answers.clone();
+    let stub = move |_request: HttpRequest, reply: StubReply| match answers.load(Ordering::SeqCst) {
+        DOWN => answer(
+            reply,
+            502,
+            &json!({ "code": "UPSTREAM_ERROR", "message": "alternative.me did not answer" }),
+        ),
+        answers => answer(reply, 200, &index_reply(answers == STALE)),
     };
-    let network = Arc::new(
-        StubNetwork::new([(
-            format!("GET {FERRIS}/v1/fear-greed*"),
-            StubRoute::Handler(Arc::new(stub)),
-        )])
-        .with_clock(clock.clone()),
-    );
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.clock = clock;
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let app = Headless::start(config).expect("the app starts");
-    (app, network, answers)
+    vec![(
+        format!("GET {FERRIS}/v1/fear-greed*"),
+        StubRoute::Handler(Arc::new(stub)),
+    )]
 }
 
-/// What was asked of the stubbed Ferris so far: each request's path and
-/// query, in order.
-fn asked(network: &StubNetwork) -> Vec<String> {
-    network
-        .requests()
-        .into_iter()
-        .filter_map(|request| request.url.strip_prefix(FERRIS).map(str::to_owned))
-        .collect()
+/// [`routes`] answering as `answers` says, always.
+fn answering(answers: u8) -> Routes {
+    routes(&Arc::new(AtomicU8::new(answers)))
 }
 
 /// One with its defaults: the gauge and the history.
@@ -460,40 +386,10 @@ fn ChartOnly() -> impl IntoElement {
 /// Two side by side.
 #[component]
 fn Pair() -> impl IntoElement {
-    use crate::{
-        data::{DataServices, ferris::FerrisConfig},
-        layout,
-        shell::clock::Clock as BarClock,
-        storage::StoredWorkspace,
-        widgets::picker::Picker,
-    };
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(BarClock::restore());
-    let mut workspace = StoredWorkspace::default();
-    layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, WidgetKind::FearGreed);
-    layout::spawn(&mut workspace, WidgetKind::FearGreed);
-    let workspace = signal(workspace);
-    let picker = Picker::new();
-    services
-        .sessions
-        .follow(move || layout::widget_ids(&workspace.get()));
-    view()
-        .size_full()
-        .flex_col()
-        .child(layout::workspace(workspace, picker))
-        .child(picker.view(workspace))
-}
-
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:fear-greed-{id} >> text:{read}"))
-        .unwrap()
+    workspace(move |workspace| {
+        layout::spawn(workspace, WidgetKind::FearGreed);
+        layout::spawn(workspace, WidgetKind::FearGreed);
+    })
 }
 
 /// How much room the part `id` of the widget is laid out in: its width
@@ -518,38 +414,49 @@ fn laid(app: &Headless, id: &str) -> bool {
 /// Whether alternative.me is credited where it can be seen and pressed.
 fn credited(app: &Headless) -> bool {
     laid(app, "credit")
-        && reads(app, "credit", "alternative.me")
+        && reads(app, "fear-greed-credit", "alternative.me")
         && app.screen().matches("label:Open alternative.me").unwrap()
 }
 
 #[test]
 fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
-    let (mut app, network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
 
     // The gauge: the latest reading, what it is called, and the readings
     // of a day, a week and a month before.
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
-    assert!(reads(&app, "class", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-class", "Extreme Fear"));
     assert!(
         app.screen()
             .matches("label:Fear & Greed Index: 13 of 100, Extreme Fear")
             .unwrap()
     );
-    assert!(reads(&app, "yesterday", "21") && reads(&app, "yesterday", "Extreme Fear"));
-    assert!(reads(&app, "last-week", "27") && reads(&app, "last-week", "Fear"));
-    assert!(reads(&app, "last-month", "50") && reads(&app, "last-month", "Neutral"));
+    assert!(
+        reads(&app, "fear-greed-yesterday", "21")
+            && reads(&app, "fear-greed-yesterday", "Extreme Fear")
+    );
+    assert!(
+        reads(&app, "fear-greed-last-week", "27") && reads(&app, "fear-greed-last-week", "Fear")
+    );
+    assert!(
+        reads(&app, "fear-greed-last-month", "50")
+            && reads(&app, "fear-greed-last-month", "Neutral")
+    );
 
     // The history: a year by default, the latest reading and how far the
     // index moved over it, over the five classes' bands, each named.
     app.wait_for("id:fear-greed-change >> text:-12").unwrap();
-    assert!(reads(&app, "range", "1Y"));
-    assert!(reads(&app, "reading", "Latest") && reads(&app, "reading", "13"));
-    assert!(reads(&app, "reading", "Extreme Fear"));
-    assert!(reads(&app, "change", "1Y"));
+    assert!(reads(&app, "fear-greed-range", "1Y"));
+    assert!(reads(&app, "fear-greed-reading", "Latest") && reads(&app, "fear-greed-reading", "13"));
+    assert!(reads(&app, "fear-greed-reading", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-change", "1Y"));
     for band in Band::ALL {
         let id = format!("band-{}", band.id());
         assert!(laid(&app, &id), "{id}");
-        assert!(reads(&app, &id, band.label()), "{id}");
+        assert!(
+            reads(&app, &format!("fear-greed-{id}"), band.label()),
+            "{id}"
+        );
     }
     // The bands are stacked up the scale and sized by their share of it:
     // extreme fear (26 values) is over three times neutral (8).
@@ -564,7 +471,11 @@ fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
 
     // The strip: the reading's day, when the next is due, and the credit,
     // which opens the page the reply names.
-    assert!(reads(&app, "dated", "Dec 20 2026 · Next Dec 21 00:05"));
+    assert!(reads(
+        &app,
+        "fear-greed-dated",
+        "Dec 20 2026 · Next Dec 21 00:05"
+    ));
     assert!(credited(&app));
     app.press("id:fear-greed-credit").unwrap();
     assert_eq!(app.screen().opened_urls(), [SOURCE_URL]);
@@ -575,7 +486,7 @@ fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
 
 #[test]
 fn a_range_is_cut_from_the_one_reply() {
-    let (mut app, network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
     app.wait_for("id:fear-greed-change >> text:-12").unwrap();
 
     // From the badge's menu, which marks the range plotted.
@@ -591,7 +502,7 @@ fn a_range_is_cut_from_the_one_reply() {
     app.press("id:fear-greed-range-30d").unwrap();
     app.wait_for_gone("id:fear-greed-range-menu", WAIT).unwrap();
     app.wait_for("id:fear-greed-change >> text:-37").unwrap();
-    assert!(reads(&app, "range", "30D") && reads(&app, "change", "30D"));
+    assert!(reads(&app, "fear-greed-range", "30D") && reads(&app, "fear-greed-change", "30D"));
 
     // And from the settings panel: all of it.
     app.press("Widget settings").unwrap();
@@ -599,7 +510,7 @@ fn a_range_is_cut_from_the_one_reply() {
     app.press("id:fear-greed-settings >> label:Range").unwrap();
     app.press("role:option[All]").unwrap();
     app.wait_for("id:fear-greed-change >> text:-46").unwrap();
-    assert!(reads(&app, "range", "All"));
+    assert!(reads(&app, "fear-greed-range", "All"));
     app.press("label:Close Fear & Greed Index settings")
         .unwrap();
     app.wait_for_gone("id:fear-greed-settings", WAIT).unwrap();
@@ -610,7 +521,7 @@ fn a_range_is_cut_from_the_one_reply() {
 #[test]
 fn every_layout_credits_alternative_me() {
     // Both, in a wide pane: the gauge beside the plot.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     let (body, _) = room(&app, "body");
     assert!(body >= SIDE_FROM);
@@ -676,26 +587,26 @@ fn every_layout_credits_alternative_me() {
 
 #[test]
 fn a_saved_layout_and_range_show_as_saved() {
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<GaugeOnly>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<GaugeOnly>(), answering(FRESH));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     assert!(laid(&app, "gauge-pane") && !laid(&app, "chart-pane"));
     // The gauge has the body to itself: the dial over its rows.
     assert_eq!(room(&app, "gauge-pane"), room(&app, "body"));
-    assert!(reads(&app, "last-week", "27"));
+    assert!(reads(&app, "fear-greed-last-week", "27"));
     assert!(credited(&app));
 
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<ChartOnly>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<ChartOnly>(), answering(FRESH));
     app.wait_for("id:fear-greed-change >> text:-37").unwrap();
-    assert!(reads(&app, "range", "90D"));
+    assert!(reads(&app, "fear-greed-range", "90D"));
     assert!(!laid(&app, "gauge-pane") && laid(&app, "chart-pane"));
-    assert!(reads(&app, "reading", "13"));
+    assert!(reads(&app, "fear-greed-reading", "13"));
     assert!(credited(&app));
 }
 
 #[test]
 fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
     // Ferris's last good copy: all of it shows, under a hint.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), STALE);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(STALE));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     app.wait_for("id:fear-greed-notice >> text:/alternative\\.me is not answering/")
         .unwrap();
@@ -706,11 +617,11 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
             .unwrap()
     );
     assert!(!app.screen().matches("role:alert").unwrap());
-    assert!(reads(&app, "class", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-class", "Extreme Fear"));
     assert!(credited(&app));
 
     // No reply at all: an error, and nothing made up.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), DOWN);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(DOWN));
     app.wait_for("id:fear-greed-notice >> text:/Could not load the index/")
         .unwrap();
     assert!(
@@ -718,9 +629,9 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
             .matches("role:alert >> text:/Could not load the index/")
             .unwrap()
     );
-    assert!(reads(&app, "value", session::NONE));
-    assert!(reads(&app, "class", "Unavailable"));
-    assert!(reads(&app, "yesterday", session::NONE));
+    assert!(reads(&app, "fear-greed-value", NONE));
+    assert!(reads(&app, "fear-greed-class", "Unavailable"));
+    assert!(reads(&app, "fear-greed-yesterday", NONE));
     assert!(app.shows(UNAVAILABLE));
     assert!(!laid(&app, "band-neutral"));
     assert!(credited(&app));
@@ -728,14 +639,14 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
 
 #[test]
 fn widgets_share_one_request_asked_again_every_ten_minutes() {
-    let (mut app, network, answers) = start_manual(nsh_testing::windowed_root::<Pair>(), FRESH);
+    let answers = Arc::new(AtomicU8::new(FRESH));
+    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Pair>(), routes(&answers));
     app.wait_until("the layout", WAIT, |screen| {
         screen.count("id:fear-greed-value >> text:13").unwrap() == 2
     })
     .unwrap();
     // Two widgets, one request.
     assert_eq!(asked(&network), ["/v1/fear-greed"]);
-    assert_eq!(REFRESH, Duration::from_secs(600));
 
     // Not asked again before ten minutes are up.
     app.run_for(REFRESH - Duration::from_secs(30)).unwrap();

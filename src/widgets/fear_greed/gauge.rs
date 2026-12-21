@@ -18,10 +18,11 @@ use std::f32::consts::PI;
 
 use nsh_core::{LineHeight, canvas::LineCap, element::color, prelude::*};
 
-use super::session::{Earlier, NONE, Shown, Standing, Summary};
+use super::session::{self, Earlier, NO_READING};
 use crate::{
-    data::ferris::fear_greed::{Band, HIGHEST, LOWEST},
+    data::ferris::fear_greed::{Band, FearGreed, HIGHEST, LOWEST, Reading},
     theme, ui,
+    widgets::common::{Shared, figures::NONE, request::Standing},
 };
 
 /// What its test ids start with.
@@ -132,23 +133,27 @@ struct Inks {
 /// The dial of `fit` painted for `reading`: the ring, and the knob where
 /// the reading is. Without a reading every class is faint and there is no
 /// knob.
-fn paint(fit: &Fit, reading: Option<(f64, Band)>, inks: &Inks) -> Painter {
+fn paint(fit: &Fit, reading: Option<Reading>, inks: &Inks) -> Painter {
     let ((x, y), radius) = fit.ring();
     let mut painter = Painter::new().line_width(RING).line_cap(LineCap::Butt);
+    let lit = reading.map(|reading| reading.band());
     for (band, ink) in Band::ALL.into_iter().zip(inks.bands) {
         let (from, to) = band.span();
         // A gap between two classes, none at the ring's ends.
         let start = angle_of(from) + if from > LOWEST { SPLIT / 2.0 } else { 0.0 };
         let end = angle_of(to) - if to < HIGHEST { SPLIT / 2.0 } else { 0.0 };
-        let lit = reading.is_some_and(|(_, lit)| lit == band);
         painter = painter
-            .stroke_color(if lit { ink } else { ink.opacity(FAINT) })
+            .stroke_color(if lit == Some(band) {
+                ink
+            } else {
+                ink.opacity(FAINT)
+            })
             .begin_path()
             .arc(x, y, radius, Radians(start), Radians(end))
             .stroke();
     }
-    if let Some((value, _)) = reading {
-        let angle = angle_of(value);
+    if let Some(reading) = reading {
+        let angle = angle_of(reading.value);
         let (at_x, at_y) = (x + radius * angle.cos(), y + radius * angle.sin());
         for (ink, radius) in [(inks.around, KNOB), (inks.knob, KNOB_MIDDLE)] {
             painter = painter
@@ -161,9 +166,9 @@ fn paint(fit: &Fit, reading: Option<(f64, Band)>, inks: &Inks) -> Painter {
     painter
 }
 
-/// The gauge of `summary`, which says how the index stands where it has
-/// no reading. It fills the room it is given.
-pub(super) fn gauge(summary: Signal<Summary>, standing: Memo<Standing>) -> View {
+/// The gauge of `index`, which says how the index stands where it has no
+/// reading. It fills the room it is given.
+pub(super) fn gauge(index: Memo<Option<Shared<FearGreed>>>, standing: Memo<Standing>) -> View {
     let room = signal((0.0_f32, 0.0_f32));
     let fit = computed(move || {
         let (width, height) = room.get();
@@ -178,7 +183,7 @@ pub(super) fn gauge(summary: Signal<Summary>, standing: Memo<Standing>) -> View 
         .justify_center()
         .style_when(move || stacked.get(), |s| s.w_full().flex_none())
         .style_when(move || !stacked.get(), |s| s.flex_1())
-        .children(Earlier::ALL.map(|earlier| row(summary, earlier, named)));
+        .children(Earlier::ALL.map(|earlier| row(index, earlier, named)));
     view()
         .test_id(&format!("{ID}-gauge"))
         .size_full()
@@ -199,36 +204,29 @@ pub(super) fn gauge(summary: Signal<Summary>, standing: Memo<Standing>) -> View 
                 room.set(measured);
             }
         })
-        .child(dial(summary, standing, fit))
+        .child(dial(index, standing, fit))
         .child(rows)
 }
 
 /// The dial, with the reading and what it is called inside it.
-fn dial(summary: Signal<Summary>, standing: Memo<Standing>, fit: Memo<Fit>) -> View {
-    let reading = computed(move || {
-        summary.with(|summary| {
-            summary
-                .current
-                .as_ref()
-                .map(|current| (current.value, current.band))
-        })
-    });
-    let band = computed(move || reading.get().map(|(_, band)| band));
+fn dial(index: Memo<Option<Shared<FearGreed>>>, standing: Memo<Standing>, fit: Memo<Fit>) -> View {
+    let reading = computed(move || index.with(|index| index.as_ref()?.0.current));
+    let band = computed(move || reading.get().map(|reading| reading.band()));
     let ink = move || match band.get() {
         Some(band) => tint(band).get(),
         None => theme::TEXT_MUTED.get(),
     };
-    let value = move || {
-        summary.with(|summary| summary.current.as_ref().map(|current| current.text.clone()))
-    };
     // What the dial is to assistive tech: its reading in words.
-    let said = move || match summary.with(|summary| summary.current.clone()) {
+    let said = move || match reading.get() {
         Some(current) => format!(
             "Fear & Greed Index: {} of 100, {}",
-            current.text,
-            current.label()
+            session::value_text(current.value),
+            current.band().label()
         ),
-        None => format!("Fear & Greed Index: {}", standing.get().missing()),
+        None => format!(
+            "Fear & Greed Index: {}",
+            standing.get().said(false, NO_READING)
+        ),
     };
     let ring = canvas(move || {
         let inks = Inks {
@@ -251,21 +249,26 @@ fn dial(summary: Signal<Summary>, standing: Memo<Standing>, fit: Memo<Fit>) -> V
         .items_center()
         .child(
             view().test_id(&format!("{ID}-value")).child(
-                text(move || value().unwrap_or_else(|| NONE.to_owned()))
-                    .number_of_lines(1)
-                    .tabular_nums()
-                    .select_text()
-                    .text_size(move || px(size()))
-                    .line_height(LineHeight::Multiple(1.1))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ink),
+                text(move || {
+                    reading.get().map_or_else(
+                        || NONE.to_owned(),
+                        |reading| session::value_text(reading.value),
+                    )
+                })
+                .number_of_lines(1)
+                .tabular_nums()
+                .select_text()
+                .text_size(move || px(size()))
+                .line_height(LineHeight::Multiple(1.1))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink),
             ),
         )
         .child(
             view().test_id(&format!("{ID}-class")).child(
                 text(move || match band.get() {
                     Some(band) => band.label().to_owned(),
-                    None => standing.get().missing().to_owned(),
+                    None => standing.get().said(false, NO_READING).to_owned(),
                 })
                 .number_of_lines(1)
                 .select_text()
@@ -288,19 +291,20 @@ fn dial(summary: Signal<Summary>, standing: Memo<Standing>, fit: Memo<Fit>) -> V
 
 /// One earlier reading: its name, then what its value is called (where
 /// that fits) and its value, in its class's color.
-fn row(summary: Signal<Summary>, earlier: Earlier, named: Memo<bool>) -> View {
-    let shown = computed(move || summary.with(|summary| summary.earlier(earlier).cloned()));
-    let ink = move || match shown.with(|shown| shown.as_ref().map(|shown| shown.band)) {
+fn row(index: Memo<Option<Shared<FearGreed>>>, earlier: Earlier, named: Memo<bool>) -> View {
+    let reading = computed(move || index.with(|index| earlier.of(&index.as_ref()?.0)));
+    let band = computed(move || reading.get().map(|reading| reading.band()));
+    let ink = move || match band.get() {
         Some(band) => tint(band).get(),
         None => theme::TEXT_FAINT.get(),
     };
-    let detail = move || match shown.get() {
-        Some(shown) => format!(
+    let detail = move || match reading.get() {
+        Some(reading) => format!(
             "{}: {} of 100, {} ({} UTC)",
             earlier.label(),
-            shown.text,
-            shown.label(),
-            shown.day()
+            session::value_text(reading.value),
+            reading.band().label(),
+            session::day_of(&reading)
         ),
         None => format!("{}: the index's history does not reach.", earlier.label()),
     };
@@ -321,7 +325,7 @@ fn row(summary: Signal<Summary>, earlier: Earlier, named: Memo<bool>) -> View {
                 .text_color(theme::TEXT_MUTED),
         )
         .child(
-            text(move || shown.with(|shown| shown.as_ref().map_or("", Shown::label).to_owned()))
+            text(move || band.get().map_or("", Band::label).to_owned())
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
@@ -331,11 +335,10 @@ fn row(summary: Signal<Summary>, earlier: Earlier, named: Memo<bool>) -> View {
         )
         .child(
             text(move || {
-                shown.with(|shown| {
-                    shown
-                        .as_ref()
-                        .map_or_else(|| NONE.to_owned(), |shown| shown.text.clone())
-                })
+                reading.get().map_or_else(
+                    || NONE.to_owned(),
+                    |reading| session::value_text(reading.value),
+                )
             })
             .flex_none()
             .min_w(px(22.0))

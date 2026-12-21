@@ -2,15 +2,15 @@
 //! indicator of a chart ([`Computed`]): what the chart's session computes
 //! from its bars when one of them or an indicator changes, which the
 //! layer draws, the legend reads and the plot's fitted prices make room
-//! for. An indicator that is read from the plot's buckets instead has
-//! columns ([`Columns`]) and no line.
+//! for. An indicator that is read from the plot's buckets instead has no
+//! line: it draws a column of each ([`super::Kind::columns`]).
 //!
 //! A line may be displaced in time ([`Line::shifted`]): its values are
 //! then at other bars than the ones they were computed from, and past the
 //! newest bar where it is displaced ahead, in the empty slots the plot
 //! has right of it. A kind may ask for the area between two of its lines
 //! to be filled ([`Fill`]), and say something about its lines beside
-//! their values ([`Note`]: why it has none, where it starts).
+//! their values ([`Note`]: why it shows nothing, where it starts).
 
 use super::{Indicator, Placement};
 use crate::data::ferris::Candle;
@@ -73,16 +73,13 @@ impl Line {
 
     /// It displaced `by` bars in time: ahead of the bars its values were
     /// computed from (past the newest one too) or, under zero, back from
-    /// them, where the values that would be before the first bar go.
+    /// them, where the values that would be before the first bar go. Only
+    /// a line that never starts over is displaced: its restarts are not.
     pub fn shifted(mut self, by: isize) -> Self {
         let first = self.first as isize + by;
         let cut = first.min(0).unsigned_abs().min(self.values.len());
         self.values.drain(..cut);
         self.first = first.max(0) as usize;
-        let restarts = self.restarts.iter();
-        self.restarts = restarts
-            .filter_map(|bar| usize::try_from(*bar as isize + by).ok())
-            .collect();
         self
     }
 
@@ -127,9 +124,10 @@ impl Line {
         self
     }
 
-    /// Whether it is drawn in the bars' colors, as a trend's line is.
-    pub fn is_trend(&self) -> bool {
-        self.rising.is_some()
+    /// Whether it is a trend's line that changes sides, so is drawn in
+    /// both the bars' colors.
+    pub fn changes_sides(&self) -> bool {
+        self.rising.is_some() && !self.restarts.is_empty()
     }
 
     /// Whether it is under the bars at bar `bar` (a rising trend) or over
@@ -180,83 +178,38 @@ impl Line {
     }
 }
 
-/// What an indicator draws of each bucket of the plot, where it draws a
-/// column a bucket and no line: a value of the bucket as the plot merged
-/// its bars (what traded in it).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Columns {
-    /// The bucket's value; none where it has none.
-    pub of: fn(&Candle) -> Option<f64>,
-    /// What its row says where no bucket of the plot has a value.
-    pub missing: &'static str,
-    /// What its row says on a tick chart, where it has nothing to show of
-    /// single trades; none for one that shows them as it does bars.
-    pub on_ticks: Option<&'static str>,
-}
-
-impl Columns {
-    /// Whether it has something to show of a series that is a tick
-    /// chart's (`ticks`) or not.
-    pub fn shows(&self, ticks: bool) -> bool {
-        !(ticks && self.on_ticks.is_some())
-    }
-}
-
-/// A chart's indicators over its series: each as it was computed with its
-/// lines (none for a hidden one), in the settings' order, what each says
-/// about them, how many bars the series had, and whether they are ticks.
+/// A chart's indicators over its series: each as it was computed, with
+/// its lines (none for a hidden one) and what it says about them, in the
+/// settings' order, and how many bars the series had.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Computed {
     bars: usize,
-    ticks: bool,
-    /// For each, whether any bar of the series has a value for its
-    /// columns; so for one that has none.
-    valued: Vec<bool>,
-    all: Vec<(Indicator, Vec<Line>)>,
-    /// What each says about its lines, in the same order.
-    notes: Vec<Option<Note>>,
+    all: Vec<(Indicator, Vec<Line>, Option<Note>)>,
 }
 
 impl Computed {
     /// `indicators` over `bars` (oldest first).
     pub fn of(indicators: &[Indicator], bars: &[Candle]) -> Self {
+        Self::over(indicators, bars, false)
+    }
+
+    /// `indicators` over a tick chart's points (oldest first), each a
+    /// trade and not a bar.
+    pub fn of_ticks(indicators: &[Indicator], ticks: &[Candle]) -> Self {
+        Self::over(indicators, ticks, true)
+    }
+
+    /// `indicators` over `bars` (oldest first), a tick chart's points
+    /// where `ticks` says so.
+    fn over(indicators: &[Indicator], bars: &[Candle], ticks: bool) -> Self {
+        let all = indicators.iter().map(|indicator| {
+            let (lines, note) = indicator.over(bars, ticks);
+            (indicator.clone(), lines, note)
+        });
         Self {
             bars: bars.len(),
-            ticks: false,
-            valued: indicators
-                .iter()
-                .map(|indicator| {
-                    let columns = indicator.kind().columns();
-                    columns.is_none_or(|columns| bars.iter().any(|bar| (columns.of)(bar).is_some()))
-                })
-                .collect(),
-            all: indicators
-                .iter()
-                .map(|indicator| (indicator.clone(), indicator.lines(bars)))
-                .collect(),
-            notes: indicators
-                .iter()
-                .map(|indicator| indicator.note(bars))
-                .collect(),
+            all: all.collect(),
         }
-    }
-
-    /// They over a tick chart's points, each a trade and not a bar.
-    #[must_use]
-    pub fn of_ticks(mut self) -> Self {
-        self.ticks = true;
-        self
-    }
-
-    /// Whether the series is a tick chart's.
-    pub fn ticks(&self) -> bool {
-        self.ticks
-    }
-
-    /// Whether any bar of the series has a value for the columns of the
-    /// settings' indicator `at`.
-    pub fn valued(&self, at: usize) -> bool {
-        self.valued.get(at).copied().unwrap_or(true)
     }
 
     /// Whether the chart has no indicator.
@@ -267,7 +220,7 @@ impl Computed {
     /// Whether none of them has a line or columns to draw: there is none,
     /// or each is hidden.
     pub fn is_blank(&self) -> bool {
-        self.all.iter().all(|(indicator, lines)| {
+        self.all.iter().all(|(indicator, lines, _)| {
             lines.is_empty() && (indicator.hidden() || indicator.kind().columns().is_none())
         })
     }
@@ -277,59 +230,60 @@ impl Computed {
         self.bars
     }
 
-    /// Each indicator with its lines, in the settings' order.
-    pub fn each(&self) -> impl Iterator<Item = (&Indicator, &[Line])> {
+    /// Each indicator with its lines and what it says about them, in the
+    /// settings' order.
+    pub fn each(&self) -> impl Iterator<Item = (&Indicator, &[Line], Option<Note>)> {
         self.all
             .iter()
-            .map(|(indicator, lines)| (indicator, lines.as_slice()))
+            .map(|(indicator, lines, note)| (indicator, lines.as_slice(), *note))
     }
 
     /// The lines of the settings' indicator `at`, which is `indicator`
     /// there; none until it is computed as it is now (the settings change
     /// a frame before it is).
     pub fn lines_of(&self, at: usize, indicator: &Indicator) -> Option<&[Line]> {
-        let (computed, lines) = self.all.get(at)?;
+        let (computed, lines, _) = self.all.get(at)?;
         (computed == indicator).then_some(lines.as_slice())
     }
 
     /// What the settings' indicator `at`, which is `indicator` there, says
     /// about its lines; nothing until it is computed as it is now.
     pub fn note_of(&self, at: usize, indicator: &Indicator) -> Option<Note> {
-        let (computed, _) = self.all.get(at)?;
-        (computed == indicator).then(|| *self.notes.get(at)?)?
+        let (computed, _, note) = self.all.get(at)?;
+        (computed == indicator).then_some(*note)?
     }
 
     /// The bar past the last any of their lines has a value at: past the
     /// series' newest where one is displaced ahead of it.
     pub fn end(&self) -> usize {
-        let lines = self.all.iter().flat_map(|(_, lines)| lines);
+        let lines = self.all.iter().flat_map(|(_, lines, _)| lines);
         lines.map(Line::end).max().unwrap_or(0)
     }
 
     /// The lowest and highest price the plot's fitted range makes room
-    /// for beside `bars` (the series they were computed over) where it
-    /// shows slots `from..to`: what their lines reach over the bars there
-    /// and, where the plot shows the empty slots past the newest bar, what
-    /// the lines displaced ahead reach in those, no further than half the
-    /// span of what shows over the bars either side of it. So a cloud
-    /// ahead of the bars shows where it is near them, and never takes
-    /// more than half the plot from them.
-    pub fn room(&self, bars: &[Candle], from: usize, to: usize) -> Option<(f64, f64)> {
-        let over = self.reach(from, to.min(bars.len()));
-        let ahead = (to > bars.len())
-            .then(|| self.reach(from.max(bars.len()), to))
+    /// for where it shows slots `from..to` of the `bars` bars they were
+    /// computed over, the bars there going from `shown`'s low to its high
+    /// as the plot draws them (which is what it fits): what their lines
+    /// reach over the bars there and, where the plot shows the empty slots
+    /// past the newest bar, what the lines displaced ahead reach in those,
+    /// no further than half the span of what shows over the bars either
+    /// side of it. So a cloud ahead of the bars shows where it is near
+    /// them, and never takes more than half the plot from them.
+    pub fn room(
+        &self,
+        bars: usize,
+        from: usize,
+        to: usize,
+        shown: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let over = self.reach(from, to.min(bars));
+        let ahead = (to > bars)
+            .then(|| self.reach(from.max(bars), to))
             .flatten();
         let Some((lowest, highest)) = ahead else {
             return over;
         };
-        let shown = bars.get(from.min(bars.len())..).unwrap_or_default().iter();
-        let shown = shown.fold(over, |reach, bar| {
-            let (low, high) = reach.unwrap_or((bar.low, bar.high));
-            Some((low.min(bar.low), high.max(bar.high)))
-        });
-        let Some((low, high)) = shown else {
-            return ahead;
-        };
+        let (low, high) = over.map_or(shown, |(low, high)| (low.min(shown.0), high.max(shown.1)));
         let most = (high - low) / 2.0;
         Some((
             low.min(lowest.max(low - most)),
@@ -342,10 +296,10 @@ impl Computed {
     /// none where none has a value. One in a pane, or on a scale of its
     /// own, is not on them.
     pub fn reach(&self, from: usize, to: usize) -> Option<(f64, f64)> {
-        let priced = self.all.iter().filter(|(indicator, _)| {
+        let priced = self.all.iter().filter(|(indicator, _, _)| {
             indicator.kind().priced() && indicator.placement() == Placement::Over
         });
-        let lines = priced.flat_map(|(_, lines)| lines);
+        let lines = priced.flat_map(|(_, lines, _)| lines);
         lines
             .filter_map(|line| line.reach(from, to))
             .reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))

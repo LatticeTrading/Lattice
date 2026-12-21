@@ -1,17 +1,20 @@
 //! The Bitcoin Hashrate's session: its two watches, its plot, and what its
-//! view says of the period plotted and of the epoch under way.
+//! view says of the epoch under way.
 //!
 //! - The hashrate of a period, with the retargets inside it, is one
 //!   watched request, shared with every widget plotting the same period
-//!   and asked again every ten minutes. The watch follows the settings:
-//!   another period is watched before the last one is let go.
-//! - The difficulty epoch is another, asked again every minute.
+//!   and asked again every ten minutes; its plot is the shared one of a
+//!   measure over a period ([`PeriodPlot`], of what [`Measure`] states
+//!   here).
+//! - The difficulty epoch is another, asked again every minute. It is
+//!   watched only while the settings show it: hidden, it is neither asked
+//!   for nor warned of.
 //! - The difficulty is plotted from the retargets: a point a day of the
 //!   hashrate's, at the difficulty in force that day ([`difficulty_bars`]).
 //! - The plot and the epoch's figures are made again while the widget
 //!   shows; a hidden one keeps its watches and makes nothing.
 
-use std::rc::Rc;
+use std::cell::RefCell;
 
 use nsh_core::prelude::*;
 
@@ -20,15 +23,22 @@ use crate::{
     data::{
         SessionScope,
         ferris::{
-            Candle, Ferris,
+            Candle, Credit, Ferris,
             bitcoin::{Epoch, Hashrate, Period},
         },
+        net::Watch,
     },
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
-        bitcoin::{self as common, NONE, Refit, Sign, Standing, State, count, span},
-        plot::{Mode, Plot},
+        bitcoin::{
+            count, counted, hashrate,
+            period_plot::{PeriodMeasure, PeriodPlot},
+            short,
+        },
+        figures::{NONE, Sign},
+        plot,
+        request::{self, Standing, State},
     },
 };
 
@@ -37,14 +47,13 @@ use crate::{
 pub(super) const LOADING: &str = "Loading hashrate…";
 pub(super) const EMPTY: &str = "No hashrate for this period.";
 pub(super) const UNAVAILABLE: &str = "Hashrate unavailable.";
-/// How many points the plot looks at until it is fitted to a series.
-const UNFITTED: f64 = 100.0;
 
 /// The difficulty over the days `hashrate` has a point for: each day at
 /// the difficulty of the last retarget before it. The days before the
 /// period's first retarget are at what that retarget moved it from; a
-/// period with no retarget is at the difficulty now.
-pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
+/// period with no retarget is at the difficulty now. The days and the
+/// retargets both run oldest first, so each retarget is passed once.
+fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
     let before = match hashrate.retargets.first() {
         Some(first) => first
             .change_percent
@@ -52,48 +61,44 @@ pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
             .filter(|difficulty| difficulty.is_finite() && *difficulty > 0.0),
         None => hashrate.current_difficulty,
     };
-    common::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
-        let in_force = hashrate
-            .retargets
-            .iter()
-            .rev()
-            .find(|retarget| retarget.time_ms <= *time_ms)
-            .map(|retarget| retarget.difficulty)
-            .or(before)?;
-        Some((*time_ms, in_force))
+    let mut retargets = hashrate.retargets.iter().peekable();
+    let mut in_force = before;
+    plot::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
+        while let Some(retarget) = retargets.next_if(|retarget| retarget.time_ms <= *time_ms) {
+            in_force = Some(retarget.difficulty);
+        }
+        Some((*time_ms, in_force?))
     }))
 }
 
-/// What `measure` plots of `hashrate`, oldest first.
-pub(super) fn bars_of(hashrate: &Hashrate, measure: Measure) -> Vec<Candle> {
-    match measure {
-        Measure::Hashrate => common::bars_of(hashrate.hashrates.iter().copied()),
-        Measure::Difficulty => difficulty_bars(hashrate),
+impl PeriodMeasure for Measure {
+    type History = Hashrate;
+
+    const SAYS: [&'static str; 3] = [LOADING, UNAVAILABLE, EMPTY];
+    /// More hashrate, or a higher difficulty, is the network growing.
+    const GAINS: bool = true;
+
+    fn watch(ferris: &Ferris, period: Period) -> Watch<Hashrate> {
+        ferris.watch_bitcoin_hashrate(period)
     }
-}
 
-/// What the widget says of the period plotted, under its header.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Readout {
-    /// The latest figure plotted (`893.3 EH/s`).
-    pub value: String,
-    /// How far it moved over the period (`+68.75%`).
-    pub change: String,
-    /// What colors [`Self::change`], by what shows of it.
-    pub sign: Sign,
-}
+    fn credit(hashrate: &Hashrate) -> &Credit {
+        &hashrate.credit
+    }
 
-impl Readout {
-    /// The readout of `bars`, the series plotted of `measure`; dashes with
-    /// nothing plotted.
-    pub fn of(measure: Measure, bars: &[Candle]) -> Self {
-        let change = common::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent);
-        Self {
-            value: bars
-                .last()
-                .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            sign: Sign::of(&change),
-            change,
+    fn bars(self, hashrate: &Hashrate) -> Vec<Candle> {
+        match self {
+            Self::Hashrate => plot::bars_of(hashrate.hashrates.iter().copied()),
+            Self::Difficulty => difficulty_bars(hashrate),
+        }
+    }
+
+    /// A hashrate with its unit (`921.8 EH/s`), a difficulty in short
+    /// (`134.7T`).
+    fn written(self, value: f64) -> String {
+        match self {
+            Self::Hashrate => hashrate(value),
+            Self::Difficulty => short(value),
         }
     }
 }
@@ -169,15 +174,30 @@ impl Cell {
 
     /// A change of `percent`, colored by what shows of it.
     fn change(percent: Option<f64>, note: Option<String>) -> Self {
-        let text = percent.map_or_else(
-            || NONE.to_owned(),
-            |percent| format::signed_percent(percent / 100.0),
-        );
+        let fraction = percent.map(|percent| percent / 100.0);
         Self {
-            sign: Sign::of(&text),
-            text,
+            text: fraction.map_or_else(|| NONE.to_owned(), format::signed_percent),
             note: note.unwrap_or_default(),
+            sign: fraction.map_or(Sign::Flat, Sign::of_percent),
         }
+    }
+}
+
+/// A stretch of time in its two largest units: `6d 8h`, `3h 12m`,
+/// `10m 18s`, `42s`; a smaller unit of nothing is still written
+/// (`3h 0m`), where a chart measurement's time leaves it out.
+pub(super) fn span(ms: f64) -> String {
+    if !ms.is_finite() || ms < 0.0 {
+        return NONE.to_owned();
+    }
+    let secs = (ms / 1000.0).round() as u64;
+    let (days, hours, minutes, seconds) =
+        (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m {seconds}s"),
+        (0, _, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{days}d {hours}h"),
     }
 }
 
@@ -187,7 +207,9 @@ pub(super) struct EpochBoard {
     /// How much of the epoch is mined, from 0 to 1; none until it is
     /// known.
     pub progress: Option<f64>,
-    /// What is said beside the track (`56.1% · 885 blocks left`).
+    /// What is said beside the track (`56.1% · 885 blocks left`). The
+    /// share is cut to a tenth, not rounded: an epoch with a block left is
+    /// not 100.0% mined.
     pub progress_text: String,
     /// The cells, one an [`EpochFigure`], in their order.
     pub cells: Vec<Cell>,
@@ -203,11 +225,8 @@ impl EpochBoard {
         let progress_text = match (progress, left) {
             (None, None) => NONE.to_owned(),
             (progress, left) => [
-                progress.map(|percent| format!("{percent:.1}%")),
-                left.map(|left| match count(left) {
-                    one if one == "1" => "1 block left".to_owned(),
-                    many => format!("{many} blocks left"),
-                }),
+                progress.map(|percent| format!("{:.1}%", (percent * 10.0).floor() / 10.0)),
+                left.map(|left| format!("{} left", counted(left, "block", "blocks"))),
             ]
             .into_iter()
             .flatten()
@@ -268,21 +287,12 @@ impl EpochBoard {
 }
 
 /// A Bitcoin Hashrate's session state: its watches, its plot, and what
-/// its view says.
+/// its view says of the epoch.
 pub(crate) struct BitcoinHashrateSession {
-    /// The hashrate of the period, as watched.
-    pub(super) hashrate: Signal<State<Hashrate>>,
-    /// How each stands.
-    pub(super) standing: Memo<Standing>,
+    /// The hashrate of the period, and its plot.
+    pub(super) plot: PeriodPlot<Measure>,
+    /// How the epoch's request stands.
     pub(super) epoch_standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole period, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest figure and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
     /// What is said of the epoch, made again while the widget shows.
     pub(super) board: Signal<EpochBoard>,
 }
@@ -294,77 +304,37 @@ impl BitcoinHashrateSession {
         ferris: Ferris,
         settings: Signal<BitcoinHashrateSettings>,
     ) -> Self {
-        let period = computed(move || settings.with(BitcoinHashrateSettings::period));
-        let measure = computed(move || settings.with(BitcoinHashrateSettings::measure));
-        let hashrate = {
-            let ferris = ferris.clone();
-            common::following(scope, period, move |period: &Period| {
-                ferris.watch_bitcoin_hashrate(*period)
-            })
-        };
-        // The epoch is the same request whatever the settings.
-        let always = computed(|| ());
-        let epoch = common::following(scope, always, move |()| ferris.watch_bitcoin_epoch());
-        let standing =
-            computed(move || Standing::read(hashrate.get(), |hashrate| &hashrate.credit));
-        let epoch_standing = computed(move || Standing::read(epoch.get(), |epoch| &epoch.credit));
-
-        let plot = Plot::new(Mode::Line, UNFITTED);
-        let readout = signal(Readout::of(Measure::DEFAULT, &[]));
-        let status = signal(LOADING);
-        let board = signal(EpochBoard::of(None));
-        let refit: Rc<Refit<(Period, Measure)>> = Rc::default();
+        let plot = PeriodPlot::new(scope, ferris.clone(), settings);
+        // The epoch is watched only while the settings show it: hidden, it
+        // has no watch, so it is not asked for and warns of nothing.
+        let shown = computed(move || settings.with(BitcoinHashrateSettings::epoch));
+        let epoch: Signal<State<Epoch>> = signal(None);
         {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                effect(move || {
-                    let next = EpochBoard::of(common::data_of(epoch.get()).as_deref());
-                    if board.with_untracked(|board| *board != next) {
-                        board.set(next);
-                    }
-                });
-                // New data, another period or another measure: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        if let Some(state) = hashrate.get() {
-                            state.with(|_| ());
-                        }
-                        period.get();
-                        measure.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (period, measure) = (period.get_untracked(), measure.get_untracked());
-                    let (data, standing) =
-                        untracked(|| (common::data_of(hashrate.get()), standing.get()));
-                    let bars = data
-                        .as_deref()
-                        .map_or_else(Vec::new, |hashrate| bars_of(hashrate, measure));
-                    refit.fit(plot, (period, measure), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, Mode::Line);
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(measure, &bars));
-                        status.try_set(
-                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                    });
+            let held: RefCell<Option<Watch<Epoch>>> = RefCell::new(None);
+            effect(move || {
+                let shown = shown.get();
+                untracked(|| {
+                    // Under the session, not this run of the effect.
+                    let watch = shown.then(|| scope.run(|| ferris.watch_bitcoin_epoch()));
+                    epoch.set(watch.as_ref().map(Watch::state));
+                    *held.borrow_mut() = watch;
                 });
             });
         }
-
+        let epoch_standing =
+            computed(move || Standing::read(epoch.get(), |epoch| epoch.credit.stale));
+        let board = signal(EpochBoard::of(None));
+        scope.while_visible(move || {
+            effect(move || {
+                let next = EpochBoard::of(request::data_of(epoch.get()).as_deref());
+                if board.with_untracked(|board| *board != next) {
+                    board.set(next);
+                }
+            });
+        });
         Self {
-            hashrate,
-            standing,
-            epoch_standing,
             plot,
-            readout,
-            status,
+            epoch_standing,
             board,
         }
     }

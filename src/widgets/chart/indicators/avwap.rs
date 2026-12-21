@@ -8,10 +8,10 @@
 //! at another interval. The line starts ([`Start`]) at the bar the anchor
 //! is in: the last that opened by then, while the anchor is within how
 //! long the series' bars last (the shortest time between two of them: a
-//! candle's length, and next to nothing for ticks), and otherwise the
-//! first bar after it. So at a longer interval it takes in the whole
-//! candle the anchor falls in, and what its row of the legend says is the
-//! time it starts from ([`Note::From`]).
+//! candle's length, next to nothing for ticks, and nothing without two
+//! apart), and otherwise the first bar after it. So at a longer interval
+//! it takes in the whole candle the anchor falls in, and what its row of
+//! the legend says is the time it starts from ([`Note::From`]).
 //!
 //! It draws nothing, and its row says why ([`Note::Says`]), while it has
 //! no anchor yet, while the anchor is before the oldest bar loaded (the
@@ -22,6 +22,7 @@
 
 use super::{
     series::{Line, Note},
+    volume::NO_VOLUME,
     vwap,
 };
 use crate::data::ferris::Candle;
@@ -30,7 +31,6 @@ use crate::data::ferris::Candle;
 const NO_ANCHOR: &str = "No anchor: pick a bar from its settings";
 const BEFORE: &str = "Anchor is before the loaded history";
 const AFTER: &str = "Anchor is after the newest bar";
-const NO_VOLUME: &str = "This market reports no volume";
 const NO_TRADES: &str = "Nothing traded since the anchor";
 
 /// Where an anchor is among a series' bars.
@@ -50,9 +50,13 @@ fn start(bars: &[Candle], anchor: f64) -> Option<Start> {
     if anchor < first.time {
         return Some(Start::Before);
     }
-    // How long a bar lasts: the shortest time between two of them.
+    // How long a bar lasts: the shortest time between two of them, and no
+    // time where none are apart (one bar, or prints all at one time).
     let gaps = bars.windows(2).map(|pair| pair[1].time - pair[0].time);
-    let lasts = gaps.filter(|gap| *gap > 0.0).fold(f64::INFINITY, f64::min);
+    let lasts = gaps
+        .filter(|gap| *gap > 0.0)
+        .reduce(f64::min)
+        .unwrap_or(0.0);
     // The first bar of its time, where one opened then (prints may share
     // a time), else the last that opened before.
     let opened = bars.partition_point(|bar| bar.time < anchor);
@@ -69,31 +73,23 @@ fn start(bars: &[Candle], anchor: f64) -> Option<Start> {
     }
 }
 
-/// Its line over `bars` (oldest first) from `anchor`; none where it has
-/// nowhere to start.
-pub(super) fn lines(bars: &[Candle], anchor: Option<f64>) -> Vec<Line> {
-    match anchor.and_then(|anchor| start(bars, anchor)) {
-        Some(Start::At(bar)) => {
-            vec![vwap::averaged(&bars[bar..], |_| 0).shifted(bar as isize)]
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// What it says about its line over `bars` from `anchor`: the time it
-/// starts from, or why it has none; nothing without a bar.
-pub(super) fn note(bars: &[Candle], anchor: Option<f64>) -> Option<Note> {
+/// Its line over `bars` (oldest first) from `anchor`, none where it has
+/// nowhere to start, and what it says about it: the time it starts from,
+/// or why it has none; nothing without a bar.
+pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> (Vec<Line>, Option<Note>) {
+    let says = |why| (Vec::new(), Some(Note::Says(why)));
     let Some(anchor) = anchor else {
-        return Some(Note::Says(NO_ANCHOR));
+        return says(NO_ANCHOR);
     };
-    let bar = match start(bars, anchor)? {
-        Start::At(bar) => bar,
-        Start::Before => return Some(Note::Says(BEFORE)),
-        Start::After => return Some(Note::Says(AFTER)),
+    let bar = match start(bars, anchor) {
+        Some(Start::At(bar)) => bar,
+        Some(Start::Before) => return says(BEFORE),
+        Some(Start::After) => return says(AFTER),
+        None => return (Vec::new(), None),
     };
     let since = &bars[bar..];
     let traded = |volume: &f64| volume.is_finite() && *volume > 0.0;
-    Some(if since.iter().all(|bar| bar.volume.is_none()) {
+    let note = if since.iter().all(|bar| bar.volume.is_none()) {
         Note::Says(NO_VOLUME)
     } else if !since
         .iter()
@@ -102,5 +98,7 @@ pub(super) fn note(bars: &[Candle], anchor: Option<f64>) -> Option<Note> {
         Note::Says(NO_TRADES)
     } else {
         Note::From(since[0].time)
-    })
+    };
+    let line = vwap::averaged(since, |_| 0).shifted(bar as isize);
+    (vec![line], Some(note))
 }

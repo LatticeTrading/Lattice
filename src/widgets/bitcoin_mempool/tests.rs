@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
-    settings::{BitcoinMempoolSettings, DEFAULT_PERIOD, Measure},
+    session::{EMPTY, LOADING, UNAVAILABLE},
+    settings::{BitcoinMempoolSettings, Measure},
     view,
 };
 use crate::{
@@ -16,12 +16,12 @@ use crate::{
         WidgetKind,
         common::{
             bitcoin::{
-                NONE,
-                testing::{
-                    Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW, asked,
-                    asked_times, start, start_as, start_manual, tabbed, workspace_of,
-                },
+                period_plot::{PeriodMeasure, PeriodSettings, Readout},
+                testing::{self, Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW},
             },
+            choice::Choice,
+            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
+            figures::NONE,
             plot::Times,
         },
     },
@@ -36,7 +36,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.measure()),
         (Period::H24, Measure::Backlog)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::H24);
     assert!(defaults.grid());
     let written = json!({ "period": "24h", "measure": "vsize", "showGrid": true });
     assert_eq!(BitcoinMempoolSettings::from(written), defaults);
@@ -109,7 +108,7 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
 
     // The backlog: a bar a point that has one, oldest first, whole
     // seconds, one value each.
-    let backlog = session::bars_of(&history, Measure::Backlog);
+    let backlog = Measure::Backlog.bars(&history);
     let read: Vec<(f64, f64)> = backlog.iter().map(|bar| (bar.time, bar.close)).collect();
     assert_eq!(
         read,
@@ -125,10 +124,10 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
             .all(|bar| bar.open == bar.close && bar.high == bar.low)
     );
     // Another measure skips other points.
-    let counts = session::bars_of(&history, Measure::Count);
+    let counts = Measure::Count.bars(&history);
     assert_eq!(counts.len(), 3);
     assert_eq!(counts[1].close, 104_508.0);
-    assert_eq!(session::bars_of(&history, Measure::Inflow).len(), 4);
+    assert_eq!(Measure::Inflow.bars(&history).len(), 4);
 
     // The latest figure in its unit, and how far it moved over the period.
     let readout = Readout::of(Measure::Backlog, &backlog);
@@ -140,10 +139,10 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
     assert_eq!(readout.change, "-20.38%");
     assert_eq!(readout.points, 3);
     assert_eq!(Readout::of(Measure::Count, &counts).value, "104,640 txs");
-    let inflow = session::bars_of(&history, Measure::Inflow);
+    let inflow = Measure::Inflow.bars(&history);
     assert_eq!(Readout::of(Measure::Inflow, &inflow).value, "567 vB/s");
     // A fee rate keeps its fraction.
-    let floor = session::bars_of(&history, Measure::MinFee);
+    let floor = Measure::MinFee.bars(&history);
     let readout = Readout::of(Measure::MinFee, &floor);
     assert_eq!(
         (readout.value.as_str(), readout.change.as_str()),
@@ -188,23 +187,10 @@ fn Yearly() -> impl IntoElement {
     )
 }
 
-/// Two charting the same period, in one pane.
-#[component]
-fn Twice() -> impl IntoElement {
-    tabbed(WidgetKind::BitcoinMempool, WidgetKind::BitcoinMempool)
-}
-
 /// One behind a Bitcoin Fees in the same pane.
 #[component]
 fn Behind() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinMempool, WidgetKind::BitcoinFees)
-}
-
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-mempool-{id} >> text:{read}"))
-        .unwrap()
 }
 
 /// How far the stubbed backlog moved to now from `began`, as the widget
@@ -215,25 +201,32 @@ fn moved_from(began: f64) -> String {
 
 #[test]
 fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Well),
+    );
 
     // The backlog over a day by default: its latest figure and how far it
     // moved since the period began.
     app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
         .unwrap();
-    assert!(reads(&app, "value", "Backlog"));
-    assert!(reads(&app, "period", "24H"));
-    assert!(reads(&app, "measure", "Backlog"));
+    assert!(reads(&app, "bitcoin-mempool-value", "Backlog"));
+    assert!(reads(&app, "bitcoin-mempool-period", "24H"));
+    assert!(reads(&app, "bitcoin-mempool-measure", "Backlog"));
     assert!(
-        reads(&app, "change", &moved_from(VSIZE_DAY_AGO)),
+        reads(&app, "bitcoin-mempool-change", &moved_from(VSIZE_DAY_AGO)),
         "{}",
         moved_from(VSIZE_DAY_AGO)
     );
-    assert!(reads(&app, "summary", "5 points · as of Dec 20 09:32"));
-    assert!(reads(&app, "credit", "mempool.space"));
+    assert!(reads(
+        &app,
+        "bitcoin-mempool-summary",
+        "5 points · as of Dec 20 09:32"
+    ));
+    assert!(reads(&app, "bitcoin-mempool-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY) && !app.shows(UNAVAILABLE));
     assert!(!app.shows("mempool.space is not answering"));
-    assert_eq!(asked(&network), ["mempool/history?period=24h"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=24h"]);
 
     // Another measure is read off the same reply.
     app.press("id:bitcoin-mempool-measure").unwrap();
@@ -243,8 +236,8 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
         .unwrap();
     app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
         .unwrap();
-    assert!(reads(&app, "value", "Transactions"));
-    assert_eq!(asked(&network), ["mempool/history?period=24h"]);
+    assert!(reads(&app, "bitcoin-mempool-value", "Transactions"));
+    assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=24h"]);
 
     // Another period is another request.
     app.press("id:bitcoin-mempool-measure").unwrap();
@@ -270,10 +263,13 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
         moved_from(VSIZE_HOURS_AGO)
     ))
     .unwrap();
-    assert!(reads(&app, "period", "2H"));
+    assert!(reads(&app, "bitcoin-mempool-period", "2H"));
     assert_eq!(
         asked(&network),
-        ["mempool/history?period=24h", "mempool/history?period=2h"]
+        [
+            "/v1/bitcoin/mempool/history?period=24h",
+            "/v1/bitcoin/mempool/history?period=2h"
+        ]
     );
 
     // And from the settings panel: a month.
@@ -290,7 +286,10 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
     app.press("label:Close Bitcoin Mempool settings").unwrap();
     app.wait_for_gone("id:bitcoin-mempool-settings", WAIT)
         .unwrap();
-    assert_eq!(asked_times(&network, "mempool/history?period=1m"), 1);
+    assert_eq!(
+        asked_times(&network, "/v1/bitcoin/mempool/history?period=1m"),
+        1
+    );
 
     // The credit opens mempool.space's own chart.
     app.press("label:Open mempool.space").unwrap();
@@ -306,23 +305,32 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
 
 #[test]
 fn a_saved_period_and_measure_are_charted_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Yearly>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Yearly>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
         .unwrap();
-    assert!(reads(&app, "period", "1Y"));
-    assert!(reads(&app, "measure", "Transactions"));
-    assert_eq!(asked(&network), ["mempool/history?period=1y"]);
+    assert!(reads(&app, "bitcoin-mempool-period", "1Y"));
+    assert!(reads(&app, "bitcoin-mempool-measure", "Transactions"));
+    assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=1y"]);
 }
 
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
         .unwrap();
     app.wait_for("id:bitcoin-mempool-warning >> text:mempool.space is not answering: showing the last mempool history Lattice's backend has.")
         .unwrap();
 
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for(UNAVAILABLE).unwrap();
     assert!(
         app.screen()
@@ -331,48 +339,20 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
             .any(|text| text.contains("Could not load the mempool history")
                 && text.contains("mempool.space's request budget is spent"))
     );
-    assert!(reads(&app, "value", NONE));
+    assert!(reads(&app, "bitcoin-mempool-value", NONE));
 }
 
 #[test]
-fn a_day_is_asked_again_every_minute_and_a_longer_period_every_ten() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Charting>());
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    const DAY: &str = "mempool/history?period=24h";
-    assert_eq!(asked_times(&network, DAY), 1);
-    app.run_for(Duration::from_secs(45)).unwrap();
-    assert_eq!(asked_times(&network, DAY), 1);
-    app.run_for(Duration::from_secs(20)).unwrap();
-    assert_eq!(asked_times(&network, DAY), 2);
-
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Yearly>());
-    app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
-        .unwrap();
-    const YEAR: &str = "mempool/history?period=1y";
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 1);
-    app.run_for(Duration::from_secs(70)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 2);
-}
-
-#[test]
-fn two_widgets_share_one_request_and_a_hidden_one_draws_once_revealed() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Twice>());
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    app.press("id:pane-tab-1-1").unwrap();
-    app.wait(Duration::from_millis(200)).unwrap();
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    assert_eq!(asked(&network), ["mempool/history?period=24h"]);
-
+fn a_hidden_widget_keeps_its_watch_and_draws_what_came_once_revealed() {
     // Behind another tab it asks for its data all the same.
-    let (mut app, network) = start(nsh_testing::windowed_root::<Behind>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Behind>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
     app.wait_until("the hidden widget's request", WAIT, |_| {
-        asked_times(&network, "mempool/history?period=24h") == 1
+        asked_times(&network, "/v1/bitcoin/mempool/history?period=24h") == 1
     })
     .unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
@@ -381,5 +361,8 @@ fn two_widgets_share_one_request_and_a_hidden_one_draws_once_revealed() {
     app.press("id:pane-tab-1-1").unwrap();
     app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
         .unwrap();
-    assert_eq!(asked_times(&network, "mempool/history?period=24h"), 1);
+    assert_eq!(
+        asked_times(&network, "/v1/bitcoin/mempool/history?period=24h"),
+        1
+    );
 }

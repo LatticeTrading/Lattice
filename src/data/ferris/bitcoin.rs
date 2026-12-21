@@ -5,25 +5,25 @@
 //! `/v1/bitcoin` and projects their replies down to what a client shows;
 //! the app never asks mempool.space itself. The ones read here:
 //!
-//! - `GET /v1/bitcoin/fees` ([`Ferris::bitcoin_fees_query`]): the fee rates
+//! - `GET /v1/bitcoin/fees` ([`Ferris::watch_bitcoin_fees`]): the fee rates
 //!   mempool.space recommends for a transaction to confirm in the next
 //!   block, within half an hour, within an hour and with no hurry, the
 //!   lowest rate nodes relay, and the blocks it projects from the mempool
 //!   as it is, the next one first.
-//! - `GET /v1/bitcoin/mempool` ([`Ferris::bitcoin_mempool_query`]): what
+//! - `GET /v1/bitcoin/mempool` ([`Ferris::watch_bitcoin_mempool`]): what
 //!   waits unconfirmed: how many transactions, their virtual size, the fees
 //!   they pay, and the queue by fee rate (`feeHistogram`).
 //! - `GET /v1/bitcoin/mempool/history?period=`
-//!   ([`Ferris::bitcoin_mempool_history_query`]): the mempool over time, a
+//!   ([`Ferris::watch_bitcoin_mempool_history`]): the mempool over time, a
 //!   point a minute over two hours or a day, averages over longer.
-//! - `GET /v1/bitcoin/hashrate?period=` ([`Ferris::bitcoin_hashrate_query`]):
+//! - `GET /v1/bitcoin/hashrate?period=` ([`Ferris::watch_bitcoin_hashrate`]):
 //!   the network's hashrate, a point a day, and the difficulty retargets
 //!   inside the period.
 //! - `GET /v1/bitcoin/difficulty-adjustment`
-//!   ([`Ferris::bitcoin_epoch_query`]): how far the current difficulty
+//!   ([`Ferris::watch_bitcoin_epoch`]): how far the current difficulty
 //!   epoch is, and what the next retarget is estimated to be and when.
 //! - `GET /v1/bitcoin/mining/pools?period=`
-//!   ([`Ferris::bitcoin_pools_query`]): the pools ranked by the blocks they
+//!   ([`Ferris::watch_bitcoin_pools`]): the pools ranked by the blocks they
 //!   found in the period.
 //!
 //! Units, which are easy to mix up: fee rates are satoshis per virtual
@@ -55,7 +55,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::Ferris;
+use super::{
+    Credit, Ferris,
+    reply::{Site, number, string},
+};
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
 /// How often watched fees and the watched mempool are asked again.
@@ -69,13 +72,18 @@ pub const CHART_REFRESH: Duration = Duration::from_secs(10 * 60);
 pub const SOURCE: &str = "mempool.space";
 /// Where a view sends its reader when a reply names no page of its own.
 pub const SOURCE_URL: &str = "https://mempool.space";
+/// The site the data is credited to.
+const SITE: Site = Site {
+    within: SOURCE_URL,
+    home: SOURCE_URL,
+};
 /// The satoshis in a bitcoin.
 pub const SATS_PER_BTC: f64 = 100_000_000.0;
 /// The virtual bytes a block holds.
 pub const BLOCK_VSIZE: f64 = 1_000_000.0;
 
 /// A stretch of time a route reports on, counted back from now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Period {
     H2,
     H24,
@@ -193,52 +201,6 @@ impl Period {
     }
 }
 
-/// What every reply says of itself.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Credit {
-    /// When Ferris got it from mempool.space, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
-    /// Ferris is serving its last good copy: mempool.space did not answer.
-    pub stale: bool,
-    /// The page of mempool.space the reply is credited to.
-    pub source_url: String,
-}
-
-impl Default for Credit {
-    fn default() -> Self {
-        Self {
-            fetched_at_ms: None,
-            stale: false,
-            source_url: SOURCE_URL.to_owned(),
-        }
-    }
-}
-
-impl Credit {
-    /// What `reply` says of itself. Its page is its `sourceUrl` while that
-    /// is a page of mempool.space's site (what a press opens outside the
-    /// app is never taken from a reply unchecked), else the site.
-    fn read(reply: &Value) -> Self {
-        let source_url = reply
-            .get("sourceUrl")
-            .and_then(Value::as_str)
-            .filter(|page| {
-                *page == SOURCE_URL
-                    || page
-                        .strip_prefix(SOURCE_URL)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-            .filter(|page| !page.chars().any(|c| c.is_whitespace() || c.is_control()))
-            .unwrap_or(SOURCE_URL)
-            .to_owned();
-        Self {
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
-            source_url,
-        }
-    }
-}
-
 /// The fee rates mempool.space recommends, in sat/vB.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recommended {
@@ -255,7 +217,7 @@ pub struct Recommended {
 }
 
 /// A block mempool.space projects from the mempool as it is.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedBlock {
     /// Its transactions' virtual size, in vB. The last block of a deep
     /// queue stands for everything left and runs to many blocks' worth.
@@ -302,7 +264,7 @@ impl ProjectedBlock {
 }
 
 /// The fee market as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fees {
     pub recommended: Recommended,
     /// The projected blocks, the next one first.
@@ -333,13 +295,13 @@ impl Fees {
                 .flatten()
                 .filter_map(ProjectedBlock::read)
                 .collect(),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
 
 /// What waits unconfirmed, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mempool {
     /// How many transactions wait.
     pub count: Option<f64>,
@@ -375,7 +337,7 @@ impl Mempool {
             vsize,
             total_fee: amount(reply, "totalFee"),
             histogram,
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 
@@ -408,7 +370,7 @@ pub struct MempoolPoint {
 }
 
 /// The mempool over a period, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MempoolHistory {
     /// The points, oldest first.
     pub points: Vec<MempoolPoint>,
@@ -440,7 +402,7 @@ impl MempoolHistory {
         points.dedup_by(|later, earlier| later.time_ms == earlier.time_ms);
         Ok(Self {
             points,
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -450,8 +412,6 @@ impl MempoolHistory {
 pub struct Retarget {
     /// When, in Unix milliseconds.
     pub time_ms: f64,
-    /// The block it took effect at.
-    pub height: Option<f64>,
     /// The difficulty from then on.
     pub difficulty: f64,
     /// How far it moved from the one before, in percent.
@@ -459,7 +419,7 @@ pub struct Retarget {
 }
 
 /// The network's hashrate over a period, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hashrate {
     /// A time in Unix milliseconds and the hashes a second then, a point a
     /// day, oldest first.
@@ -495,7 +455,6 @@ impl Hashrate {
             .filter_map(|row| {
                 Some(Retarget {
                     time_ms: number(row, "timestamp")?,
-                    height: amount(row, "height"),
                     difficulty: amount(row, "difficulty")?,
                     change_percent: number(row, "changePercent"),
                 })
@@ -507,7 +466,7 @@ impl Hashrate {
             retargets,
             current_hashrate: amount(reply, "currentHashrate"),
             current_difficulty: amount(reply, "currentDifficulty"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -515,7 +474,7 @@ impl Hashrate {
 /// The current difficulty epoch, as Ferris last had it. An epoch is 2,016
 /// blocks, after which the difficulty is set again so that blocks come ten
 /// minutes apart.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Epoch {
     /// How much of the epoch is mined, in percent.
     pub progress_percent: Option<f64>,
@@ -557,16 +516,14 @@ impl Epoch {
             previous_change_percent: number(reply, "previousChangePercent"),
             next_retarget_height: amount(reply, "nextRetargetHeight"),
             avg_block_time_ms: amount(reply, "avgBlockTimeMs"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
 
 /// One mining pool of a ranking.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pool {
-    /// What mempool.space's routes know it by (`foundryusa`).
-    pub slug: String,
     pub name: String,
     /// Its place by blocks found, from 1.
     pub rank: Option<f64>,
@@ -586,10 +543,8 @@ pub struct Pool {
 
 impl Pool {
     fn read(value: &Value) -> Option<Self> {
-        let name = string(value, "name")?;
         Some(Self {
-            slug: string(value, "slug").unwrap_or_else(|| name.to_lowercase()),
-            name,
+            name: string(value, "name")?,
             rank: amount(value, "rank"),
             block_count: amount(value, "blockCount"),
             share: amount(value, "share"),
@@ -601,7 +556,7 @@ impl Pool {
 }
 
 /// The mining pools over a period, as Ferris last had them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pools {
     /// The pools, the one that found most blocks first.
     pub pools: Vec<Pool>,
@@ -623,17 +578,9 @@ impl Pools {
             pools: rows.iter().filter_map(Pool::read).collect(),
             block_count: amount(reply, "blockCount"),
             estimated_hashrate: amount(reply, "estimatedHashrate"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
-}
-
-/// The finite number `value` holds as `name`.
-fn number(value: &Value, name: &str) -> Option<f64> {
-    value
-        .get(name)?
-        .as_f64()
-        .filter(|number| number.is_finite())
 }
 
 /// [`number`] for what is counted or measured: one below zero is no
@@ -648,12 +595,6 @@ fn at(value: &Value, place: usize) -> Option<f64> {
         .get(place)?
         .as_f64()
         .filter(|number| number.is_finite())
-}
-
-/// The text `value` holds as `name`, when it says anything.
-fn string(value: &Value, name: &str) -> Option<String> {
-    let text = value.get(name)?.as_str()?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// What the connection panel calls a request for `detail`.
@@ -676,120 +617,168 @@ impl Ferris {
         detail: &str,
         read: fn(&Value) -> Result<T, ApiError>,
     ) -> QuerySpec<T> {
-        let http = self.http.clone();
-        let key = format!("ferris:bitcoin:{path}");
-        QuerySpec::new(key, move || {
-            let (http, path) = (http.clone(), format!("/v1/bitcoin/{path}"));
-            async move { read(&http.get::<Value>(&path).await?) }
-        })
-        .refresh_every(refresh)
-        .subject(subject(detail))
+        let route = format!("/v1/bitcoin/{path}");
+        self.get_query(format!("ferris:bitcoin:{path}"), Ok(route), read)
+            .refresh_every(refresh)
+            .subject(subject(detail))
     }
 
-    /// The recommended fee rates and the projected blocks, asked again
-    /// every [`LIVE_REFRESH`] while watched.
-    pub fn bitcoin_fees_query(&self) -> QuerySpec<Fees> {
-        self.bitcoin_query(
+    /// Watches the recommended fee rates and the projected blocks, asked
+    /// again every [`LIVE_REFRESH`].
+    pub fn watch_bitcoin_fees(&self) -> Watch<Fees> {
+        self.queries.watch(self.bitcoin_query(
             "fees".to_owned(),
             LIVE_REFRESH,
             "Fee rates and projected blocks",
             Fees::read,
-        )
+        ))
     }
 
-    /// Watches the fee market.
-    pub fn watch_bitcoin_fees(&self) -> Watch<Fees> {
-        self.queries.watch(self.bitcoin_fees_query())
-    }
-
-    /// What waits unconfirmed, asked again every [`LIVE_REFRESH`] while
-    /// watched.
-    pub fn bitcoin_mempool_query(&self) -> QuerySpec<Mempool> {
-        self.bitcoin_query("mempool".to_owned(), LIVE_REFRESH, "Mempool", Mempool::read)
-    }
-
-    /// Watches the mempool.
+    /// Watches what waits unconfirmed, asked again every [`LIVE_REFRESH`].
     pub fn watch_bitcoin_mempool(&self) -> Watch<Mempool> {
-        self.queries.watch(self.bitcoin_mempool_query())
+        self.queries.watch(self.bitcoin_query(
+            "mempool".to_owned(),
+            LIVE_REFRESH,
+            "Mempool",
+            Mempool::read,
+        ))
     }
 
-    /// The mempool over `period`, asked again every [`EPOCH_REFRESH`]
-    /// while watched over two hours or a day, every [`CHART_REFRESH`] over
-    /// longer.
-    pub fn bitcoin_mempool_history_query(&self, period: Period) -> QuerySpec<MempoolHistory> {
+    /// Watches the mempool over `period`, asked again every
+    /// [`EPOCH_REFRESH`] over two hours or a day, every [`CHART_REFRESH`]
+    /// over longer.
+    pub fn watch_bitcoin_mempool_history(&self, period: Period) -> Watch<MempoolHistory> {
         let refresh = if period.is_live() {
             EPOCH_REFRESH
         } else {
             CHART_REFRESH
         };
-        self.bitcoin_query(
+        self.queries.watch(self.bitcoin_query(
             format!("mempool/history?period={}", period.id()),
             refresh,
             &format!("Mempool history · {}", period.label()),
             MempoolHistory::read,
-        )
+        ))
     }
 
-    /// Watches the mempool over `period`.
-    pub fn watch_bitcoin_mempool_history(&self, period: Period) -> Watch<MempoolHistory> {
-        self.queries
-            .watch(self.bitcoin_mempool_history_query(period))
-    }
-
-    /// The hashrate over `period` with its retargets, asked again every
-    /// [`CHART_REFRESH`] while watched.
-    pub fn bitcoin_hashrate_query(&self, period: Period) -> QuerySpec<Hashrate> {
-        self.bitcoin_query(
+    /// Watches the hashrate over `period` with its retargets, asked again
+    /// every [`CHART_REFRESH`].
+    pub fn watch_bitcoin_hashrate(&self, period: Period) -> Watch<Hashrate> {
+        self.queries.watch(self.bitcoin_query(
             format!("hashrate?period={}", period.id()),
             CHART_REFRESH,
             &format!("Hashrate and difficulty · {}", period.label()),
             Hashrate::read,
-        )
+        ))
     }
 
-    /// Watches the hashrate over `period`.
-    pub fn watch_bitcoin_hashrate(&self, period: Period) -> Watch<Hashrate> {
-        self.queries.watch(self.bitcoin_hashrate_query(period))
-    }
-
-    /// The current difficulty epoch, asked again every [`EPOCH_REFRESH`]
-    /// while watched.
-    pub fn bitcoin_epoch_query(&self) -> QuerySpec<Epoch> {
-        self.bitcoin_query(
+    /// Watches the current difficulty epoch, asked again every
+    /// [`EPOCH_REFRESH`].
+    pub fn watch_bitcoin_epoch(&self) -> Watch<Epoch> {
+        self.queries.watch(self.bitcoin_query(
             "difficulty-adjustment".to_owned(),
             EPOCH_REFRESH,
             "Difficulty epoch",
             Epoch::read,
-        )
+        ))
     }
 
-    /// Watches the current difficulty epoch.
-    pub fn watch_bitcoin_epoch(&self) -> Watch<Epoch> {
-        self.queries.watch(self.bitcoin_epoch_query())
-    }
-
-    /// The mining pools ranked over `period`, asked again every
-    /// [`CHART_REFRESH`] while watched.
-    pub fn bitcoin_pools_query(&self, period: Period) -> QuerySpec<Pools> {
-        self.bitcoin_query(
+    /// Watches the mining pools ranked over `period`, asked again every
+    /// [`CHART_REFRESH`].
+    pub fn watch_bitcoin_pools(&self, period: Period) -> Watch<Pools> {
+        self.queries.watch(self.bitcoin_query(
             format!("mining/pools?period={}", period.id()),
             CHART_REFRESH,
             &format!("Mining pools · {}", period.label()),
             Pools::read,
-        )
-    }
-
-    /// Watches the mining pools ranked over `period`.
-    pub fn watch_bitcoin_pools(&self, period: Period) -> Watch<Pools> {
-        self.queries.watch(self.bitcoin_pools_query(period))
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use nsh_core::prelude::*;
     use serde_json::json;
 
     use super::*;
+    use crate::widgets::common::{
+        bitcoin::testing::{self, Mood},
+        ferris_bench::{self, asked, asked_times, start_manual},
+    };
+
+    /// Whether what `watch` follows came, watched until the app goes.
+    fn came<T: 'static>(watch: Watch<T>) -> Box<dyn Fn() -> bool> {
+        let state = watch.release_on_cleanup();
+        Box::new(move || state.with(|state| state.data.is_some()))
+    }
+
+    /// Each Bitcoin route watched twice, as by two widgets showing it, and
+    /// how many of the fourteen watches have their reply.
+    #[component]
+    fn Watching() -> impl IntoElement {
+        let ferris = ferris_bench::services().ferris;
+        let watches: Vec<_> = (0..2)
+            .flat_map(|_| {
+                [
+                    came(ferris.watch_bitcoin_fees()),
+                    came(ferris.watch_bitcoin_mempool()),
+                    came(ferris.watch_bitcoin_mempool_history(Period::H24)),
+                    came(ferris.watch_bitcoin_mempool_history(Period::Y1)),
+                    came(ferris.watch_bitcoin_epoch()),
+                    came(ferris.watch_bitcoin_hashrate(Period::Y1)),
+                    came(ferris.watch_bitcoin_pools(Period::W1)),
+                ]
+            })
+            .collect();
+        text(move || format!("{} answered", watches.iter().filter(|came| came()).count()))
+    }
+
+    #[test]
+    fn a_route_is_asked_once_for_all_its_watchers_and_again_at_its_pace() {
+        let (mut app, network) = start_manual(
+            nsh_testing::windowed_root::<Watching>(),
+            testing::routes(Mood::Well),
+        );
+        let times = |routes: &[&str]| -> Vec<usize> {
+            routes
+                .iter()
+                .map(|route| asked_times(&network, &format!("/v1/bitcoin/{route}")))
+                .collect()
+        };
+        // Live data, the epoch and a short history, and what is charted
+        // over longer.
+        const LIVE: [&str; 2] = ["fees", "mempool"];
+        const MINUTELY: [&str; 2] = ["difficulty-adjustment", "mempool/history?period=24h"];
+        const CHARTED: [&str; 3] = [
+            "hashrate?period=1y",
+            "mempool/history?period=1y",
+            "mining/pools?period=1w",
+        ];
+
+        // One request a route answers both its watchers.
+        app.wait_for("14 answered").unwrap();
+        assert_eq!(asked(&network).len(), 7);
+
+        // Not asked again before its time.
+        app.run_for(Duration::from_secs(25)).unwrap();
+        assert_eq!(asked(&network).len(), 7);
+        // Live data every half minute.
+        app.run_for(Duration::from_secs(10)).unwrap();
+        assert_eq!(times(&LIVE), [2, 2]);
+        assert_eq!(times(&MINUTELY), [1, 1]);
+        // The epoch and a short history every minute.
+        app.run_for(Duration::from_secs(30)).unwrap();
+        assert_eq!(times(&LIVE), [3, 3]);
+        assert_eq!(times(&MINUTELY), [2, 2]);
+        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        // The rest every ten minutes.
+        app.run_for(Duration::from_secs(8 * 60 + 30)).unwrap();
+        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        app.run_for(Duration::from_secs(60)).unwrap();
+        assert_eq!(times(&CHARTED), [2, 2, 2]);
+    }
 
     #[test]
     fn periods_go_by_the_ids_ferris_takes() {
@@ -800,15 +789,7 @@ mod tests {
         );
         assert_eq!(Period::from_id("2H"), None);
         assert_eq!(Period::from_id("5y"), None);
-        // Each route's own are among them, and only the short ones are
-        // live.
-        for period in Period::MEMPOOL
-            .iter()
-            .chain(&Period::HASHRATE)
-            .chain(&Period::POOLS)
-        {
-            assert!(Period::EVERY.contains(period));
-        }
+        // Each route takes its own, and only the short ones are live.
         assert!(!Period::MEMPOOL.contains(&Period::D3));
         assert!(!Period::HASHRATE.contains(&Period::W1));
         assert!(!Period::POOLS.contains(&Period::H2));
@@ -991,7 +972,7 @@ mod tests {
         assert_eq!(hashrate.current_hashrate, Some(9.218_451_765_141_103e20));
         assert_eq!(hashrate.current_difficulty, Some(134_676_186_573_113.9));
         assert_eq!(hashrate.retargets.len(), 2);
-        assert_eq!(hashrate.retargets[0].height, Some(977_760.0));
+        assert_eq!(hashrate.retargets[0].time_ms, 1_795_756_640_000.0);
         assert_eq!(
             hashrate.retargets[1].change_percent,
             Some(-7.176_798_582_077_026)
@@ -1050,12 +1031,11 @@ mod tests {
         assert_eq!(pools.pools.len(), 2);
         let foundry = &pools.pools[0];
         assert_eq!(
-            (foundry.slug.as_str(), foundry.rank, foundry.block_count),
-            ("foundryusa", Some(1.0), Some(236.0))
+            (foundry.name.as_str(), foundry.rank, foundry.block_count),
+            ("Foundry USA", Some(1.0), Some(236.0))
         );
         assert_eq!(foundry.avg_fee_delta, Some(-0.018_919_38));
         let public = &pools.pools[1];
-        assert_eq!(public.slug, "public pool");
         assert_eq!((public.share, public.empty_blocks), (None, None));
         assert_eq!(public.avg_fee_delta, Some(0.02));
         assert!(Pools::read(&json!({ "blockCount": 1 })).is_err());
@@ -1063,7 +1043,7 @@ mod tests {
 
     #[test]
     fn a_credit_opens_only_a_page_of_mempool_space() {
-        let page = |url: Value| Credit::read(&json!({ "sourceUrl": url })).source_url;
+        let page = |url: Value| Credit::read(&json!({ "sourceUrl": url }), &SITE).source_url;
         assert_eq!(
             page(json!("https://mempool.space/mining")),
             "https://mempool.space/mining"
@@ -1078,6 +1058,12 @@ mod tests {
         ] {
             assert_eq!(page(other), SOURCE_URL);
         }
-        assert_eq!(Credit::read(&json!({})), Credit::default());
+        assert_eq!(
+            Credit::read(&json!({}), &SITE),
+            Credit {
+                source_url: SOURCE_URL.to_owned(),
+                ..Credit::default()
+            }
+        );
     }
 }

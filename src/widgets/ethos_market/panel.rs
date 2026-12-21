@@ -10,17 +10,12 @@
 //! the tab record at once. The badges over the plot pick the interval and
 //! the side too, and the person's badge the market.
 
-use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{
-    settings::{EthosMarketSettings, Style},
-    view::interval_label,
-};
+use super::settings::{EthosMarketSettings, INTERVAL, SIDE, STYLE};
 use crate::{
-    data::ferris::ethos::{Interval, Side as Price},
     ui::{self, Side},
-    widgets::TabContext,
+    widgets::{TabContext, common::choice::choice_row},
 };
 
 /// The widgets' settings panels' width.
@@ -29,63 +24,6 @@ const PANEL_WIDTH: Points = px(340.0);
 /// The settings panel of the widget's tab, below the pane's gear.
 pub(super) fn panel(tab: &TabContext<EthosMarketSettings>) -> Overlay {
     let saved = tab.settings;
-    let interval = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Interval::ALL
-                    .iter()
-                    .map(|interval| SelectItem::new(interval.id(), interval_label(*interval)))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.interval().id())),
-            move || saved.with(|settings| interval_label(settings.interval()).to_owned()),
-            move |id| {
-                if let Some(interval) = Interval::from_id(id) {
-                    tab.save(&saved.get_untracked().with_interval(interval));
-                }
-            },
-            "Interval",
-        )
-    };
-    let price = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Price::ALL
-                    .iter()
-                    .map(|side| SelectItem::new(side.id(), side.label()))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.side().id())),
-            move || saved.with(|settings| settings.side().label().to_owned()),
-            move |id| {
-                if let Some(side) = Price::from_id(id) {
-                    tab.save(&saved.get_untracked().with_side(side));
-                }
-            },
-            "Price",
-        )
-    };
-    let style = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Style::ALL
-                    .iter()
-                    .map(|style| SelectItem::new(style.id(), style.label()))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.style().id())),
-            move || saved.with(|settings| settings.style().label().to_owned()),
-            move |id| {
-                if let Some(style) = Style::from_id(id) {
-                    tab.save(&saved.get_untracked().with_style(style));
-                }
-            },
-            "Style",
-        )
-    };
     let grid = {
         let tab = tab.clone();
         ui::check_box(
@@ -102,9 +40,9 @@ pub(super) fn panel(tab: &TabContext<EthosMarketSettings>) -> Overlay {
         .test_id("ethos-market-settings")
         .flex_col()
         .py(px(4.0))
-        .child(ui::label_edge_row("Interval").child(interval))
-        .child(ui::label_edge_row("Price").child(price))
-        .child(ui::label_edge_row("Style").child(style))
+        .child(choice_row(tab, &INTERVAL))
+        .child(choice_row(tab, &SIDE))
+        .child(choice_row(tab, &STYLE))
         .child(ui::label_edge_row("Show Grid").child(grid));
     let close = {
         let tab = tab.clone();

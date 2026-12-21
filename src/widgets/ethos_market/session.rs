@@ -3,58 +3,34 @@
 //! market and fill its picker), its plot, and what its picker has typed
 //! in it (the widget's data, described in the parent module).
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::settings::{EthosMarketSettings, Style};
+use super::settings::EthosMarketSettings;
 use crate::{
     data::{
         SessionScope,
         ferris::{
             Candle, Ferris,
-            ethos::{Interval, Market, MarketCandles, Markets, Side},
+            ethos::{Market, MarketCandles, Markets},
         },
         net::Watch,
     },
     format,
     widgets::common::{
         Shared,
-        ethos::{
-            self, NONE, Sign, Standing, amount_text, level_label, price_text, score_text, whuf_text,
-        },
-        plot::{Mode, Plot, Viewport},
+        ethos::{self, amount_text, level_label, price_text, score_text, whuf_text},
+        figures::{NONE, Sign},
+        plot::{self, Mode, Series, SeriesPlot},
+        request::{self, Standing},
     },
 };
-
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 
 /// What the plot says in its middle while it has no bar.
 pub(super) const LOADING: &str = "Loading price history...";
 pub(super) const UNAVAILABLE: &str = "Price history is unavailable.";
 pub(super) const EMPTY: &str = "Ethos has no price history for this market.";
-
-/// What the plot says in its middle of a history that stands as
-/// `standing`, with no bar to plot; nothing once it has one.
-pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
-    match standing {
-        _ if plotted => "",
-        Standing::Loading => LOADING,
-        Standing::Failed(_) | Standing::Unknown => UNAVAILABLE,
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => EMPTY,
-    }
-}
-
-/// How `style` draws the series: bars, or a line green above its baseline
-/// and red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-        Style::Candles => Mode::Candles,
-    }
-}
 
 /// How far back `bars` reach, in short: hours under two days (`36H`),
 /// days from there (`14D`). Nothing for fewer than two bars.
@@ -87,13 +63,7 @@ impl Readout {
     /// The readout of `bars`; dashes with nothing plotted, and no change
     /// from a series that began at nothing.
     pub fn of(bars: &[Candle]) -> Self {
-        let moved = match (bars.first(), bars.last()) {
-            (Some(first), Some(last)) if bars.len() > 1 && first.close > 0.0 => {
-                Some((last.close - first.close) / first.close)
-            }
-            _ => None,
-        };
-        let change = moved.map_or_else(|| NONE.to_owned(), format::signed_percent);
+        let moved = plot::moved(bars);
         Self {
             price: bars
                 .last()
@@ -102,8 +72,8 @@ impl Readout {
                 reach if reach.is_empty() => "Change".to_owned(),
                 reach => reach,
             },
-            sign: Sign::of(&change),
-            change,
+            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
+            sign: moved.map_or(Sign::Flat, Sign::of_percent),
         }
     }
 }
@@ -134,13 +104,13 @@ pub(super) fn market_line(market: &Market) -> String {
 /// Everything the strip's tooltip says of `market`, a line each, amounts
 /// in WHUF and, at `rate` dollars a WHUF, in dollars.
 pub(super) fn market_detail(market: &Market, rate: Option<f64>) -> String {
-    let amount = |name: &str, amount: Option<f64>| {
-        let whuf = amount_text(amount, ethos::Unit::Whuf, rate);
-        match amount_text(amount, ethos::Unit::Usd, rate) {
-            _ if whuf == NONE => format!("{name} {NONE}"),
-            usd if usd == NONE => format!("{name} {whuf} WHUF"),
-            usd => format!("{name} {whuf} WHUF ({usd})"),
-        }
+    let amount = |name: &str, amount: Option<f64>| match (
+        amount_text(amount, ethos::Unit::Whuf, rate),
+        amount_text(amount, ethos::Unit::Usd, rate),
+    ) {
+        (None, _) => format!("{name} {NONE}"),
+        (Some(whuf), None) => format!("{name} {whuf} WHUF"),
+        (Some(whuf), Some(usd)) => format!("{name} {whuf} WHUF ({usd})"),
     };
     let price = |name: &str, price: Option<f64>| {
         format!(
@@ -160,7 +130,7 @@ pub(super) fn market_detail(market: &Market, rate: Option<f64>) -> String {
 
 /// One market the picker offers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Choice {
+pub(super) struct MarketChoice {
     /// What picking it charts.
     pub id: u64,
     pub name: String,
@@ -172,7 +142,7 @@ pub(super) struct Choice {
 
 /// The markets of `list` that `search` names (every one, for none), the
 /// most traded over the day first, as the list has them.
-pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<Choice> {
+pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<MarketChoice> {
     let search = search.trim().to_lowercase();
     list.markets
         .iter()
@@ -183,7 +153,7 @@ pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<Choice> {
                     .as_ref()
                     .is_some_and(|subject| subject.matches(&search))
         })
-        .map(|market| Choice {
+        .map(|market| MarketChoice {
             id: market.id,
             name: market.name(),
             handle: market
@@ -207,15 +177,14 @@ pub(super) struct Picking {
     pub text: Signal<String>,
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: which market's, of which bars, on which side.
-    series: (u64, Interval, Side),
-    /// How many bars it had.
-    bars: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
+/// A reply's bars as the series they are: plotted as they came, none
+/// copied. No reply has none.
+struct Bars(Option<Shared<MarketCandles>>);
+
+impl AsRef<[Candle]> for Bars {
+    fn as_ref(&self) -> &[Candle] {
+        self.0.as_ref().map_or(&[], |reply| &reply.0.candles)
+    }
 }
 
 /// An Ethos Market's session state: its market's price history, Ethos's
@@ -229,14 +198,8 @@ pub(crate) struct EthosMarketSession {
     pub(super) listing: Memo<Standing>,
     /// How the price history stands.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole series, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest price and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no bar.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the series, with the latest price and how far it moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's state.
     pub(super) picking: Picking,
     /// The markets' watch, held while the widget is in the workspace.
@@ -254,95 +217,44 @@ impl EthosMarketSession {
         let watch = scope.run(|| ferris.watch_ethos_markets());
         let listed = watch.state();
         let markets = computed(move || listed.with(|state| state.data.clone()).map(Shared));
-        let listing = computed(move || {
-            listed.with(|state| {
-                Standing::of(
-                    state.data.as_deref().map(|list| list.stale),
-                    state.error.as_ref(),
-                )
-            })
-        });
+        let listing =
+            computed(move || Standing::read(Some(listed), |list: &Markets| list.credit.stale));
 
         let series = computed(move || {
             settings.with(|settings| (settings.market(), settings.interval(), settings.side()))
         });
-        let feed = ethos::follow(scope, series, move |(market, interval, side)| {
+        let feed = request::follow(scope, series, move |(market, interval, side)| {
             ferris.watch_ethos_candles(*market, *interval, *side)
         });
-        let candles = computed(move || {
-            feed.get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
-        });
-        let standing = ethos::standing_of(feed, |candles: &MarketCandles| candles.stale);
+        let candles = computed(move || request::data_of(feed.get()).map(Shared));
+        let standing =
+            computed(move || Standing::read(feed.get(), |candles: &MarketCandles| candles.stale));
         let style = computed(move || settings.with(EthosMarketSettings::style));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(&[]));
-        let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New bars, another series or another style: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        candles.with(|_| ());
-                        standing.with(|_| ());
-                        series.get();
-                        style.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let style = style.get_untracked();
-                    let (candles, standing) = untracked(|| (candles.get(), standing.get()));
-                    let bars: &[Candle] = candles
-                        .as_ref()
-                        .map_or(&[], |candles| candles.0.candles.as_slice());
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let series = series.get_untracked();
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.bars != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            bars: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
-                    let (held, scene) = plot.frame(bars, 0, mode_of(style));
-                    // Green above what the series began at, red below.
-                    let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(bars));
-                        status.try_set(said(&standing, !bars.is_empty()));
-                    });
-                });
-            });
-        }
+        // New bars, another series or another style: the series is made
+        // again.
+        let plotted = SeriesPlot::new(scope, Mode::Signed, Readout::of(&[]), LOADING, move || {
+            let reply = Bars(candles.get());
+            let bars = reply.as_ref();
+            Some(Series {
+                key: series.get(),
+                mode: style.get().mode(),
+                // Green above what the series began at, red below.
+                baseline: bars.first().map(|first| first.close),
+                room: None,
+                readout: Readout::of(bars),
+                status: standing.with(|standing| {
+                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
+                }),
+                bars: Rc::new(reply),
+            })
+        });
 
         Self {
             markets,
             listing,
             standing,
-            plot,
-            readout,
-            status,
+            plotted,
             picking: Picking {
                 open: signal(false),
                 text: signal(String::new()),

@@ -16,61 +16,38 @@
 //! leniently: a choice it does not know is the default, a switch that is
 //! not a boolean is on, a userkey that is not text is the default person.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::ethos::{Span, normalized};
+use crate::{
+    data::ferris::ethos::{Span, normalized},
+    widgets::common::{
+        choice::{self, Choice, Offer, save},
+        plot::Style,
+    },
+};
 
 /// The person charted until another is picked: Ethos's own profile.
-pub(crate) const DEFAULT_USER: &str = "profileId:1";
+pub(super) const DEFAULT_USER: &str = "profileId:1";
 /// The stretch plotted until told otherwise.
-pub(crate) const DEFAULT_SPAN: Span = Span::Year;
+const DEFAULT_SPAN: Span = Span::Year;
 /// The longest userkey kept: an address' runs to about fifty characters.
 const MAX_USERKEY: usize = 128;
 
-/// How the series is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Style {
-    /// A line, green above what the span began at and red below it.
-    Line,
-    /// That line with the area between it and where it began filled.
-    Area,
-}
+impl Choice for Span {
+    const ALL: &'static [Self] = &Span::ALL;
 
-impl Style {
-    pub const ALL: [Self; 2] = [Self::Line, Self::Area];
-    pub const DEFAULT: Self = Self::Line;
+    fn id(self) -> &'static str {
+        Span::id(self)
+    }
 
-    pub fn id(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Line => "line",
-            Self::Area => "area",
+            Self::Month => "30D",
+            Self::Quarter => "90D",
+            Self::Year => "1Y",
+            Self::All => "All",
         }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Line => "Line",
-            Self::Area => "Area",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|style| style.id() == id)
-    }
-}
-
-fn save_span<S: Serializer>(span: &Option<Span>, serializer: S) -> Result<S::Ok, S::Error> {
-    match span {
-        Some(span) => serializer.serialize_str(span.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn save_style<S: Serializer>(style: &Option<Style>, serializer: S) -> Result<S::Ok, S::Error> {
-    match style {
-        Some(style) => serializer.serialize_str(style.id()),
-        None => serializer.serialize_none(),
     }
 }
 
@@ -81,10 +58,10 @@ pub(crate) struct EthosScoreSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
     /// `None` is a year.
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_span")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     span: Option<Span>,
     /// `None` is a line.
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_style")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     style: Option<Style>,
     /// `Some(false)` hides the levels' lines; `None` shows them.
     #[serde(rename = "showLevels", skip_serializing_if = "Option::is_none")]
@@ -100,16 +77,26 @@ impl From<Value> for EthosScoreSettings {
         let switch = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(true);
         Self::default()
             .with_user(text("user").unwrap_or(DEFAULT_USER))
-            .with_span(text("span").and_then(Span::from_id).unwrap_or(DEFAULT_SPAN))
-            .with_style(
-                text("style")
-                    .and_then(Style::from_id)
-                    .unwrap_or(Style::DEFAULT),
-            )
+            .with_span(choice::read(&value, "span", DEFAULT_SPAN))
+            .with_style(choice::read(&value, "style", Style::DEFAULT))
             .with_levels(switch("showLevels"))
             .with_grid(switch("showGrid"))
     }
 }
+
+/// The settings' choices as the controls pick them.
+pub(super) const SPAN: Offer<EthosScoreSettings, Span> = Offer {
+    name: "Span",
+    choices: &Span::ALL,
+    read: EthosScoreSettings::span,
+    write: EthosScoreSettings::with_span,
+};
+pub(super) const STYLE: Offer<EthosScoreSettings, Style> = Offer {
+    name: "Style",
+    choices: Style::ALL,
+    read: EthosScoreSettings::style,
+    write: EthosScoreSettings::with_style,
+};
 
 impl EthosScoreSettings {
     /// The userkey of the person charted.
@@ -134,18 +121,18 @@ impl EthosScoreSettings {
 
     #[must_use]
     pub fn with_span(mut self, span: Span) -> Self {
-        self.span = (span != DEFAULT_SPAN).then_some(span);
+        self.span = choice::kept(span, DEFAULT_SPAN);
         self
     }
 
-    /// How the series is drawn.
+    /// How the series is drawn, about what the span began at.
     pub fn style(&self) -> Style {
         self.style.unwrap_or(Style::DEFAULT)
     }
 
     #[must_use]
     pub fn with_style(mut self, style: Style) -> Self {
-        self.style = (style != Style::DEFAULT).then_some(style);
+        self.style = choice::kept(style, Style::DEFAULT);
         self
     }
 

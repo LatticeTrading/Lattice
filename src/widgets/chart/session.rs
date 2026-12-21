@@ -396,30 +396,25 @@ impl ChartSession {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
                         let fresh = stale.replace(false).then(|| {
-                            let computed = settings.with_untracked(|settings| {
-                                Computed::of(settings.indicators(), bars)
-                            });
-                            Shared::new(match source {
-                                Source::Ticks(_) => computed.of_ticks(),
-                                _ => computed,
-                            })
+                            Shared::new(settings.with_untracked(|settings| match source {
+                                Source::Ticks(_) => Computed::of_ticks(settings.indicators(), bars),
+                                _ => Computed::of(settings.indicators(), bars),
+                            }))
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
                         // What the style draws instead of the bars, if it
-                        // does (a tick chart has no style).
-                        let redrawn = match source.candles() {
-                            Some(_) => redrawn.of(style, bars),
-                            None => None,
-                        };
+                        // does (a tick chart has no style, and keeps none).
+                        let redrawn = redrawn.of(source.candles().map(|_| style), bars);
                         // The fitted prices make room for their lines, and
                         // for those displaced ahead in the empty slots the
                         // plot shows right of the newest bar.
-                        let ends = plot.viewport.get_untracked().held(added, bars.len());
-                        let ends = ends.window(bars.len()).1.ceil().max(0.0) as usize;
-                        let frame =
-                            plot.frame_drawn(bars, redrawn.as_deref(), added, mode, |from, to| {
-                                computed.0.room(bars, from, to.max(ends))
-                            });
+                        let frame = plot.frame_with(
+                            bars,
+                            redrawn.as_deref(),
+                            added,
+                            mode,
+                            |from, to, shown| computed.0.room(bars.len(), from, to, shown),
+                        );
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;
                         let scales = indicators::scales(&computed.0, &scene);

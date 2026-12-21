@@ -751,7 +751,14 @@ fn pane_view(
                 .test_id(&format!("pane-move-{id}"))
                 .cursor(Cursor::Grab)
                 .map(|handle| drag_handle(handle, workspace, drag_state, id, false))
-                .child(text("⠿")),
+                // An icon, not the `⠿` glyph: a platform without it in the
+                // app's font draws another font's, off the cell's middle.
+                .child(
+                    svg(ImageSrc::svg_markup(include_str!(
+                        "../assets/icons/grip.svg"
+                    )))
+                    .size(px(12.0)),
+                ),
         )
         .child(
             view()
@@ -764,6 +771,12 @@ fn pane_view(
                 .text_color(theme::TEXT_FAINT)
                 .border_l_1()
                 .border_color(theme::BORDER)
+                .role(AccessibilityRole::Button)
+                .label("Close pane")
+                .test_id(&format!("pane-close-{id}"))
+                // Red under the pointer, as every `×` that removes something.
+                .hover(|s| s.bg(theme::BACKGROUND).text_color(theme::DANGER))
+                .active(|s| s.bg(theme::BORDER))
                 .on_press(move || {
                     workspace.update(|state| {
                         remove_pane(state, id);
@@ -879,8 +892,15 @@ fn tab_strip(
                 .border_color(theme::BORDER)
                 .child(text(tab.title.clone()))
                 .child(
+                    // Not the tab's to pick up: it has the arrow, where the
+                    // rest of the tab has the hand that drags it.
                     view()
                         .text_color(theme::TEXT_FAINT)
+                        .cursor(Cursor::Default)
+                        .role(AccessibilityRole::Button)
+                        .label(format!("Close {}", tab.title))
+                        .test_id(&format!("pane-tab-close-{id}-{tab_id}"))
+                        .hover(|s| s.text_color(theme::DANGER))
                         .on_press(move || {
                             workspace.update(|state| {
                                 close_tab(state, id, tab_id);

@@ -22,7 +22,7 @@
 
 use std::rc::Rc;
 
-use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
+use nsh_core::{element::ImageSrc, prelude::*};
 
 use super::{
     controls::{Controls, Picking},
@@ -37,7 +37,11 @@ use crate::{
     ui::{self, Tone},
     widgets::{
         TabContext,
-        common::{LogoStyle, exchange_logo, market_name, tag_text},
+        common::{
+            LogoStyle,
+            access::{Voice, strip_when},
+            exchange_logo, market_name, tag_text,
+        },
     },
 };
 
@@ -238,7 +242,10 @@ pub(super) fn correlation_view(
     });
 
     let refusal = session.refusal;
-    let refused = warning(move || refusal.get().map(|refused| refused.message().to_owned()));
+    let refused = strip_when(
+        move || refusal.get().map(|refused| refused.message().to_owned()),
+        Voice::Waiting,
+    );
     // How each market's candles stand; none until the matrix is of it.
     let standing = computed(move || {
         keys.with(|keys| {
@@ -250,21 +257,32 @@ pub(super) fn correlation_view(
         })
     });
     let timeframe = computed(move || saved.with(CorrelationSettings::timeframe));
-    let unavailable = warning(move || {
-        standing
-            .with(|standing| markets.with(|markets| missing(markets, standing, timeframe.get())))
-    });
-    let loading = note(move || {
-        let waiting = standing.with(|standing| {
-            standing
-                .iter()
-                .any(|standing| standing.is_none_or(|standing| standing == Standing::Loading))
-        });
-        waiting.then(|| "Loading candles…".to_owned())
-    });
-    let lone = note(move || {
-        (markets.with(Vec::len) == 1).then(|| "Add a second market to compare it with.".to_owned())
-    });
+    let unavailable = strip_when(
+        move || {
+            standing.with(|standing| {
+                markets.with(|markets| missing(markets, standing, timeframe.get()))
+            })
+        },
+        Voice::Waiting,
+    );
+    let loading = strip_when(
+        move || {
+            let waiting = standing.with(|standing| {
+                standing
+                    .iter()
+                    .any(|standing| standing.is_none_or(|standing| standing == Standing::Loading))
+            });
+            waiting.then(|| "Loading candles…".to_owned())
+        },
+        Voice::Plain,
+    );
+    let lone = strip_when(
+        move || {
+            (markets.with(Vec::len) == 1)
+                .then(|| "Add a second market to compare it with.".to_owned())
+        },
+        Voice::Plain,
+    );
 
     view()
         .test_id(ID)
@@ -400,35 +418,6 @@ fn readout(
                 .text_size(px(NOTE_SIZE))
                 .text_color(theme::TEXT_FAINT),
         )
-}
-
-/// A strip over the matrix saying `content` in small muted text, with a
-/// line under it; hidden while there is nothing to say.
-fn note(content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Text)
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
-}
-
-/// A [`note`] that warns: the warning color, on a tint of it, behind a
-/// thick left edge.
-fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
-    note(content)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_color(theme::WARNING)
 }
 
 /// The matrix in the room the pane leaves it: as wide and as high as that

@@ -2,12 +2,7 @@
 //! list its settings and its search ask for, and the table its view shows
 //! of it (the widget's data, described in the parent module).
 
-use std::{
-    cell::{Cell, RefCell},
-    cmp::Ordering,
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 
@@ -19,10 +14,13 @@ use crate::{
             Ferris,
             defillama::{ProtocolFilter, ProtocolRow, Protocols},
         },
-        net::{ApiError, QueryState, Watch},
     },
     format,
-    widgets::common::Shared,
+    widgets::common::{
+        Shared,
+        request::{self, Standing, Words},
+        table::{self, Rows, Table, TableSettings, Tone},
+    },
 };
 
 /// The most protocols listed: what Ferris sends unless asked for more. The
@@ -30,99 +28,29 @@ use crate::{
 pub(super) const LIMIT: u32 = 500;
 /// How long the search waits after a keystroke before it asks.
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(250);
-/// What a cell with nothing to show reads.
-pub(super) const NONE: &str = "—";
+/// The words the strip over the table warns of the list in.
+pub(super) const WORDS: Words = Words::about("DefiLlama");
 
-/// How the list stands: what the widget says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Standing {
-    /// Asked for, not answered yet.
-    Loading,
-    /// A search asked, not answered yet.
-    Searching,
-    /// As Ferris last got it from DefiLlama.
-    Ready,
-    /// Ferris's last good copy: DefiLlama did not answer it.
-    Stale,
-    /// Shown as it last came: the latest request failed, with this.
-    Behind(String),
-    /// Nothing to show: the request failed, with this.
-    Failed(String),
-}
+/// The table's rows: the list's, which is by TVL.
+impl Rows for Protocols {
+    type Row = ProtocolRow;
 
-impl Standing {
-    /// How a request with `data` and its latest `error` stands.
-    pub fn of(data: Option<&Protocols>, error: Option<&ApiError>) -> Self {
-        match (data, error) {
-            (None, None) => Self::Loading,
-            (None, Some(error)) => Self::Failed(error.message.clone()),
-            (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(list), None) if list.stale => Self::Stale,
-            (Some(_), None) => Self::Ready,
-        }
+    fn rows(&self) -> &[ProtocolRow] {
+        &self.protocols
     }
-
-    /// What the strip over the table says in plain text; nothing once
-    /// there is an answer.
-    pub fn note(&self) -> Option<&'static str> {
-        match self {
-            Self::Loading => Some("Loading protocols…"),
-            Self::Searching => Some("Searching…"),
-            _ => None,
-        }
-    }
-
-    /// What the strip over the table warns of; nothing while all is well.
-    pub fn warning(&self) -> Option<String> {
-        match self {
-            Self::Loading | Self::Searching | Self::Ready => None,
-            Self::Stale => Some(
-                "DefiLlama is not answering: this is the last list Lattice's backend has."
-                    .to_owned(),
-            ),
-            Self::Behind(error) => Some(format!(
-                "Could not refresh the list ({error}): showing it as it last came."
-            )),
-            Self::Failed(error) => Some(format!("Could not load the list: {error}")),
-        }
-    }
-}
-
-/// What colors a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tone {
-    Plain,
-    Muted,
-    Faint,
-    Up,
-    Down,
-}
-
-/// A figure in percent as the table writes it, toned by what shows of it:
-/// one that rounds to nothing has no color.
-fn change(percent: Option<f64>) -> (String, Tone) {
-    let Some(percent) = percent else {
-        return (NONE.to_owned(), Tone::Faint);
-    };
-    let text = format::signed_percent(percent / 100.0);
-    let tone = match text.as_bytes().first() {
-        Some(b'+') => Tone::Up,
-        Some(b'-') => Tone::Down,
-        _ => Tone::Muted,
-    };
-    (text, tone)
 }
 
 /// A figure in US dollars as the table writes it.
 fn dollars(usd: Option<f64>) -> (String, Tone) {
     match usd {
         Some(usd) => (format::compact_usd(usd), Tone::Plain),
-        None => (NONE.to_owned(), Tone::Faint),
+        None => table::none(),
     }
 }
 
 /// What `row`'s cell of `column` reads, `rank` being its place by TVL.
 pub(super) fn cell_of(rank: usize, row: &ProtocolRow, column: Column) -> (String, Tone) {
+    let change = |percent: Option<f64>| table::change(percent.map(|percent| percent / 100.0));
     match column {
         Column::Rank => (rank.to_string(), Tone::Faint),
         Column::Name => (row.name.clone(), Tone::Plain),
@@ -132,104 +60,18 @@ pub(super) fn cell_of(rank: usize, row: &ProtocolRow, column: Column) -> (String
         Column::Change7d => change(row.change_7d),
         Column::Category => match &row.category {
             Some(category) => (category.clone(), Tone::Muted),
-            None => (NONE.to_owned(), Tone::Faint),
+            None => table::none(),
         },
         Column::Chains => match row.chains.as_slice() {
-            [] => (NONE.to_owned(), Tone::Faint),
+            [] => table::none(),
             [only] => (only.clone(), Tone::Muted),
             [first, more @ ..] => (format!("{first} +{}", more.len()), Tone::Muted),
         },
         Column::Mcap => dollars(row.mcap),
         Column::McapTvl => match row.mcap_to_tvl() {
             Some(ratio) => (format!("{ratio:.2}"), Tone::Plain),
-            None => (NONE.to_owned(), Tone::Faint),
+            None => table::none(),
         },
-    }
-}
-
-/// `row`'s figure in `column`, for a column ordered by one.
-fn figure_of(row: &ProtocolRow, column: Column) -> Option<f64> {
-    match column {
-        Column::Tvl => row.tvl,
-        Column::Change1h => row.change_1h,
-        Column::Change1d => row.change_1d,
-        Column::Change7d => row.change_7d,
-        Column::Chains => (!row.chains.is_empty()).then_some(row.chains.len() as f64),
-        Column::Mcap => row.mcap,
-        Column::McapTvl => row.mcap_to_tvl(),
-        Column::Rank | Column::Name | Column::Category => None,
-    }
-}
-
-/// `list`'s rows in the order `column` and its direction give them, as
-/// places in the list (which is by TVL, so a place is a rank less one).
-/// A row with nothing in the column comes last either way, and rows that
-/// tie keep their order by TVL.
-pub(super) fn order_of(list: &Protocols, column: Column, descending: bool) -> Vec<usize> {
-    let rows = &list.protocols;
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    let directed = |ordering: Ordering| {
-        if descending {
-            ordering.reverse()
-        } else {
-            ordering
-        }
-    };
-    match column {
-        // The list's own order, largest first.
-        Column::Rank => {}
-        Column::Tvl if descending => {}
-        Column::Name => {
-            order.sort_by(|a, b| directed(format::compare_text(&rows[*a].name, &rows[*b].name)));
-        }
-        Column::Category => order.sort_by(|a, b| {
-            match (rows[*a].category.as_deref(), rows[*b].category.as_deref()) {
-                (Some(a), Some(b)) => directed(format::compare_text(a, b)),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            }
-        }),
-        _ => order.sort_by(|a, b| {
-            match (figure_of(&rows[*a], column), figure_of(&rows[*b], column)) {
-                (Some(a), Some(b)) => directed(a.total_cmp(&b)),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            }
-        }),
-    }
-    order
-}
-
-/// What the table shows: a list, and its rows in order.
-#[derive(Default)]
-pub(super) struct Table {
-    /// The list shown; none until one came.
-    pub list: Option<Rc<Protocols>>,
-    /// Places in the list, in the order shown.
-    order: Vec<usize>,
-}
-
-impl Table {
-    /// `list` ordered by `column`.
-    pub fn of(list: Option<Rc<Protocols>>, column: Column, descending: bool) -> Self {
-        let order = list
-            .as_deref()
-            .map_or_else(Vec::new, |list| order_of(list, column, descending));
-        Self { list, order }
-    }
-
-    /// How many rows it shows.
-    pub fn len(&self) -> usize {
-        self.order.len()
-    }
-
-    /// The row shown at `at`, with its rank by TVL.
-    pub fn row(&self, at: usize) -> Option<(usize, &ProtocolRow)> {
-        let place = *self.order.get(at)?;
-        let row = self.list.as_ref()?.protocols.get(place)?;
-        Some((place + 1, row))
     }
 }
 
@@ -252,9 +94,12 @@ pub(crate) struct DefiProtocolsSession {
     /// workspace.
     pub(super) search: Signal<String>,
     /// The rows, in order, made again while the widget shows.
-    pub(super) table: Signal<Shared<Table>>,
-    /// How the list stands.
+    pub(super) table: Signal<Shared<Table<Protocols>>>,
+    /// How the list stands: loading while a first search is asked.
     pub(super) standing: Memo<Standing>,
+    /// What the strip over the table says in plain text while a list is on
+    /// its way; nothing once there is an answer.
+    pub(super) note: Memo<Option<&'static str>>,
     /// Every category seen in a list so far, by name: what the category
     /// select offers.
     pub(super) categories: Signal<Vec<String>>,
@@ -272,25 +117,17 @@ impl DefiProtocolsSession {
         let sorting = computed(move || settings.with(|s| (s.sort(), s.descending())));
 
         // The list browsed: one watch per category, shared by every widget
-        // listing it and asked again while watched. Another category is
-        // watched before the last one is let go, under the session.
-        let feed = signal(None::<ReadSignal<QueryState<Protocols>>>);
-        {
+        // listing it and asked again while watched.
+        let feed = {
             let ferris = ferris.clone();
-            let held: RefCell<Option<Watch<Protocols>>> = RefCell::new(None);
-            effect(move || {
-                let filter = ProtocolFilter {
-                    category: category.get(),
+            request::follow(scope, category, move |category: &Option<String>| {
+                ferris.watch_defillama_protocols(&ProtocolFilter {
+                    category: category.clone(),
                     limit: Some(LIMIT),
                     ..ProtocolFilter::default()
-                };
-                untracked(|| {
-                    let watch = scope.run(|| ferris.watch_defillama_protocols(&filter));
-                    feed.set(Some(watch.state()));
-                    *held.borrow_mut() = Some(watch);
-                });
-            });
-        }
+                })
+            })
+        };
 
         // The search: asked once typing has stopped, one request per text
         // (shared and kept by the query hub, so the same text again asks
@@ -342,28 +179,27 @@ impl DefiProtocolsSession {
         let listing = computed(move || match searched.get() {
             // The first search's answer is on its way: the list browsed
             // stays until it comes.
-            Searched::Asking => (
-                feed.get()
-                    .and_then(|state| state.with(|state| state.data.clone()))
-                    .map(Shared),
-                Standing::Searching,
-            ),
+            Searched::Asking => (request::data_of(feed.get()).map(Shared), Standing::Loading),
             Searched::Got(list) => {
-                let standing = Standing::of(Some(&list.0), None);
+                let standing = Standing::of(Some(list.0.credit.stale), None);
                 (Some(list), standing)
             }
             Searched::Failed(error) => (None, Standing::Failed(error)),
-            Searched::Off => match feed.get() {
-                Some(state) => state.with(|state| {
-                    (
-                        state.data.clone().map(Shared),
-                        Standing::of(state.data.as_deref(), state.error.as_ref()),
-                    )
-                }),
-                None => (None, Standing::Loading),
-            },
+            Searched::Off => (
+                request::data_of(feed.get()).map(Shared),
+                Standing::read(feed.get(), |list: &Protocols| list.credit.stale),
+            ),
         });
         let standing = computed(move || listing.with(|(_, standing)| standing.clone()));
+        let note = computed(move || {
+            if searched.with(|searched| *searched == Searched::Asking) {
+                Some("Searching…")
+            } else if standing.with(|standing| *standing == Standing::Loading) {
+                Some("Loading protocols…")
+            } else {
+                None
+            }
+        });
 
         // The categories: every one a list has named, so the select offers
         // them whichever is listed now. The whole list (no category) is
@@ -405,19 +241,20 @@ impl DefiProtocolsSession {
             });
         }
 
-        let table = signal(Shared::new(Table::default()));
-        scope.while_visible(move || {
-            effect(move || {
-                let list = listing.with(|(list, _)| list.as_ref().map(|list| list.0.clone()));
+        let table = table::kept(
+            scope,
+            move || listing.with(|(list, _)| list.as_ref().map(|list| list.0.clone())),
+            move |list| {
                 let (column, descending) = sorting.get();
-                table.set(Shared::new(Table::of(list, column, descending)));
-            });
-        });
+                table::order_of(list, column, descending, |_| true)
+            },
+        );
 
         Self {
             search,
             table,
             standing,
+            note,
             categories,
         }
     }

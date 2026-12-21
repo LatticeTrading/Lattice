@@ -11,31 +11,54 @@
 //! column: a tick chart, whose points are single trades and not bars that
 //! rose or fell, and a market whose venue sends none.
 
-use super::series::Columns;
-use crate::{data::ferris::Candle, format::compact_count};
+use super::series::Note;
+use crate::{data::ferris::Candle, format::reaches};
 
-/// Its columns.
-pub(super) const COLUMNS: Columns = Columns {
-    of,
-    missing: "No volume from this market",
-    on_ticks: Some("No volume on a tick chart"),
-};
+/// What a row says of a market whose venue sends no volume: Volume's, and
+/// that of an anchored average, which weighs what traded.
+pub(super) const NO_VOLUME: &str = "This market reports no volume";
+/// What its row says on a tick chart.
+const ON_TICKS: &str = "No volume on a tick chart";
 
 /// What traded in `bucket`; none where the venue sent none, or what is no
 /// amount.
-fn of(bucket: &Candle) -> Option<f64> {
+pub(super) fn of(bucket: &Candle) -> Option<f64> {
     bucket
         .volume
         .filter(|volume| volume.is_finite() && *volume >= 0.0)
 }
 
-/// An amount traded as it is written: thousands and millions short
-/// (`19.3k`, `1.25M`), smaller ones with the decimals that tell them
-/// apart.
+/// Why it shows nothing of `bars` (oldest first; a tick chart's points
+/// where `ticks` says so): on a tick chart, and where none of the bars
+/// has volume. Nothing where it shows some, or has no bar yet.
+pub(super) fn note(bars: &[Candle], ticks: bool) -> Option<Note> {
+    if ticks {
+        return Some(Note::Says(ON_TICKS));
+    }
+    let none = !bars.is_empty() && bars.iter().all(|bar| of(bar).is_none());
+    none.then_some(Note::Says(NO_VOLUME))
+}
+
+/// The sizes [`text`] counts in, smallest first: each one's size, letter
+/// and decimals.
+const UNITS: [(f64, &str, usize); 4] =
+    [(1e3, "k", 1), (1e6, "M", 2), (1e9, "B", 2), (1e12, "T", 2)];
+
+/// An amount traded as it is written: thousands to trillions short
+/// (`19.3k`, `1.25M`, `1.25B`), smaller ones with the decimals that tell
+/// them apart. One that would round to the next step is written as that
+/// one is (`1.00B`, not `1000.00M`; `1.0k`, not `1000.00`; `1.00`, not
+/// `1.0000`).
 pub(super) fn text(volume: f64) -> String {
     match volume {
-        large if large >= 1_000.0 => compact_count(large),
-        small if small >= 1.0 => format!("{small:.2}"),
+        large if reaches(large, 1_000.0, 2) => {
+            let (size, letter, places) = UNITS
+                .into_iter()
+                .find(|&(size, _, places)| !reaches(large / size, 1_000.0, places as i32))
+                .unwrap_or(UNITS[UNITS.len() - 1]);
+            format!("{:.places$}{letter}", large / size)
+        }
+        small if reaches(small, 1.0, 4) => format!("{small:.2}"),
         tiny => format!("{tiny:.4}"),
     }
 }

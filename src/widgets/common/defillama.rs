@@ -1,30 +1,15 @@
-//! What the tests of the widgets that show DefiLlama's data share: a
-//! stubbed Ferris that answers its DefiLlama routes as the live one does
-//! (shapes read off it on 2026-11-21), and a workspace of one widget over
-//! it.
+//! What the tests of the widgets that show DefiLlama's data share: the
+//! routes of a stubbed Ferris ([`routes`], for [`super::ferris_bench`])
+//! that answer as the live one does (shapes read off it on 2026-11-21).
 
 use std::sync::Arc;
 
-use nsh_core::{
-    element::Root,
-    platform::{Idiom, Os},
-    prelude::*,
-};
-use nsh_engine::{EngineConfig, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
+use nsh_engine::HttpRequest;
+use nsh_testing::{StubReply, StubRoute};
 use serde_json::{Value, json};
 
-use crate::{
-    data::{DataServices, ferris::FerrisConfig},
-    layout,
-    shell::clock::Clock,
-    storage::StoredWorkspace,
-    widgets::{WidgetKind, WidgetSettings, picker::Picker},
-};
+use super::ferris_bench::{FERRIS, Routes, answer, member, route_of};
 
-/// A Ferris no test reaches: its HTTP is the test's stub network, and
-/// nothing listens where its socket would connect.
-const FERRIS: &str = "https://ferris.test";
 /// A day, in milliseconds.
 const DAY_MS: u64 = 86_400_000;
 /// The start of the stubbed Hyperliquid's latest day, and its latest
@@ -127,12 +112,7 @@ fn listed() -> Vec<Value> {
 /// `limit`, as the live route reads them). Unfiltered, it says DefiLlama
 /// lists far more than it sends.
 fn list_reply(query: &[(String, String)]) -> Value {
-    let of = |name: &str| {
-        query
-            .iter()
-            .find(|(member, _)| member == name)
-            .map(|(_, value)| value.as_str())
-    };
+    let of = |name: &str| member(query, name);
     let mut rows = listed();
     if let Some(category) = of("category") {
         rows.retain(|row| row["category"] == category);
@@ -223,19 +203,11 @@ fn protocol_reply(slug: &str) -> Option<Value> {
 
 /// Answers the stubbed Ferris's DefiLlama routes.
 fn stub(request: HttpRequest, reply: StubReply) {
-    let url = url::Url::parse(&request.url).ok();
-    let path = url
-        .as_ref()
-        .map(|url| url.path().to_owned())
-        .unwrap_or_default();
-    let query: Vec<(String, String)> = url
-        .as_ref()
-        .map(|url| url.query_pairs().into_owned().collect())
-        .unwrap_or_default();
-    let (status, answer) = match path.strip_prefix("/v1/defillama/protocol/") {
+    let (path, query) = route_of(&request);
+    let (status, body) = match path.strip_prefix("/v1/defillama/protocol/") {
         _ if path == "/v1/defillama/protocols" => (200, list_reply(&query)),
         Some(slug) => match protocol_reply(slug) {
-            Some(answer) => (200, answer),
+            Some(body) => (200, body),
             None => (
                 404,
                 json!({
@@ -249,74 +221,13 @@ fn stub(request: HttpRequest, reply: StubReply) {
             json!({ "code": "NOT_FOUND", "message": "no such route" }),
         ),
     };
-    let mut response = StubResponse::default();
-    response.status = status;
-    response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
-    reply.send(response);
+    answer(reply, status, &body);
 }
 
-/// A workspace of one `kind` widget with `saved` as its settings (none:
-/// its defaults), with its data services as the shell provides them, over
-/// the stubbed Ferris. What a test's root component returns.
-pub(crate) fn workspace_of(kind: WidgetKind, saved: Option<Value>) -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(Clock::restore());
-    let mut workspace = StoredWorkspace::default();
-    layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, kind);
-    let widget = layout::widget_ids(&workspace)
-        .into_iter()
-        .next()
-        .expect("the widget just added");
-    if let Some(saved) = saved {
-        let settings = WidgetSettings::read(kind, saved);
-        assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
-    }
-    let workspace = signal(workspace);
-    let picker = Picker::new();
-    services
-        .sessions
-        .follow(move || layout::widget_ids(&workspace.get()));
-    view()
-        .size_full()
-        .flex_col()
-        .child(layout::workspace(workspace, picker))
-        .child(picker.view(workspace))
-}
-
-/// The app rooted at `root` over the stubbed Ferris, and the stub network,
-/// which keeps the requests made.
-pub(crate) fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
-    let network = Arc::new(StubNetwork::new([(
+/// The stubbed Ferris's DefiLlama routes.
+pub(crate) fn routes() -> Routes {
+    vec![(
         format!("GET {FERRIS}/v1/defillama/*"),
         StubRoute::Handler(Arc::new(stub)),
-    )]));
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let app = Headless::start(config).expect("the app starts");
-    (app, network)
-}
-
-/// What was asked of the stubbed Ferris's DefiLlama routes so far: each
-/// request's path and query, in order.
-pub(crate) fn asked(network: &StubNetwork) -> Vec<String> {
-    network
-        .requests()
-        .into_iter()
-        .filter_map(|request| {
-            request
-                .url
-                .strip_prefix(FERRIS)
-                .filter(|path| path.starts_with("/v1/defillama/"))
-                .map(str::to_owned)
-        })
-        .collect()
+    )]
 }

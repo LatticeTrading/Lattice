@@ -2,22 +2,31 @@
 //!
 //! - `category`: the DefiLlama category listed (`"Derivatives"`); every
 //!   category while left out;
-//! - `sort`: the column the rows are ordered by, under its id (`"name"`,
-//!   `"change7d"`); their TVL while left out;
-//! - `reversed`: `true` for the column's other direction (a figure's
-//!   smallest first, a name's last first); left out otherwise.
+//! - `sort` and `reversed`: the table's order ([`Sort`]), by a column's id
+//!   (`"name"`, `"change7d"`); by TVL, largest first, while left out.
 //!
 //! Each is left out of the saved form while it holds its default, and read
 //! leniently: a column it does not know is the TVL, a category that is not
 //! text is every category.
 
-use serde::{Serialize, Serializer};
+use std::borrow::Cow;
+
+use serde::Serialize;
 use serde_json::Value;
+
+use crate::{
+    data::ferris::defillama::ProtocolRow,
+    widgets::common::{
+        choice::Choice,
+        table::{self, By, Sort, TableSettings},
+    },
+};
 
 /// The longest category kept: DefiLlama's run to about thirty characters.
 const MAX_CATEGORY: usize = 64;
 
-/// A column of the table.
+/// A column of the table. The rank is the TVL's order already, so the
+/// rows are not ordered by it; the chains are, by how many they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Column {
     /// The protocol's place by TVL among what is listed.
@@ -33,9 +42,8 @@ pub(crate) enum Column {
     McapTvl,
 }
 
-impl Column {
-    /// Every column, in the order the table shows them.
-    pub const ALL: [Self; 10] = [
+impl Choice for Column {
+    const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
         Self::Tvl,
@@ -47,11 +55,8 @@ impl Column {
         Self::Mcap,
         Self::McapTvl,
     ];
-    /// The one the rows are ordered by until told otherwise.
-    pub const DEFAULT: Self = Self::Tvl;
 
-    /// What settings save for it, and its test ids end with.
-    pub fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Self::Rank => "rank",
             Self::Name => "name",
@@ -66,12 +71,7 @@ impl Column {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|column| column.id() == id)
-    }
-
-    /// Its title.
-    pub fn title(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Name",
@@ -85,9 +85,15 @@ impl Column {
             Self::McapTvl => "Mcap/TVL",
         }
     }
+}
 
-    /// What its title says on hover.
-    pub fn hint(self) -> &'static str {
+impl table::Column for Column {
+    type Row = ProtocolRow;
+
+    const DEFAULT: Self = Self::Tvl;
+    const NAME: Self = Self::Name;
+
+    fn hint(self) -> &'static str {
         match self {
             Self::Rank => "Place by TVL among the protocols listed",
             Self::Name => "The protocol, and its token's symbol",
@@ -104,33 +110,38 @@ impl Column {
         }
     }
 
-    /// Whether its cells are figures: set against its right edge.
-    pub fn numeric(self) -> bool {
+    /// The name's is its narrowest.
+    fn width(self) -> f32 {
+        match self {
+            Self::Rank => 40.0,
+            Self::Name => 170.0,
+            Self::Tvl | Self::Mcap | Self::McapTvl => 80.0,
+            Self::Change1h | Self::Change1d | Self::Change7d => 72.0,
+            Self::Category => 140.0,
+            Self::Chains => 130.0,
+        }
+    }
+
+    fn numeric(self) -> bool {
         !matches!(self, Self::Name | Self::Category | Self::Chains)
     }
 
-    /// Whether the rows can be ordered by it (the rank is the TVL's order
-    /// already).
-    pub fn sorts(self) -> bool {
-        self != Self::Rank
+    fn by(self) -> Option<By<ProtocolRow>> {
+        Some(match self {
+            Self::Rank => return None,
+            Self::Name => By::Text(|row| Some(Cow::Borrowed(&row.name))),
+            Self::Tvl => By::Figure(|row| row.tvl),
+            Self::Change1h => By::Figure(|row| row.change_1h),
+            Self::Change1d => By::Figure(|row| row.change_1d),
+            Self::Change7d => By::Figure(|row| row.change_7d),
+            Self::Category => By::Text(|row| row.category.as_deref().map(Cow::Borrowed)),
+            Self::Chains => {
+                By::Figure(|row| (!row.chains.is_empty()).then_some(row.chains.len() as f64))
+            }
+            Self::Mcap => By::Figure(|row| row.mcap),
+            Self::McapTvl => By::Figure(ProtocolRow::mcap_to_tvl),
+        })
     }
-
-    /// Whether it is ordered largest first until reversed: a figure is
-    /// (the chains by how many they are), text reads from A.
-    pub fn descends(self) -> bool {
-        !matches!(self, Self::Name | Self::Category)
-    }
-}
-
-fn save_column<S: Serializer>(column: &Option<Column>, serializer: S) -> Result<S::Ok, S::Error> {
-    match column {
-        Some(column) => serializer.serialize_str(column.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// One DeFi Protocols' settings.
@@ -139,28 +150,30 @@ pub(crate) struct DefiProtocolsSettings {
     /// `None` lists every category.
     #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<String>,
-    /// `None` orders by TVL.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_column"
-    )]
-    sort: Option<Column>,
-    /// The sorted column's other direction.
-    #[serde(skip_serializing_if = "is_false")]
-    reversed: bool,
+    #[serde(flatten)]
+    sorting: Sort<Column>,
 }
 
 impl From<Value> for DefiProtocolsSettings {
     fn from(value: Value) -> Self {
-        let text = |name: &str| value.get(name).and_then(Value::as_str);
-        let sort = text("sort")
-            .and_then(Column::from_id)
-            .filter(|column| column.sorts())
-            .unwrap_or(Column::DEFAULT);
-        let reversed = value.get("reversed").and_then(Value::as_bool) == Some(true);
-        Self::default()
-            .with_category(text("category"))
-            .with_sort(sort, reversed)
+        Self {
+            category: None,
+            sorting: Sort::read(&value),
+        }
+        .with_category(value.get("category").and_then(Value::as_str))
+    }
+}
+
+impl TableSettings for DefiProtocolsSettings {
+    type Column = Column;
+
+    fn sorting(&self) -> Sort<Column> {
+        self.sorting
+    }
+
+    fn with_sorting(mut self, sorting: Sort<Column>) -> Self {
+        self.sorting = sorting;
+        self
     }
 }
 
@@ -178,34 +191,5 @@ impl DefiProtocolsSettings {
             .filter(|category| !category.is_empty() && category.chars().count() <= MAX_CATEGORY)
             .map(str::to_owned);
         self
-    }
-
-    /// The column the rows are ordered by.
-    pub fn sort(&self) -> Column {
-        self.sort.unwrap_or(Column::DEFAULT)
-    }
-
-    /// Whether the rows run largest (or last, for text) first.
-    pub fn descending(&self) -> bool {
-        self.sort().descends() != self.reversed
-    }
-
-    #[must_use]
-    fn with_sort(mut self, column: Column, reversed: bool) -> Self {
-        self.sort = (column != Column::DEFAULT).then_some(column);
-        self.reversed = reversed;
-        self
-    }
-
-    /// These settings after a press on `column`'s title: ordered by it,
-    /// the other way round when they already were. A column the rows
-    /// cannot be ordered by changes nothing.
-    #[must_use]
-    pub fn sorted_by(self, column: Column) -> Self {
-        if !column.sorts() {
-            return self;
-        }
-        let reversed = self.sort() == column && !self.reversed;
-        self.with_sort(column, reversed)
     }
 }

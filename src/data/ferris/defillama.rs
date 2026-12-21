@@ -19,7 +19,7 @@
 //! Both replies carry `source`, `sourceUrl`, `fetchedAt` and `stale`
 //! (`true` while Ferris serves its last good copy because DefiLlama did not
 //! answer). DefiLlama asks to be credited: a view of this data names it and
-//! opens [`Protocols::source_url`] / [`ProtocolTvl::source_url`].
+//! opens [`Credit::source_url`] / [`ProtocolTvl::source_url`].
 //!
 //! Ferris keeps each reply for 30 minutes and DefiLlama recomputes TVL
 //! hourly, so a watched request is asked again every ten minutes
@@ -37,13 +37,21 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Ferris, VENUES, Venue};
+use super::{
+    Credit, Ferris, VENUES, Venue,
+    reply::{Site, number, stale, string},
+};
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
 /// How often a watched request is asked again.
 pub const REFRESH: Duration = Duration::from_secs(10 * 60);
 /// Where a view sends its reader when a reply names no page of its own.
 pub const SOURCE_URL: &str = "https://defillama.com";
+/// The site the data is credited to.
+const SITE: Site = Site {
+    within: SOURCE_URL,
+    home: SOURCE_URL,
+};
 /// The code Ferris answers a slug DefiLlama does not list with (`404`).
 pub const NOT_FOUND: &str = "PROTOCOL_NOT_FOUND";
 /// The category DefiLlama files centralized exchanges under.
@@ -124,12 +132,7 @@ pub struct Protocols {
     pub protocols: Vec<ProtocolRow>,
     /// How many protocols match the filter, of which these are the first.
     pub total: usize,
-    /// When Ferris got the list from DefiLlama, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
-    /// Ferris is serving its last good copy: DefiLlama did not answer.
-    pub stale: bool,
-    /// The page of DefiLlama the list is credited to.
-    pub source_url: String,
+    pub credit: Credit,
 }
 
 impl Protocols {
@@ -148,9 +151,7 @@ impl Protocols {
                 .unwrap_or(protocols.len())
                 .max(protocols.len()),
             protocols,
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
-            source_url: source_url(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -284,8 +285,6 @@ pub struct ProtocolTvl {
     pub extras: Vec<Share>,
     /// Its TVL over time, oldest first, each time later than the last.
     pub history: Vec<TvlPoint>,
-    /// When Ferris got it from DefiLlama, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: DefiLlama did not answer.
     pub stale: bool,
     /// The protocol's page on DefiLlama, which it is credited to.
@@ -317,25 +316,10 @@ impl ProtocolTvl {
             chains: shares(reply, "chainTvls"),
             extras: shares(reply, "extraTvls"),
             history,
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
-            source_url: source_url(reply),
+            stale: stale(reply),
+            source_url: SITE.source_url(reply),
         })
     }
-}
-
-/// The finite number `value` holds as `name`.
-fn number(value: &Value, name: &str) -> Option<f64> {
-    value
-        .get(name)?
-        .as_f64()
-        .filter(|number| number.is_finite())
-}
-
-/// The text `value` holds as `name`, when it says anything.
-fn string(value: &Value, name: &str) -> Option<String> {
-    let text = value.get(name)?.as_str()?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// The texts of the list `value` holds as `name`.
@@ -365,24 +349,6 @@ fn shares(value: &Value, name: &str) -> Vec<Share> {
         .collect();
     shares.sort_by(|a, b| b.usd.total_cmp(&a.usd).then_with(|| a.name.cmp(&b.name)));
     shares
-}
-
-/// The page a reply is credited to: its `sourceUrl` while that is a page
-/// of DefiLlama's site (what a press opens outside the app is never taken
-/// from a reply unchecked), else the site.
-fn source_url(reply: &Value) -> String {
-    reply
-        .get("sourceUrl")
-        .and_then(Value::as_str)
-        .filter(|page| {
-            *page == SOURCE_URL
-                || page
-                    .strip_prefix(SOURCE_URL)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-        .filter(|page| !page.chars().any(|c| c.is_whitespace() || c.is_control()))
-        .unwrap_or(SOURCE_URL)
-        .to_owned()
 }
 
 /// `slug` as one segment of a path: everything but letters, digits and
@@ -417,12 +383,12 @@ impl Ferris {
     /// The protocols `filter` asks for: shared by everything asking the
     /// same, and asked again every [`REFRESH`] while watched.
     pub fn defillama_protocols_query(&self, filter: &ProtocolFilter) -> QuerySpec<Protocols> {
-        let (http, path) = (self.http.clone(), filter.path());
-        let key = format!("ferris:defillama:{path}");
-        QuerySpec::new(key, move || {
-            let (http, path) = (http.clone(), path.clone());
-            async move { Protocols::read(&http.get::<Value>(&path).await?) }
-        })
+        let path = filter.path();
+        self.get_query(
+            format!("ferris:defillama:{path}"),
+            Ok(path),
+            Protocols::read,
+        )
         .refresh_every(REFRESH)
         .subject(Subject {
             exchange: String::new(),
@@ -440,26 +406,22 @@ impl Ferris {
     /// everything showing it, and asked again every [`REFRESH`] while
     /// watched.
     pub fn defillama_protocol_query(&self, slug: &str) -> QuerySpec<ProtocolTvl> {
-        let (http, slug) = (self.http.clone(), normalized(slug));
-        let path = format!("/v1/defillama/protocol/{}", encoded(&slug));
-        let named = slug.clone();
-        QuerySpec::new(format!("ferris:defillama:protocol:{slug}"), move || {
-            let (http, path, empty) = (http.clone(), path.clone(), slug.is_empty());
-            async move {
-                if empty {
-                    return Err(ApiError::invalid_request(
-                        "no protocol to ask DefiLlama for",
-                    ));
-                }
-                ProtocolTvl::read(&http.get::<Value>(&path).await?)
-            }
-        })
-        .refresh_every(REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: format!("DefiLlama {named}"),
-            detail: "TVL and its history".to_owned(),
-        })
+        let slug = normalized(slug);
+        let path = if slug.is_empty() {
+            Err(ApiError::invalid_request(
+                "no protocol to ask DefiLlama for",
+            ))
+        } else {
+            Ok(format!("/v1/defillama/protocol/{}", encoded(&slug)))
+        };
+        let key = format!("ferris:defillama:protocol:{slug}");
+        self.get_query(key, path, ProtocolTvl::read)
+            .refresh_every(REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("DefiLlama {slug}"),
+                detail: "TVL and its history".to_owned(),
+            })
     }
 
     /// Watches the TVL of the protocol `slug` names.
@@ -521,8 +483,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((list.total, list.protocols.len()), (9086, 2));
-        assert!(list.stale);
-        assert_eq!(list.fetched_at_ms, Some(1_795_273_958_390.0));
+        assert!(list.credit.stale);
+        assert_eq!(list.credit.fetched_at_ms, Some(1_795_273_958_390.0));
         let binance = &list.protocols[0];
         assert!(binance.is_cex());
         assert_eq!(binance.chains, ["Ethereum", "Bitcoin"]);
@@ -539,7 +501,7 @@ mod tests {
         .unwrap();
         assert_eq!(short.total, 1);
         assert_eq!(short.protocols[0].mcap_to_tvl(), Some(0.5));
-        assert_eq!(short.source_url, SOURCE_URL);
+        assert_eq!(short.credit.source_url, SOURCE_URL);
     }
 
     #[test]

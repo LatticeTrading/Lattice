@@ -3,16 +3,16 @@
 //! - what is wrong with its data, as a warning strip, hidden while nothing
 //!   is: Ethos not answering the backend, a refresh that failed (the last
 //!   data stays plotted), or nothing to plot at all;
-//! - the plot, which is the shared one ([`plot_view`]: the line on shader
+//! - the plot, which is the shared one ([`plot_block`]: the line on shader
 //!   tiles, the axes, the newest score's tag, the status, the crosshair
 //!   and the pointer's handling, all as the Chart's), with across it a
 //!   dashed line at each score where a level begins, named at its right
 //!   end ([`levels`]); in its top left corner its header: the person's
 //!   badge, which opens the picker ([`super::picker`]), then the span's
 //!   badge, which says the span plotted (`1Y`) and opens the menu of
-//!   them, as the Chart's timeframe badge does; and under it, a line
-//!   each: the score now with its level, and how many points it moved
-//!   over the span (green up, red down);
+//!   them ([`choice_badge`]); and under it, a line each: the score now
+//!   with its level, and how many points it moved over the span (green
+//!   up, red down);
 //! - a strip: the person's handle and the reviews they received, then
 //!   Ethos's credit, which opens their page there.
 
@@ -23,48 +23,32 @@ use nsh_core::prelude::*;
 use super::{
     picker,
     session::{self, EthosScoreSession, Readout},
-    settings::EthosScoreSettings,
+    settings::{EthosScoreSettings, SPAN},
 };
 use crate::{
-    data::ferris::ethos::{LEVELS, SITE_URL, Span},
+    data::ferris::ethos::{LEVELS, SITE_URL},
     theme, ui,
     widgets::{
         TabContext,
         common::{
-            Shared,
-            accounts::menu_badge,
-            ethos::{self, CREDIT, choice_badge, figure, level_label, score_text},
-            plot::{self, PlotLook, Scene, Times, plot_view},
-            source_credit,
+            Shared, access,
+            choice::{Choice, choice_badge},
+            credit_strip,
+            ethos::{self, CREDIT, level_label, score_text},
+            plot::{self, LINE, PlotLook, Scene, Times, figure, plot_block},
+            search_picker::picker_badge,
+            source_credit, strip_cell,
         },
     },
 };
 
 /// What its test ids start with.
 const ID: &str = "ethos-score";
-/// How far apart the header's badges are.
-const GAP: f32 = 6.0;
-/// A figure's line under the header, its text's size, and how many there
-/// are.
-const LINE: f32 = 15.0;
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
-/// The strip under the plot: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 /// A level's name at its line: its box's height and its text's size.
 const LEVEL_LABEL: f32 = 12.0;
 const LEVEL_SIZE: f32 = 9.0;
-/// The spans as their menu lists them: each one's id and what the
-/// controls call it.
-const SPANS: [(&str, &str); 4] = [("30d", "30D"), ("90d", "90D"), ("1y", "1Y"), ("all", "All")];
-
-/// What the controls call `span`.
-pub(super) fn span_label(span: Span) -> &'static str {
-    SPANS
-        .iter()
-        .find(|(id, _)| *id == span.id())
-        .map_or(span.id(), |(_, label)| label)
-}
 
 /// A score on the plot's axis and beside its crosshair: whole.
 fn axis_text(score: f64) -> String {
@@ -76,14 +60,7 @@ pub(super) fn score_view(
     session: &Rc<EthosScoreSession>,
     tab: &TabContext<EthosScoreSettings>,
 ) -> View {
-    let standing = session.standing;
-    // A tab that is not shown has no picker open.
-    let (shown, open) = (tab.shown, session.search.open);
-    effect(move || {
-        if !shown.get() && open.get_untracked() {
-            open.set(false);
-        }
-    });
+    let (standing, person) = (session.standing, session.person);
     view()
         .test_id(ID)
         .flex_1()
@@ -93,19 +70,24 @@ pub(super) fn score_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        .child(ethos::warning(ID, move || {
-            standing.with(|standing| standing.warning("the score"))
-        }))
+        // The score's trouble first; the person's only while it has none.
+        .child(
+            access::warning(move || {
+                standing
+                    .with(|standing| standing.warning(&ethos::WORDS, "score"))
+                    .or_else(|| person.with(|person| person.warning(&ethos::WORDS, "person")))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(strip(session))
 }
 
-/// The plot, with the levels and the figures over it and, laid over its
-/// view (after it, so over its surfaces: a press on a badge is its own),
-/// the header.
+/// The plot, with the levels across it, its badges and the figures under
+/// them.
 fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -> View {
     let saved = tab.settings;
-    let status = session.status;
+    let status = session.plotted.status;
     let look = PlotLook {
         id: ID,
         grid: computed(move || saved.with(EthosScoreSettings::grid)),
@@ -120,49 +102,14 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
         values: axis_text,
     };
     let marked = computed(move || saved.with(EthosScoreSettings::levels));
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(levels(session.plot.scene, marked))
-        .child(figures(session.readout, saved));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let span = {
-        let tab = tab.clone();
-        choice_badge(
-            "ethos-score-span",
-            "Span",
-            &SPANS,
-            move || saved.with(|settings| settings.span().id()),
-            Rc::new(move |id| {
-                if let Some(span) = Span::from_id(id) {
-                    tab.save(&saved.get_untracked().with_span(span));
-                }
-            }),
-        )
-    };
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .child(person_badge(session, tab))
-        .child(span);
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plot, look, over))
-        .child(header)
+    let span_badge = choice_badge(tab, &format!("{ID}-span"), &SPAN, signal(false));
+    plot_block(
+        &session.plotted.plot,
+        look,
+        vec![levels(session.plotted.plot.scene, marked)],
+        vec![person_badge(session, tab), span_badge],
+        figures(session.plotted.readout, saved),
+    )
 }
 
 /// The levels across the plot's area: at each score where one begins, a
@@ -223,11 +170,9 @@ fn levels(scene: Signal<Shared<Scene>>, marked: Memo<bool>) -> View {
 
 /// The score now with its level, and how many points it moved over the
 /// span, a line each under the header.
-fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> Vec<View> {
     let now = figure(
-        LINE,
-        || "Score".to_owned(),
+        "Score",
         move || {
             readout.with(|readout| match readout.level.as_str() {
                 "" => readout.score.clone(),
@@ -238,24 +183,12 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
     )
     .test_id(&format!("{ID}-value"));
     let moved = figure(
-        LINE,
-        move || saved.with(|settings| span_label(settings.span()).to_owned()),
+        move || saved.with(|settings| settings.span().label().to_owned()),
         move || readout.with(|readout| readout.change.clone()),
-        move || {
-            readout
-                .with(|readout| readout.sign)
-                .color(theme::TEXT_MUTED)
-        },
+        move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(now)
-        .child(moved)
+    vec![now, moved]
 }
 
 /// The badge that names the person charted and opens the picker of them:
@@ -272,19 +205,16 @@ fn person_badge(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSett
             })
             .unwrap_or_else(|| saved.with(|settings| settings.user().to_owned()))
     });
-    let open = session.search.open;
-    let anchor = element_ref();
-    let panel = {
-        let (session, tab) = (session.clone(), tab.clone());
-        dynamic(move || open.get().then(|| picker::panel(&session, &tab, &anchor)))
-    };
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("Change person: {}", name.get()))
-        .test_id(&format!("{ID}-person"))
-        .tooltip(ui::hint(|| "Person".to_owned()))
-        .child(text(move || name.get()).number_of_lines(1))
-        .child(panel)
+    let (session, tab) = (session.clone(), tab.clone());
+    picker_badge(
+        tab.shown,
+        &format!("{ID}-person"),
+        "Person",
+        "Change person",
+        session.search.open,
+        name,
+        move |anchor| picker::panel(&session, &tab, anchor),
+    )
 }
 
 /// The strip under the plot: what Ethos says of the person, which takes
@@ -307,26 +237,8 @@ fn strip(session: &Rc<EthosScoreSession>) -> View {
             )
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .test_id(&format!("{ID}-person-details"))
-                .child(text(line).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(source_credit(CREDIT, page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(line).tabular_nums()).test_id(&format!("{ID}-person-details")),
+        source_credit(CREDIT, page).test_id(&format!("{ID}-credit")),
+    )
 }

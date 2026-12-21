@@ -41,7 +41,7 @@ pub(super) const LINE_CAPACITY: usize = (SLOTS - HEAD) * 4;
 /// How many columns and rows the grid divides the plot into (the old
 /// overlay's).
 const GRID_COLUMNS: f32 = 7.0;
-pub(super) const GRID_ROWS: f32 = 6.0;
+pub(crate) const GRID_ROWS: f32 = 6.0;
 
 /// The program. `d[0]` is the view (the slot at the tile's left edge
 /// counted from its first value, the slots across the tile, how many

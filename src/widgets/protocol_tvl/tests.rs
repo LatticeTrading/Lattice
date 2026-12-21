@@ -1,22 +1,23 @@
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, NONE, Readout, Sign, Standing, UNAVAILABLE, UNLISTED},
-    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Range, Style},
+    session::{self, EMPTY, LOADING, ProtocolChoice, Readout, UNAVAILABLE, UNLISTED},
+    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings},
 };
 use crate::{
-    data::{
-        ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
-        net::ApiError,
-    },
+    data::ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
     format,
     widgets::{
         WidgetKind,
         common::{
-            defillama::{DAYS, LATEST_TVL, asked, day_tvl, start, workspace_of},
-            plot::Mode,
+            choice::Choice,
+            defillama::{self, DAYS, LATEST_TVL, day_tvl},
+            ferris_bench::{asked, reads, start, workspace_of},
+            figures::{NONE, Sign},
+            plot::{Range, Style},
+            request::Standing,
         },
     },
 };
@@ -158,9 +159,6 @@ fn a_range_plots_back_from_the_latest_point_and_reads_how_far_it_moved() {
         (nothing.value.as_str(), nothing.change.as_str()),
         (NONE, NONE)
     );
-
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
 }
 
 #[test]
@@ -183,38 +181,13 @@ fn the_widget_says_how_its_data_stands_and_where_its_value_is() {
     assert_eq!(session::chains_line(&bare), "");
     assert_eq!(session::chains_detail(&bare), "");
 
-    // How a request stands, and what is said of it.
-    let failure = ApiError::network("offline");
-    let unlisted = ApiError::api(Some(404), "PROTOCOL_NOT_FOUND", "not listed");
-    let stale = ProtocolTvl {
-        stale: true,
-        ..tvl.clone()
-    };
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&tvl), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
+    // What is said in the plot's middle while the request loads or after
+    // it failed (an unlisted slug, an empty history and a plotted one are
+    // the headless tests').
+    assert_eq!(session::said(&Standing::Loading, false), LOADING);
     assert_eq!(
-        Standing::of(Some(&tvl), Some(&failure)),
-        Standing::Behind("offline".to_owned())
-    );
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert_eq!(Standing::of(None, Some(&unlisted)), Standing::Unlisted);
-    assert_eq!(Standing::Loading.said(false), LOADING);
-    assert_eq!(Standing::Failed(String::new()).said(false), UNAVAILABLE);
-    assert_eq!(Standing::Unlisted.said(false), UNLISTED);
-    assert_eq!(Standing::Ready.said(false), EMPTY);
-    assert_eq!(Standing::Ready.said(true), "");
-    // Only what is wrong warns; a slug DefiLlama does not list is said in
-    // the plot's middle.
-    assert!(Standing::Ready.warning().is_none() && Standing::Unlisted.warning().is_none());
-    assert!(Standing::Stale.warning().is_some());
-    assert!(
-        Standing::Behind("offline".to_owned())
-            .warning()
-            .is_some_and(|warning| warning.contains("offline"))
+        session::said(&Standing::Failed(String::new()), false),
+        UNAVAILABLE
     );
 
     assert_eq!(session::titled("apex-protocol"), "Apex Protocol");
@@ -246,7 +219,7 @@ fn the_picker_offers_the_exchanges_and_a_parent_before_its_products() {
     let choices = session::choices_of(&found);
     let read: Vec<(&str, &str, &str)> = choices
         .iter()
-        .map(|choice: &Choice| {
+        .map(|choice: &ProtocolChoice| {
             (
                 choice.slug.as_str(),
                 choice.name.as_str(),
@@ -290,13 +263,6 @@ fn Unknown() -> impl IntoElement {
     )
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:protocol-tvl-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed Hyperliquid moved since the start of the day `ago`
 /// days before its latest, as the widget writes it.
 fn moved_since(ago: u64) -> String {
@@ -305,23 +271,26 @@ fn moved_since(ago: u64) -> String {
 
 #[test]
 fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        defillama::routes(),
+    );
 
     // A year of Hyperliquid's TVL by default: its latest figure, how far it
     // moved since the range began, and where it is.
     app.wait_for("id:protocol-tvl-value >> text:$7.151B")
         .unwrap();
-    assert!(reads(&app, "value", "TVL"));
-    assert!(reads(&app, "protocol", "Hyperliquid"));
-    assert!(reads(&app, "range", "1Y"));
+    assert!(reads(&app, "protocol-tvl-value", "TVL"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Hyperliquid"));
+    assert!(reads(&app, "protocol-tvl-range", "1Y"));
     assert!(
-        reads(&app, "change", &moved_since(364)),
+        reads(&app, "protocol-tvl-change", &moved_since(364)),
         "{}",
         moved_since(364)
     );
     assert!(reads(
         &app,
-        "chains",
+        "protocol-tvl-chains",
         "Hyperliquid L1 98.9% · Arbitrum 1.1%"
     ));
     assert!(
@@ -344,7 +313,7 @@ fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
         moved_since(29)
     ))
     .unwrap();
-    assert!(reads(&app, "range", "30D"));
+    assert!(reads(&app, "protocol-tvl-range", "30D"));
     // And from the settings panel: all of it.
     app.press("Widget settings").unwrap();
     app.wait_for("id:protocol-tvl-settings").unwrap();
@@ -365,7 +334,10 @@ fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
 
 #[test]
 fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        defillama::routes(),
+    );
     app.wait_for("id:protocol-tvl-value >> text:$7.151B")
         .unwrap();
 
@@ -421,9 +393,13 @@ fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
     app.wait_for_gone("id:protocol-tvl-picker", WAIT).unwrap();
     app.wait_for("id:protocol-tvl-value >> text:$109.5B")
         .unwrap();
-    assert!(reads(&app, "value", "Assets"));
-    assert!(reads(&app, "protocol", "Binance CEX"));
-    assert!(reads(&app, "chains", "Ethereum 54.8% · Bitcoin 45.2%"));
+    assert!(reads(&app, "protocol-tvl-value", "Assets"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Binance CEX"));
+    assert!(reads(
+        &app,
+        "protocol-tvl-chains",
+        "Ethereum 54.8% · Bitcoin 45.2%"
+    ));
     assert!(
         asked(&network).contains(&"/v1/defillama/protocol/binance-cex".to_owned()),
         "{:?}",
@@ -433,14 +409,17 @@ fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
 
 #[test]
 fn a_protocol_with_no_tvl_or_that_is_not_listed_says_so() {
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unlocked>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unlocked>(),
+        defillama::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
-    assert!(reads(&app, "protocol", "Variational"));
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "chains", "No chain breakdown"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Variational"));
+    assert!(reads(&app, "protocol-tvl-value", NONE));
+    assert!(reads(&app, "protocol-tvl-chains", "No chain breakdown"));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>());
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>(), defillama::routes());
     app.wait_for(UNLISTED).unwrap();
     // Until DefiLlama names it, it goes by its slug's words.
-    assert!(reads(&app, "protocol", "Nowhere"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Nowhere"));
 }

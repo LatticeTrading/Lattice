@@ -13,7 +13,7 @@ use nsh_core::{
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{
     DragOptions, Headless, MemoryStorage, Screen, StubNetwork, StubReply, StubResponse, StubRoute,
-    WAIT,
+    TouchAction, TouchPointer, WAIT,
 };
 use serde_json::{Value, json};
 
@@ -127,14 +127,6 @@ fn the_style_is_saved_only_when_it_is_not_plain_candles() {
         let read = ChartSettings::from(json!({ "style": odd }));
         assert_eq!(read, ChartSettings::default());
     }
-
-    // Heikin-Ashi is candles of other bars; the rest are the plot's modes.
-    assert_eq!(Style::Candles.mode(), Mode::Candles);
-    assert_eq!(Style::HeikinAshi.mode(), Mode::Candles);
-    assert_eq!(Style::Hollow.mode(), Mode::Hollow);
-    assert_eq!(Style::Bars.mode(), Mode::Bars);
-    assert_eq!(Style::Line.mode(), Mode::Line);
-    assert_eq!(Style::Area.mode(), Mode::Area);
 }
 
 /// A one-minute bar at `time`.
@@ -204,11 +196,11 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     };
     // Only Heikin-Ashi draws other bars than the venue's.
     for style in Style::ALL {
-        let drawn = redrawn.of(style, &bars).map(|drawn| drawn.to_vec());
+        let drawn = redrawn.of(Some(style), &bars).map(|drawn| drawn.to_vec());
         assert_eq!(drawn.is_some(), style == Style::HeikinAshi, "{style:?}");
     }
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&made(&bars)[..])
     );
     // A frame with nothing marked (a pan, a zoom) keeps what was made:
@@ -216,7 +208,7 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     let before = made(&bars);
     bars[3].close = 20.0;
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&before[..])
     );
     // Marked (the feed changed: fast mode's print on the newest candle),
@@ -226,27 +218,41 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     assert_ne!(after, before);
     assert_eq!(after[3].close, (10.0 + 11.0 + 9.5 + 20.0) / 4.0);
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&after[..])
     );
     // So are they for a series of another length, and after another
     // style was drawn between.
     bars.push(ohlc(240.0, 20.0, 21.0, 19.0, 20.5));
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).map(|d| d.len()),
+        redrawn.of(Some(Style::HeikinAshi), &bars).map(|d| d.len()),
         Some(5)
     );
-    assert!(redrawn.of(Style::Bars, &bars).is_none());
+    assert!(redrawn.of(Some(Style::Bars), &bars).is_none());
     bars[0].open = 9.0;
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&made(&bars)[..])
     );
 }
 
 #[test]
+fn a_style_keeps_no_bars_once_it_draws_the_venues() {
+    let bars = four_candles();
+    // Left for another style or for ticks, even in a frame a bar changed
+    // in (a print landed), the Heikin-Ashi bars are freed.
+    for next in [Some(Style::Candles), None] {
+        let redrawn = Redrawn::default();
+        assert!(redrawn.of(Some(Style::HeikinAshi), &bars).is_some());
+        assert_eq!(redrawn.kept(), 4);
+        redrawn.mark();
+        assert!(redrawn.of(next, &bars).is_none());
+        assert_eq!(redrawn.kept(), 0, "{next:?}");
+    }
+}
+
+#[test]
 fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
-    use indicators::Kind;
     // Candles that fall hard after a climb: the Heikin-Ashi bar of the
     // last opens far above its candle's high.
     let mut bars: Vec<Candle> = (0..40)
@@ -263,22 +269,17 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
         .collect();
     bars.push(ohlc(2_400.0, 300.0, 301.0, 290.0, 295.0));
     let view = Viewport::showing(24.0).panned(-23.0, bars.len());
-    let listed = [
-        indicator(Kind::Ema, &[5.0]),
-        indicator(Kind::Bands, &[5.0, 2.0]),
-    ];
-    let computed = Computed::of(&listed, &bars);
     let scene = |style: Style| {
         let redrawn = Redrawn::default();
-        let drawn = redrawn.of(style, &bars);
-        Scene::build_drawn(
+        let drawn = redrawn.of(Some(style), &bars);
+        Scene::build_with(
             &bars,
             drawn.as_deref(),
             &view,
             style.mode(),
             480.0,
             200.0,
-            |_, _| None,
+            |_, _, _| None,
         )
     };
     let plain = scene(Style::Candles);
@@ -319,14 +320,6 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
         assert_eq!(scene.last, plain.last, "{style:?}");
         assert!(!scene.redrawn, "{style:?}");
     }
-
-    // The indicators are computed from the venue's candles whatever the
-    // style: the session gives them the same bars, and the bars a style
-    // draws are never theirs.
-    assert_eq!(Computed::of(&listed, &bars), computed);
-    assert_ne!(Computed::of(&listed, &drawn), computed);
-    let closes: Vec<f64> = bars.iter().map(|bar| bar.close).collect();
-    assert_eq!(Computed::of(&listed, &closing(&closes)), computed);
 }
 
 #[test]
@@ -436,6 +429,43 @@ fn stub_candles(request: HttpRequest, reply: StubReply) {
     reply.send(response);
 }
 
+/// The workspace of `Harness` on a desktop `width` points wide, with
+/// nothing stored yet, and its Ferris a stub network that answers
+/// `fetchOHLCV` with `stub_candles` and each of `routes` as it says.
+fn start_chart(
+    width: f32,
+    routes: impl IntoIterator<Item = (String, StubRoute)>,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    );
+    let network = Arc::new(StubNetwork::new(std::iter::once(candles).chain(routes)));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(width), px(800.0));
+    config.storage = Some(storage.clone());
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    (Headless::start(config).unwrap(), storage, network)
+}
+
+/// What the chart's tab saved as `name`.
+fn saved_member(storage: &MemoryStorage, name: &str) -> Option<Value> {
+    let entries = storage.entries();
+    let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
+    member(&workspace, name).cloned()
+}
+
+/// The list the chart's tab saved as `name`, empty when it saved none.
+fn saved_list(storage: &MemoryStorage, name: &str) -> Vec<Value> {
+    let listed = saved_member(storage, name);
+    listed
+        .and_then(|listed| listed.as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// The texts on screen that start with `prefix`.
 fn texts_starting(app: &Headless, prefix: &str) -> Vec<String> {
     app.screen()
@@ -448,26 +478,13 @@ fn texts_starting(app: &Headless, prefix: &str) -> Vec<String> {
 
 #[test]
 fn a_chart_loads_its_candles_and_follows_the_pointer() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let asked = {
-        let network = network.clone();
-        move || {
-            let histories = network.requests().into_iter();
-            histories
-                .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
-                .count()
-        }
+    let (mut app, _, network) = start_chart(1280.0, []);
+    let asked = move || {
+        let histories = network.requests().into_iter();
+        histories
+            .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
+            .count()
     };
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
     // The uniforms of every tile drawn, newest last.
     let layers = Arc::new(Mutex::new(Vec::<Vec<f32>>::new()));
     {
@@ -1182,18 +1199,7 @@ fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 
 #[test]
 fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     let shown = Arc::new(Mutex::new(Painted::default()));
     // The plot's width, as the tile drawn last was told it.
     let plot = Arc::new(Mutex::new(None::<f32>));
@@ -1223,21 +1229,12 @@ fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     }
     let painted = move || shown.lock().unwrap().clone();
     let plot_width = move || *plot.lock().unwrap();
-    // What the chart's tab saved under `name`.
-    let saved = move |name: &str| -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, name).cloned()
+    // What the chart's tab saved under `name`, and as its drawings.
+    let saved = {
+        let storage = storage.clone();
+        move |name: &str| saved_member(&storage, name)
     };
-    let drawings = {
-        let saved = saved.clone();
-        move || -> Vec<Value> {
-            let drawings = saved("drawings");
-            drawings
-                .and_then(|drawings| drawings.as_array().cloned())
-                .unwrap_or_default()
-        }
-    };
+    let drawings = move || saved_list(&storage, "drawings");
     let pause = Duration::from_millis(200);
     let by = |x: f32, y: f32| Point::new(px(x), px(y));
 
@@ -1520,6 +1517,22 @@ fn indicator(kind: indicators::Kind, inputs: &[f64]) -> Indicator {
     })
 }
 
+/// The colors the indicators' layer paints in, each told apart.
+fn indicator_ink() -> indicators::Ink {
+    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
+    indicators::Ink {
+        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
+        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
+        rising: shade(0.45),
+        falling: shade(0.95),
+        rose: shade(0.25),
+        fell: shade(0.75),
+        guide: shade(0.15),
+        filled_rising: shade(0.35),
+        filled_falling: shade(0.85),
+    }
+}
+
 /// Whether `line` has `values` at the bars from the first on, but for
 /// rounding.
 fn runs(line: &indicators::Line, values: &[Option<f64>]) -> bool {
@@ -1625,8 +1638,6 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
         titles,
         ["KC 20 2 10", "HMA 9", "Ichimoku 9 26 52 26", "AVWAP"]
     );
-    assert!(Kind::Avwap.anchored() && !Kind::Vwap.anchored());
-    assert_eq!(anchored.anchor(), None);
     // Only an anchored kind takes an anchor, and only a time.
     assert_eq!(hull.clone().with_anchor(120.0), hull);
     assert_eq!(anchored.clone().with_anchor(f64::NAN), anchored);
@@ -1875,10 +1886,10 @@ fn indicators_are_computed_from_the_closes() {
             Some(false)
         ]
     );
-    assert!(trail.is_trend() && trail.restarts(2, 3) && trail.restarts(4, 5));
+    assert!(trail.changes_sides() && trail.restarts(2, 3) && trail.restarts(4, 5));
     assert!(!trail.restarts(3, 4));
     // Another kind's line is no trend's: it has no side.
-    assert!(!sma[0].is_trend() && sma[0].rising_at(3).is_none());
+    assert!(!sma[0].changes_sides() && sma[0].rising_at(3).is_none());
 
     // Too few bars compute nothing, and a hidden one has no line.
     let long = indicator(Kind::Ema, &[20.0]).lines(&rising);
@@ -1918,18 +1929,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         candle.close = 100.0 + bar as f64;
     }
     let scene = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    let ink = indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        rose: shade(0.25),
-        fell: shade(0.75),
-        guide: shade(0.15),
-        filled_rising: shade(0.25),
-        filled_falling: shade(0.75),
-    };
+    let ink = indicator_ink();
     let painted = |listed: &[Indicator], scene: &Scene| {
         let computed = Computed::of(listed, &bars);
         Record::of(&indicators::paint(scene, &computed, &ink).finish())
@@ -1966,6 +1966,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
     let both = painted(&[hidden, bands], &scene);
     let blue = LinkColor::Blue.index();
     assert_eq!(both.lines.len(), 150);
+    assert!(both.areas.is_empty());
     assert_eq!(both.ruled(ink.plain[blue]).len(), 50);
     assert_eq!(both.ruled(ink.quiet[blue]).len(), 100);
 
@@ -2114,6 +2115,15 @@ fn a_hull_average_keeps_up_with_the_closes() {
     let hull = Indicator::new(Kind::Hull, &[]).lines(&long);
     assert!(hull[0].at(9).is_none() && close(hull[0].at(10).unwrap(), 10.0));
     assert!(close(hull[0].at(19).unwrap(), 19.0));
+    // Over seven bars it smooths over two, the square root rounded down:
+    // on a steady rise twice the average over three less the one over
+    // seven is two thirds ahead, and its average over two a third ahead.
+    // It starts on the eighth bar, where the one over seven has two values.
+    let steady = closing(&(0..10).map(f64::from).collect::<Vec<_>>());
+    let hull = indicator(Kind::Hull, &[7.0]).lines(&steady);
+    assert!(hull[0].at(6).is_none(), "{hull:?}");
+    assert!(close(hull[0].at(7).unwrap(), 7.0 + 1.0 / 3.0));
+    assert!(close(hull[0].at(9).unwrap(), 9.0 + 1.0 / 3.0));
     let one = indicator(Kind::Hull, &[1.0]).lines(&faster);
     assert!(runs(&one[0], &[Some(1.0), Some(2.0), Some(4.0)]));
     assert!(
@@ -2181,22 +2191,13 @@ fn the_ichimoku_cloud_is_displaced_ahead_of_its_bars_and_back() {
     assert_eq!((lead.end(), lag.end(), back.end()), (7, 7, 5));
 
     // The spans are in the bars' colors from end to end (A the rising
-    // ones'), the base line and the closes in the colors after the
-    // indicator's, the closes fainter; the area between the spans is
-    // what is filled.
+    // ones'), and the closes are fainter.
     assert_eq!(
         (lead.rising_at(3), lead.rising_at(6)),
         (Some(true), Some(true))
     );
     assert_eq!(lag.rising_at(5), Some(false));
     assert!(conversion.rising_at(3).is_none() && back.is_quiet() && !base.is_quiet());
-    let after = [conversion, base, back].map(indicators::Line::color_after);
-    assert_eq!(after, [0, 1, 2]);
-    assert_eq!(
-        Kind::Ichimoku.fills(),
-        [indicators::Fill { above: 2, below: 3 }]
-    );
-    assert!(Kind::Bands.fills().is_empty());
 
     // Highs and lows, not closes: each line is midway between the highest
     // high and the lowest low of its bars.
@@ -2233,19 +2234,6 @@ fn the_ichimoku_cloud_is_displaced_ahead_of_its_bars_and_back() {
     );
     // Closes displaced back past the first bar are gone.
     assert_eq!(short[4].end(), 0);
-
-    // A line displaced keeps where it starts over, and loses what would
-    // be before the first bar.
-    let cut = indicators::Line::from(1, vec![1.0, 2.0, 3.0, 4.0]).restarting(vec![3]);
-    let on = cut.clone().shifted(2);
-    assert!(runs(
-        &on,
-        &[None, None, None, Some(1.0), Some(2.0), Some(3.0)]
-    ));
-    assert!(on.restarts(4, 5) && !on.restarts(3, 4));
-    let back = cut.shifted(-3);
-    assert!(runs(&back, &[Some(3.0), Some(4.0), None]));
-    assert!(back.restarts(0, 0) || !back.restarts(0, 1));
 }
 
 #[test]
@@ -2254,24 +2242,25 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     // A cloud whose every line is its bars' close, four bars ahead (or
     // back): past the newest of ten bars are the closes of bars 6 to 9.
     let cloud = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 5.0]);
-    let room = |closes: &[f64], from: usize, to: usize| {
+    // The bars from `from` on go from `shown`'s low to its high.
+    let room = |closes: &[f64], from: usize, to: usize, shown: (f64, f64)| {
         let bars = closing(closes);
-        Computed::of(std::slice::from_ref(&cloud), &bars).room(&bars, from, to)
+        Computed::of(std::slice::from_ref(&cloud), &bars).room(bars.len(), from, to, shown)
     };
     let spiked = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 30.0, 50.0, 10.0, 14.0];
     // Over the bars alone it is what the lines reach there, as before.
-    assert_eq!(room(&spiked, 5, 10), Some((10.0, 50.0)));
-    assert_eq!(room(&spiked, 8, 10), Some((10.0, 14.0)));
+    assert_eq!(room(&spiked, 5, 10, (10.0, 50.0)), Some((10.0, 50.0)));
+    assert_eq!(room(&spiked, 8, 10, (10.0, 14.0)), Some((10.0, 14.0)));
     let computed = Computed::of(std::slice::from_ref(&cloud), &closing(&spiked));
     assert_eq!(computed.reach(8, 10), Some((10.0, 14.0)));
     assert_eq!(computed.end(), 14);
     // With the slots past the newest bar under the plot, the cloud there
     // (10 to 50) is made room for no further than half the span of what
     // shows over the bars (10 to 14) beyond it.
-    assert_eq!(room(&spiked, 8, 14), Some((10.0, 16.0)));
+    assert_eq!(room(&spiked, 8, 14, (10.0, 14.0)), Some((10.0, 16.0)));
     // One that is near the bars shows whole.
     let near = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 9.0, 15.0, 10.0, 14.0];
-    assert_eq!(room(&near, 8, 14), Some((9.0, 15.0)));
+    assert_eq!(room(&near, 8, 14, (10.0, 14.0)), Some((9.0, 15.0)));
     // The bars that show count with the lines over them: bars 8 and 9
     // reaching from 2 to 22 give the cloud ten more.
     let mut wide = closing(&spiked);
@@ -2279,9 +2268,12 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         (bar.low, bar.high) = (2.0, 22.0);
     }
     let computed = Computed::of(std::slice::from_ref(&cloud), &wide);
-    assert_eq!(computed.room(&wide, 8, 14), Some((2.0, 32.0)));
+    assert_eq!(
+        computed.room(wide.len(), 8, 14, (2.0, 22.0)),
+        Some((2.0, 32.0))
+    );
     // No slot past the lines' end adds anything.
-    assert_eq!(room(&spiked, 8, 40), Some((10.0, 16.0)));
+    assert_eq!(room(&spiked, 8, 40, (10.0, 14.0)), Some((10.0, 16.0)));
 
     // On the scene: fifty slots of which ten are past the newest bar.
     // The bars that show are 100 to 200, and so are the lines over them.
@@ -2301,10 +2293,19 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     assert_eq!(computed.reach(100, 110), Some((550.0, 550.0)));
     let alone = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((alone.left, alone.right), (60.0, 110.0));
-    let fitted = Scene::build_with(&bars, &view, Mode::Candles, 500.0, 116.0, |from, to| {
-        assert_eq!((from, to), (60, 100));
-        computed.room(&bars, from, 110)
-    });
+    // It is asked about the bars under the plot and the slots after them.
+    let fitted = Scene::build_with(
+        &bars,
+        None,
+        &view,
+        Mode::Candles,
+        500.0,
+        116.0,
+        |from, to, shown| {
+            assert_eq!((from, to), (60, 110));
+            computed.room(bars.len(), from, to, shown)
+        },
+    );
     // Under them it asks for nothing: only the margin grows with the span.
     assert!(
         fitted.fit.low > 80.0 && alone.fit.low > 80.0,
@@ -2317,6 +2318,68 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         "{:?}",
         fitted.fit
     );
+}
+
+#[test]
+fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
+    use indicators::{Kind, Placement};
+    // A hundred bars at 150 but for bars 40 to 49 at 550, and bars 36 to
+    // 39 and the newest four at 100. A cloud whose every line is its bars'
+    // close sixty bars ahead is at 550 in the ten slots past the newest
+    // bar, and at 100 under the newest four.
+    let mut closes = [150.0; 100];
+    closes[36..40].fill(100.0);
+    closes[40..50].fill(550.0);
+    closes[96..].fill(100.0);
+    let bars = closing(&closes);
+    let ahead = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 61.0]);
+
+    // In a pane of its own, on fifty slots of which those ten are the
+    // last, its scale fits it there too, not only the 100 to 150 it is
+    // at over the bars.
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(50.0)
+    };
+    let moved = ahead.clone().with_placement(Placement::Below);
+    let computed = Computed::of(std::slice::from_ref(&moved), &bars);
+    let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
+    assert_eq!((scene.right, scene.bars_shown()), (110.0, Some((60, 100))));
+    let scales = indicators::scales(&computed, &scene);
+    let values = scales[0].as_ref().expect("its scale").values;
+    // 100 to 550 and 8% of that either side.
+    assert!(
+        close(values.low, 64.0) && close(values.high, 586.0),
+        "{values:?}"
+    );
+
+    // Over the bars, from the newest four on, the room it gets ahead is
+    // half the span of the bars as the plot draws them. The venue's are
+    // all at 100, which gives none; the Heikin-Ashi bar of the first of
+    // them opens at the 150 before it, which gives 25.
+    let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(14.0)
+    };
+    let room = |drawn: Option<&[Candle]>| {
+        let mut room = None;
+        let also = |from, to, shown| {
+            assert_eq!((from, to), (96, 110));
+            room = computed.room(bars.len(), from, to, shown);
+            room
+        };
+        Scene::build_with(&bars, drawn, &view, Mode::Candles, 500.0, 116.0, also);
+        room
+    };
+    assert_eq!(room(None), Some((100.0, 100.0)));
+    let redrawn = Redrawn::default();
+    let drawn = redrawn
+        .of(Some(Style::HeikinAshi), &bars)
+        .expect("Heikin-Ashi bars");
+    assert!(close(drawn[96].high, 150.0) && drawn[96].low == 100.0);
+    let (low, high) = room(Some(&drawn)).expect("room");
+    assert!(low == 100.0 && close(high, 175.0), "{high}");
 }
 
 #[test]
@@ -2404,6 +2467,17 @@ fn an_anchored_average_starts_at_its_anchors_bar_and_says_where() {
         late.note(&bars),
         Some(Note::Says("Anchor is after the newest bar"))
     );
+    // So it is with a single bar, or prints all at one time, of which how
+    // long a bar lasts is not known: only an anchor at their time is in
+    // them.
+    for alone in [&bars[..1], &[bars[0]; 3][..]] {
+        assert!(anchored(30.0).lines(alone).is_empty());
+        assert_eq!(
+            anchored(30.0).note(alone),
+            Some(Note::Says("Anchor is after the newest bar"))
+        );
+        assert_eq!(anchored(0.0).note(alone), Some(Note::From(0.0)));
+    }
     // Once the history reaches back to it, it shows.
     let mut older = traded(&[5.0], Some(1.0));
     older[0].time = -60.0;
@@ -2481,18 +2555,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
         let price = 100.0 + bar as f64;
         (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
     }
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    let ink = indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        filled_rising: shade(0.25),
-        filled_falling: shade(0.75),
-        rose: shade(0.35),
-        fell: shade(0.85),
-        guide: shade(0.15),
-    };
+    let ink = indicator_ink();
     let painted = |listed: &[Indicator], bars: &[Candle], scene: &Scene| {
         let computed = Computed::of(listed, bars);
         Record::of(&indicators::paint(scene, &computed, &ink).finish())
@@ -2630,18 +2693,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
 
 #[test]
 fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // How many lines each canvas ruled when it was last painted (an icon
     // is a canvas too), and how opaque each view is.
     let ruled = Arc::new(Mutex::new(HashMap::<NodeId, usize>::new()));
@@ -2682,16 +2734,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         ruled.lock().unwrap().get(&layer).copied().unwrap_or(0)
     };
     // What the chart's tab saved as its indicators.
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     // The text after `name` on screen: a row's values after its name.
     let after = |screen: &Screen, name: &str| -> Option<String> {
         let texts = screen.texts();
@@ -2868,22 +2911,6 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
     assert!(!app.shows("EMA 50") && placed(&app, "chart-indicator-0").is_none());
 }
 
-/// The colors the indicators' layer paints in, each told apart.
-fn indicator_ink() -> indicators::Ink {
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        rose: shade(0.25),
-        fell: shade(0.75),
-        guide: shade(0.15),
-        filled_rising: shade(0.35),
-        filled_falling: shade(0.85),
-    }
-}
-
 #[test]
 fn an_indicators_placement_is_saved_where_it_is_not_its_kinds() {
     use indicators::{Kind, Placement};
@@ -2895,17 +2922,10 @@ fn an_indicators_placement_is_saved_where_it_is_not_its_kinds() {
         value["indicators"].clone()
     };
 
-    // Each kind starts where it is drawn by default: over the bars, but
-    // for the strength index, which has a pane.
+    // Where each kind starts, nothing is saved of where it is or how tall
+    // its pane.
     for kind in Kind::ALL {
-        let expected = match kind {
-            Kind::Rsi => Placement::Below,
-            _ => Placement::Over,
-        };
-        let new = Indicator::new(kind, &[]);
-        assert_eq!(new.placement(), expected, "{}", kind.name());
-        // There, nothing is saved of where it is or how tall its pane.
-        let value = &saved(vec![new])[0];
+        let value = &saved(vec![Indicator::new(kind, &[])])[0];
         assert_eq!(value.get("placement"), None, "{}", kind.name());
         assert_eq!(value.get("height"), None, "{}", kind.name());
     }
@@ -3020,9 +3040,6 @@ fn the_strength_index_is_wilders_over_the_closes() {
     assert!((14..200).all(|bar| (0.0..=100.0).contains(&line.at(bar).unwrap())));
 
     assert_eq!(Indicator::new(Kind::Rsi, &[]).title(), "RSI 14");
-    assert_eq!(Kind::Rsi.bounds(), Some((0.0, 100.0)));
-    assert_eq!(Kind::Rsi.guides(), [70.0, 30.0]);
-    assert!(!Kind::Rsi.priced() && !Kind::Volume.priced());
 }
 
 #[test]
@@ -3089,8 +3106,48 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     );
     let hovered = said(&computed, &volume, &scene(), Some(4.0));
     assert_eq!(
-        (hovered.text.as_str(), hovered.rising, hovered.note),
-        ("51.00", Some(true), false)
+        (hovered.text.as_str(), hovered.rising),
+        ("51.00", Some(true))
+    );
+    // With the newest bar panned out of view, still the newest.
+    let back = Viewport {
+        pan: 20.0,
+        ..Viewport::showing(50.0)
+    };
+    let panned = Scene::build(&bars, &back, Mode::Candles, 500.0, 116.0);
+    let newest = said(&computed, &volume, &panned, None);
+    assert_eq!(
+        (newest.text.as_str(), newest.rising),
+        ("100.00", Some(false))
+    );
+    // Large amounts in thousands to trillions, one that rounds to a
+    // thousand of its size in the next; below that, the decimals of what
+    // an amount rounds to.
+    let text = indicators::Kind::Volume.text();
+    let written = [
+        0.999_94,
+        0.999_96,
+        999.0,
+        999.994,
+        999.996,
+        1_000.0,
+        19_340.0,
+        999_949.0,
+        999_950.0,
+        1_250_000.0,
+        999_994_999.0,
+        999_999_999.0,
+        1_250_000_000.0,
+        2.5e12,
+        1.5e15,
+    ]
+    .map(text);
+    assert_eq!(
+        written,
+        [
+            "0.9999", "1.00", "999.00", "999.99", "1.0k", "1.0k", "19.3k", "999.9k", "1.00M",
+            "1.25M", "999.99M", "1.00B", "1.25B", "2.50T", "1500.00T",
+        ]
     );
 
     // In a pane it fills the pane, under the plot, on a scale from
@@ -3207,7 +3264,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
 
 #[test]
 fn volume_says_plainly_where_there_is_none() {
-    use indicators::{Kind, Placement};
+    use indicators::{Kind, Note, Placement};
     let ink = indicator_ink();
     let view = Viewport::showing(50.0);
     for placement in Placement::ALL {
@@ -3228,17 +3285,16 @@ fn volume_says_plainly_where_there_is_none() {
         };
 
         // A venue that sends no volume: no column, no zero, and the row
-        // says why.
+        // says why, wherever the pointer is.
         let (bars, scene) = plotted();
         assert!(bars.iter().all(|bar| bar.volume.is_none()));
         let computed = Computed::of(listed, &bars);
-        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
         assert_eq!(
-            (said.text.as_str(), said.note, said.rising),
-            ("No volume from this market", true, None)
+            computed.note_of(0, &volume),
+            Some(Note::Says("This market reports no volume"))
         );
-        let hovered = indicators::said(&computed, 0, &volume, &scene, Some(40.0)).unwrap();
-        assert_eq!(hovered, said);
+        assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
+        assert!(indicators::said(&computed, 0, &volume, &scene, Some(40.0)).is_none());
         assert!(
             indicators::scales(&computed, &scene)
                 .iter()
@@ -3255,13 +3311,13 @@ fn volume_says_plainly_where_there_is_none() {
                 ..*bar
             })
             .collect();
-        let computed = Computed::of(listed, &ticks).of_ticks();
+        let computed = Computed::of_ticks(listed, &ticks);
         let scene = Scene::build(&ticks, &view, Mode::Line, 500.0, 116.0);
-        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
         assert_eq!(
-            (said.text.as_str(), said.note),
-            ("No volume on a tick chart", true)
+            computed.note_of(0, &volume),
+            Some(Note::Says("No volume on a tick chart"))
         );
+        assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
         assert_eq!(boxes(&computed, scene), 0);
 
         // Bars of which only some have it: a column each that has, and
@@ -3273,10 +3329,10 @@ fn volume_says_plainly_where_there_is_none() {
         let computed = Computed::of(listed, &some);
         let scene = Scene::build(&some, &view, Mode::Candles, 500.0, 116.0);
         let said = |x| indicators::said(&computed, 0, &volume, &scene, x).unwrap();
-        assert_eq!((said(None).text.as_str(), said(None).note), ("2.00", false));
+        assert_eq!(computed.note_of(0, &volume), None);
         assert_eq!(
-            (said(Some(4.0)).text.as_str(), said(Some(4.0)).note),
-            ("--", false)
+            (said(None).text.as_str(), said(Some(4.0)).text.as_str()),
+            ("2.00", "--")
         );
         assert_eq!(boxes(&computed, scene), 25);
 
@@ -3284,29 +3340,19 @@ fn volume_says_plainly_where_there_is_none() {
         let computed = Computed::of(listed, &[]);
         let scene = Scene::build(&[], &view, Mode::Candles, 500.0, 116.0);
         assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
+        assert_eq!(computed.note_of(0, &volume), None);
     }
     // The other kinds chart ticks as they do bars.
     let ema = indicator(Kind::Ema, &[3.0]);
     let (bars, scene) = plotted();
-    let computed = Computed::of(std::slice::from_ref(&ema), &bars).of_ticks();
+    let computed = Computed::of_ticks(std::slice::from_ref(&ema), &bars);
     let said = indicators::said(&computed, 0, &ema, &scene, None).unwrap();
-    assert!(!said.note && said.text == "200.000");
+    assert!(computed.note_of(0, &ema).is_none() && said.text == "200.000");
 }
 
 #[test]
 fn indicators_move_between_the_bars_and_panes_of_their_own() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What each canvas last painted: its columns, its lines and how many
     // of those are dashed.
     let painted = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, usize)>::new()));
@@ -3338,16 +3384,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
             .copied()
             .unwrap_or_default()
     };
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     let after = |screen: &Screen, name: &str| -> Option<String> {
         let texts = screen.texts();
         let at = texts.iter().position(|text| *text == name)?;
@@ -3449,6 +3486,33 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     assert_eq!(taller.origin.y.0 + taller.size.height.0, top + room);
     assert_eq!(saved()[0].get("height"), None);
 
+    // A drag the system cancels puts the pane back as tall as it was, on
+    // the share its indicator saved.
+    let down = TouchAction::Down {
+        target: "id:chart-pane-1-divider".into(),
+        position: Some(Point::new(px(20.0), px(3.0))),
+    };
+    let up = TouchAction::Move {
+        position: Point::new(px(20.0), px(-27.0)),
+    };
+    app.touch(&[TouchPointer::new(1, vec![down, up])]).unwrap();
+    let tall_as = |height: f32| {
+        move |screen: &Screen| {
+            let mut nodes = screen.layout_nodes().into_iter();
+            nodes.any(|node| {
+                node.test_id.as_deref() == Some("chart-pane-1")
+                    && node.bounds.size.height.0 == height
+            })
+        }
+    };
+    app.wait_until("the drag", WAIT, tall_as(taller.size.height.0 + 30.0))
+        .unwrap();
+    app.touch(&[TouchPointer::new(1, vec![TouchAction::Cancel])])
+        .unwrap();
+    app.wait_until("its height back", WAIT, tall_as(taller.size.height.0))
+        .unwrap();
+    assert_eq!(saved()[1]["height"].as_f64(), Some(share));
+
     // Moved over the bars, the index gives its pane up and is drawn
     // along the bottom of the area, without its levels.
     app.press("RSI 14 settings").unwrap();
@@ -3482,19 +3546,8 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
 }
 
 #[test]
-fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What each canvas ruled and filled when it was last painted, and how
     // far right of its first line's end (the first indicator's first
     // line: it ends at the newest bar) its rightmost line starts.
@@ -3531,16 +3584,7 @@ fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
         let (lines, areas, _) = painted(screen);
         (lines, areas)
     };
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     let pause = Duration::from_millis(200);
     let by = |x: f32, y: f32| Point::new(px(x), px(y));
 
@@ -3558,10 +3602,17 @@ fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
     assert_eq!(saved(), [json!({ "type": "avwap", "color": "yellow" })]);
     assert_eq!(layer(app.screen()), (0, 0));
 
-    // A drag still pans the plot, and picks nothing.
+    // A drag neither pans the plot nor picks: the bar under the plot's
+    // middle is the one there before it.
+    app.hover("id:chart-plot").unwrap();
+    app.wait(pause).unwrap();
+    let hovered = texts_starting(&app, "T ");
+    assert_eq!(hovered.len(), 1);
     app.drag("id:chart-plot", by(60.0, 0.0), DragOptions::default())
         .unwrap();
+    app.hover("id:chart-plot").unwrap();
     app.wait(pause).unwrap();
+    assert_eq!(texts_starting(&app, "T "), hovered);
     assert!(app.shows("Click a bar to anchor it"));
     assert_eq!(saved()[0].get("from"), None);
 
@@ -3673,24 +3724,9 @@ fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
 
 #[test]
 fn the_timeframe_badge_charts_the_interval_picked() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What the chart's tab saved as its timeframe.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "timeframe").cloned()
-    };
+    let saved = move || saved_member(&storage, "timeframe");
     // How far right of the plot's view's left edge the view `id` starts.
     let from_left = |app: &Headless, id: &str| -> f32 {
         let surface = placed(app, "chart-plot").expect("the plot");
@@ -3744,6 +3780,31 @@ fn the_timeframe_badge_charts_the_interval_picked() {
     app.wait_for("label:Timeframe 1m").unwrap();
     app.wait_until("nothing saved", WAIT, |_| saved().is_none())
         .unwrap();
+}
+
+#[test]
+fn hidden_badges_take_no_room_in_a_narrow_pane() {
+    let (mut app, ..) = start_chart(400.0, []);
+    // How far the view `id` ends left of the plot's area's right edge.
+    let short = |app: &Headless, id: &str| -> f32 {
+        let area = placed(app, "chart-plot").expect("the plot");
+        let view = placed(app, id).expect("the view");
+        (area.origin.x.0 + area.size.width.0) - (view.origin.x.0 + view.size.width.0)
+    };
+
+    // Too narrow for the header and every badge, the last ends at the
+    // plot's area.
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for("label:Fast mode").unwrap();
+    assert_eq!(short(&app, "chart-style"), 0.0);
+
+    // A tick chart hides fast mode's and the style's: the indicators'
+    // is then the last, and ends there.
+    app.press("id:chart-timeframe").unwrap();
+    app.press("id:chart-timeframe-tick").unwrap();
+    app.wait_for("label:Timeframe Tick").unwrap();
+    app.wait_for_gone("label:Fast mode", WAIT).unwrap();
+    assert_eq!(short(&app, "chart-indicators"), 0.0);
 }
 
 #[test]
@@ -3900,39 +3961,19 @@ fn stub_trades(_request: HttpRequest, reply: StubReply) {
 
 #[test]
 fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
-    let network = Arc::new(StubNetwork::new([
-        (
-            format!("POST {FERRIS}/v1/fetchOHLCV"),
-            StubRoute::Handler(Arc::new(stub_candles)),
-        ),
-        (
-            format!("POST {FERRIS}/v1/fetchTrades"),
-            StubRoute::Handler(Arc::new(stub_trades)),
-        ),
-    ]));
-    let asked = {
-        let network = network.clone();
-        move || {
-            let requests = network.requests().into_iter();
-            requests
-                .filter(|request| request.url.ends_with("/v1/fetchTrades"))
-                .count()
-        }
+    let trades = (
+        format!("POST {FERRIS}/v1/fetchTrades"),
+        StubRoute::Handler(Arc::new(stub_trades)),
+    );
+    let (mut app, storage, network) = start_chart(1280.0, [trades]);
+    let asked = move || {
+        let requests = network.requests().into_iter();
+        requests
+            .filter(|request| request.url.ends_with("/v1/fetchTrades"))
+            .count()
     };
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
     // What the chart's tab saved as its fast mode.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "fastMode").cloned()
-    };
+    let saved = move || saved_member(&storage, "fastMode");
 
     // The badge is right of the indicators', and off: the candles are the
     // venue's, whose trades are not asked for, and nothing is saved.
@@ -3974,18 +4015,7 @@ fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
 
 #[test]
 fn the_style_badge_draws_the_candles_another_way() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // The uniforms of the tile drawn last.
     let layer = Arc::new(Mutex::new(Vec::<f32>::new()));
     {
@@ -4010,11 +4040,7 @@ fn the_style_badge_draws_the_candles_another_way() {
     };
     let first = || layer.lock().unwrap()[28..32].to_vec();
     // What the chart's tab saved as its style.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "style").cloned()
-    };
+    let saved = move || saved_member(&storage, "style");
     // What the newest price's tag says.
     let marked = |app: &Headless| -> Option<String> {
         let screen = app.screen();

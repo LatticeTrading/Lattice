@@ -3,16 +3,22 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, NONE, Standing, Table, Tone},
+    session,
     settings::{Column, DefiProtocolsSettings},
     view,
 };
 use crate::{
-    data::{ferris::defillama::Protocols, net::ApiError},
+    data::ferris::defillama::Protocols,
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::defillama::{LATEST_MS, asked, start, workspace_of},
+        common::{
+            choice::Choice as _,
+            defillama::{self, LATEST_MS},
+            ferris_bench::{asked, span, start, workspace_of},
+            figures::NONE,
+            table::{self, TableSettings as _, Tone},
+        },
     },
 };
 
@@ -106,7 +112,7 @@ fn list() -> Protocols {
 fn rows_are_ordered_by_a_column_with_what_it_lacks_last() {
     let list = list();
     let slugs = |column: Column, descending: bool| -> Vec<&str> {
-        session::order_of(&list, column, descending)
+        table::order_of(&list, column, descending, |_| true)
             .into_iter()
             .map(|place| list.protocols[place].slug.as_str())
             .collect()
@@ -140,14 +146,6 @@ fn rows_are_ordered_by_a_column_with_what_it_lacks_last() {
         ["binance-cex", "hyperliquid-perps", "lido", "aave-v3"]
     );
     assert_eq!(slugs(Column::Chains, true)[..2], ["binance-cex", "lido"]);
-
-    // A table's row keeps its rank by TVL whatever the order shown.
-    let table = Table::of(Some(std::rc::Rc::new(list.clone())), Column::Name, false);
-    assert_eq!(table.len(), 4);
-    let (rank, row) = table.row(0).unwrap();
-    assert_eq!((rank, row.slug.as_str()), (3, "aave-v3"));
-    assert!(table.row(4).is_none());
-    assert_eq!(Table::default().len(), 0);
 }
 
 #[test]
@@ -192,28 +190,6 @@ fn cells_read_short_figures_and_tone_what_moved() {
     let one = Protocols::read(&json!({ "protocols": [{ "slug": "a", "name": "A" }] })).unwrap();
     assert_eq!(view::summary(&one, utc), "1 protocol");
     assert_eq!(view::summary(&Protocols::default(), utc), "0 protocols");
-
-    // How a list stands, and what is said of it.
-    let failure = ApiError::network("offline");
-    let stale = Protocols {
-        stale: true,
-        ..list.clone()
-    };
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&list), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert!(Standing::Loading.note().is_some() && Standing::Searching.note().is_some());
-    assert!(Standing::Ready.note().is_none() && Standing::Ready.warning().is_none());
-    assert!(Standing::Stale.warning().is_some());
-    assert!(
-        Standing::of(Some(&list), Some(&failure))
-            .warning()
-            .is_some_and(|warning| warning.contains("offline"))
-    );
 }
 
 /// One listing every category.
@@ -229,17 +205,6 @@ fn Filtered() -> impl IntoElement {
         WidgetKind::DefiProtocols,
         Some(json!({ "category": "Derivatives", "sort": "name" })),
     )
-}
-
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
 }
 
 /// The names of the rows shown, top to bottom.
@@ -270,7 +235,7 @@ fn names(app: &Headless) -> Vec<String> {
 
 #[test]
 fn the_table_lists_protocols_by_tvl_and_orders_filters_and_searches_them() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>(), defillama::routes());
 
     // Every category, largest first, with what the strip says of them.
     app.wait_for("$108.1B").unwrap();
@@ -393,7 +358,10 @@ fn the_table_lists_protocols_by_tvl_and_orders_filters_and_searches_them() {
 
 #[test]
 fn a_saved_category_and_order_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Filtered>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Filtered>(),
+        defillama::routes(),
+    );
     app.wait_for("$567.1M").unwrap();
     app.wait_for("Name ▴").unwrap();
     assert_eq!(

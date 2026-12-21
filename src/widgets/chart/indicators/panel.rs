@@ -23,7 +23,7 @@ use crate::{
     link::LinkColor,
     shell::clock::{self, Clock},
     theme,
-    ui::{self, Side},
+    ui::{self, Side, Tone},
     widgets::{TabContext, chart::ChartSettings, common::number_field},
 };
 
@@ -138,31 +138,23 @@ fn anchor_row(
         let Some(anchor) = anchor else {
             return "Not set".to_owned();
         };
-        // The day with its year, then the time of day: `Nov 14 2026 14:05`.
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        let date = clock::format_date(anchor as i64, prefs);
-        let day_time = clock::format_day_time(anchor as i64, prefs);
-        let (day, year) = date.rsplit_once(' ').unwrap_or((&date, ""));
-        let time = day_time.strip_prefix(day).unwrap_or(&day_time);
-        format!("{day} {year}{time}")
+        clock::format_date_time(anchor as i64, prefs)
     };
-    let picks = view()
-        .flex_none()
-        .px(px(8.0))
+    // Under the row at its right edge, as its control would be.
+    let picks = ui::button("Pick on chart", Tone::Normal)
+        .self_end()
+        .mx(px(10.0))
+        .mb(px(6.0))
         .py(px(3.0))
         .border_1()
         .border_color(theme::BORDER)
-        .text_color(theme::TEXT)
-        .role(AccessibilityRole::Button)
         .label("Pick the anchor on the chart")
         .test_id("chart-indicator-anchor-pick")
-        .hover(|s| s.bg(theme::SURFACE))
-        .active(|s| s.bg(theme::BORDER))
         .on_press(move || {
             pick.arm(at);
             on_close();
-        })
-        .child(text("Pick on chart").number_of_lines(1));
+        });
     view()
         .flex_col()
         .child(
@@ -173,16 +165,7 @@ fn anchor_row(
                     .test_id("chart-indicator-anchor"),
             ),
         )
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .justify_end()
-                .px(px(10.0))
-                .pb(px(6.0))
-                .text_size(px(11.0))
-                .child(picks),
-        )
+        .child(picks)
 }
 
 /// "Color": the color the indicator `at` is drawn in.

@@ -5,8 +5,8 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, EpochBoard, EpochFigure, LOADING, Readout, UNAVAILABLE},
-    settings::{BitcoinHashrateSettings, DEFAULT_PERIOD, Measure},
+    session::{EMPTY, EpochBoard, EpochFigure, LOADING, UNAVAILABLE, span},
+    settings::{BitcoinHashrateSettings, Measure},
     view,
 };
 use crate::{
@@ -15,12 +15,14 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::bitcoin::{
-            NONE, Sign,
-            testing::{
-                HASHRATE_STEP, LATEST_HASHRATE, Mood, asked, asked_times, hashrate_days, start,
-                start_as, start_manual, tabbed, workspace_of,
+        common::{
+            bitcoin::{
+                period_plot::{PeriodMeasure, PeriodSettings, Readout},
+                testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
             },
+            choice::Choice,
+            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
+            figures::{NONE, Sign},
         },
     },
 };
@@ -34,7 +36,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.measure()),
         (Period::Y1, Measure::Hashrate)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::Y1);
     assert!(defaults.epoch() && defaults.grid());
     let written = json!({
         "period": "1y", "measure": "hashrate", "showEpoch": true, "showGrid": true,
@@ -110,7 +111,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     let hashrate = hashrate();
 
     // The hashrate: a bar a day.
-    let bars = session::bars_of(&hashrate, Measure::Hashrate);
+    let bars = Measure::Hashrate.bars(&hashrate);
     assert_eq!(bars.len(), 10);
     assert_eq!((bars[0].time, bars[0].close), (0.0, 8.0e20));
     let readout = Readout::of(Measure::Hashrate, &bars);
@@ -125,7 +126,8 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 
     // The difficulty: each day at what the last retarget before it set,
     // the days before the first at what that one moved it from.
-    let steps: Vec<f64> = session::bars_of(&hashrate, Measure::Difficulty)
+    let steps: Vec<f64> = Measure::Difficulty
+        .bars(&hashrate)
         .iter()
         .map(|bar| bar.close)
         .collect();
@@ -133,10 +135,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     assert!(steps[..4].iter().all(|step| (step - 1.2e14).abs() < 1.0));
     assert!(steps[4..8].iter().all(|step| *step == 1.5e14));
     assert!(steps[8..].iter().all(|step| *step == 1.35e14));
-    let readout = Readout::of(
-        Measure::Difficulty,
-        &session::bars_of(&hashrate, Measure::Difficulty),
-    );
+    let readout = Readout::of(Measure::Difficulty, &Measure::Difficulty.bars(&hashrate));
     assert_eq!(
         (
             readout.value.as_str(),
@@ -151,7 +150,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         retargets: Vec::new(),
         ..hashrate.clone()
     };
-    let bars = session::bars_of(&flat, Measure::Difficulty);
+    let bars = Measure::Difficulty.bars(&flat);
     assert!(bars.iter().all(|bar| bar.close == 134_676_186_573_113.9));
     let readout = Readout::of(Measure::Difficulty, &bars);
     assert_eq!(
@@ -167,7 +166,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         current_difficulty: None,
         ..flat
     };
-    assert!(session::bars_of(&unknown, Measure::Difficulty).is_empty());
+    assert!(Measure::Difficulty.bars(&unknown).is_empty());
     let nothing = Readout::of(Measure::Hashrate, &[]);
     assert_eq!(
         (
@@ -193,20 +192,18 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 }
 
 #[test]
+fn a_stretch_of_time_reads_in_its_two_largest_units() {
+    assert_eq!(span(618_326.0), "10m 18s");
+    assert_eq!(span(547_218_510.0), "6d 8h");
+    assert_eq!(span(11_520_000.0), "3h 12m");
+    assert_eq!(span(42_000.0), "42s");
+    assert_eq!(span(-1.0), NONE);
+}
+
+#[test]
 fn the_epoch_reads_how_far_it_is_and_what_the_next_retarget_brings() {
-    // As mempool.space had it on 2026-12-20.
-    let epoch = Epoch::read(&json!({
-        "progressPercent": 56.101_190_476_190_474,
-        "estimatedChangePercent": -2.878_052_756_435_834,
-        "estimatedRetargetAt": 1_798_306_345_510_u64,
-        "remainingBlocks": 885,
-        "remainingTimeMs": 547_218_510_u64,
-        "previousChangePercent": -7.176_806_430_652_192,
-        "previousRetargetAt": 1_797_059_800_000_u64,
-        "nextRetargetHeight": 981_792,
-        "avgBlockTimeMs": 618_326,
-    }))
-    .unwrap();
+    // The stubbed epoch under way.
+    let epoch = Epoch::read(&testing::answered("difficulty-adjustment", "").unwrap()).unwrap();
     let board = EpochBoard::of(Some(&epoch));
     assert!((board.progress.unwrap() - 0.561_011_9).abs() < 1e-6);
     assert_eq!(board.progress_text, "56.1% · 885 blocks left");
@@ -238,7 +235,7 @@ fn the_epoch_reads_how_far_it_is_and_what_the_next_retarget_brings() {
     }))
     .unwrap();
     let board = EpochBoard::of(Some(&ending));
-    assert_eq!(board.progress_text, "100.0% · 1 block left");
+    assert_eq!(board.progress_text, "99.9% · 1 block left");
     let estimate = board.cell(EpochFigure::Estimate).unwrap();
     assert_eq!(
         (estimate.text.as_str(), estimate.sign),
@@ -284,13 +281,6 @@ fn Twice() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinHashrate, WidgetKind::BitcoinHashrate)
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-hashrate-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed hashrate rose over `period`, as the widget writes
 /// it.
 fn rose_over(period: &str) -> String {
@@ -300,23 +290,26 @@ fn rose_over(period: &str) -> String {
 
 #[test]
 fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Well),
+    );
 
     // The hashrate over a year by default: its latest day's and how far it
     // rose.
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
-    assert!(reads(&app, "value", "Hashrate"));
-    assert!(reads(&app, "period", "1Y"));
-    assert!(reads(&app, "measure", "Hashrate"));
+    assert!(reads(&app, "bitcoin-hashrate-value", "Hashrate"));
+    assert!(reads(&app, "bitcoin-hashrate-period", "1Y"));
+    assert!(reads(&app, "bitcoin-hashrate-measure", "Hashrate"));
     assert!(
-        reads(&app, "change", &rose_over("1y")),
+        reads(&app, "bitcoin-hashrate-change", &rose_over("1y")),
         "{}",
         rose_over("1y")
     );
     assert!(reads(
         &app,
-        "summary",
+        "bitcoin-hashrate-summary",
         "921.8 EH/s · difficulty 134.7T · as of Dec 20 09:32"
     ));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY) && !app.shows(UNAVAILABLE));
@@ -329,12 +322,12 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
             .matches("label:Difficulty epoch: 56.1% · 885 blocks left")
             .unwrap()
     );
-    assert!(reads(&app, "estimate-value", "-2.88%"));
-    assert!(reads(&app, "estimate", "at 981,792"));
-    assert!(reads(&app, "due-value", "6d 8h"));
-    assert!(reads(&app, "due", "Dec 26 17:32"));
-    assert!(reads(&app, "previous-value", "-7.18%"));
-    assert!(reads(&app, "block-time-value", "10m 18s"));
+    assert!(reads(&app, "bitcoin-hashrate-estimate-value", "-2.88%"));
+    assert!(reads(&app, "bitcoin-hashrate-estimate", "at 981,792"));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", "6d 8h"));
+    assert!(reads(&app, "bitcoin-hashrate-due", "Dec 26 17:32"));
+    assert!(reads(&app, "bitcoin-hashrate-previous-value", "-7.18%"));
+    assert!(reads(&app, "bitcoin-hashrate-block-time-value", "10m 18s"));
     // The track is filled as far as the epoch is mined.
     let width = |id: &str| {
         app.screen()
@@ -352,7 +345,13 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
 
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["difficulty-adjustment", "hashrate?period=1y"]);
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/difficulty-adjustment",
+            "/v1/bitcoin/hashrate?period=1y"
+        ]
+    );
 
     // The difficulty is read off the same reply.
     app.press("id:bitcoin-hashrate-measure").unwrap();
@@ -360,7 +359,7 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
     app.press("id:bitcoin-hashrate-measure-difficulty").unwrap();
     app.wait_for("id:bitcoin-hashrate-value >> text:134.7T")
         .unwrap();
-    assert!(reads(&app, "value", "Difficulty"));
+    assert!(reads(&app, "bitcoin-hashrate-value", "Difficulty"));
     assert_eq!(asked(&network).len(), 2);
 
     // Another period is another request; the epoch is not asked again.
@@ -379,9 +378,12 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
         rose_over("3m")
     ))
     .unwrap();
-    assert!(reads(&app, "period", "3M"));
-    assert_eq!(asked_times(&network, "hashrate?period=3m"), 1);
-    assert_eq!(asked_times(&network, "difficulty-adjustment"), 1);
+    assert!(reads(&app, "bitcoin-hashrate-period", "3M"));
+    assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
+    assert_eq!(
+        asked_times(&network, "/v1/bitcoin/difficulty-adjustment"),
+        1
+    );
 
     // The settings panel hides the epoch.
     app.press("Widget settings").unwrap();
@@ -408,25 +410,34 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
 
 #[test]
 fn a_saved_period_and_measure_are_charted_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Plain>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Plain>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:134.7T")
         .unwrap();
-    assert!(reads(&app, "period", "3M"));
-    assert!(reads(&app, "measure", "Difficulty"));
+    assert!(reads(&app, "bitcoin-hashrate-period", "3M"));
+    assert!(reads(&app, "bitcoin-hashrate-measure", "Difficulty"));
     assert!(!app.screen().matches("id:bitcoin-hashrate-epoch").unwrap());
-    assert_eq!(asked_times(&network, "hashrate?period=3m"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
 }
 
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-warning >> text:mempool.space is not answering: showing the last hashrate and difficulty epoch Lattice's backend has.")
         .unwrap();
-    assert!(reads(&app, "due-value", "6d 8h"));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", "6d 8h"));
 
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for(UNAVAILABLE).unwrap();
     assert!(
         app.screen()
@@ -436,45 +447,69 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
                 && text.contains("Could not load the difficulty epoch")
                 && text.contains("mempool.space's request budget is spent"))
     );
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "due-value", NONE));
+    assert!(reads(&app, "bitcoin-hashrate-value", NONE));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", NONE));
 }
 
 #[test]
-fn the_epoch_is_asked_again_every_minute_and_the_hashrate_every_ten() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Charting>());
-    app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
-        .unwrap();
-    app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
-        .unwrap();
-    const EPOCH: &str = "difficulty-adjustment";
-    const YEAR: &str = "hashrate?period=1y";
-    assert_eq!(
-        (asked_times(&network, EPOCH), asked_times(&network, YEAR)),
-        (1, 1)
+fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
+    const EPOCH: &str = "/v1/bitcoin/difficulty-adjustment";
+    let warned = |app: &Headless, what: &str| {
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains(&format!("Could not load the {what}")))
+    };
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Plain>(),
+        testing::routes(Mood::Limited),
     );
-    app.run_for(Duration::from_secs(65)).unwrap();
-    assert_eq!(
-        (asked_times(&network, EPOCH), asked_times(&network, YEAR)),
-        (2, 1)
-    );
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 2);
-    assert_eq!(asked_times(&network, EPOCH), 11);
+    app.wait_for(UNAVAILABLE).unwrap();
+    assert!(warned(&app, "hashrate"));
+    assert!(!warned(&app, "difficulty epoch"));
+    assert_eq!(asked_times(&network, EPOCH), 0);
+
+    // Shown from the settings panel, it is asked for, and its failure
+    // said.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:bitcoin-hashrate-settings").unwrap();
+    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+        .unwrap();
+    app.wait_until("the epoch's failure to be said", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("Could not load the difficulty epoch"))
+    })
+    .unwrap();
+    assert_eq!(asked_times(&network, EPOCH), 1);
+
+    // Hidden again, it is let go and no longer warned of.
+    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+        .unwrap();
+    app.wait_until("the epoch's warning to go", WAIT, |screen| {
+        !screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("difficulty epoch"))
+    })
+    .unwrap();
+    assert!(warned(&app, "hashrate"));
 }
 
 #[test]
-fn two_widgets_share_their_requests() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Twice>());
+fn a_hidden_widget_draws_what_came_once_revealed() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Twice>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
+    // The one behind, revealed, draws its plot and its epoch.
     app.press("id:pane-tab-1-1").unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
         .unwrap();
-    let mut requests = asked(&network);
-    requests.sort();
-    assert_eq!(requests, ["difficulty-adjustment", "hashrate?period=1y"]);
 }

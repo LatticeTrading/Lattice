@@ -35,7 +35,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::Ferris;
+use super::{
+    Ferris,
+    reply::{Site, number, stale},
+};
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
 /// How often a watched request is asked again.
@@ -45,8 +48,11 @@ pub const SOURCE: &str = "alternative.me";
 /// The index's page there, where a view sends its reader when a reply
 /// names no page of its own.
 pub const SOURCE_URL: &str = "https://alternative.me/crypto/fear-and-greed-index/";
-/// The site a credited page must be on.
-const SITE: &str = "https://alternative.me/";
+/// The site the index is credited to.
+const SITE: Site = Site {
+    within: "https://alternative.me/",
+    home: SOURCE_URL,
+};
 /// The index's lowest and highest value.
 pub const LOWEST: f64 = 0.0;
 pub const HIGHEST: f64 = 100.0;
@@ -182,8 +188,6 @@ pub struct FearGreed {
     /// Every reading, oldest first, each later than the last. Days
     /// alternative.me skipped have no point.
     pub history: Vec<Reading>,
-    /// When Ferris got it from alternative.me, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: alternative.me did not answer.
     pub stale: bool,
     /// The page of alternative.me the index is credited to.
@@ -217,32 +221,10 @@ impl FearGreed {
             last_month: member("lastMonth"),
             next_update_at_ms: number(reply, "nextUpdateAt"),
             history,
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
-            source_url: source_url(reply),
+            stale: stale(reply),
+            source_url: SITE.source_url(reply),
         })
     }
-}
-
-/// The finite number `value` holds as `name`.
-fn number(value: &Value, name: &str) -> Option<f64> {
-    value
-        .get(name)?
-        .as_f64()
-        .filter(|number| number.is_finite())
-}
-
-/// The page a reply is credited to: its `sourceUrl` while that is a page
-/// of alternative.me's site (what a press opens outside the app is never
-/// taken from a reply unchecked), else the index's page.
-fn source_url(reply: &Value) -> String {
-    reply
-        .get("sourceUrl")
-        .and_then(Value::as_str)
-        .filter(|page| page.starts_with(SITE))
-        .filter(|page| !page.chars().any(|c| c.is_whitespace() || c.is_control()))
-        .unwrap_or(SOURCE_URL)
-        .to_owned()
 }
 
 impl Ferris {
@@ -250,17 +232,14 @@ impl Ferris {
     /// by everything showing it, and asked again every [`REFRESH`] while
     /// watched.
     pub fn fear_greed_query(&self) -> QuerySpec<FearGreed> {
-        let http = self.http.clone();
-        QuerySpec::new("ferris:fear-greed".to_owned(), move || {
-            let http = http.clone();
-            async move { FearGreed::read(&http.get::<Value>("/v1/fear-greed").await?) }
-        })
-        .refresh_every(REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: "Fear & Greed Index".to_owned(),
-            detail: "Daily readings and their history".to_owned(),
-        })
+        let path = Ok("/v1/fear-greed".to_owned());
+        self.get_query("ferris:fear-greed", path, FearGreed::read)
+            .refresh_every(REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: "Fear & Greed Index".to_owned(),
+                detail: "Daily readings and their history".to_owned(),
+            })
     }
 
     /// Watches the Fear & Greed Index.
@@ -338,7 +317,6 @@ mod tests {
         assert_eq!(index.last_week.map(|reading| reading.value), Some(7.0));
         assert_eq!(index.last_month.map(|reading| reading.value), Some(12.0));
         assert_eq!(index.next_update_at_ms, Some(1_797_811_200_424.0));
-        assert_eq!(index.fetched_at_ms, Some(1_797_759_009_959.0));
         assert!(!index.stale);
         assert_eq!(index.source_url, SOURCE_URL);
         assert_eq!(index.history.len(), 3);
@@ -382,7 +360,7 @@ mod tests {
             (index.yesterday, index.last_week, index.last_month),
             (None, None, None)
         );
-        assert_eq!((index.next_update_at_ms, index.fetched_at_ms), (None, None));
+        assert_eq!(index.next_update_at_ms, None);
         assert!(index.stale);
         // A page that is not alternative.me's is never what a press opens.
         assert_eq!(index.source_url, SOURCE_URL);

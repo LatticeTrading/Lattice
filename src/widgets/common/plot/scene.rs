@@ -8,7 +8,7 @@
 //!   highest high, lowest low, last close). Buckets are counted from the
 //!   series' first bar, not from the plot's edge as the old engine's were,
 //!   so panning never changes which bars a bucket holds.
-//! - Bars drawn another way than they are ([`Scene::build_drawn`]: the
+//! - Bars drawn another way than they are ([`Scene::build_with`]: the
 //!   Chart's Heikin-Ashi): the widget gives a bar to draw for each bar of
 //!   the series, made from the whole series, and those are merged into
 //!   the same buckets afterwards. A drawn bar depends on the ones before
@@ -117,7 +117,11 @@ pub(crate) struct Scene {
     /// one's number.
     pub buckets: Vec<Candle>,
     pub first_bucket: usize,
-    /// The tiles draw other bars than the buckets' ([`Self::build_drawn`]).
+    /// The newest bucket, kept where the plot does not show it, for what
+    /// reads the newest bucket with the newest bars panned out of view (a
+    /// legend with the pointer off the plot).
+    pub newest: Option<Candle>,
+    /// The tiles draw other bars than the buckets' ([`Self::build_with`]).
     pub redrawn: bool,
     pub tiles: Vec<Tile>,
     /// The panes under the plot, top to bottom: none until the plot gives
@@ -138,39 +142,31 @@ impl Scene {
     /// What a plot of `width` by `height` points shows of `bars` through
     /// `view`.
     pub fn build(bars: &[Candle], view: &Viewport, mode: Mode, width: f32, height: f32) -> Self {
-        Self::build_with(bars, view, mode, width, height, |_, _| None)
+        Self::build_with(bars, None, view, mode, width, height, |_, _, _| None)
     }
 
     /// [`Self::build`] for a widget that draws more than the bars over
-    /// them (the Chart's indicators): `also` gets the bars under the plot
-    /// (the first's number and the one past the last's) and gives the
-    /// lowest and highest price of what else is drawn on them, if anything,
-    /// which the fitted range makes room for too.
+    /// them, or draws its bars another way than they are.
+    ///
+    /// - `drawn`, when given, is a bar for each of `bars` as it is drawn
+    ///   (the Chart's Heikin-Ashi). The tiles and the fitted range are of
+    ///   those, merged into the same buckets; the buckets the scene keeps
+    ///   ([`Self::buckets`], which the crosshair reads) and the newest
+    ///   close it marks stay `bars`' own.
+    /// - `also` gets the slots under the plot (the first bar's number and
+    ///   the one past the last slot's, which is past the newest bar where
+    ///   the plot shows the empty slots after it) and the lowest and
+    ///   highest price of the bars drawn there, and gives the lowest and
+    ///   highest of what else is drawn on them (the Chart's indicators),
+    ///   if anything, which the fitted range makes room for too.
     pub fn build_with(
-        bars: &[Candle],
-        view: &Viewport,
-        mode: Mode,
-        width: f32,
-        height: f32,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
-    ) -> Self {
-        Self::build_drawn(bars, None, view, mode, width, height, also)
-    }
-
-    /// [`Self::build_with`] for a widget that draws its bars another way
-    /// than they are (the Chart's Heikin-Ashi): `drawn`, when given, is a
-    /// bar for each of `bars` as it is drawn. The tiles and the fitted
-    /// range are of those, merged into the same buckets; the buckets the
-    /// scene keeps ([`Self::buckets`], which the crosshair reads) and the
-    /// newest close it marks stay `bars`' own.
-    pub fn build_drawn(
         bars: &[Candle],
         drawn: Option<&[Candle]>,
         view: &Viewport,
         mode: Mode,
         width: f32,
         height: f32,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+        also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> Self {
         let (left, right) = view.window(bars.len());
         let (width, height) = (width.max(1.0), height.max(1.0));
@@ -185,18 +181,15 @@ impl Scene {
         let total = bars.len().div_ceil(bucket);
         let first_bucket = index(from.floor() - 1.0).min(total);
         let end = index(to.floor() + 2.0).min(total);
-        let buckets: Vec<Candle> = (first_bucket..end)
-            .map(|at| merged(&bars[at * bucket..((at + 1) * bucket).min(bars.len())]))
-            .collect();
+        // A series' buckets from `first_bucket` to `end`, each merged.
+        let bucketed = |series: &[Candle]| -> Vec<Candle> {
+            let under = series.chunks(bucket).skip(first_bucket);
+            under.take(end - first_bucket).map(merged).collect()
+        };
+        let buckets = bucketed(bars);
+        let newest = (end < total).then(|| merged(&bars[(total - 1) * bucket..]));
         // What is drawn of them, where that is not the bars themselves.
-        let redrawn: Option<Vec<Candle>> =
-            drawn
-                .filter(|drawn| drawn.len() == bars.len())
-                .map(|drawn| {
-                    (first_bucket..end)
-                        .map(|at| merged(&drawn[at * bucket..((at + 1) * bucket).min(drawn.len())]))
-                        .collect()
-                });
+        let redrawn = drawn.map(bucketed);
         let painted = redrawn.as_deref().unwrap_or(&buckets);
 
         let showing = painted
@@ -210,9 +203,11 @@ impl Scene {
         let fit = if low <= high {
             let under = (
                 index(from.floor()) * bucket,
-                (index(to.ceil()) * bucket).min(bars.len()),
+                (index(to.ceil()) * bucket)
+                    .min(bars.len())
+                    .max(index(right.ceil())),
             );
-            match also(under.0, under.1) {
+            match also(under.0, under.1, (low, high)) {
                 Some((lowest, highest)) if lowest <= highest => {
                     Prices::fitting(low.min(lowest), high.max(highest))
                 }
@@ -237,9 +232,14 @@ impl Scene {
                     from + x0 / plot * (to - from),
                     from + x1 / plot * (to - from),
                 );
-                let start = index(u0.floor() - 1.0).clamp(first_bucket, end);
-                let stop = index(u1.floor() + 2.0).clamp(start, end);
-                let shown = &painted[start - first_bucket..stop - first_bucket];
+                // Where the tile's buckets are in `painted`.
+                let start = index(u0.floor() - 1.0)
+                    .saturating_sub(first_bucket)
+                    .min(painted.len());
+                let stop = index(u1.floor() + 2.0)
+                    .saturating_sub(first_bucket)
+                    .clamp(start, painted.len());
+                let shown = &painted[start..stop];
                 let shown = &shown[..shown.len().min(capacity)];
                 let values = match mode {
                     Mode::Candles | Mode::Hollow | Mode::Bars => shown
@@ -254,7 +254,7 @@ impl Scene {
                 Tile {
                     left: x0 as f32,
                     width: (x1 - x0) as f32,
-                    first: (u0 - start as f64) as f32,
+                    first: (u0 - (first_bucket + start) as f64) as f32,
                     per: (u1 - u0) as f32,
                     count: shown.len(),
                     values,
@@ -275,6 +275,7 @@ impl Scene {
             redrawn: redrawn.is_some(),
             buckets,
             first_bucket,
+            newest,
             tiles,
             panes: Vec::new(),
             last: bars.last().map(|bar| Last {
@@ -317,8 +318,8 @@ impl Scene {
     }
 
     /// The bars under the plot, by number: the first, and the one past the
-    /// last (what [`Self::build_with`] asks a widget about); none without
-    /// a bar there.
+    /// last (what [`Self::build_with`] asks a widget about, but for the
+    /// empty slots past the newest bar); none without a bar there.
     pub fn bars_shown(&self) -> Option<(usize, usize)> {
         let (first, last) = self.shown()?;
         Some((
@@ -327,10 +328,18 @@ impl Scene {
         ))
     }
 
-    /// The bucket bar `bar` of the series is in, where the scene has it.
+    /// The bucket bar `bar` of the series is in, where the scene has it:
+    /// one under the plot or beside it, or the newest.
     pub fn bucket_holding(&self, bar: usize) -> Option<&Candle> {
-        let at = (bar / self.bucket).checked_sub(self.first_bucket)?;
-        self.buckets.get(at)
+        let at = bar / self.bucket;
+        let held = at
+            .checked_sub(self.first_bucket)
+            .and_then(|at| self.buckets.get(at));
+        held.or_else(|| {
+            self.newest
+                .as_ref()
+                .filter(|_| at + 1 == self.bars.div_ceil(self.bucket))
+        })
     }
 
     /// How wide a bucket is across the plot, in points.

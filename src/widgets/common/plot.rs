@@ -19,6 +19,16 @@
 //! - [`panes`]: the panes under the plot's area, each with a scale of its
 //!   own on the plot's slots ([`Pane`]), for what a widget draws beside
 //!   its series on another scale (the Chart's indicators);
+//! - [`series`]: the series of one value over time a widget plots
+//!   ([`bars_of`]), the stretch of a history it plots ([`Range`]) and how
+//!   its line is drawn about a baseline ([`Style`]);
+//! - [`session`]: a widget's plot of a series as its session keeps it
+//!   ([`SeriesPlot`]), which draws what the widget states of the series
+//!   ([`Series`]) each time that changes, for the widgets that plot one
+//!   series a reply at a time;
+//! - [`block`]: a widget's plot as a block of its view, with its badges,
+//!   its figures and what it draws across the plot ([`plot_block`],
+//!   [`figure`]);
 //! - [`Plot`]: a plot's state, which its widget's session keeps, and when
 //!   it is drawn.
 //!
@@ -38,8 +48,11 @@
 //! bars. A widget that asks for none (every one but the Chart) has a plot
 //! as it was before there were panes.
 
+mod block;
 mod panes;
 mod scene;
+mod series;
+mod session;
 mod shader;
 #[cfg(test)]
 mod tests;
@@ -54,15 +67,21 @@ use std::{
 
 use nsh_core::prelude::*;
 
+/// The grid's rows, which a widget's tests read the lines it writes on.
+#[cfg(test)]
+pub(crate) use self::shader::GRID_ROWS;
 pub(crate) use self::{
+    block::{LINE, figure, plot_block},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     scene::{Mode, Scene},
+    series::{Range, Style, bars_of, moved},
+    session::{Room, Series, SeriesPlot},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
         header_end, paned_view, plot_view,
     },
-    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, Prices, Viewport},
+    viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };
 use super::Shared;
 use crate::data::ferris::Candle;
@@ -156,38 +175,27 @@ impl Plot {
     /// newest since it last drew: the viewport kept on the bars it looked
     /// at, and their scene in `mode`. [`Self::show`] shows them.
     pub fn frame(&self, bars: &[Candle], added: u64, mode: Mode) -> (Viewport, Scene) {
-        self.frame_with(bars, added, mode, |_, _| None)
+        self.frame_with(bars, None, added, mode, |_, _, _| None)
     }
 
     /// [`Self::frame`] for a widget that draws more than the bars over
-    /// them: `also` says how low and high that goes on the bars under the
-    /// plot, as [`Scene::build_with`] asks it.
+    /// them, or draws its bars another way than they are: `drawn`, when
+    /// given, is a bar for each of `bars` as it is drawn, and `also` says
+    /// how low and high what else is drawn goes on the slots under the
+    /// plot, as [`Scene::build_with`] takes them.
     pub fn frame_with(
-        &self,
-        bars: &[Candle],
-        added: u64,
-        mode: Mode,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
-    ) -> (Viewport, Scene) {
-        self.frame_drawn(bars, None, added, mode, also)
-    }
-
-    /// [`Self::frame_with`] for a widget that draws its bars another way
-    /// than they are: `drawn`, when given, is a bar for each of `bars` as
-    /// it is drawn, as [`Scene::build_drawn`] takes it.
-    pub fn frame_drawn(
         &self,
         bars: &[Candle],
         drawn: Option<&[Candle]>,
         added: u64,
         mode: Mode,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+        also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> (Viewport, Scene) {
         let held = self.viewport.get_untracked().held(added, bars.len());
         let (width, height) = self.size.get_untracked();
         (
             held,
-            Scene::build_drawn(bars, drawn, &held, mode, width, height, also),
+            Scene::build_with(bars, drawn, &held, mode, width, height, also),
         )
     }
 
@@ -208,13 +216,20 @@ impl Plot {
         }
     }
 
-    /// Makes pane `at` `height` points tall, as far as a pane goes: what
-    /// dragging its divider does. [`Self::pane_share`] is what it takes
-    /// then.
+    /// Makes pane `at` `height` points tall, as far as a pane goes, the
+    /// others keeping their shares: what dragging its divider does.
+    /// [`Self::pane_share`] is what it takes then.
     pub(super) fn resize_pane(&self, at: usize, height: f32) {
         let (_, room) = self.room.get();
+        let wanted = panes::share_drawing(room, &self.shares.borrow(), at, height);
+        self.set_pane_share(at, wanted);
+    }
+
+    /// Gives pane `at` `wanted` of the plot's height ([`share`]): what a
+    /// cancelled drag of its divider puts back.
+    pub(super) fn set_pane_share(&self, at: usize, wanted: f32) {
         match self.shares.borrow_mut().get_mut(at) {
-            Some(held) => *held = share(height / room),
+            Some(held) => *held = wanted,
             None => return,
         }
         self.arrange();

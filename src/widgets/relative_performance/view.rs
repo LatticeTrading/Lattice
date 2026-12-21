@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-use nsh_core::{LineHeight, canvas::LineJoin, element::color, prelude::*};
+use nsh_core::{canvas::LineJoin, element::color, prelude::*};
 
 use super::{
     controls::{Controls, Picking},
@@ -30,6 +30,7 @@ use crate::{
         TabContext,
         common::{
             Pen, Shared,
+            access::{Voice, strip_when},
             plot::{self, PlotLook, Scene, Times, plot_view},
         },
     },
@@ -64,9 +65,12 @@ pub(super) fn performance_view(
     });
 
     let (chart, refusal) = (session.chart, session.refusal);
-    let refused = warning(move || refusal.get().map(|refused| refused.message().to_owned()));
-    let missing = warning(move || chart.with(|chart| chart.0.notice()));
-    let loading = note(move || chart.with(|chart| chart.0.waiting()));
+    let refused = strip_when(
+        move || refusal.get().map(|refused| refused.message().to_owned()),
+        Voice::Waiting,
+    );
+    let missing = strip_when(move || chart.with(|chart| chart.0.notice()), Voice::Waiting);
+    let loading = strip_when(move || chart.with(|chart| chart.0.waiting()), Voice::Plain);
 
     view()
         .test_id(ID)
@@ -83,35 +87,6 @@ pub(super) fn performance_view(
         .child(loading)
         .child(plot(session, tab, &controls))
         .child(controls.picker())
-}
-
-/// A strip over the plot saying `content` in small muted text, with a line
-/// under it; hidden while there is nothing to say.
-fn note(content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Text)
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
-}
-
-/// A [`note`] that warns: the warning color, on a tint of it, behind a
-/// thick left edge.
-fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
-    note(content)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_color(theme::WARNING)
 }
 
 /// How the plot names its bars' times: bars a day or longer by their date,

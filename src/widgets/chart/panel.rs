@@ -20,14 +20,17 @@
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{ChartSettings, settings::Interval};
+use super::{
+    ChartSettings,
+    settings::{Interval, TIMEFRAME},
+};
 use crate::{
     data::ferris::{Channel, Operation, Requirement},
     link::LinkColor,
     ui::{self, Side},
     widgets::{
         TabContext,
-        common::{MarketPicker, market_chooser, market_name},
+        common::{MarketPicker, choice::choice_row, market_chooser, market_name},
     },
 };
 
@@ -64,7 +67,7 @@ pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
         .flex_col()
         .py(px(4.0))
         .child(link_row(tab.clone()))
-        .child(timeframe_row(tab.clone()))
+        .child(choice_row(&tab, &TIMEFRAME))
         .child(market_row(saved, picking))
         .child(toggle(
             "Show Grid",
@@ -122,31 +125,6 @@ fn link_row(tab: TabContext<ChartSettings>) -> View {
         "Link Color",
     );
     ui::label_edge_row("Link Color").child(select)
-}
-
-/// "Timeframe": ticks, or candles of one of the seven timeframes.
-fn timeframe_row(tab: TabContext<ChartSettings>) -> View {
-    let saved = tab.settings;
-    let select = ui::compact_dropdown(
-        || {
-            Interval::ALL
-                .iter()
-                .map(|interval| SelectItem::new(interval.id(), interval.label()))
-                .collect()
-        },
-        move || SharedString::from(saved.with(|settings| settings.interval().id())),
-        move || saved.with(|settings| settings.interval().label().to_owned()),
-        move |id| {
-            if let Some(interval) = Interval::ALL
-                .into_iter()
-                .find(|interval| interval.id() == id)
-            {
-                tab.save(&saved.get_untracked().with_interval(interval));
-            }
-        },
-        "Timeframe",
-    );
-    ui::label_edge_row("Timeframe").child(select)
 }
 
 /// "Market": the market charted, in its box, which opens the market

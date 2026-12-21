@@ -28,9 +28,12 @@
 //!
 //! Settings ([`BitcoinHashrateSettings`]: the period, the measure, the
 //! epoch's figures and the grid) are saved in its tab record; the badges
-//! set the first two, and its settings panel ([`panel`]) all of them.
+//! set the first two, and its settings panel all of them.
+//!
+//! The period, the measure, the plot, its figures and the strip are the
+//! shared plot of a measure over a period ([`period_plot`]), which the
+//! Bitcoin Mempool is too; the epoch is this widget's own.
 
-mod panel;
 mod session;
 mod settings;
 #[cfg(test)]
@@ -44,7 +47,7 @@ use nsh_core::prelude::*;
 use self::{session::BitcoinHashrateSession, settings::BitcoinHashrateSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, TabContext, common::bitcoin::period_plot, host::Widget},
 };
 
 /// The Bitcoin Hashrate, as the registry lists it.
@@ -75,10 +78,18 @@ impl Widget for BitcoinHashrate {
         view::hashrate_view(session, tab)
     }
 
+    /// The period, the measure, the epoch's figures under the plot, and
+    /// the grid.
     fn panel(
         _session: &Rc<BitcoinHashrateSession>,
         tab: &TabContext<BitcoinHashrateSettings>,
     ) -> Option<Overlay> {
-        Some(panel::panel(tab))
+        let epoch = period_plot::switch_row(
+            tab,
+            "Difficulty Epoch",
+            BitcoinHashrateSettings::epoch,
+            BitcoinHashrateSettings::with_epoch,
+        );
+        Some(period_plot::panel(tab, Self::TITLE, vec![epoch]))
     }
 }

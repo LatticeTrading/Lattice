@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Table, Tone},
+    session,
     settings::{Column, EthosMarketsSettings},
     view,
 };
@@ -13,8 +13,12 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Unit},
-            ethos_bench::{asked, start, workspace_of},
+            choice::Choice as _,
+            ethos::Unit,
+            ethos_bench,
+            ferris_bench::{asked, span, start, workspace_of},
+            figures::NONE,
+            table::{TableSettings as _, Tone},
         },
     },
 };
@@ -73,6 +77,9 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
 }
 
+/// The stubbed list's market 20 beside three of its own: one named in lower
+/// case, one with a backing in millions and a change that rounds to
+/// nothing, and one with nothing but its prices.
 fn list() -> Markets {
     let person = |name: &str, handle: &str, score: f64, level: &str| {
         json!({ "userkey": format!("x:{handle}"), "displayName": name, "username": handle,
@@ -83,10 +90,7 @@ fn list() -> Markets {
         "whufUsd": 0.5,
         "summary": { "backing": 4512.34, "volume24h": 66.34 },
         "markets": [
-            { "id": 20, "subject": person("Brandon S", "TrenchmadeB", 1406.0, "known"),
-              "trustPrice": 0.41449915801499737, "distrustPrice": 0.5855008419850026,
-              "backing": 48.56468005517073, "volume24h": 28.990352557441973,
-              "volumeTotal": 7081.040208629957, "priceChange24h": -14.836170159889262 },
+            ethos_bench::listed(20),
             { "id": 14, "subject": person("ethos", "ethos_network", 2386.0, "distinguished"),
               "trustPrice": 0.912, "distrustPrice": 0.088, "backing": 1200.0,
               "volume24h": 12.5, "volumeTotal": 3100.0, "priceChange24h": 1.25 },
@@ -103,7 +107,7 @@ fn list() -> Markets {
 fn rows_are_ordered_and_narrowed_with_what_a_column_lacks_last() {
     let list = list();
     let ids = |search: &str, column: Column, descending: bool| -> Vec<u64> {
-        session::order_of(&list, search, column, descending)
+        session::named(&list, search, column, descending)
             .into_iter()
             .map(|place| list.markets[place].id)
             .collect()
@@ -124,19 +128,6 @@ fn rows_are_ordered_and_narrowed_with_what_a_column_lacks_last() {
     assert_eq!(ids("trenchmade", Column::Volume24h, true), [20]);
     assert_eq!(ids("e", Column::Score, true), [14, 5, 20]);
     assert!(ids("zzz", Column::Volume24h, true).is_empty());
-
-    // A table's row keeps its rank by the day's volume whatever the order.
-    let table = Table::of(
-        Some(std::rc::Rc::new(list.clone())),
-        "",
-        Column::Score,
-        true,
-    );
-    assert_eq!(table.len(), 4);
-    let (rank, row) = table.row(0).unwrap();
-    assert_eq!((rank, row.id), (2, 14));
-    assert!(table.row(4).is_none());
-    assert_eq!(Table::default().len(), 0);
 }
 
 #[test]
@@ -223,17 +214,6 @@ fn Scored() -> impl IntoElement {
     )
 }
 
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
-}
-
 /// The names of the rows shown, top to bottom.
 fn names(app: &Headless) -> Vec<String> {
     const NAMES: [&str; 4] = ["Brandon S", "Ethos", "Serpin Taxt", "Market 31"];
@@ -262,7 +242,10 @@ const NARROWEST: f32 = 872.0;
 
 #[test]
 fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        ethos_bench::routes(),
+    );
 
     // Every market, the most traded first, with what the strip says.
     app.wait_for("0.4145").unwrap();
@@ -301,7 +284,6 @@ fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
 
     // The titles sit side by side across the table, which is as wide as
     // its columns at their narrowest in a pane with no more room.
-    assert!((view::fixed_width() + 190.0 - NARROWEST).abs() < 0.5);
     let (table_left, table_width) = span(&app, "ethos-markets-table");
     let (_, pane_width) = span(&app, "ethos-markets");
     assert!(pane_width < NARROWEST, "the pane is {pane_width} wide");
@@ -383,7 +365,10 @@ fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
 
 #[test]
 fn a_saved_order_and_unit_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Scored>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Scored>(),
+        ethos_bench::routes(),
+    );
     app.wait_for("$14.50").unwrap();
     app.wait_for("Score ▾").unwrap();
     assert_eq!(
@@ -391,4 +376,17 @@ fn a_saved_order_and_unit_are_listed_as_saved() {
         ["Ethos", "Serpin Taxt", "Brandon S", "Market 31"]
     );
     assert_eq!(asked(&network), ["/v1/ethos/markets?limit=1000"]);
+}
+
+#[test]
+fn a_list_ethos_lost_is_a_failure_that_says_so() {
+    // Ferris passes Ethos's `404` on as `NOT_FOUND`: the markets exist, so
+    // it is a failure, not a list of nothing.
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        ethos_bench::losing("markets?*", std::time::Duration::ZERO),
+    );
+    app.wait_for("id:ethos-markets-warning >> text:Could not load the markets: not found on Ethos")
+        .unwrap();
+    assert!(!app.shows("Loading markets…"));
 }

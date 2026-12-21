@@ -3,35 +3,32 @@
 //! plot, and the search its picker asks Ethos's people with (the widget's
 //! data, described in the parent module).
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::{EthosScoreSettings, Style};
+use super::settings::EthosScoreSettings;
 use crate::{
     data::{
         SessionScope,
         ferris::{
             Candle, Ferris,
             ethos::{
-                LEVELS, MAX_SCORE, Markets, People, Person, Profile, SEARCH_MIN, ScoreHistory,
-                ScorePoint, Span, level_of,
+                LEVELS, MAX_SCORE, Markets, NOT_FOUND, People, Person, Profile, SEARCH_MIN,
+                ScoreHistory, ScorePoint, level_of,
             },
         },
     },
     format,
     widgets::common::{
         Shared,
-        ethos::{self, DEBOUNCE, NONE, Sign, Standing, level_label, score_text},
-        plot::{Mode, Plot, Viewport},
+        ethos::{level_label, score_text},
+        figures::{NONE, Sign},
+        plot::{self, Mode, Room, Series, SeriesPlot},
+        request::{self, Standing},
+        search_picker::Search,
     },
 };
-
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading score history...";
@@ -43,46 +40,15 @@ pub(super) const EMPTY: &str = "Ethos has no score history for this person.";
 /// `standing`, with no point to plot; nothing once it has one.
 pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
     match standing {
-        _ if plotted => "",
-        Standing::Loading => LOADING,
-        Standing::Failed(_) => UNAVAILABLE,
-        Standing::Unknown => UNKNOWN,
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => EMPTY,
+        Standing::Missing if !plotted => UNKNOWN,
+        _ => standing.said(plotted, [LOADING, UNAVAILABLE, EMPTY]),
     }
 }
 
 /// What is plotted of `points`: a bar of one value a point, oldest first,
 /// whole seconds apart at least.
 pub(super) fn bars_of(points: &[ScorePoint]) -> Vec<Candle> {
-    let mut bars: Vec<Candle> = Vec::with_capacity(points.len());
-    for point in points {
-        let bar = Candle {
-            time: (point.time_ms / 1000.0).floor(),
-            open: point.score,
-            high: point.score,
-            low: point.score,
-            close: point.score,
-            volume: None,
-        };
-        match bars.last_mut() {
-            Some(last) if last.time >= bar.time => {
-                *last = Candle {
-                    time: last.time,
-                    ..bar
-                };
-            }
-            _ => bars.push(bar),
-        }
-    }
-    bars
-}
-
-/// How `style` draws the series: green above its baseline, red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-    }
+    plot::bars_of(points.iter().map(|point| (point.time_ms, point.score)))
 }
 
 /// The scores a plot of scores from `low` to `high` makes room for, so
@@ -139,15 +105,15 @@ impl Readout {
             (None, Some(score)) => level_label(level_of(score)),
             (_, None) => String::new(),
         };
-        let change = match (bars.first(), bars.last()) {
-            (Some(first), Some(last)) if bars.len() > 1 => signed_points(last.close - first.close),
-            _ => NONE.to_owned(),
+        let moved = match (bars.first(), bars.last()) {
+            (Some(first), Some(last)) if bars.len() > 1 => Some(last.close - first.close),
+            _ => None,
         };
         Self {
             score: now.map_or_else(|| NONE.to_owned(), score_text),
             level,
-            sign: Sign::of(&change),
-            change,
+            change: moved.map_or_else(|| NONE.to_owned(), signed_points),
+            sign: moved.map_or(Sign::Flat, |points| Sign::of(points, 0)),
         }
     }
 }
@@ -173,7 +139,7 @@ pub(super) fn person_line(person: &Person) -> String {
 
 /// One person the picker offers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Choice {
+pub(super) struct PersonChoice {
     /// What picking them charts.
     pub userkey: String,
     pub name: String,
@@ -182,7 +148,7 @@ pub(super) struct Choice {
     pub score: Option<f64>,
 }
 
-impl Choice {
+impl PersonChoice {
     /// `person` as a choice; `None` for one with no userkey to ask by.
     fn of(person: &Person) -> Option<Self> {
         Some(Self {
@@ -195,130 +161,54 @@ impl Choice {
 }
 
 /// What a search's answer offers: its people as Ethos ranks them.
-pub(super) fn choices_of(found: &People) -> Vec<Choice> {
-    found.people.iter().filter_map(Choice::of).collect()
+pub(super) fn choices_of(found: &People) -> Vec<PersonChoice> {
+    found.people.iter().filter_map(PersonChoice::of).collect()
 }
 
 /// What the picker offers before anything is typed: the people Ethos has
 /// a market on, the most traded first, each once.
-pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
-    let mut choices: Vec<Choice> = Vec::new();
-    for person in list
-        .markets
+pub(super) fn market_choices(list: &Markets) -> Vec<PersonChoice> {
+    let mut known = HashSet::new();
+    list.markets
         .iter()
         .filter_map(|market| market.subject.as_ref())
-    {
-        if let Some(choice) = Choice::of(person)
-            && !choices.iter().any(|known| known.userkey == choice.userkey)
-        {
-            choices.push(choice);
-        }
-    }
-    choices
+        .filter(|person| {
+            person
+                .userkey
+                .as_deref()
+                .is_some_and(|key| known.insert(key))
+        })
+        .filter_map(PersonChoice::of)
+        .collect()
 }
 
-/// What the picker lists.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Found {
-    /// Nothing typed, and the people with a market not here yet.
-    Waiting,
-    /// Nothing typed: the people with a market ([`market_choices`]).
-    Markets(Vec<Choice>),
-    /// Too little typed for Ethos to search by.
-    Short,
-    /// Asked, not answered yet.
-    Searching,
-    Listed(Vec<Choice>),
-    Failed(String),
-}
-
-/// The picker's search, kept by the session so it is as it was left when
-/// the widget's page shows again.
-#[derive(Clone, Copy)]
-pub(super) struct Search {
-    /// Whether the picker is open: nothing is asked while it is not.
-    pub open: Signal<bool>,
-    /// What is typed.
-    pub text: Signal<String>,
-    /// What it lists for what is typed.
-    pub found: Signal<Found>,
-}
-
-impl Search {
-    /// A search that asks `ferris` for what is typed, once typing has
-    /// stopped for [`DEBOUNCE`] and it is [`SEARCH_MIN`] characters at
-    /// least, and lists the answer unless something else was typed
-    /// meanwhile (what it listed before stays until then). One request
-    /// per text, shared and kept by the query hub, so typing the same
-    /// again asks nothing. With nothing typed it lists the people of the
-    /// markets' list, asked for once unless the hub has it fresh.
-    fn new(ferris: Ferris) -> Self {
-        let (open, text) = (signal(false), signal(String::new()));
-        let found = signal(Found::Waiting);
-        let asked = Rc::new(Cell::new(0_u64));
-        effect(move || {
-            let wanted = text.with(|text| text.trim().to_owned());
-            let turn = asked.get().wrapping_add(1);
-            asked.set(turn);
-            if !open.get() {
-                return;
+/// The picker's search: from [`SEARCH_MIN`] characters on, it asks
+/// `ferris` for the people a text finds, one request per text, shared and
+/// kept by the query hub, so typing the same again asks nothing. With
+/// nothing typed it offers the people with a market ([`market_choices`]),
+/// whose list is asked for once unless the hub has it fresh.
+fn search(ferris: Ferris) -> Search<PersonChoice> {
+    let asker = ferris.clone();
+    Search::new(
+        Some((SEARCH_MIN, "Type two characters or more.")),
+        move || {
+            let ferris = ferris.clone();
+            async move {
+                let list = ferris.queries().get(ferris.ethos_markets_query()).await;
+                list.map(|list| market_choices(&list)).map_err(|error| {
+                    format!("Could not load the people with a market: {}", error.message)
+                })
             }
-            let (ferris, asked) = (ferris.clone(), asked.clone());
-            if wanted.is_empty() {
-                if !found.with_untracked(|found| matches!(found, Found::Markets(_))) {
-                    found.try_set(Found::Waiting);
-                }
-                spawn(async move {
-                    let answer = ferris.queries().get(ferris.ethos_markets_query()).await;
-                    if asked.get() != turn {
-                        return;
-                    }
-                    found.try_set(match answer {
-                        Ok(list) => Found::Markets(market_choices(&list)),
-                        Err(error) => Found::Failed(error.message),
-                    });
-                });
-                return;
+        },
+        move |wanted| {
+            let ferris = asker.clone();
+            async move {
+                let query = ferris.ethos_people_query(&wanted);
+                let people = ferris.queries().get(query).await?;
+                Ok(choices_of(&people))
             }
-            if wanted.chars().count() < SEARCH_MIN {
-                found.try_set(Found::Short);
-                return;
-            }
-            // What was found last stays until the next answer.
-            if !found.with_untracked(|found| matches!(found, Found::Listed(_))) {
-                found.try_set(Found::Searching);
-            }
-            spawn(async move {
-                timer(DEBOUNCE).await;
-                if asked.get() != turn {
-                    return;
-                }
-                let answer = ferris
-                    .queries()
-                    .get(ferris.ethos_people_query(&wanted))
-                    .await;
-                if asked.get() != turn {
-                    return;
-                }
-                found.try_set(match answer {
-                    Ok(people) => Found::Listed(choices_of(&people)),
-                    Err(error) => Found::Failed(error.message),
-                });
-            });
-        });
-        Self { open, text, found }
-    }
-}
-
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: whose, and which span of it.
-    series: (String, Span),
-    /// How many points it had.
-    points: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
+        },
+    )
 }
 
 /// An Ethos Score's session state: its person and their score's history,
@@ -327,18 +217,16 @@ struct Fitted {
 pub(crate) struct EthosScoreSession {
     /// The person as they last came, whatever came after.
     pub(super) profile: Memo<Option<Shared<Profile>>>,
-    /// How the score's history stands.
+    /// How the request for the person stands: unknown when Ethos has
+    /// nobody under the userkey.
+    pub(super) person: Memo<Standing>,
+    /// How the score's history stands, or that Ethos knows nobody under
+    /// the userkey.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole span, when
-    /// another series is plotted, and follows the span as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The score now and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the span, with the score now and how far it moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's search.
-    pub(super) search: Search,
+    pub(super) search: Search<PersonChoice>,
 }
 
 impl EthosScoreSession {
@@ -352,101 +240,70 @@ impl EthosScoreSession {
         let series = computed(move || settings.with(|s| (s.user().to_owned(), s.span())));
         let person = {
             let ferris = ferris.clone();
-            ethos::follow(scope, user, move |user| ferris.watch_ethos_user(user))
+            request::follow(scope, user, move |user| ferris.watch_ethos_user(user))
         };
         let feed = {
             let ferris = ferris.clone();
-            ethos::follow(scope, series, move |(user, span)| {
+            request::follow(scope, series, move |(user, span)| {
                 ferris.watch_ethos_score(user, *span)
             })
         };
-        let profile = computed(move || {
-            person
-                .get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
+        let profile = computed(move || request::data_of(person.get()).map(Shared));
+        let history = computed(move || request::data_of(feed.get()).map(Shared));
+        // Ferris answers `404 NOT_FOUND` when Ethos has nobody under the
+        // userkey.
+        let person = computed(move || {
+            Standing::read_or_missing(
+                person.get(),
+                |profile: &Profile| profile.stale,
+                |error| (error.code == NOT_FOUND).then_some(Standing::Missing),
+            )
         });
-        let history = computed(move || {
-            feed.get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
+        // The history's `404` is the person's when there is nobody under
+        // the userkey, and Ethos's own when it lost a history it has: which
+        // one is not known until the person's request answers.
+        let standing = computed(move || {
+            Standing::read_or_missing(
+                feed.get(),
+                |history: &ScoreHistory| history.stale,
+                |error| {
+                    (error.code == NOT_FOUND)
+                        .then(|| person.get())
+                        .filter(|person| matches!(person, Standing::Loading | Standing::Missing))
+                },
+            )
         });
-        let standing = ethos::standing_of(feed, |history: &ScoreHistory| history.stale);
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(None, &[]));
-        let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another person or another span: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        history.with(|_| ());
-                        standing.with(|_| ());
-                        series.with(|_| ());
-                        picked.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (style, levels) = picked.get_untracked();
-                    let (history, standing) = untracked(|| (history.get(), standing.get()));
-                    let history = history.as_ref().map(|history| &*history.0);
-                    let bars = history.map_or_else(Vec::new, |history| bars_of(&history.points));
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let series = series.get_untracked();
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.points != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            points: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
-                    // With its levels marked, the plot makes room for the
-                    // ones the scores that show are in.
-                    let (held, scene) = plot.frame_with(&bars, 0, mode_of(style), |first, end| {
-                        let shown = bars.get(first..end.min(bars.len()))?;
-                        let low = shown.iter().map(|bar| bar.close).reduce(f64::min)?;
-                        let high = shown.iter().map(|bar| bar.close).reduce(f64::max)?;
-                        levels.then(|| room_of(low, high))
-                    });
-                    // Green above what the span began at, red below.
-                    let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(history, &bars));
-                        status.try_set(said(&standing, !bars.is_empty()));
-                    });
-                });
-            });
-        }
+        // New data, another person, another span or another style: the
+        // series is made again.
+        let initial = Readout::of(None, &[]);
+        let plotted = SeriesPlot::new(scope, Mode::Signed, initial, LOADING, move || {
+            let (style, levels) = picked.get();
+            let history = history.get();
+            let history = history.as_ref().map(|history| &*history.0);
+            let bars = history.map_or_else(Vec::new, |history| bars_of(&history.points));
+            Some(Series {
+                key: series.get(),
+                mode: style.mode(),
+                // Green above what the span began at, red below.
+                baseline: bars.first().map(|first| first.close),
+                // With its levels marked, the plot makes room for the ones
+                // the scores that show are in.
+                room: levels.then_some(room_of as Room),
+                readout: Readout::of(history, &bars),
+                status: standing.with(|standing| said(standing, !bars.is_empty())),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             profile,
+            person,
             standing,
-            plot,
-            readout,
-            status,
-            search: Search::new(ferris),
+            plotted,
+            search: search(ferris),
         }
     }
 }

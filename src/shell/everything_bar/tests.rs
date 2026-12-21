@@ -399,6 +399,11 @@ fn start_shell() -> Headless {
 }
 
 fn start_root(root: Root) -> Headless {
+    start_root_in(root, 1280.0)
+}
+
+/// [`start_root`] in a window `width` points wide.
+fn start_root_in(root: Root, width: f32) -> Headless {
     let capabilities =
         json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("hyperliquid")] });
     let mut discovered = StubResponse::default();
@@ -415,7 +420,7 @@ fn start_root(root: Root) -> Headless {
         ),
     ]));
     let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.viewport = Size::new(px(width), px(800.0));
     config.storage = Some(MemoryStorage::new([]));
     config.network = Some(network);
     config.environment.os = Os::Windows;
@@ -577,6 +582,25 @@ fn the_connection_panel_previews_under_the_pointer_and_stays_when_pressed() {
 
 const SEARCH: &str = "id:symbol-search";
 const RESULTS: &str = "id:symbol-results";
+
+#[test]
+fn the_results_are_as_wide_as_the_field_in_a_narrow_window() {
+    // A window that leaves the field less room than its results once took
+    // whatever the field's width.
+    let mut app = start_root_in(nsh_testing::windowed_root::<Shell>(), 760.0);
+    app.type_text(SEARCH, "btc").unwrap();
+    app.wait_for(RESULTS).unwrap();
+    let (field, results) = (
+        placed(&app, "symbol-search"),
+        placed(&app, "symbol-results"),
+    );
+    assert!(field.size.width.0 < 330.0, "{field:?}");
+    // They end where the field does, not over the cell after it.
+    assert_eq!(
+        results.origin.x.0 + results.size.width.0,
+        field.origin.x.0 + field.size.width.0
+    );
+}
 
 #[test]
 fn a_pick_in_the_search_charts_it_on_the_widgets_linked_to_the_bars_color() {

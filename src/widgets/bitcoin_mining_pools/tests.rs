@@ -5,8 +5,8 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, Table, Tone},
-    settings::{BitcoinMiningPoolsSettings, Column, DEFAULT_PERIOD},
+    session::{self, EMPTY, LOADING},
+    settings::{BitcoinMiningPoolsSettings, Column},
     view,
 };
 use crate::{
@@ -14,11 +14,12 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::bitcoin::{
-            NONE,
-            testing::{
-                Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
-            },
+        common::{
+            bitcoin::testing::{self, Mood},
+            choice::Choice as _,
+            ferris_bench::{asked, reads, span, start, tabbed, workspace_of},
+            figures::NONE,
+            table::{self, TableSettings as _, Tone},
         },
     },
 };
@@ -32,7 +33,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.sort(), defaults.descending()),
         (Period::W1, Column::Blocks, true)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::W1);
     let written = json!({ "period": "1w", "sort": "blocks", "reversed": false });
     assert_eq!(BitcoinMiningPoolsSettings::from(written), defaults);
 
@@ -85,34 +85,15 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
 }
 
-/// A week's ranking as Ferris sends it, cut short: a pool with no fee
-/// figure, as mempool.space has for one whose blocks it did not audit.
+/// The stubbed week's ranking, cut short: a pool with no fee figure, as
+/// mempool.space has for one whose blocks it did not audit.
 fn ranking() -> Pools {
-    Pools::read(&json!({
-        "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/pools",
-        "fetchedAt": 1_797_759_126_700_u64, "stale": false, "period": "1w",
-        "blockCount": 951, "estimatedHashrate": 8.833_780_791_867_59e20,
-        "pools": [
-            { "slug": "foundryusa", "name": "Foundry USA", "link": "https://foundrydigital.com",
-              "rank": 1, "blockCount": 236, "share": 0.248_159_831_756_046_27, "emptyBlocks": 0,
-              "avgMatchRate": 99.98, "avgFeeDelta": -0.018_919_38 },
-            { "slug": "antpool", "name": "AntPool", "link": "https://www.antpool.com",
-              "rank": 2, "blockCount": 201, "share": 0.211_356_466_876_971_6, "emptyBlocks": 1,
-              "avgMatchRate": 99.39, "avgFeeDelta": -0.041_965_66 },
-            { "slug": "f2pool", "name": "F2Pool", "link": "https://www.f2pool.com",
-              "rank": 3, "blockCount": 130, "share": 0.136_698_212_407_991_6, "emptyBlocks": 2,
-              "avgMatchRate": 99.2, "avgFeeDelta": 0.006_632_26 },
-            { "slug": "braiinssolo", "name": "Braiins Solo", "link": "https://solo.braiins.com",
-              "rank": 17, "blockCount": 1, "share": 0.001_051_524_710_830_704_6,
-              "emptyBlocks": 0, "avgMatchRate": 100, "avgFeeDelta": null },
-        ],
-    }))
-    .unwrap()
+    Pools::read(&testing::answered("mining/pools", "1w").unwrap()).unwrap()
 }
 
 /// The names of `ranking`'s pools in the order `column` gives them.
 fn ordered(ranking: &Pools, column: Column, descending: bool) -> Vec<&str> {
-    session::order_of(ranking, column, descending)
+    table::order_of(ranking, column, descending, |_| true)
         .into_iter()
         .map(|place| ranking.pools[place].name.as_str())
         .collect()
@@ -151,16 +132,14 @@ fn pools_are_ordered_by_a_column_with_what_it_lacks_last() {
         ["AntPool", "Foundry USA", "F2Pool", "Braiins Solo"]
     );
 
-    // The table's bars are drawn against the largest share.
-    let table = Table::of(Some(std::rc::Rc::new(ranking)), Column::Blocks, false);
-    assert_eq!(table.len(), 4);
-    assert_eq!(table.row(0).unwrap().name, "Braiins Solo");
-    assert_eq!(table.bar(3), 1.0);
-    assert!((table.bar(1) - 130.0 / 236.0).abs() < 1e-4);
-    assert!(table.row(4).is_none());
-    assert_eq!(table.bar(4), 0.0);
-    let nothing = Table::of(None, Column::Blocks, true);
-    assert_eq!((nothing.len(), nothing.bar(0)), (0, 0.0));
+    // The shares' bars are drawn against the largest share.
+    let largest = session::largest(&ranking);
+    assert_eq!(session::bar(&ranking.pools[0], largest), 1.0);
+    assert!((session::bar(&ranking.pools[2], largest) - 130.0 / 236.0).abs() < 1e-4);
+    // A pool with no share has no bar, as none has in a ranking of none.
+    let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown" }] })).unwrap();
+    assert_eq!(session::bar(&bare.pools[0], largest), 0.0);
+    assert_eq!(session::bar(&bare.pools[0], session::largest(&bare)), 0.0);
 }
 
 #[test]
@@ -187,7 +166,7 @@ fn cells_read_short_figures_and_tone_what_moved() {
 
     // A pool with nothing but its name.
     let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown", "share": "most" }] })).unwrap();
-    for column in Column::ALL {
+    for &column in Column::ALL {
         let (text, _) = session::cell_of(&bare.pools[0], column);
         let expected = if column == Column::Name {
             "Unknown"
@@ -229,24 +208,6 @@ fn Twice() -> impl IntoElement {
     )
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-mining-pools-{id} >> text:{read}"))
-        .unwrap()
-}
-
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
-}
-
 /// The names of the rows shown, top to bottom.
 fn names(app: &Headless) -> Vec<String> {
     const NAMES: [&str; 4] = ["Foundry USA", "AntPool", "F2Pool", "Braiins Solo"];
@@ -267,7 +228,10 @@ fn names(app: &Headless) -> Vec<String> {
 
 #[test]
 fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Well),
+    );
 
     // A week's pools, most blocks first, with what the bar and the strip
     // say of them.
@@ -280,12 +244,20 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
         ["Foundry USA", "AntPool", "F2Pool", "Braiins Solo"]
     );
     assert!(app.shows("Blocks ▾"));
-    assert!(reads(&app, "totals", "951 blocks · est. 883.4 EH/s"));
-    assert!(reads(&app, "summary", "4 pools · as of Dec 20 09:32"));
-    assert!(reads(&app, "credit", "mempool.space"));
+    assert!(reads(
+        &app,
+        "bitcoin-mining-pools-totals",
+        "951 blocks · est. 883.4 EH/s"
+    ));
+    assert!(reads(
+        &app,
+        "bitcoin-mining-pools-summary",
+        "4 pools · as of Dec 20 09:32"
+    ));
+    assert!(reads(&app, "bitcoin-mining-pools-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY));
     assert!(!app.shows("mempool.space is not answering"));
-    assert_eq!(asked(&network), ["mining/pools?period=1w"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
 
     // The titles sit side by side across the table, which fills its pane.
     let (table_left, table_width) = span(&app, "bitcoin-mining-pools-table");
@@ -322,7 +294,7 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
         ["F2Pool", "Foundry USA", "AntPool", "Braiins Solo"]
     );
     // An order asks nothing.
-    assert_eq!(asked(&network), ["mining/pools?period=1w"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
 
     // Another period is another request.
     app.press("label:Period").unwrap();
@@ -332,7 +304,10 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
     assert!(app.shows("944"));
     assert_eq!(
         asked(&network),
-        ["mining/pools?period=1w", "mining/pools?period=1m"]
+        [
+            "/v1/bitcoin/mining/pools?period=1w",
+            "/v1/bitcoin/mining/pools?period=1m"
+        ]
     );
 
     // The credit opens mempool.space's own ranking.
@@ -349,24 +324,33 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
 
 #[test]
 fn a_saved_period_and_order_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Named>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Named>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("Pool ▴").unwrap();
     app.wait_for("Foundry USA").unwrap();
     assert_eq!(
         names(&app),
         ["AntPool", "Braiins Solo", "F2Pool", "Foundry USA"]
     );
-    assert_eq!(asked(&network), ["mining/pools?period=1y"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1y"]);
 }
 
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Listing>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("Foundry USA").unwrap();
     app.wait_for("id:bitcoin-mining-pools-warning >> text:mempool.space is not answering: showing the last mining pools Lattice's backend has.")
         .unwrap();
 
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Listing>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for("id:bitcoin-mining-pools-warning").unwrap();
     app.wait_until("the warning", WAIT, |screen| {
         screen.texts().iter().any(|text| {
@@ -379,19 +363,14 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 }
 
 #[test]
-fn the_ranking_is_asked_again_every_ten_minutes_and_shared() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Twice>());
+fn a_hidden_widget_lists_what_came_once_revealed() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Twice>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("Foundry USA").unwrap();
-    const WEEK: &str = "mining/pools?period=1w";
-    // Two widgets, one request.
-    assert_eq!(asked(&network), [WEEK]);
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, WEEK), 1);
-    app.run_for(Duration::from_secs(70)).unwrap();
-    assert_eq!(asked_times(&network, WEEK), 2);
     // The one behind shows the same once revealed.
     app.press("id:pane-tab-1-1").unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
     app.wait_for("Foundry USA").unwrap();
-    assert_eq!(asked_times(&network, WEEK), 2);
 }

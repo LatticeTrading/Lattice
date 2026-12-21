@@ -10,17 +10,12 @@
 //! the tab record at once. The span's badge over the plot picks the span
 //! too, and the person's badge the person.
 
-use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{
-    settings::{EthosScoreSettings, Style},
-    view::span_label,
-};
+use super::settings::{EthosScoreSettings, SPAN, STYLE};
 use crate::{
-    data::ferris::ethos::Span,
     ui::{self, Side},
-    widgets::TabContext,
+    widgets::{TabContext, common::choice::choice_row},
 };
 
 /// The widgets' settings panels' width.
@@ -29,44 +24,6 @@ const PANEL_WIDTH: Points = px(340.0);
 /// The settings panel of the widget's tab, below the pane's gear.
 pub(super) fn panel(tab: &TabContext<EthosScoreSettings>) -> Overlay {
     let saved = tab.settings;
-    let span = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Span::ALL
-                    .iter()
-                    .map(|span| SelectItem::new(span.id(), span_label(*span)))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.span().id())),
-            move || saved.with(|settings| span_label(settings.span()).to_owned()),
-            move |id| {
-                if let Some(span) = Span::from_id(id) {
-                    tab.save(&saved.get_untracked().with_span(span));
-                }
-            },
-            "Span",
-        )
-    };
-    let style = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Style::ALL
-                    .iter()
-                    .map(|style| SelectItem::new(style.id(), style.label()))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.style().id())),
-            move || saved.with(|settings| settings.style().label().to_owned()),
-            move |id| {
-                if let Some(style) = Style::from_id(id) {
-                    tab.save(&saved.get_untracked().with_style(style));
-                }
-            },
-            "Style",
-        )
-    };
     let levels = {
         let tab = tab.clone();
         ui::check_box(
@@ -95,8 +52,8 @@ pub(super) fn panel(tab: &TabContext<EthosScoreSettings>) -> Overlay {
         .test_id("ethos-score-settings")
         .flex_col()
         .py(px(4.0))
-        .child(ui::label_edge_row("Span").child(span))
-        .child(ui::label_edge_row("Style").child(style))
+        .child(choice_row(tab, &SPAN))
+        .child(choice_row(tab, &STYLE))
         .child(ui::label_edge_row("Show Levels").child(levels))
         .child(ui::label_edge_row("Show Grid").child(grid));
     let close = {

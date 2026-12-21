@@ -15,12 +15,15 @@ use crate::{
         SessionScope,
         ferris::{
             Ferris,
-            bitcoin::{Fees, Mempool, ProjectedBlock, Recommended},
+            bitcoin::{BLOCK_VSIZE, Fees, Mempool, ProjectedBlock, Recommended, SATS_PER_BTC},
         },
+        net::{QueryState, Watch},
     },
-    widgets::common::bitcoin::{
-        self as common, NONE, Standing, State, blocks_deep, count, fee_rate, fee_rate_unit, sats,
-        vsize,
+    format::{self, reaches},
+    widgets::common::{
+        bitcoin::{count, counted, fee_rate, fee_rate_unit, vsize},
+        figures::NONE,
+        request::Standing,
     },
 };
 
@@ -97,28 +100,35 @@ impl Tier {
     }
 }
 
-/// A figure's cell: what it reads, the note beside its title, and its
-/// tooltip.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A figure's cell: what it reads, the note beside its title, its
+/// tooltip, and whether there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Figure {
     pub text: String,
     pub note: String,
     pub hint: String,
+    pub known: bool,
 }
 
 impl Figure {
+    /// A figure of `text`.
+    fn of(text: String, note: String, hint: &str) -> Self {
+        Self {
+            text,
+            note,
+            hint: hint.to_owned(),
+            known: true,
+        }
+    }
+
     /// A figure there is none of.
     fn none(hint: &str) -> Self {
         Self {
             text: NONE.to_owned(),
             note: String::new(),
             hint: hint.to_owned(),
+            known: false,
         }
-    }
-
-    /// Whether there is one.
-    pub fn is_some(&self) -> bool {
-        self.text != NONE
     }
 }
 
@@ -154,7 +164,7 @@ impl Waiting {
 }
 
 /// A projected block's row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BlockRow {
     /// When it is due (`~10m`), or `Later` for the one that stands for the
     /// rest of the queue.
@@ -182,6 +192,32 @@ fn due_in(place: usize) -> String {
         (hours, 0) => format!("~{hours}h"),
         (hours, minutes) => format!("~{hours}h {minutes}m"),
     }
+}
+
+/// An amount of satoshis: as they are while they round to below a million
+/// (`791,090 sats`), in bitcoin from there (`0.0593 BTC`, `3.144 BTC`,
+/// `452.39 BTC`), to the places of what it rounds to (`0.99996 BTC` reads
+/// `1.000 BTC`).
+pub(super) fn sats(amount: f64) -> String {
+    if !amount.is_finite() {
+        return NONE.to_owned();
+    }
+    if !reaches(amount.abs(), 1_000_000.0, 0) {
+        return counted(amount, "sat", "sats");
+    }
+    let btc = amount / SATS_PER_BTC;
+    let places = match btc.abs() {
+        size if reaches(size, 100.0, 3) => 2,
+        size if reaches(size, 1.0, 4) => 3,
+        _ => 4,
+    };
+    format!("{} BTC", format::grouped(btc, places))
+}
+
+/// How many blocks `vbytes` of transactions fill, the last one counted
+/// whole: `40 blocks`, `1 block`.
+pub(super) fn blocks_deep(vbytes: f64) -> String {
+    counted((vbytes / BLOCK_VSIZE).ceil().max(0.0), "block", "blocks")
 }
 
 impl BlockRow {
@@ -222,7 +258,7 @@ impl BlockRow {
 }
 
 /// What the view reads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Board {
     /// The recommended rates, one a [`Tier`], in their order.
     pub rates: Vec<Figure>,
@@ -287,11 +323,11 @@ fn rate_of(tier: Tier, fees: Option<&Fees>, mempool: Option<&Mempool>) -> Figure
             )
         })
         .unwrap_or_default();
-    Figure {
-        text: fee_rate(rate),
-        note: "sat/vB".to_owned(),
-        hint: format!("{}{ahead}", tier.meaning()),
-    }
+    Figure::of(
+        fee_rate(rate),
+        "sat/vB".to_owned(),
+        &format!("{}{ahead}", tier.meaning()),
+    )
 }
 
 /// The cell of what waits.
@@ -327,11 +363,7 @@ fn waiting_of(figure: Waiting, fees: Option<&Fees>, mempool: Option<&Mempool>) -
         ),
     };
     match value {
-        Some(text) => Figure {
-            text,
-            note,
-            hint: hint.to_owned(),
-        },
+        Some(text) => Figure::of(text, note, hint),
         None => Figure::none(hint),
     }
 }
@@ -339,32 +371,33 @@ fn waiting_of(figure: Waiting, fees: Option<&Fees>, mempool: Option<&Mempool>) -
 /// A Bitcoin Fees' session state: its watches, and what its view reads.
 pub(crate) struct BitcoinFeesSession {
     /// The fee rates and projected blocks, as watched.
-    pub(super) fees: Signal<State<Fees>>,
+    pub(super) fees: ReadSignal<QueryState<Fees>>,
     /// How each stands.
     pub(super) fees_standing: Memo<Standing>,
     pub(super) mempool_standing: Memo<Standing>,
     /// What the view reads, made again while the widget shows.
     pub(super) board: Signal<Board>,
+    /// The watches, held while the widget is in the workspace.
+    _watches: (Watch<Fees>, Watch<Mempool>),
 }
 
 impl BitcoinFeesSession {
     pub(super) fn new(scope: SessionScope, ferris: Ferris) -> Self {
         // Both are the same request whatever the settings: watched once,
         // under the session.
-        let always = computed(|| ());
-        let fees = {
-            let ferris = ferris.clone();
-            common::following(scope, always, move |()| ferris.watch_bitcoin_fees())
-        };
-        let mempool = common::following(scope, always, move |()| ferris.watch_bitcoin_mempool());
-        let fees_standing = computed(move || Standing::read(fees.get(), |fees| &fees.credit));
-        let mempool_standing =
-            computed(move || Standing::read(mempool.get(), |mempool| &mempool.credit));
+        let watches = scope.run(|| (ferris.watch_bitcoin_fees(), ferris.watch_bitcoin_mempool()));
+        let (fees, mempool) = (watches.0.state(), watches.1.state());
+        let fees_standing =
+            computed(move || Standing::read(Some(fees), |fees: &Fees| fees.credit.stale));
+        let mempool_standing = computed(move || {
+            Standing::read(Some(mempool), |mempool: &Mempool| mempool.credit.stale)
+        });
 
         let board = signal(Board::of(None, None));
         scope.while_visible(move || {
             effect(move || {
-                let (fees, mempool) = (common::data_of(fees.get()), common::data_of(mempool.get()));
+                let fees = fees.with(|state| state.data.clone());
+                let mempool = mempool.with(|state| state.data.clone());
                 let next = Board::of(fees.as_deref(), mempool.as_deref());
                 if board.with_untracked(|board| *board != next) {
                     board.set(next);
@@ -377,6 +410,7 @@ impl BitcoinFeesSession {
             fees_standing,
             mempool_standing,
             board,
+            _watches: watches,
         }
     }
 }

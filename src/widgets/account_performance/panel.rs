@@ -14,17 +14,14 @@
 
 use nsh_core::prelude::*;
 
-use super::{
-    settings::{AccountPerformanceSettings, Metric, Style},
-    view::choice_select,
-};
+use super::settings::{AccountPerformanceSettings, METRIC, PERIOD, SCOPE, STYLE};
 use crate::{
-    data::{
-        Portfolio,
-        portfolio::{Period, Scope},
-    },
+    data::Portfolio,
     ui,
-    widgets::{TabContext, common::accounts::account_panel},
+    widgets::{
+        TabContext,
+        common::{accounts::account_panel, choice::choice_row},
+    },
 };
 
 /// The settings panel of the widget's tab, below the pane's gear.
@@ -46,30 +43,10 @@ pub(super) fn panel(
         )
     };
     let rows = [
-        ui::label_edge_row("Period").child(choice_select::<Period>(
-            tab,
-            "Period",
-            AccountPerformanceSettings::period,
-            AccountPerformanceSettings::with_period,
-        )),
-        ui::label_edge_row("Plot").child(choice_select::<Metric>(
-            tab,
-            "Plot",
-            AccountPerformanceSettings::metric,
-            AccountPerformanceSettings::with_metric,
-        )),
-        ui::label_edge_row("Of").child(choice_select::<Scope>(
-            tab,
-            "Of",
-            AccountPerformanceSettings::scope,
-            AccountPerformanceSettings::with_scope,
-        )),
-        ui::label_edge_row("Style").child(choice_select::<Style>(
-            tab,
-            "Style",
-            AccountPerformanceSettings::style,
-            AccountPerformanceSettings::with_style,
-        )),
+        choice_row(tab, &PERIOD),
+        choice_row(tab, &METRIC),
+        choice_row(tab, &SCOPE),
+        choice_row(tab, &STYLE),
         ui::label_edge_row("Show Grid").child(grid),
     ];
     account_panel(tab, portfolio, "Account Performance settings", rows)

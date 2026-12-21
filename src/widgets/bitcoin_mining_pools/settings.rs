@@ -2,26 +2,31 @@
 //!
 //! - `period`: the stretch of time the pools are ranked over (`"24h"`,
 //!   `"1m"`, `"all"`; a week while left out);
-//! - `sort`: the column the rows are ordered by (`"name"`, `"empty"`; the
-//!   blocks found while left out);
-//! - `reversed`: the column's other direction. A figure is ordered largest
-//!   first until reversed, a name from A.
+//! - `sort` and `reversed`: the table's order ([`Sort`]), by a column's id
+//!   (`"name"`, `"empty"`); by the blocks found, most first, while left
+//!   out.
 //!
 //! Each is left out of the saved form while it holds its default, and read
 //! leniently: a choice it does not know is the default.
 
-use serde::{Serialize, Serializer};
+use std::borrow::Cow;
+
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    data::ferris::bitcoin::Period,
-    widgets::common::bitcoin::{save_period, saved_period},
+    data::ferris::bitcoin::{Period, Pool},
+    widgets::common::{
+        choice::{self, Choice, Offer, save},
+        table::{self, By, Sort, TableSettings},
+    },
 };
 
 /// The period ranked until told otherwise.
-pub(crate) const DEFAULT_PERIOD: Period = Period::W1;
+const DEFAULT_PERIOD: Period = Period::W1;
 
-/// A column of the table.
+/// A column of the table. The rank is the blocks' order already, so the
+/// rows are not ordered by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Column {
     Rank,
@@ -33,9 +38,8 @@ pub(crate) enum Column {
     FeeDelta,
 }
 
-impl Column {
-    /// Every column, in the order the table shows them.
-    pub const ALL: [Self; 7] = [
+impl Choice for Column {
+    const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
         Self::Blocks,
@@ -44,11 +48,8 @@ impl Column {
         Self::Health,
         Self::FeeDelta,
     ];
-    /// The one the rows are ordered by until told otherwise.
-    pub const DEFAULT: Self = Self::Blocks;
 
-    /// What settings save for it, and its test ids end with.
-    pub fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Self::Rank => "rank",
             Self::Name => "name",
@@ -60,12 +61,7 @@ impl Column {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|column| column.id() == id)
-    }
-
-    /// Its title.
-    pub fn title(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Pool",
@@ -76,9 +72,15 @@ impl Column {
             Self::FeeDelta => "Fee Delta",
         }
     }
+}
 
-    /// What its title says on hover.
-    pub fn hint(self) -> &'static str {
+impl table::Column for Column {
+    type Row = Pool;
+
+    const DEFAULT: Self = Self::Blocks;
+    const NAME: Self = Self::Name;
+
+    fn hint(self) -> &'static str {
         match self {
             Self::Rank => "Place by blocks found over the period",
             Self::Name => "The mining pool",
@@ -99,67 +101,74 @@ impl Column {
         }
     }
 
-    /// Whether its cells are figures: set against its right edge.
-    pub fn numeric(self) -> bool {
+    /// The name's is its narrowest.
+    fn width(self) -> f32 {
+        match self {
+            Self::Rank => 40.0,
+            Self::Name => 150.0,
+            Self::Blocks | Self::Health => 76.0,
+            Self::Share => 96.0,
+            Self::Empty => 64.0,
+            Self::FeeDelta => 84.0,
+        }
+    }
+
+    fn numeric(self) -> bool {
         self != Self::Name
     }
 
-    /// Whether the rows can be ordered by it (the rank is the blocks'
-    /// order already).
-    pub fn sorts(self) -> bool {
-        self != Self::Rank
+    fn by(self) -> Option<By<Pool>> {
+        Some(match self {
+            Self::Rank => return None,
+            Self::Name => By::Text(|pool| Some(Cow::Borrowed(&pool.name))),
+            Self::Blocks => By::Figure(|pool| pool.block_count),
+            Self::Share => By::Figure(|pool| pool.share),
+            Self::Empty => By::Figure(|pool| pool.empty_blocks),
+            Self::Health => By::Figure(|pool| pool.avg_match_rate),
+            Self::FeeDelta => By::Figure(|pool| pool.avg_fee_delta),
+        })
     }
-
-    /// Whether it is ordered largest first until reversed: a figure is, a
-    /// name reads from A.
-    pub fn descends(self) -> bool {
-        self != Self::Name
-    }
-}
-
-fn save_column<S: Serializer>(column: &Option<Column>, serializer: S) -> Result<S::Ok, S::Error> {
-    match column {
-        Some(column) => serializer.serialize_str(column.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// One Bitcoin Mining Pools' settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct BitcoinMiningPoolsSettings {
     /// `None` is a week.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_period"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     period: Option<Period>,
-    /// `None` orders by blocks found.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_column"
-    )]
-    sort: Option<Column>,
-    /// The sorted column's other direction.
-    #[serde(skip_serializing_if = "is_false")]
-    reversed: bool,
+    #[serde(flatten)]
+    sorting: Sort<Column>,
 }
 
 impl From<Value> for BitcoinMiningPoolsSettings {
     fn from(value: Value) -> Self {
-        let sort = value
-            .get("sort")
-            .and_then(Value::as_str)
-            .and_then(Column::from_id)
-            .filter(|column| column.sorts())
-            .unwrap_or(Column::DEFAULT);
-        let reversed = value.get("reversed").and_then(Value::as_bool) == Some(true);
-        Self::default()
-            .with_period(saved_period(&value, &Period::POOLS).unwrap_or(DEFAULT_PERIOD))
-            .with_sort(sort, reversed)
+        Self {
+            period: None,
+            sorting: Sort::read(&value),
+        }
+        .with_period(choice::read(&value, "period", DEFAULT_PERIOD))
+    }
+}
+
+/// The period as the bar's select picks it: of the periods, the ones the
+/// pool ranking takes.
+pub(super) const PERIOD: Offer<BitcoinMiningPoolsSettings, Period> = Offer {
+    name: "Period",
+    choices: &Period::POOLS,
+    read: BitcoinMiningPoolsSettings::period,
+    write: BitcoinMiningPoolsSettings::with_period,
+};
+
+impl TableSettings for BitcoinMiningPoolsSettings {
+    type Column = Column;
+
+    fn sorting(&self) -> Sort<Column> {
+        self.sorting
+    }
+
+    fn with_sorting(mut self, sorting: Sort<Column>) -> Self {
+        self.sorting = sorting;
+        self
     }
 }
 
@@ -173,38 +182,8 @@ impl BitcoinMiningPoolsSettings {
     /// is the default.
     #[must_use]
     pub fn with_period(mut self, period: Period) -> Self {
-        let offered = Period::POOLS.contains(&period);
-        self.period = (offered && period != DEFAULT_PERIOD).then_some(period);
+        self.period =
+            choice::kept(period, DEFAULT_PERIOD).filter(|period| PERIOD.choices.contains(period));
         self
-    }
-
-    /// The column the rows are ordered by.
-    pub fn sort(&self) -> Column {
-        self.sort.unwrap_or(Column::DEFAULT)
-    }
-
-    /// Whether the rows run largest first (a name: from Z).
-    pub fn descending(&self) -> bool {
-        self.sort().descends() != self.reversed
-    }
-
-    /// These settings ordered by `column`, the other way round when
-    /// `reversed`.
-    #[must_use]
-    fn with_sort(mut self, column: Column, reversed: bool) -> Self {
-        self.sort = (column != Column::DEFAULT).then_some(column);
-        self.reversed = reversed;
-        self
-    }
-
-    /// What a press on `column`'s title makes of these settings: ordered
-    /// by it, and the other way round when they already were.
-    #[must_use]
-    pub fn sorted_by(self, column: Column) -> Self {
-        if !column.sorts() {
-            return self;
-        }
-        let reversed = self.sort() == column && !self.reversed;
-        self.with_sort(column, reversed)
     }
 }

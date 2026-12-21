@@ -4,9 +4,10 @@
 //! takes twice the weighted average over `n / 2` bars (a whole number, 1
 //! at least) less the one over `n`, which overshoots the closes by about
 //! as much as the longer one lags them, and smooths that with a weighted
-//! average over the square root of `n`, rounded. Its first value is at
-//! bar `n - 1` and as many more as that last average needs:
-//! `n + round(sqrt(n)) - 2`.
+//! average over the square root of `n`, rounded down as Alan Hull defined
+//! it (and TA-Lib and TradingView's `ta.hma` take it). Its first value is
+//! at bar `n - 1` and as many more as that last average needs:
+//! `n + floor(sqrt(n)) - 2`.
 
 use super::series::Line;
 
@@ -42,7 +43,7 @@ fn weighted(values: &[f64], length: usize) -> Vec<f64> {
 pub(super) fn line(closes: &[f64], length: usize) -> Line {
     let length = length.max(1);
     let half = (length / 2).max(1);
-    let root = ((length as f64).sqrt().round() as usize).max(1);
+    let root = (length as f64).sqrt() as usize;
     let (short, long) = (weighted(closes, half), weighted(closes, length));
     // The shorter average started `length - half` bars before the longer.
     let ahead: Vec<f64> = long

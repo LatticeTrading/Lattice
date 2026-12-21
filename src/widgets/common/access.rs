@@ -15,6 +15,8 @@
 //! - [`strip`], what either says ([`Voice`]), and [`stacked`], which lays
 //!   rows in one stack with one line between each; [`Said`] is what a
 //!   widget that acts says of what it was asked to do, in a strip.
+//!   [`strip_when`] is the strip over a widget's content that says how its
+//!   data stands as that changes, and [`warning`] the one that warns.
 //!
 //! Everything shown is the services' state ([`Wallet`], [`Trading`]):
 //! nothing of a connection lives in a view, so closing whatever shows
@@ -69,6 +71,29 @@ pub(crate) struct Said {
 /// A strip: `said`, in the color of its `voice`, with the thick left edge
 /// and the tint when it is more than something to know.
 pub(crate) fn strip(said: impl Into<String>, voice: Voice) -> View {
+    voiced(text(said.into()), voice)
+}
+
+/// A [`strip`] over a widget's content for what is to be said of it as it
+/// changes: `content` in `voice`, with the stack's line under it, hidden
+/// while there is nothing to say.
+pub(crate) fn strip_when(content: impl Fn() -> Option<String> + 'static, voice: Voice) -> View {
+    let content = computed(content);
+    voiced(text(move || content.get().unwrap_or_default()), voice)
+        .flex_none()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .style_when(move || content.with(Option::is_none), |s| s.hidden())
+}
+
+/// A [`strip_when`] that warns of what is wrong with a widget's data, as
+/// `content` says it: an alert to assistive tech.
+pub(crate) fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
+    strip_when(content, Voice::Waiting).role(AccessibilityRole::Alert)
+}
+
+/// The strip that says `said` in `voice`: the one place a strip's look is.
+fn voiced(said: Text, voice: Voice) -> View {
     let role = match voice {
         Voice::Plain => theme::TEXT_MUTED,
         Voice::Waiting => theme::WARNING,
@@ -86,7 +111,7 @@ pub(crate) fn strip(said: impl Into<String>, voice: Voice) -> View {
         } else {
             AccessibilityRole::Text
         })
-        .child(text(said.into()).line_height(LineHeight::Multiple(1.5)));
+        .child(said.line_height(LineHeight::Multiple(1.5)));
     if voice == Voice::Plain {
         strip
     } else {

@@ -76,6 +76,30 @@ pub(super) fn layout(room: f32, shares: &[f32]) -> (f32, Vec<Strip>) {
     (area, strips.collect())
 }
 
+/// The share pane `at` of `shares` takes to be drawn `height` of `room`
+/// points tall ([`layout`]), the others keeping theirs: what dragging its
+/// divider asks. Where they would take more than the most together each
+/// gives up the same part of its own, this one too, so it takes more than
+/// `height`'s part of the room; a height no share draws takes the least or
+/// the most.
+pub(super) fn share_drawing(room: f32, shares: &[f32], at: usize, height: f32) -> f32 {
+    let others: f32 = shares
+        .iter()
+        .enumerate()
+        .filter(|(pane, _)| *pane != at)
+        .map(|(_, wanted)| share(*wanted))
+        .sum();
+    let drawn = height / room;
+    share(if drawn + others <= MOST_SHARE {
+        drawn
+    } else if drawn < MOST_SHARE {
+        // `wanted` such that `wanted * MOST / (wanted + others)` is `drawn`.
+        drawn * others / (MOST_SHARE - drawn)
+    } else {
+        MOST_SHARE
+    })
+}
+
 /// The values a pane shows, top to bottom, and how its axis names them.
 #[derive(Clone, Debug)]
 pub(crate) struct Scale {
@@ -84,7 +108,7 @@ pub(crate) struct Scale {
     /// The values its axis names, where it has ones worth naming (an
     /// oscillator's bounds); with none, the ones a quarter, a half and
     /// three quarters of the way down it.
-    pub marks: Vec<f64>,
+    pub marks: &'static [f64],
     /// How a value is written, on the axis and under the crosshair.
     pub text: fn(f64) -> String,
 }
@@ -137,14 +161,15 @@ impl Pane {
         let (Some(values), Some(scale)) = (self.values(), &self.scale) else {
             return Vec::new();
         };
-        let named = if scale.marks.is_empty() {
-            [0.25, 0.5, 0.75].map(|down| values.price_at(down)).to_vec()
+        let fitted = [0.25, 0.5, 0.75].map(|down| values.price_at(down));
+        let named: &[f64] = if scale.marks.is_empty() {
+            &fitted
         } else {
-            scale.marks.clone()
+            scale.marks
         };
         let mut spots: Vec<(f32, f64)> = named
-            .into_iter()
-            .map(|value| {
+            .iter()
+            .map(|&value| {
                 (
                     (values.fraction(value) * f64::from(self.height)) as f32,
                     value,

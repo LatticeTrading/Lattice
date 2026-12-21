@@ -16,16 +16,52 @@
 //! not a boolean is on, a market that is no whole number is the default
 //! one.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::ethos::{Interval, Side};
+use crate::{
+    data::ferris::ethos::{Interval, Side},
+    widgets::common::{
+        choice::{self, Choice, Offer, save},
+        plot::Mode,
+    },
+};
 
 /// The market charted until another is picked: the one on Ethos itself.
-pub(crate) const DEFAULT_MARKET: u64 = 14;
+pub(super) const DEFAULT_MARKET: u64 = 14;
 /// What a bar spans until told otherwise, and the side charted.
-pub(crate) const DEFAULT_INTERVAL: Interval = Interval::Hour;
-pub(crate) const DEFAULT_SIDE: Side = Side::Trust;
+const DEFAULT_INTERVAL: Interval = Interval::Hour;
+const DEFAULT_SIDE: Side = Side::Trust;
+
+impl Choice for Interval {
+    const ALL: &'static [Self] = &Interval::ALL;
+
+    fn id(self) -> &'static str {
+        Interval::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FiveMinutes => "5M",
+            Self::QuarterHour => "15M",
+            Self::Hour => "1H",
+            Self::Day => "1D",
+            Self::Week => "1W",
+        }
+    }
+}
+
+impl Choice for Side {
+    const ALL: &'static [Self] = &Side::ALL;
+
+    fn id(self) -> &'static str {
+        Side::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        Side::label(self)
+    }
+}
 
 /// How the series is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +76,22 @@ pub(crate) enum Style {
 }
 
 impl Style {
-    pub const ALL: [Self; 3] = [Self::Line, Self::Area, Self::Candles];
     pub const DEFAULT: Self = Self::Line;
 
-    pub fn id(self) -> &'static str {
+    /// How the plot draws it.
+    pub fn mode(self) -> Mode {
+        match self {
+            Self::Line => Mode::Signed,
+            Self::Area => Mode::SignedArea,
+            Self::Candles => Mode::Candles,
+        }
+    }
+}
+
+impl Choice for Style {
+    const ALL: &'static [Self] = &[Self::Line, Self::Area, Self::Candles];
+
+    fn id(self) -> &'static str {
         match self {
             Self::Line => "line",
             Self::Area => "area",
@@ -51,40 +99,12 @@ impl Style {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Line => "Line",
             Self::Area => "Area",
             Self::Candles => "Candles",
         }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|style| style.id() == id)
-    }
-}
-
-fn save_interval<S: Serializer>(
-    interval: &Option<Interval>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match interval {
-        Some(interval) => serializer.serialize_str(interval.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn save_side<S: Serializer>(side: &Option<Side>, serializer: S) -> Result<S::Ok, S::Error> {
-    match side {
-        Some(side) => serializer.serialize_str(side.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn save_style<S: Serializer>(style: &Option<Style>, serializer: S) -> Result<S::Ok, S::Error> {
-    match style {
-        Some(style) => serializer.serialize_str(style.id()),
-        None => serializer.serialize_none(),
     }
 }
 
@@ -95,16 +115,13 @@ pub(crate) struct EthosMarketSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     market: Option<u64>,
     /// `None` is an hour.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_interval"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     interval: Option<Interval>,
     /// `None` is trust.
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_side")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     side: Option<Side>,
     /// `None` is a line.
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_style")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     style: Option<Style>,
     /// `Some(false)` hides the grid; `None` shows it.
     #[serde(rename = "showGrid", skip_serializing_if = "Option::is_none")]
@@ -113,7 +130,6 @@ pub(crate) struct EthosMarketSettings {
 
 impl From<Value> for EthosMarketSettings {
     fn from(value: Value) -> Self {
-        let text = |name: &str| value.get(name).and_then(Value::as_str);
         Self::default()
             .with_market(
                 value
@@ -121,17 +137,9 @@ impl From<Value> for EthosMarketSettings {
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_MARKET),
             )
-            .with_interval(
-                text("interval")
-                    .and_then(Interval::from_id)
-                    .unwrap_or(DEFAULT_INTERVAL),
-            )
-            .with_side(text("side").and_then(Side::from_id).unwrap_or(DEFAULT_SIDE))
-            .with_style(
-                text("style")
-                    .and_then(Style::from_id)
-                    .unwrap_or(Style::DEFAULT),
-            )
+            .with_interval(choice::read(&value, "interval", DEFAULT_INTERVAL))
+            .with_side(choice::read(&value, "side", DEFAULT_SIDE))
+            .with_style(choice::read(&value, "style", Style::DEFAULT))
             .with_grid(
                 value
                     .get("showGrid")
@@ -140,6 +148,26 @@ impl From<Value> for EthosMarketSettings {
             )
     }
 }
+
+/// The settings' choices as the controls pick them.
+pub(super) const INTERVAL: Offer<EthosMarketSettings, Interval> = Offer {
+    name: "Interval",
+    choices: &Interval::ALL,
+    read: EthosMarketSettings::interval,
+    write: EthosMarketSettings::with_interval,
+};
+pub(super) const SIDE: Offer<EthosMarketSettings, Side> = Offer {
+    name: "Price",
+    choices: &Side::ALL,
+    read: EthosMarketSettings::side,
+    write: EthosMarketSettings::with_side,
+};
+pub(super) const STYLE: Offer<EthosMarketSettings, Style> = Offer {
+    name: "Style",
+    choices: Style::ALL,
+    read: EthosMarketSettings::style,
+    write: EthosMarketSettings::with_style,
+};
 
 impl EthosMarketSettings {
     /// The number of the market charted.
@@ -160,7 +188,7 @@ impl EthosMarketSettings {
 
     #[must_use]
     pub fn with_interval(mut self, interval: Interval) -> Self {
-        self.interval = (interval != DEFAULT_INTERVAL).then_some(interval);
+        self.interval = choice::kept(interval, DEFAULT_INTERVAL);
         self
     }
 
@@ -171,7 +199,7 @@ impl EthosMarketSettings {
 
     #[must_use]
     pub fn with_side(mut self, side: Side) -> Self {
-        self.side = (side != DEFAULT_SIDE).then_some(side);
+        self.side = choice::kept(side, DEFAULT_SIDE);
         self
     }
 
@@ -182,7 +210,7 @@ impl EthosMarketSettings {
 
     #[must_use]
     pub fn with_style(mut self, style: Style) -> Self {
-        self.style = (style != Style::DEFAULT).then_some(style);
+        self.style = choice::kept(style, Style::DEFAULT);
         self
     }
 

@@ -1,11 +1,12 @@
+use std::time::Duration;
+
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE},
+    session::{self, EMPTY, LOADING, MarketChoice, Readout, UNAVAILABLE},
     settings::{DEFAULT_MARKET, EthosMarketSettings, Style},
-    view,
 };
 use crate::{
     data::ferris::{
@@ -16,8 +17,10 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Sign, Standing},
-            ethos_bench::{asked, start, trust_range, workspace_of},
+            choice::Choice,
+            ethos_bench::{self, trust_range},
+            ferris_bench::{asked, reads, start, workspace_of},
+            figures::{NONE, Sign},
             plot::Mode,
         },
     },
@@ -79,11 +82,16 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
     );
-    // Every interval and side the menus list is one the route knows.
+    // No two intervals or sides are saved, or asked for, under one id.
     assert!(
         Interval::ALL
-            .iter()
-            .all(|interval| view::interval_label(*interval) != interval.id())
+            .into_iter()
+            .all(|interval| Interval::from_id(interval.id()) == Some(interval))
+    );
+    assert!(
+        Side::ALL
+            .into_iter()
+            .all(|side| Side::from_id(side.id()) == Some(side))
     );
 }
 
@@ -139,30 +147,19 @@ fn the_readout_says_the_latest_price_and_how_far_it_moved_over_the_series() {
         (NONE, NONE)
     );
 
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
-    assert_eq!(session::mode_of(Style::Candles), Mode::Candles);
-
-    // What the plot says with nothing to plot.
-    assert_eq!(session::said(&Standing::Loading, false), LOADING);
-    assert_eq!(
-        session::said(&Standing::Failed(String::new()), false),
-        UNAVAILABLE
-    );
-    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
-    assert_eq!(session::said(&Standing::Stale, true), "");
+    assert_eq!(Style::Line.mode(), Mode::Signed);
+    assert_eq!(Style::Area.mode(), Mode::SignedArea);
+    assert_eq!(Style::Candles.mode(), Mode::Candles);
 }
 
+/// The stubbed list's market 20 beside two of its own that know less: one
+/// with nothing but its person's score and its trust price, one with
+/// nothing at all.
 fn list() -> Markets {
     Markets::read(&json!({
         "whufUsd": 0.5,
         "markets": [
-            { "id": 20,
-              "subject": { "userkey": "profileId:21086", "displayName": "Brandon S",
-                  "username": "TrenchmadeB", "score": 1406.0, "level": "known" },
-              "trustPrice": 0.41449915801499737, "distrustPrice": 0.5855008419850026,
-              "backing": 48.56468005517073, "volume24h": 28.990352557441973,
-              "volumeTotal": 7081.040208629957 },
+            ethos_bench::listed(20),
             { "id": 14,
               "subject": { "userkey": "profileId:1", "displayName": "Ethos",
                   "username": "ethos_network", "score": 2386.0 },
@@ -203,7 +200,7 @@ fn the_strip_and_the_picker_say_what_the_markets_list_knows() {
     let choices = session::choices_of(&list, "");
     let read: Vec<(u64, &str, &str)> = choices
         .iter()
-        .map(|choice: &Choice| (choice.id, choice.name.as_str(), choice.handle.as_str()))
+        .map(|choice: &MarketChoice| (choice.id, choice.name.as_str(), choice.handle.as_str()))
         .collect();
     assert_eq!(
         read,
@@ -238,13 +235,6 @@ fn Unknown() -> impl IntoElement {
     workspace_of(WidgetKind::EthosMarket, Some(json!({ "market": 99 })))
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:ethos-market-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed market `id`'s trust price moved over its bars, as
 /// the widget writes it; its distrust price's move with `distrust`.
 fn moved(id: u64, distrust: bool) -> String {
@@ -258,26 +248,29 @@ fn moved(id: u64, distrust: bool) -> String {
 
 #[test]
 fn the_plot_shows_the_series_its_badges_and_settings_pick() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
 
     // Trust in Ethos, an hour a bar, by default: the latest price, how far
     // it moved over the two weeks of bars, and what its market holds.
     app.wait_for("id:ethos-market-value >> text:0.9120")
         .unwrap();
-    assert!(reads(&app, "value", "WHUF"));
+    assert!(reads(&app, "ethos-market-value", "WHUF"));
     app.wait_for("id:ethos-market-market >> text:Ethos")
         .unwrap();
-    assert!(reads(&app, "interval", "1H"));
-    assert!(reads(&app, "side", "Trust"));
-    assert!(reads(&app, "change", "14D"));
+    assert!(reads(&app, "ethos-market-interval", "1H"));
+    assert!(reads(&app, "ethos-market-side", "Trust"));
+    assert!(reads(&app, "ethos-market-change", "14D"));
     assert!(
-        reads(&app, "change", &moved(14, false)),
+        reads(&app, "ethos-market-change", &moved(14, false)),
         "{}",
         moved(14, false)
     );
     assert!(reads(
         &app,
-        "details",
+        "ethos-market-details",
         "24h vol 12.50 WHUF · Backing 1,200 WHUF · Score 2,386 Distinguished"
     ));
     assert!(
@@ -305,7 +298,7 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
     app.wait_for_gone("id:ethos-market-interval-menu", WAIT)
         .unwrap();
     app.wait_for("id:ethos-market-change >> text:63D").unwrap();
-    assert!(reads(&app, "interval", "1W"));
+    assert!(reads(&app, "ethos-market-interval", "1W"));
     assert!(
         asked(&network).contains(&"/v1/ethos/markets/14/candles?interval=1w&side=trust".to_owned()),
         "{:?}",
@@ -318,9 +311,9 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
     app.press("id:ethos-market-side-distrust").unwrap();
     app.wait_for("id:ethos-market-value >> text:0.0880")
         .unwrap();
-    assert!(reads(&app, "side", "Distrust"));
+    assert!(reads(&app, "ethos-market-side", "Distrust"));
     assert!(
-        reads(&app, "change", &moved(14, true)),
+        reads(&app, "ethos-market-change", &moved(14, true)),
         "{}",
         moved(14, true)
     );
@@ -342,7 +335,7 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
     app.press("role:option[Candles]").unwrap();
     app.press("label:Close Ethos Market settings").unwrap();
     app.wait_for_gone("id:ethos-market-settings", WAIT).unwrap();
-    assert!(reads(&app, "value", "0.9120"));
+    assert!(reads(&app, "ethos-market-value", "0.9120"));
     // A series asked for before is not asked for again.
     let weekly = asked(&network)
         .into_iter()
@@ -353,7 +346,10 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
 
 #[test]
 fn the_market_badge_opens_the_picker_which_lists_and_narrows_the_markets() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
     app.wait_for("id:ethos-market-value >> text:0.9120")
         .unwrap();
 
@@ -393,15 +389,15 @@ fn the_market_badge_opens_the_picker_which_lists_and_narrows_the_markets() {
     app.wait_for_gone("id:ethos-market-picker", WAIT).unwrap();
     app.wait_for("id:ethos-market-value >> text:0.4145")
         .unwrap();
-    assert!(reads(&app, "market", "Brandon S"));
+    assert!(reads(&app, "ethos-market-market", "Brandon S"));
     assert!(
-        reads(&app, "change", &moved(20, false)),
+        reads(&app, "ethos-market-change", &moved(20, false)),
         "{}",
         moved(20, false)
     );
     assert!(reads(
         &app,
-        "details",
+        "ethos-market-details",
         "24h vol 28.99 WHUF · Backing 48.56 WHUF · Score 1,406 Known"
     ));
     assert!(
@@ -413,16 +409,51 @@ fn the_market_badge_opens_the_picker_which_lists_and_narrows_the_markets() {
 
 #[test]
 fn a_market_with_no_history_or_that_is_not_listed_says_so() {
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Untraded>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Untraded>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-market-market >> text:Market 31")
         .unwrap();
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "details", "Backing 0.00 WHUF"));
+    assert!(reads(&app, "ethos-market-value", NONE));
+    assert!(reads(&app, "ethos-market-details", "Backing 0.00 WHUF"));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unknown>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-market-details >> text:Ethos lists no such market")
         .unwrap();
-    assert!(reads(&app, "market", "Market 99"));
+    assert!(reads(&app, "ethos-market-market", "Market 99"));
+}
+
+#[test]
+fn a_history_or_a_list_ethos_lost_is_a_failure_that_says_so() {
+    // A market Ethos does not have answers with no bars: a `404` on its
+    // bars is Ethos losing them.
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::losing("markets/*/candles*", Duration::ZERO),
+    );
+    app.wait_for(
+        "id:ethos-market-warning >> text:Could not load the price history: not found on Ethos",
+    )
+    .unwrap();
+    app.wait_for(UNAVAILABLE).unwrap();
+
+    // The markets lost, the strip and the picker say so.
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::losing("markets?*", Duration::ZERO),
+    );
+    app.wait_for("id:ethos-market-warning >> text:Could not load the markets: not found on Ethos")
+        .unwrap();
+    app.press("id:ethos-market-market").unwrap();
+    app.wait_for(
+        "id:ethos-market-picker-said >> text:Could not load the markets: not found on Ethos",
+    )
+    .unwrap();
+    assert!(!app.shows("Loading markets…"));
 }
