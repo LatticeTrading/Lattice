@@ -6,9 +6,17 @@
 
 use std::cmp::Ordering;
 
+/// Whether `size` reaches `step` once rounded to `places` decimals, as it
+/// is written: `9.9996` reaches 10 at three.
+pub(crate) fn reaches(size: f64, step: f64, places: i32) -> bool {
+    let scale = 10f64.powi(places);
+    (size * scale).round() >= step * scale
+}
+
 /// A price as the old app's GPU widgets wrote it (`formatPrice` of
 /// `chart-gl/theme.ts`, which the chart and the order book shared): fewer
-/// decimals the larger it is, `--` for one that is no number.
+/// decimals the larger it rounds to (`9999.996` reads `10000.0`), `--` for
+/// one that is no number.
 pub fn price_text(price: f64) -> String {
     if !price.is_finite() {
         return "--".to_owned();
@@ -22,20 +30,21 @@ pub fn price_text(price: f64) -> String {
 /// between two).
 pub fn price_places(price: f64) -> usize {
     match price.abs() {
-        size if size >= 10_000.0 => 1,
-        size if size >= 1_000.0 => 2,
-        size if size >= 1.0 => 3,
+        size if reaches(size, 10_000.0, 2) => 1,
+        size if reaches(size, 1_000.0, 3) => 2,
+        size if reaches(size, 1.0, 5) => 3,
         _ => 5,
     }
 }
 
 /// An amount as the old order book wrote it (`formatCompactCount`):
 /// millions with two decimals (`1.25M`), thousands with one (`19.3k`),
-/// anything smaller as the nearest whole number.
+/// anything smaller as the nearest whole number. One that rounds to a
+/// thousand of its size is written in the next (`1.00M`, not `1000.0k`).
 pub fn compact_count(value: f64) -> String {
-    if value >= 1_000_000.0 {
+    if reaches(value / 1_000.0, 1_000.0, 1) {
         format!("{:.2}M", value / 1_000_000.0)
-    } else if value >= 1_000.0 {
+    } else if reaches(value, 1_000.0, 0) {
         format!("{:.1}k", value / 1_000.0)
     } else {
         // Halves round up, as JavaScript's `Math.round`; never `-0`.
@@ -208,35 +217,36 @@ const USD_UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, 
 
 /// An amount of US dollars in a short form, four figures of it, for totals
 /// too large to read to the cent (a protocol's value locked): `$7.151B`,
-/// `$72.84M`, `$728.4K`, `$950`; `--` for one that is no number.
+/// `$72.84M`, `$728.4K`, `$950`; `--` for one that is no number. The size
+/// and the places are those of what it rounds to: `$999.96K` reads
+/// `$1.000M`, `$99.996K` reads `$100.0K`.
 pub fn compact_usd(value: f64) -> String {
     if !value.is_finite() {
         return "--".to_owned();
     }
     let size = value.abs();
     let sign = if value < 0.0 { "-" } else { "" };
-    for (at, (unit, letter)) in USD_UNITS.iter().enumerate() {
-        if size < *unit {
-            continue;
+    let smallest = USD_UNITS.len() - 1;
+    // A size is reached by what the one below writes as a thousand once
+    // rounded: one place of the size below, whole dollars below the
+    // smallest.
+    let reached = USD_UNITS.iter().enumerate().find(|&(at, &(unit, _))| {
+        reaches(size / (unit / 1_000.0), 1_000.0, i32::from(at < smallest))
+    });
+    match reached {
+        Some((_, &(unit, letter))) => {
+            let scaled = size / unit;
+            let places = match scaled {
+                scaled if reaches(scaled, 100.0, 2) => 1,
+                scaled if reaches(scaled, 10.0, 3) => 2,
+                _ => 3,
+            };
+            format!("{sign}${scaled:.places$}{letter}")
         }
-        let scaled = size / unit;
-        let places = match scaled {
-            scaled if scaled >= 100.0 => 1,
-            scaled if scaled >= 10.0 => 2,
-            _ => 3,
-        };
-        let figure = format!("{scaled:.places$}");
-        // `999.96K` rounds up into the next size: `1.000M`.
-        return match at.checked_sub(1).and_then(|larger| USD_UNITS.get(larger)) {
-            Some((_, larger)) if figure.starts_with("1000") => format!("{sign}$1.000{larger}"),
-            _ => format!("{sign}${figure}{letter}"),
-        };
-    }
-    let whole = format!("{size:.0}");
-    match whole.as_str() {
-        "0" => "$0".to_owned(),
-        "1000" => format!("{sign}$1.000K"),
-        _ => format!("{sign}${whole}"),
+        None => match size.round_ties_even() {
+            0.0 => "$0".to_owned(),
+            whole => format!("{sign}${whole}"),
+        },
     }
 }
 
@@ -397,6 +407,57 @@ mod tests {
         assert_eq!(compact_usd(999_999_999_999.0), "$1.000T");
         assert_eq!(compact_usd(f64::NAN), "--");
         assert_eq!(compact_usd(f64::INFINITY), "--");
+    }
+
+    #[test]
+    fn a_short_dollar_amount_takes_the_places_of_what_it_rounds_to() {
+        for (value, written) in [
+            // Each step of a size, just short of it and rounding up to it.
+            (9_999.4, "$9.999K"),
+            (9_999.6, "$10.00K"),
+            (99_994.0, "$99.99K"),
+            (99_996.0, "$100.0K"),
+            (-99_996.0, "-$100.0K"),
+            (9_999_600.0, "$10.00M"),
+            (99_996_000.0, "$100.0M"),
+            (99_996_000_000.0, "$100.0B"),
+            (9.9996e12, "$10.00T"),
+            // Past the largest size, a figure grows.
+            (1.5e15, "$1500.0T"),
+        ] {
+            assert_eq!(compact_usd(value), written, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_compact_count_takes_the_unit_of_what_it_rounds_to() {
+        for (value, written) in [
+            (999.4, "999"),
+            (999.5, "1.0k"),
+            (999_949.0, "999.9k"),
+            (999_950.0, "1.00M"),
+            // Past millions, and below nothing, it is written as before.
+            (1_250_000_000.0, "1250.00M"),
+            (-5_000.0, "-5000"),
+        ] {
+            assert_eq!(compact_count(value), written, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_price_takes_the_places_of_what_it_rounds_to() {
+        for (price, written) in [
+            (0.999_994, "0.99999"),
+            (0.999_996, "1.000"),
+            (999.999_4, "999.999"),
+            (999.999_6, "1000.00"),
+            (9_999.994, "9999.99"),
+            (9_999.996, "10000.0"),
+            (-9_999.996, "-10000.0"),
+        ] {
+            assert_eq!(price_text(price), written, "{price}");
+        }
+        assert_eq!(price_places(9_999.996), 1);
     }
 
     #[test]
