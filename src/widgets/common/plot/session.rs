@@ -81,9 +81,9 @@ impl<R: PartialEq + 'static> SeriesPlot<R> {
     ///
     /// While the widget of `scope` shows, `series` runs again whenever
     /// what it read changes (it is tracked: it reads the session's memos)
-    /// and the plot draws what it gave a frame later. `None` draws
-    /// nothing, for a widget whose settings hide its plot. A hidden widget
-    /// does none of it.
+    /// and the plot draws what it gave, as [`Plot::drive`] says when.
+    /// `None` draws nothing, for a widget whose settings hide its plot. A
+    /// hidden widget does none of it.
     pub fn new<K: PartialEq + 'static>(
         scope: SessionScope,
         mode: Mode,

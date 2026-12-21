@@ -257,13 +257,13 @@ fn bands(session: &Rc<FearGreedSession>) -> View {
 /// pointer, with its day, while it is over the plot), and how far the
 /// index moved over the range.
 fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> Vec<View> {
-    let (index, plotted) = (session.index, session.plotted.readout);
+    let (index, readout) = (session.index, session.plotted.readout);
     let plot = &session.plotted.plot;
     let (pointer, scene) = (plot.pointer, plot.scene);
     let hovered = computed(move || {
         let (x, _) = pointer.get()?;
         let at = scene.with(|scene| scene.0.bar_near(x))?;
-        plotted.with(|plotted| plotted.bars.0.get(at).map(session::reading_of))
+        readout.with(|readout| readout.bars.0.get(at).map(session::reading_of))
     });
     // What the first line reads, and whether it is the pointer's.
     let read = computed(move || match hovered.get() {
@@ -300,8 +300,8 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> Vec<View> {
     );
     let change = figure(
         move || range.get().label().to_owned(),
-        move || plotted.with(|plotted| plotted.moved.change.clone()),
-        move || plotted.with(|plotted| plotted.moved.sign).color(),
+        move || readout.with(|readout| readout.moved.change.clone()),
+        move || readout.with(|readout| readout.moved.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
     vec![reading, change]

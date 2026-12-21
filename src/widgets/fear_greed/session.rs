@@ -207,7 +207,7 @@ impl Moved {
 
 /// What the view reads of the series plotted.
 #[derive(Clone, PartialEq)]
-pub(super) struct Plotted {
+pub(super) struct Readout {
     /// The series, which says the reading under the pointer.
     pub bars: Shared<Vec<Candle>>,
     /// How far it moved over the range.
@@ -223,7 +223,7 @@ pub(crate) struct FearGreedSession {
     pub(super) standing: Memo<Standing>,
     /// Its plot of the range, with what the view reads of the series
     /// plotted, updated while the history shows.
-    pub(super) plotted: SeriesPlot<Plotted>,
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The watch, which lives as long as the widget is in the workspace.
     _watch: Watch<FearGreed>,
 }
@@ -247,7 +247,7 @@ impl FearGreedSession {
 
         // New data, another range, or the history shown again: the series
         // is made again.
-        let initial = Plotted {
+        let initial = Readout {
             bars: Shared::new(Vec::new()),
             moved: Moved::of(&[]),
         };
@@ -274,7 +274,7 @@ impl FearGreedSession {
                 status: standing.with(|standing| {
                     standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
                 }),
-                readout: Plotted {
+                readout: Readout {
                     moved: Moved::of(&bars),
                     bars: Shared(bars),
                 },
