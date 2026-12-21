@@ -3101,6 +3101,17 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         (hovered.text.as_str(), hovered.rising, hovered.note),
         ("51.00", Some(true), false)
     );
+    // With the newest bar panned out of view, still the newest.
+    let back = Viewport {
+        pan: 20.0,
+        ..Viewport::showing(50.0)
+    };
+    let panned = Scene::build(&bars, &back, Mode::Candles, 500.0, 116.0);
+    let newest = said(&computed, &volume, &panned, None);
+    assert_eq!(
+        (newest.text.as_str(), newest.rising),
+        ("100.00", Some(false))
+    );
 
     // In a pane it fills the pane, under the plot, on a scale from
     // nothing to a little over the most that shows.

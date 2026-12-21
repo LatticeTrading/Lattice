@@ -399,6 +399,14 @@ fn a_pane_places_and_names_the_values_of_its_own_scale() {
     assert_eq!(scene.pitch(), 10.0);
     assert_eq!(scene.bucket_holding(99), Some(&bars[99]));
     assert_eq!(scene.bucket_holding(10), None);
+    // The newest bucket is kept with the newest bars panned out of view.
+    let view = Viewport {
+        pan: 20.0,
+        ..Viewport::showing(50.0)
+    };
+    let panned = Scene::build(&bars, &view, Mode::Candles, 500.0, 240.0);
+    assert!(panned.bucket_holding(98).is_none());
+    assert_eq!(panned.bucket_holding(99), Some(&bars[99]));
 }
 
 /// Opaque colors that tell the layers apart.

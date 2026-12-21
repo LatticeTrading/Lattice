@@ -117,6 +117,10 @@ pub(crate) struct Scene {
     /// one's number.
     pub buckets: Vec<Candle>,
     pub first_bucket: usize,
+    /// The newest bucket, kept where the plot does not show it, for what
+    /// reads the newest bucket with the newest bars panned out of view (a
+    /// legend with the pointer off the plot).
+    pub newest: Option<Candle>,
     /// The tiles draw other bars than the buckets' ([`Self::build_drawn`]).
     pub redrawn: bool,
     pub tiles: Vec<Tile>,
@@ -188,6 +192,7 @@ impl Scene {
         let buckets: Vec<Candle> = (first_bucket..end)
             .map(|at| merged(&bars[at * bucket..((at + 1) * bucket).min(bars.len())]))
             .collect();
+        let newest = (end < total).then(|| merged(&bars[(total - 1) * bucket..]));
         // What is drawn of them, where that is not the bars themselves.
         let redrawn: Option<Vec<Candle>> =
             drawn
@@ -275,6 +280,7 @@ impl Scene {
             redrawn: redrawn.is_some(),
             buckets,
             first_bucket,
+            newest,
             tiles,
             panes: Vec::new(),
             last: bars.last().map(|bar| Last {
@@ -327,10 +333,18 @@ impl Scene {
         ))
     }
 
-    /// The bucket bar `bar` of the series is in, where the scene has it.
+    /// The bucket bar `bar` of the series is in, where the scene has it:
+    /// one under the plot or beside it, or the newest.
     pub fn bucket_holding(&self, bar: usize) -> Option<&Candle> {
-        let at = (bar / self.bucket).checked_sub(self.first_bucket)?;
-        self.buckets.get(at)
+        let at = bar / self.bucket;
+        let held = at
+            .checked_sub(self.first_bucket)
+            .and_then(|at| self.buckets.get(at));
+        held.or_else(|| {
+            self.newest
+                .as_ref()
+                .filter(|_| at + 1 == self.bars.div_ceil(self.bucket))
+        })
     }
 
     /// How wide a bucket is across the plot, in points.
