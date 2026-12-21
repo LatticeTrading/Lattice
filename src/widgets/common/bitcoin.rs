@@ -257,13 +257,22 @@ pub(crate) fn count(value: f64) -> String {
     format::grouped(value, 0)
 }
 
-/// An amount of satoshis: as they are below a million (`791,090 sats`),
-/// in bitcoin from there (`0.0593 BTC`, `3.144 BTC`, `452.39 BTC`).
+/// Whether `size` reaches `step` once rounded to `places` decimals, as it
+/// is written: `9.9996` reaches 10 at three.
+fn reaches(size: f64, step: f64, places: i32) -> bool {
+    let scale = 10f64.powi(places);
+    (size * scale).round() >= step * scale
+}
+
+/// An amount of satoshis: as they are while they round to below a million
+/// (`791,090 sats`), in bitcoin from there (`0.0593 BTC`, `3.144 BTC`,
+/// `452.39 BTC`), to the places of what it rounds to (`0.99996 BTC` reads
+/// `1.000 BTC`).
 pub(crate) fn sats(amount: f64) -> String {
     if !amount.is_finite() {
         return NONE.to_owned();
     }
-    if amount.abs() < 1_000_000.0 {
+    if !reaches(amount.abs(), 1_000_000.0, 0) {
         return match count(amount) {
             one if one == "1" => "1 sat".to_owned(),
             many => format!("{many} sats"),
@@ -271,30 +280,46 @@ pub(crate) fn sats(amount: f64) -> String {
     }
     let btc = amount / SATS_PER_BTC;
     let places = match btc.abs() {
-        size if size >= 100.0 => 2,
-        size if size >= 1.0 => 3,
+        size if reaches(size, 100.0, 3) => 2,
+        size if reaches(size, 1.0, 4) => 3,
         _ => 4,
     };
     format!("{} BTC", format::grouped(btc, places))
 }
 
-/// Four figures of `scaled`, which is under a thousand: `921.8`, `39.10`,
-/// `1.234`.
+/// Four figures of `scaled`, to the places of what it rounds to: `921.8`,
+/// `39.10`, `1.234`, and `10.00` of `9.9996`. One that rounds to a
+/// thousand or more, past the largest unit there is, reads whole (`1000`).
 fn four(scaled: f64) -> String {
     let places = match scaled.abs() {
-        size if size >= 100.0 => 1,
-        size if size >= 10.0 => 2,
+        size if reaches(size, 1000.0, 1) => 0,
+        size if reaches(size, 100.0, 2) => 1,
+        size if reaches(size, 10.0, 3) => 2,
         _ => 3,
     };
     format!("{scaled:.places$}")
 }
 
 /// `value` in the largest of `units` (sizes with their names, largest
-/// first) it fills, four figures of it; `None` below the smallest.
-fn in_units(value: f64, units: &[(f64, &str)]) -> Option<String> {
+/// first, each a thousand of the next) it reaches, four figures of it.
+/// Below the smallest it is written as `base` says: its formatter, the
+/// places that writes the hundreds to, and its name.
+fn in_units(value: f64, units: &[(f64, &str)], base: (fn(f64) -> String, i32, &str)) -> String {
+    let (below, below_places, below_name) = base;
     let size = value.abs();
-    let (unit, name) = units.iter().find(|(unit, _)| size >= *unit)?;
-    Some(format!("{}{name}", four(value / unit)))
+    // A unit is reached by what the one below writes as a thousand once
+    // rounded (four's one place at the hundreds): `999.96 kvB` is
+    // `1.000 MvB`.
+    let reached = units.iter().enumerate().find_map(|(at, &(unit, name))| {
+        let (smaller, places) = units
+            .get(at + 1)
+            .map_or((1.0, below_places), |&(smaller, _)| (smaller, 1));
+        reaches(size / smaller, 1000.0, places).then_some((unit, name))
+    });
+    match reached {
+        Some((unit, name)) => format!("{}{name}", four(value / unit)),
+        None => format!("{}{below_name}", below(value)),
+    }
 }
 
 /// A virtual size: `39.10 MvB`, `997.9 kvB`, `141 vB`.
@@ -302,8 +327,7 @@ pub(crate) fn vsize(vbytes: f64) -> String {
     if !vbytes.is_finite() {
         return NONE.to_owned();
     }
-    in_units(vbytes, &[(1e6, " MvB"), (1e3, " kvB")])
-        .unwrap_or_else(|| format!("{} vB", count(vbytes)))
+    in_units(vbytes, &[(1e6, " MvB"), (1e3, " kvB")], (count, 0, " vB"))
 }
 
 /// How many blocks `vbytes` of transactions fill, the last one counted
@@ -329,7 +353,7 @@ pub(crate) fn hashrate(hashes: f64) -> String {
         (1e6, " MH/s"),
         (1e3, " kH/s"),
     ];
-    in_units(hashes, &UNITS).unwrap_or_else(|| format!("{} H/s", count(hashes)))
+    in_units(hashes, &UNITS, (count, 0, " H/s"))
 }
 
 /// Any figure in a short form, four figures of it, as a plot's axis
@@ -349,7 +373,7 @@ pub(crate) fn short(value: f64) -> String {
         (1e6, "M"),
         (1e3, "K"),
     ];
-    in_units(value, &UNITS).unwrap_or_else(|| four(value))
+    in_units(value, &UNITS, (four, 1, ""))
 }
 
 /// A stretch of time in its two largest units: `6d 8h`, `3h 12m`,
@@ -911,6 +935,39 @@ mod tests {
         }
         assert_eq!(fee_rate(f64::NAN), NONE);
         assert_eq!(fee_rate_unit(0.235), "0.235 sat/vB");
+    }
+
+    #[test]
+    fn a_figure_takes_the_unit_and_places_of_what_it_rounds_to() {
+        for (value, written) in [
+            // Each step of a unit, just short of it and rounding up to it.
+            (9.9994, "9.999"),
+            (9.9996, "10.00"),
+            (99.994, "99.99"),
+            (99.996, "100.0"),
+            (999.94, "999.9"),
+            (999.96, "1.000K"),
+            (9_999.6, "10.00K"),
+            (99_996.0, "100.0K"),
+            (999_940.0, "999.9K"),
+            (999_960.0, "1.000M"),
+            (-999_960.0, "-1.000M"),
+        ] {
+            assert_eq!(short(value), written, "{value}");
+        }
+        assert_eq!(vsize(999.4), "999 vB");
+        assert_eq!(vsize(999.6), "1.000 kvB");
+        assert_eq!(vsize(999_960.0), "1.000 MvB");
+        assert_eq!(hashrate(999.6), "1.000 kH/s");
+        assert_eq!(hashrate(9.9994e20), "999.9 EH/s");
+        assert_eq!(hashrate(9.9996e20), "1.000 ZH/s");
+        // Past the largest unit, a figure grows whole.
+        assert_eq!(hashrate(9.9996e23), "1000 ZH/s");
+
+        assert_eq!(sats(999_999.4), "999,999 sats");
+        assert_eq!(sats(999_999.6), "0.0100 BTC");
+        assert_eq!(sats(99_999_600.0), "1.000 BTC");
+        assert_eq!(sats(9_999_999_960.0), "100.00 BTC");
     }
 
     #[test]
