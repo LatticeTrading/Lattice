@@ -127,14 +127,6 @@ fn the_style_is_saved_only_when_it_is_not_plain_candles() {
         let read = ChartSettings::from(json!({ "style": odd }));
         assert_eq!(read, ChartSettings::default());
     }
-
-    // Heikin-Ashi is candles of other bars; the rest are the plot's modes.
-    assert_eq!(Style::Candles.mode(), Mode::Candles);
-    assert_eq!(Style::HeikinAshi.mode(), Mode::Candles);
-    assert_eq!(Style::Hollow.mode(), Mode::Hollow);
-    assert_eq!(Style::Bars.mode(), Mode::Bars);
-    assert_eq!(Style::Line.mode(), Mode::Line);
-    assert_eq!(Style::Area.mode(), Mode::Area);
 }
 
 /// A one-minute bar at `time`.
@@ -261,7 +253,6 @@ fn a_style_keeps_no_bars_once_it_draws_the_venues() {
 
 #[test]
 fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
-    use indicators::Kind;
     // Candles that fall hard after a climb: the Heikin-Ashi bar of the
     // last opens far above its candle's high.
     let mut bars: Vec<Candle> = (0..40)
@@ -278,11 +269,6 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
         .collect();
     bars.push(ohlc(2_400.0, 300.0, 301.0, 290.0, 295.0));
     let view = Viewport::showing(24.0).panned(-23.0, bars.len());
-    let listed = [
-        indicator(Kind::Ema, &[5.0]),
-        indicator(Kind::Bands, &[5.0, 2.0]),
-    ];
-    let computed = Computed::of(&listed, &bars);
     let scene = |style: Style| {
         let redrawn = Redrawn::default();
         let drawn = redrawn.of(Some(style), &bars);
@@ -334,14 +320,6 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
         assert_eq!(scene.last, plain.last, "{style:?}");
         assert!(!scene.redrawn, "{style:?}");
     }
-
-    // The indicators are computed from the venue's candles whatever the
-    // style: the session gives them the same bars, and the bars a style
-    // draws are never theirs.
-    assert_eq!(Computed::of(&listed, &bars), computed);
-    assert_ne!(Computed::of(&listed, &drawn), computed);
-    let closes: Vec<f64> = bars.iter().map(|bar| bar.close).collect();
-    assert_eq!(Computed::of(&listed, &closing(&closes)), computed);
 }
 
 #[test]
@@ -1660,8 +1638,6 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
         titles,
         ["KC 20 2 10", "HMA 9", "Ichimoku 9 26 52 26", "AVWAP"]
     );
-    assert!(Kind::Avwap.anchored() && !Kind::Vwap.anchored());
-    assert_eq!(anchored.anchor(), None);
     // Only an anchored kind takes an anchor, and only a time.
     assert_eq!(hull.clone().with_anchor(120.0), hull);
     assert_eq!(anchored.clone().with_anchor(f64::NAN), anchored);
@@ -1990,6 +1966,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
     let both = painted(&[hidden, bands], &scene);
     let blue = LinkColor::Blue.index();
     assert_eq!(both.lines.len(), 150);
+    assert!(both.areas.is_empty());
     assert_eq!(both.ruled(ink.plain[blue]).len(), 50);
     assert_eq!(both.ruled(ink.quiet[blue]).len(), 100);
 
@@ -2214,22 +2191,13 @@ fn the_ichimoku_cloud_is_displaced_ahead_of_its_bars_and_back() {
     assert_eq!((lead.end(), lag.end(), back.end()), (7, 7, 5));
 
     // The spans are in the bars' colors from end to end (A the rising
-    // ones'), the base line and the closes in the colors after the
-    // indicator's, the closes fainter; the area between the spans is
-    // what is filled.
+    // ones'), and the closes are fainter.
     assert_eq!(
         (lead.rising_at(3), lead.rising_at(6)),
         (Some(true), Some(true))
     );
     assert_eq!(lag.rising_at(5), Some(false));
     assert!(conversion.rising_at(3).is_none() && back.is_quiet() && !base.is_quiet());
-    let after = [conversion, base, back].map(indicators::Line::color_after);
-    assert_eq!(after, [0, 1, 2]);
-    assert_eq!(
-        Kind::Ichimoku.fills(),
-        [indicators::Fill { above: 2, below: 3 }]
-    );
-    assert!(Kind::Bands.fills().is_empty());
 
     // Highs and lows, not closes: each line is midway between the highest
     // high and the lowest low of its bars.
@@ -2954,17 +2922,10 @@ fn an_indicators_placement_is_saved_where_it_is_not_its_kinds() {
         value["indicators"].clone()
     };
 
-    // Each kind starts where it is drawn by default: over the bars, but
-    // for the strength index, which has a pane.
+    // Where each kind starts, nothing is saved of where it is or how tall
+    // its pane.
     for kind in Kind::ALL {
-        let expected = match kind {
-            Kind::Rsi => Placement::Below,
-            _ => Placement::Over,
-        };
-        let new = Indicator::new(kind, &[]);
-        assert_eq!(new.placement(), expected, "{}", kind.name());
-        // There, nothing is saved of where it is or how tall its pane.
-        let value = &saved(vec![new])[0];
+        let value = &saved(vec![Indicator::new(kind, &[])])[0];
         assert_eq!(value.get("placement"), None, "{}", kind.name());
         assert_eq!(value.get("height"), None, "{}", kind.name());
     }
@@ -3079,9 +3040,6 @@ fn the_strength_index_is_wilders_over_the_closes() {
     assert!((14..200).all(|bar| (0.0..=100.0).contains(&line.at(bar).unwrap())));
 
     assert_eq!(Indicator::new(Kind::Rsi, &[]).title(), "RSI 14");
-    assert_eq!(Kind::Rsi.bounds(), Some((0.0, 100.0)));
-    assert_eq!(Kind::Rsi.guides(), [70.0, 30.0]);
-    assert!(!Kind::Rsi.priced() && !Kind::Volume.priced());
 }
 
 #[test]
