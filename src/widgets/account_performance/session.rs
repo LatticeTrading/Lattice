@@ -17,7 +17,7 @@ use crate::{
     format,
     widgets::common::{
         accounts::{AccountSettings, NONE, Reports, Standing, Tone, follow_all, shown},
-        plot::{Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Viewport},
     },
 };
 
@@ -37,27 +37,7 @@ pub(super) fn bars_of(window: &Window, metric: Metric) -> Vec<Candle> {
         Metric::Value => &window.value,
         Metric::Pnl => &window.pnl,
     };
-    let mut bars: Vec<Candle> = Vec::with_capacity(points.len());
-    for point in points {
-        let bar = Candle {
-            time: (point.time_ms / 1000.0).floor(),
-            open: point.value,
-            high: point.value,
-            low: point.value,
-            close: point.value,
-            volume: None,
-        };
-        match bars.last_mut() {
-            Some(last) if last.time >= bar.time => {
-                *last = Candle {
-                    time: last.time,
-                    ..bar
-                };
-            }
-            _ => bars.push(bar),
-        }
-    }
-    bars
+    plot::bars_of(points.iter().map(|point| (point.time_ms, point.value)))
 }
 
 /// How `style` draws the series: green above its baseline, red below.
