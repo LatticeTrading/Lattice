@@ -185,18 +185,25 @@ impl Redrawn {
     }
 
     /// `bars` as `style` draws them, a bar each; none for a style that
-    /// draws the bars as they are, which keeps nothing.
-    pub fn of(&self, style: Style, bars: &[Candle]) -> Option<Ref<'_, [Candle]>> {
-        if style != Style::HeikinAshi {
-            if !self.stale.replace(true) {
-                *self.bars.borrow_mut() = Vec::new();
-            }
+    /// draws the bars as they are, or for a tick chart (which has no
+    /// style), and then it keeps nothing: what it kept is freed, even if a
+    /// bar changed this frame.
+    pub fn of(&self, style: Option<Style>, bars: &[Candle]) -> Option<Ref<'_, [Candle]>> {
+        if style != Some(Style::HeikinAshi) {
+            self.stale.set(true);
+            *self.bars.borrow_mut() = Vec::new();
             return None;
         }
         if self.stale.replace(false) || self.bars.borrow().len() != bars.len() {
             heikin_ashi(bars, &mut self.bars.borrow_mut());
         }
         Some(Ref::map(self.bars.borrow(), Vec::as_slice))
+    }
+
+    /// How many bars it keeps.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.bars.borrow().len()
     }
 }
 

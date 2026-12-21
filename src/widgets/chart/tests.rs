@@ -204,11 +204,11 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     };
     // Only Heikin-Ashi draws other bars than the venue's.
     for style in Style::ALL {
-        let drawn = redrawn.of(style, &bars).map(|drawn| drawn.to_vec());
+        let drawn = redrawn.of(Some(style), &bars).map(|drawn| drawn.to_vec());
         assert_eq!(drawn.is_some(), style == Style::HeikinAshi, "{style:?}");
     }
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&made(&bars)[..])
     );
     // A frame with nothing marked (a pan, a zoom) keeps what was made:
@@ -216,7 +216,7 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     let before = made(&bars);
     bars[3].close = 20.0;
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&before[..])
     );
     // Marked (the feed changed: fast mode's print on the newest candle),
@@ -226,22 +226,37 @@ fn a_style_redraws_its_bars_only_when_one_changed() {
     assert_ne!(after, before);
     assert_eq!(after[3].close, (10.0 + 11.0 + 9.5 + 20.0) / 4.0);
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&after[..])
     );
     // So are they for a series of another length, and after another
     // style was drawn between.
     bars.push(ohlc(240.0, 20.0, 21.0, 19.0, 20.5));
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).map(|d| d.len()),
+        redrawn.of(Some(Style::HeikinAshi), &bars).map(|d| d.len()),
         Some(5)
     );
-    assert!(redrawn.of(Style::Bars, &bars).is_none());
+    assert!(redrawn.of(Some(Style::Bars), &bars).is_none());
     bars[0].open = 9.0;
     assert_eq!(
-        redrawn.of(Style::HeikinAshi, &bars).as_deref(),
+        redrawn.of(Some(Style::HeikinAshi), &bars).as_deref(),
         Some(&made(&bars)[..])
     );
+}
+
+#[test]
+fn a_style_keeps_no_bars_once_it_draws_the_venues() {
+    let bars = four_candles();
+    // Left for another style or for ticks, even in a frame a bar changed
+    // in (a print landed), the Heikin-Ashi bars are freed.
+    for next in [Some(Style::Candles), None] {
+        let redrawn = Redrawn::default();
+        assert!(redrawn.of(Some(Style::HeikinAshi), &bars).is_some());
+        assert_eq!(redrawn.kept(), 4);
+        redrawn.mark();
+        assert!(redrawn.of(next, &bars).is_none());
+        assert_eq!(redrawn.kept(), 0, "{next:?}");
+    }
 }
 
 #[test]
@@ -270,7 +285,7 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
     let computed = Computed::of(&listed, &bars);
     let scene = |style: Style| {
         let redrawn = Redrawn::default();
-        let drawn = redrawn.of(style, &bars);
+        let drawn = redrawn.of(Some(style), &bars);
         Scene::build_drawn(
             &bars,
             drawn.as_deref(),

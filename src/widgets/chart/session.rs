@@ -406,11 +406,8 @@ impl ChartSession {
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
                         // What the style draws instead of the bars, if it
-                        // does (a tick chart has no style).
-                        let redrawn = match source.candles() {
-                            Some(_) => redrawn.of(style, bars),
-                            None => None,
-                        };
+                        // does (a tick chart has no style, and keeps none).
+                        let redrawn = redrawn.of(source.candles().map(|_| style), bars);
                         // The fitted prices make room for their lines, and
                         // for those displaced ahead in the empty slots the
                         // plot shows right of the newest bar.
