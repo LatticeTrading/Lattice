@@ -105,7 +105,7 @@ pub(super) fn hashrate_view(
 /// The plot, with its badges and the figures under them.
 fn plot(session: &Rc<BitcoinHashrateSession>, tab: &TabContext<BitcoinHashrateSettings>) -> View {
     let saved = tab.settings;
-    let (status, readout) = (session.status, session.readout);
+    let (status, readout) = (session.plotted.status, session.plotted.readout);
     let period = computed(move || saved.with(BitcoinHashrateSettings::period));
     let measure = computed(move || saved.with(BitcoinHashrateSettings::measure));
     let look = PlotLook {
@@ -137,7 +137,7 @@ fn plot(session: &Rc<BitcoinHashrateSession>, tab: &TabContext<BitcoinHashrateSe
     )
     .test_id(&format!("{ID}-change"));
     plot::plot_block(
-        &session.plot,
+        &session.plotted.plot,
         look,
         vec![period_badge, measure_badge],
         vec![latest, moved],

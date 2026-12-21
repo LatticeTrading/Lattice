@@ -33,7 +33,7 @@ use crate::{
         Shared,
         bitcoin::{count, span},
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Refit},
+        plot::{self, Mode, Series, SeriesPlot},
         request::{self, Standing, State},
     },
 };
@@ -43,8 +43,6 @@ use crate::{
 pub(super) const LOADING: &str = "Loading hashrate…";
 pub(super) const EMPTY: &str = "No hashrate for this period.";
 pub(super) const UNAVAILABLE: &str = "Hashrate unavailable.";
-/// How many points the plot looks at until it is fitted to a series.
-const UNFITTED: f64 = 100.0;
 
 /// The difficulty over the days `hashrate` has a point for: each day at
 /// the difficulty of the last retarget before it. The days before the
@@ -279,14 +277,9 @@ pub(crate) struct BitcoinHashrateSession {
     /// How each stands.
     pub(super) standing: Memo<Standing>,
     pub(super) epoch_standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole period, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest figure and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the period, with the latest figure and how far it
+    /// moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// What is said of the epoch, made again while the widget shows.
     pub(super) board: Signal<EpochBoard>,
 }
@@ -330,60 +323,42 @@ impl BitcoinHashrateSession {
         // again changes nothing that is plotted.
         let data = computed(move || request::data_of(hashrate.get()).map(Shared));
 
-        let plot = Plot::new(Mode::Line, UNFITTED);
-        let readout = signal(Readout::of(Measure::DEFAULT, &[]));
-        let status = signal(LOADING);
         let board = signal(EpochBoard::of(None));
-        let refit: Rc<Refit<(Period, Measure)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                effect(move || {
-                    let next = EpochBoard::of(request::data_of(epoch.get()).as_deref());
-                    if board.with_untracked(|board| *board != next) {
-                        board.set(next);
-                    }
-                });
-                // New data, another period or another measure: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        data.with(|_| ());
-                        standing.with(|_| ());
-                        period.get();
-                        measure.get();
-                        plot.mark();
-                    });
+        scope.while_visible(move || {
+            effect(move || {
+                let next = EpochBoard::of(request::data_of(epoch.get()).as_deref());
+                if board.with_untracked(|board| *board != next) {
+                    board.set(next);
                 }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (period, measure) = (period.get_untracked(), measure.get_untracked());
-                    let (data, standing) = untracked(|| (data.get(), standing.get()));
-                    let bars = data
-                        .as_ref()
-                        .map_or_else(Vec::new, |hashrate| bars_of(&hashrate.0, measure));
-                    refit.fit(plot, (period, measure), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, Mode::Line);
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(measure, &bars));
-                        status.try_set(
-                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                    });
-                });
             });
-        }
+        });
+        // New data, another period or another measure: the series is made
+        // again.
+        let initial = Readout::of(Measure::DEFAULT, &[]);
+        let plotted = SeriesPlot::new(scope, Mode::Line, initial, LOADING, move || {
+            let measure = measure.get();
+            let bars = data.with(|data| {
+                data.as_ref()
+                    .map_or_else(Vec::new, |hashrate| bars_of(&hashrate.0, measure))
+            });
+            Some(Series {
+                key: (period.get(), measure),
+                mode: Mode::Line,
+                baseline: None,
+                room: None,
+                readout: Readout::of(measure, &bars),
+                status: standing.with(|standing| {
+                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
+                }),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             hashrate,
             standing,
             epoch_standing,
-            plot,
-            readout,
-            status,
+            plotted,
             board,
         }
     }

@@ -27,7 +27,7 @@ use nsh_core::{LineHeight, prelude::*};
 
 use super::{
     gauge::{self, tint},
-    session::{self, FearGreedSession, Moved},
+    session::{self, FearGreedSession},
     settings::{FearGreedSettings, RANGE},
 };
 use crate::{
@@ -185,7 +185,7 @@ fn body(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) -> 
 /// the header.
 fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) -> View {
     let saved = tab.settings;
-    let status = session.status;
+    let status = session.plotted.status;
     let look = PlotLook {
         id: ID,
         grid: computed(move || saved.with(FearGreedSettings::grid)),
@@ -205,7 +205,7 @@ fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) ->
         .child(bands(session))
         .child(figures(session, range));
     // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plot.size;
+    let size = session.plotted.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
     let header = view()
@@ -224,7 +224,7 @@ fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) ->
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(plot_view(&session.plot, look, over))
+        .child(plot_view(&session.plotted.plot, look, over))
         .child(header)
 }
 
@@ -233,7 +233,7 @@ fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) ->
 /// edge where it is tall enough. They follow the plot's scale, and show
 /// once it has a point.
 fn bands(session: &Rc<FearGreedSession>) -> View {
-    let scene = session.plot.scene;
+    let scene = session.plotted.plot.scene;
     let plotted = computed(move || scene.with(|scene| scene.0.bars > 0));
     plot::area()
         .test_id(&format!("{ID}-bands"))
@@ -281,12 +281,13 @@ fn bands(session: &Rc<FearGreedSession>) -> View {
 /// index moved over the range.
 fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
     let (left, top) = plot::UNDER_HEADER;
-    let (index, bars, moved) = (session.index, session.bars, session.moved);
-    let (pointer, scene) = (session.plot.pointer, session.plot.scene);
+    let (index, plotted) = (session.index, session.plotted.readout);
+    let plot = &session.plotted.plot;
+    let (pointer, scene) = (plot.pointer, plot.scene);
     let hovered = computed(move || {
         let (x, _) = pointer.get()?;
         let at = scene.with(|scene| scene.0.bar_near(x))?;
-        bars.with(|bars| bars.0.get(at).map(session::reading_of))
+        plotted.with(|plotted| plotted.bars.0.get(at).map(session::reading_of))
     });
     // What the first line reads, and whether it is the pointer's.
     let read = computed(move || match hovered.get() {
@@ -323,8 +324,8 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
     );
     let change = figure(
         move || range.get().label().to_owned(),
-        move || moved.with(|moved| moved.change.clone()),
-        move || moved.with(|moved: &Moved| moved.sign).color(),
+        move || plotted.with(|plotted| plotted.moved.change.clone()),
+        move || plotted.with(|plotted| plotted.moved.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
     view()

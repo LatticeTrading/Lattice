@@ -20,14 +20,12 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Range, Refit},
+        plot::{self, Mode, Range, Series, SeriesPlot},
         request::{self, Standing, Words},
         search_picker::Search,
     },
 };
 
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 /// A day, in milliseconds.
 const DAY_MS: f64 = 86_400_000.0;
 /// The most protocols a search lists.
@@ -256,14 +254,8 @@ pub(crate) struct ProtocolTvlSession {
     pub(super) tvl: Memo<Option<Shared<ProtocolTvl>>>,
     /// How it stands.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole range, when
-    /// another series is plotted, and follows the range as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest figure and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the range, with the latest figure and how far it moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's search.
     pub(super) search: Search<ProtocolChoice>,
 }
@@ -295,51 +287,30 @@ impl ProtocolTvlSession {
         let picked =
             computed(move || settings.with(|settings| (settings.range(), settings.style())));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(None, &[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<(String, Range)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another protocol or another range: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        tvl.with(|_| ());
-                        standing.with(|_| ());
-                        slug.with(|_| ());
-                        picked.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (range, style) = picked.get_untracked();
-                    let (tvl, standing) = untracked(|| (tvl.get(), standing.get()));
-                    let tvl = tvl.as_ref().map(|tvl| &*tvl.0);
-                    let bars = tvl.map_or_else(Vec::new, |tvl| bars_of(&tvl.history, range));
-                    refit.fit(plot, (slug.get_untracked(), range), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, style.mode());
-                    // Green above what the range began at, red below.
-                    let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(tvl, &bars));
-                        status.try_set(said(&standing, !bars.is_empty()));
-                    });
-                });
-            });
-        }
+        // New data, another protocol, another range or another style: the
+        // series is made again.
+        let initial = Readout::of(None, &[]);
+        let plotted = SeriesPlot::new(scope, Mode::Signed, initial, LOADING, move || {
+            let (range, style) = picked.get();
+            let tvl = tvl.get();
+            let tvl = tvl.as_ref().map(|tvl| &*tvl.0);
+            let bars = tvl.map_or_else(Vec::new, |tvl| bars_of(&tvl.history, range));
+            Some(Series {
+                key: (slug.get(), range),
+                mode: style.mode(),
+                // Green above what the range began at, red below.
+                baseline: bars.first().map(|first| first.close),
+                room: None,
+                readout: Readout::of(tvl, &bars),
+                status: standing.with(|standing| said(standing, !bars.is_empty())),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             tvl,
             standing,
-            plot,
-            readout,
-            status,
+            plotted,
             search: search(ferris),
         }
     }

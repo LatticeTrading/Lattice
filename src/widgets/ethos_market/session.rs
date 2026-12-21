@@ -13,7 +13,7 @@ use crate::{
         SessionScope,
         ferris::{
             Candle, Ferris,
-            ethos::{Interval, Market, MarketCandles, Markets, Side},
+            ethos::{Market, MarketCandles, Markets},
         },
         net::Watch,
     },
@@ -22,13 +22,10 @@ use crate::{
         Shared,
         ethos::{self, amount_text, level_label, price_text, score_text, whuf_text},
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Refit},
+        plot::{self, Mode, Series, SeriesPlot},
         request::{self, Standing},
     },
 };
-
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 
 /// What the plot says in its middle while it has no bar.
 pub(super) const LOADING: &str = "Loading price history...";
@@ -180,6 +177,16 @@ pub(super) struct Picking {
     pub text: Signal<String>,
 }
 
+/// A reply's bars as the series they are: plotted as they came, none
+/// copied. No reply has none.
+struct Bars(Option<Shared<MarketCandles>>);
+
+impl AsRef<[Candle]> for Bars {
+    fn as_ref(&self) -> &[Candle] {
+        self.0.as_ref().map_or(&[], |reply| &reply.0.candles)
+    }
+}
+
 /// An Ethos Market's session state: its market's price history, Ethos's
 /// markets, its plot, and what its view says of the series plotted (the
 /// history's watch lives in the effect `new` starts).
@@ -191,14 +198,8 @@ pub(crate) struct EthosMarketSession {
     pub(super) listing: Memo<Standing>,
     /// How the price history stands.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole series, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest price and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no bar.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the series, with the latest price and how far it moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's state.
     pub(super) picking: Picking,
     /// The markets' watch, held while the widget is in the workspace.
@@ -230,55 +231,30 @@ impl EthosMarketSession {
             computed(move || Standing::read(feed.get(), |candles: &MarketCandles| candles.stale));
         let style = computed(move || settings.with(EthosMarketSettings::style));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(&[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<(u64, Interval, Side)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New bars, another series or another style: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        candles.with(|_| ());
-                        standing.with(|_| ());
-                        series.get();
-                        style.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let style = style.get_untracked();
-                    let (candles, standing) = untracked(|| (candles.get(), standing.get()));
-                    let bars: &[Candle] = candles
-                        .as_ref()
-                        .map_or(&[], |candles| candles.0.candles.as_slice());
-                    refit.fit(plot, series.get_untracked(), bars.len());
-                    let (held, scene) = plot.frame(bars, 0, style.mode());
-                    // Green above what the series began at, red below.
-                    let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(bars));
-                        status.try_set(
-                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                    });
-                });
-            });
-        }
+        // New bars, another series or another style: the series is made
+        // again.
+        let plotted = SeriesPlot::new(scope, Mode::Signed, Readout::of(&[]), LOADING, move || {
+            let reply = Bars(candles.get());
+            let bars = reply.as_ref();
+            Some(Series {
+                key: series.get(),
+                mode: style.get().mode(),
+                // Green above what the series began at, red below.
+                baseline: bars.first().map(|first| first.close),
+                room: None,
+                readout: Readout::of(bars),
+                status: standing.with(|standing| {
+                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
+                }),
+                bars: Rc::new(reply),
+            })
+        });
 
         Self {
             markets,
             listing,
             standing,
-            plot,
-            readout,
-            status,
+            plotted,
             picking: Picking {
                 open: signal(false),
                 text: signal(String::new()),

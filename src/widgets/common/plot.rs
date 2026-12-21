@@ -20,9 +20,12 @@
 //!   own on the plot's slots ([`Pane`]), for what a widget draws beside
 //!   its series on another scale (the Chart's indicators);
 //! - [`series`]: the series of one value over time a widget plots
-//!   ([`bars_of`]), the stretch of a history it plots ([`Range`]), how its
-//!   line is drawn about a baseline ([`Style`]), and when its plot starts
-//!   over on it ([`Refit`]);
+//!   ([`bars_of`]), the stretch of a history it plots ([`Range`]) and how
+//!   its line is drawn about a baseline ([`Style`]);
+//! - [`session`]: a widget's plot of a series as its session keeps it
+//!   ([`SeriesPlot`]), which draws what the widget states of the series
+//!   ([`Series`]) each time that changes, for the widgets that plot one
+//!   series a reply at a time;
 //! - [`block`]: a widget's plot as a block of its view, with its badges
 //!   and its figures ([`plot_block`], [`figure`]);
 //! - [`Plot`]: a plot's state, which its widget's session keeps, and when
@@ -48,6 +51,7 @@ mod block;
 mod panes;
 mod scene;
 mod series;
+mod session;
 mod shader;
 #[cfg(test)]
 mod tests;
@@ -69,7 +73,8 @@ pub(crate) use self::{
     block::{LINE, figure, plot_block},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     scene::{Mode, Scene},
-    series::{Range, Refit, Style, bars_of, moved},
+    series::{Range, Style, bars_of, moved},
+    session::{Room, Series, SeriesPlot},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,

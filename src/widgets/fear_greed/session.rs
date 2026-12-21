@@ -21,13 +21,11 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, FIT_ROOM, Mode, Plot, Range, Refit},
+        plot::{self, FIT_ROOM, Mode, Range, Series, SeriesPlot},
         request::{Standing, Words},
     },
 };
 
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 /// A day, in milliseconds.
 const DAY_MS: f64 = 86_400_000.0;
 /// The value the plot's line is colored about: the middle of the scale,
@@ -207,6 +205,15 @@ impl Moved {
     }
 }
 
+/// What the view reads of the series plotted.
+#[derive(Clone, PartialEq)]
+pub(super) struct Plotted {
+    /// The series, which says the reading under the pointer.
+    pub bars: Shared<Vec<Candle>>,
+    /// How far it moved over the range.
+    pub moved: Moved,
+}
+
 /// A Fear & Greed Index's session state: the index, its plot, and what its
 /// view says of it.
 pub(crate) struct FearGreedSession {
@@ -214,16 +221,9 @@ pub(crate) struct FearGreedSession {
     pub(super) index: Memo<Option<Shared<FearGreed>>>,
     /// How it stands.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole range, when
-    /// another range is plotted, and follows the range as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The series plotted, updated while the history shows.
-    pub(super) bars: Signal<Shared<Vec<Candle>>>,
-    /// How far it moved over the range, updated with it.
-    pub(super) moved: Signal<Moved>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the range, with what the view reads of the series
+    /// plotted, updated while the history shows.
+    pub(super) plotted: SeriesPlot<Plotted>,
     /// The watch, which lives as long as the widget is in the workspace.
     _watch: Watch<FearGreed>,
 }
@@ -245,69 +245,46 @@ impl FearGreedSession {
         let range = computed(move || settings.with(FearGreedSettings::range));
         let charted = computed(move || settings.with(|settings| settings.show().chart()));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let bars = signal(Shared::new(Vec::new()));
-        let moved = signal(Moved::of(&[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<Range>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another range, or the history shown again: the
-                // plot draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        index.with(|_| ());
-                        standing.with(|_| ());
-                        range.get();
-                        charted.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    // Nothing is drawn while the gauge shows alone.
-                    if !charted.get_untracked() {
-                        return;
-                    }
-                    let plot = &drawn;
-                    let range = range.get_untracked();
-                    let (index, standing) = untracked(|| (index.get(), standing.get()));
-                    let series = index
-                        .as_ref()
-                        .map_or_else(Vec::new, |index| bars_of(&index.0.history, range));
-                    refit.fit(plot, range, series.len());
-                    // The whole scale shows, whatever the readings are:
-                    // the bands stay where they are from range to range.
-                    let (held, scene) =
-                        plot.frame_with(&series, None, 0, Mode::Signed, |_, _, _| {
-                            Some(fitted_scale())
-                        });
-                    // Greed above the middle, fear below.
-                    let scene = scene.with_baseline(MIDDLE);
-                    batch(|| {
-                        plot.show(held, scene);
-                        moved.try_set(Moved::of(&series));
-                        status.try_set(
-                            standing.said(!series.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                        let same = bars.with_untracked(|shown| *shown.0 == series);
-                        if !same {
-                            bars.try_set(Shared::new(series));
-                        }
-                    });
-                });
-            });
-        }
+        // New data, another range, or the history shown again: the series
+        // is made again.
+        let initial = Plotted {
+            bars: Shared::new(Vec::new()),
+            moved: Moved::of(&[]),
+        };
+        let plotted = SeriesPlot::new(scope, Mode::Signed, initial, LOADING, move || {
+            // Nothing is drawn while the gauge shows alone.
+            if !charted.get() {
+                return None;
+            }
+            let range = range.get();
+            let bars = Rc::new(index.with(|index| {
+                index
+                    .as_ref()
+                    .map_or_else(Vec::new, |index| bars_of(&index.0.history, range))
+            }));
+            Some(Series {
+                key: range,
+                bars: bars.clone(),
+                mode: Mode::Signed,
+                // Greed above the middle, fear below.
+                baseline: Some(MIDDLE),
+                // The whole scale shows, whatever the readings are: the
+                // bands stay where they are from range to range.
+                room: Some(|_, _| fitted_scale()),
+                status: standing.with(|standing| {
+                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
+                }),
+                readout: Plotted {
+                    moved: Moved::of(&bars),
+                    bars: Shared(bars),
+                },
+            })
+        });
 
         Self {
             index,
             standing,
-            plot,
-            bars,
-            moved,
-            status,
+            plotted,
             _watch: watch,
         }
     }

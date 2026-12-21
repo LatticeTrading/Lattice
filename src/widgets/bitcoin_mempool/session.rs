@@ -27,7 +27,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::NONE,
-        plot::{self, Mode, Plot, Refit},
+        plot::{self, Mode, Series, SeriesPlot},
         request::{self, Standing, State},
     },
 };
@@ -37,8 +37,6 @@ use crate::{
 pub(super) const LOADING: &str = "Loading mempool history…";
 pub(super) const EMPTY: &str = "No mempool history for this period.";
 pub(super) const UNAVAILABLE: &str = "Mempool history unavailable.";
-/// How many points the plot looks at until it is fitted to a series.
-const UNFITTED: f64 = 100.0;
 
 /// What `measure` plots of `history`: a bar a point that says it, oldest
 /// first.
@@ -83,14 +81,9 @@ pub(crate) struct BitcoinMempoolSession {
     pub(super) history: Signal<State<MempoolHistory>>,
     /// How it stands.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole period, when
-    /// another series is plotted, and follows the series as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The latest figure and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the period, with the latest figure and how far it
+    /// moved.
+    pub(super) plotted: SeriesPlot<Readout>,
 }
 
 impl BitcoinMempoolSession {
@@ -111,52 +104,32 @@ impl BitcoinMempoolSession {
         // again changes nothing that is plotted.
         let data = computed(move || request::data_of(history.get()).map(Shared));
 
-        let plot = Plot::new(Mode::Line, UNFITTED);
-        let readout = signal(Readout::of(Measure::DEFAULT, &[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<(Period, Measure)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another period or another measure: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        data.with(|_| ());
-                        standing.with(|_| ());
-                        period.get();
-                        measure.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (period, measure) = (period.get_untracked(), measure.get_untracked());
-                    let (data, standing) = untracked(|| (data.get(), standing.get()));
-                    let bars = data
-                        .as_ref()
-                        .map_or_else(Vec::new, |history| bars_of(&history.0, measure));
-                    refit.fit(plot, (period, measure), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, Mode::Line);
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(measure, &bars));
-                        status.try_set(
-                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
-                        );
-                    });
-                });
+        // New data, another period or another measure: the series is made
+        // again.
+        let initial = Readout::of(Measure::DEFAULT, &[]);
+        let plotted = SeriesPlot::new(scope, Mode::Line, initial, LOADING, move || {
+            let measure = measure.get();
+            let bars = data.with(|data| {
+                data.as_ref()
+                    .map_or_else(Vec::new, |history| bars_of(&history.0, measure))
             });
-        }
+            Some(Series {
+                key: (period.get(), measure),
+                mode: Mode::Line,
+                baseline: None,
+                room: None,
+                readout: Readout::of(measure, &bars),
+                status: standing.with(|standing| {
+                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
+                }),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             history,
             standing,
-            plot,
-            readout,
-            status,
+            plotted,
         }
     }
 }

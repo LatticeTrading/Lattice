@@ -75,7 +75,7 @@ pub(super) fn mempool_view(
 /// The plot, with its badges and the figures under them.
 fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSettings>) -> View {
     let saved = tab.settings;
-    let (status, readout) = (session.status, session.readout);
+    let (status, readout) = (session.plotted.status, session.plotted.readout);
     let period = computed(move || saved.with(BitcoinMempoolSettings::period));
     let measure = computed(move || saved.with(BitcoinMempoolSettings::measure));
     let look = PlotLook {
@@ -107,7 +107,7 @@ fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSett
     )
     .test_id(&format!("{ID}-change"));
     plot::plot_block(
-        &session.plot,
+        &session.plotted.plot,
         look,
         vec![period_badge, measure_badge],
         vec![latest, moved],
@@ -117,7 +117,7 @@ fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSett
 /// The strip under the plot: how many points show and when they are from,
 /// then mempool.space's credit.
 fn strip(session: &Rc<BitcoinMempoolSession>) -> View {
-    let (history, readout) = (session.history, session.readout);
+    let (history, readout) = (session.history, session.plotted.readout);
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();

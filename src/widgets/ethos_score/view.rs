@@ -99,7 +99,7 @@ pub(super) fn score_view(
 /// the header.
 fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -> View {
     let saved = tab.settings;
-    let status = session.status;
+    let status = session.plotted.status;
     let look = PlotLook {
         id: ID,
         grid: computed(move || saved.with(EthosScoreSettings::grid)),
@@ -117,10 +117,10 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
     let over = view()
         .absolute()
         .size_full()
-        .child(levels(session.plot.scene, marked))
-        .child(figures(session.readout, saved));
+        .child(levels(session.plotted.plot.scene, marked))
+        .child(figures(session.plotted.readout, saved));
     // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plot.size;
+    let size = session.plotted.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
     let header = view()
@@ -141,7 +141,7 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(plot_view(&session.plot, look, over))
+        .child(plot_view(&session.plotted.plot, look, over))
         .child(header)
 }
 

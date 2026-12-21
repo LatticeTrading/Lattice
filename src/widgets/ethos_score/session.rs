@@ -15,7 +15,7 @@ use crate::{
             Candle, Ferris,
             ethos::{
                 LEVELS, MAX_SCORE, Markets, NOT_FOUND, People, Person, Profile, SEARCH_MIN,
-                ScoreHistory, ScorePoint, Span, level_of,
+                ScoreHistory, ScorePoint, level_of,
             },
         },
     },
@@ -24,14 +24,11 @@ use crate::{
         Shared,
         ethos::{level_label, score_text},
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Refit},
+        plot::{self, Mode, Room, Series, SeriesPlot},
         request::{self, Standing},
         search_picker::Search,
     },
 };
-
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading score history...";
@@ -226,14 +223,8 @@ pub(crate) struct EthosScoreSession {
     /// How the score's history stands, or that Ethos knows nobody under
     /// the userkey.
     pub(super) standing: Memo<Standing>,
-    /// Its plot. Where it looks starts over, on the whole span, when
-    /// another series is plotted, and follows the span as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// The score now and how far it moved, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the span, with the score now and how far it moved.
+    pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's search.
     pub(super) search: Search<PersonChoice>,
 }
@@ -285,60 +276,33 @@ impl EthosScoreSession {
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
 
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(None, &[]));
-        let status = signal(LOADING);
-        let refit: Rc<Refit<(String, Span)>> = Rc::default();
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // New data, another person or another span: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        history.with(|_| ());
-                        standing.with(|_| ());
-                        series.with(|_| ());
-                        picked.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (style, levels) = picked.get_untracked();
-                    let (history, standing) = untracked(|| (history.get(), standing.get()));
-                    let history = history.as_ref().map(|history| &*history.0);
-                    let bars = history.map_or_else(Vec::new, |history| bars_of(&history.points));
-                    refit.fit(plot, series.get_untracked(), bars.len());
-                    // With its levels marked, the plot makes room for the
-                    // ones the scores that show are in.
-                    let (held, scene) =
-                        plot.frame_with(&bars, None, 0, style.mode(), |first, end, _| {
-                            let shown = bars.get(first..end.min(bars.len()))?;
-                            let low = shown.iter().map(|bar| bar.close).reduce(f64::min)?;
-                            let high = shown.iter().map(|bar| bar.close).reduce(f64::max)?;
-                            levels.then(|| room_of(low, high))
-                        });
-                    // Green above what the span began at, red below.
-                    let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(history, &bars));
-                        status.try_set(said(&standing, !bars.is_empty()));
-                    });
-                });
-            });
-        }
+        // New data, another person, another span or another style: the
+        // series is made again.
+        let initial = Readout::of(None, &[]);
+        let plotted = SeriesPlot::new(scope, Mode::Signed, initial, LOADING, move || {
+            let (style, levels) = picked.get();
+            let history = history.get();
+            let history = history.as_ref().map(|history| &*history.0);
+            let bars = history.map_or_else(Vec::new, |history| bars_of(&history.points));
+            Some(Series {
+                key: series.get(),
+                mode: style.mode(),
+                // Green above what the span began at, red below.
+                baseline: bars.first().map(|first| first.close),
+                // With its levels marked, the plot makes room for the ones
+                // the scores that show are in.
+                room: levels.then_some(room_of as Room),
+                readout: Readout::of(history, &bars),
+                status: standing.with(|standing| said(standing, !bars.is_empty())),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             profile,
             person,
             standing,
-            plot,
-            readout,
-            status,
+            plotted,
             search: search(ferris),
         }
     }

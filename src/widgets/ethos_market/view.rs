@@ -92,7 +92,7 @@ pub(super) fn market_view(
 /// so over its surfaces: a press on a badge is its own), the header.
 fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>) -> View {
     let saved = tab.settings;
-    let status = session.status;
+    let status = session.plotted.status;
     let look = PlotLook {
         id: ID,
         grid: computed(move || saved.with(EthosMarketSettings::grid)),
@@ -116,9 +116,9 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
     let over = view()
         .absolute()
         .size_full()
-        .child(figures(session.readout));
+        .child(figures(session.plotted.readout));
     // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plot.size;
+    let size = session.plotted.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
     let header = view()
@@ -145,7 +145,7 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(plot_view(&session.plot, look, over))
+        .child(plot_view(&session.plotted.plot, look, over))
         .child(header)
 }
 

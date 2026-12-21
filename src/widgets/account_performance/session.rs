@@ -17,12 +17,9 @@ use crate::{
     format,
     widgets::common::{
         accounts::{AccountSettings, NONE, Reports, Standing, Tone, follow_all, shown},
-        plot::{self, Mode, Plot, Refit},
+        plot::{self, Mode, Series, SeriesPlot},
     },
 };
-
-/// The slots a plot with nothing to draw yet looks at.
-const UNFITTED: f64 = 100.0;
 
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading account history...";
@@ -102,14 +99,8 @@ pub(crate) struct AccountPerformanceSession {
     /// The history of each account the settings name, and where they
     /// stand as one.
     pub(super) reports: Reports<Performance>,
-    /// Its plot. Where it looks starts over, on the whole window, when
-    /// another series is plotted, and follows the window as it grows until
-    /// the user moves it.
-    pub(super) plot: Rc<Plot>,
-    /// What the window plotted made and traded, updated while it shows.
-    pub(super) readout: Signal<Readout>,
-    /// What the plot says in its middle while it has no point.
-    pub(super) status: Signal<&'static str>,
+    /// Its plot of the window, with what the window made and traded.
+    pub(super) plotted: SeriesPlot<Readout>,
 }
 
 impl AccountPerformanceSession {
@@ -148,54 +139,32 @@ impl AccountPerformanceSession {
                 )
             })
         });
-        let plot = Plot::new(Mode::Signed, UNFITTED);
-        let readout = signal(Readout::of(None));
-        let status = signal(LOADING);
-        let refit = Rc::new(Refit::default());
-
-        {
-            let plot = plot.clone();
-            scope.while_visible(move || {
-                // A new report, another account or another window: the plot
-                // draws again.
-                {
-                    let plot = plot.clone();
-                    effect(move || {
-                        history.with(|_| ());
-                        reports.standing.get();
-                        accounts.with(|_| ());
-                        picked.get();
-                        plot.mark();
-                    });
-                }
-                let (drawn, refit) = (plot.clone(), refit.clone());
-                plot.drive(move || {
-                    let plot = &drawn;
-                    let (period, part, metric, style) = picked.get_untracked();
-                    let (history, standing) = untracked(|| (history.get(), reports.standing.get()));
-                    let window = history
-                        .as_ref()
-                        .and_then(|history| history.window(period, part));
-                    let bars = window.map_or_else(Vec::new, |window| bars_of(window, metric));
-                    let series = (accounts.get_untracked(), period, part, metric);
-                    refit.fit(plot, series, bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, style.mode());
-                    let scene = scene.with_baseline(baseline_of(window, metric));
-                    batch(|| {
-                        plot.show(held, scene);
-                        readout.try_set(Readout::of(window));
-                        status.try_set(said(&standing, !bars.is_empty()));
-                    });
-                });
-            });
-        }
+        // A new report, another account, another window or another style:
+        // the series is made again.
+        let plotted = SeriesPlot::new(scope, Mode::Signed, Readout::of(None), LOADING, move || {
+            let (period, part, metric, style) = picked.get();
+            let history = history.get();
+            let window = history
+                .as_ref()
+                .and_then(|history| history.window(period, part));
+            let bars = window.map_or_else(Vec::new, |window| bars_of(window, metric));
+            Some(Series {
+                key: (accounts.get(), period, part, metric),
+                mode: style.mode(),
+                baseline: Some(baseline_of(window, metric)),
+                room: None,
+                readout: Readout::of(window),
+                status: reports
+                    .standing
+                    .with(|standing| said(standing, !bars.is_empty())),
+                bars: Rc::new(bars),
+            })
+        });
 
         Self {
             portfolio,
             reports,
-            plot,
-            readout,
-            status,
+            plotted,
         }
     }
 }

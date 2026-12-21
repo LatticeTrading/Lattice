@@ -1,12 +1,9 @@
 //! The series a widget plots of one value over time: the stretch of a
 //! history it plots ([`Range`]), how its line is drawn about a baseline
-//! ([`Style`]), the bars a plot draws of its points ([`bars_of`]), how far
-//! they moved ([`moved`]), and when the plot starts over on the whole of
-//! them ([`Refit`]).
+//! ([`Style`]), the bars a plot draws of its points ([`bars_of`]) and how
+//! far they moved ([`moved`]).
 
-use std::cell::RefCell;
-
-use super::{Mode, Plot, Viewport};
+use super::Mode;
 use crate::{data::ferris::Candle, widgets::common::choice::Choice};
 
 /// The stretch of a history plotted, counted back from its latest point.
@@ -138,73 +135,9 @@ pub(crate) fn moved(bars: &[Candle]) -> Option<f64> {
     }
 }
 
-/// When a plot starts over on the whole of its series: another series
-/// (`K` names it) does; the same one grown is followed until the user
-/// looks elsewhere.
-pub(crate) struct Refit<K>(RefCell<Option<(K, usize, u64)>>);
-
-impl<K> Default for Refit<K> {
-    fn default() -> Self {
-        Self(RefCell::new(None))
-    }
-}
-
-impl<K: PartialEq> Refit<K> {
-    /// Fits `plot` to the `points` of `series` when it should start over.
-    pub fn fit(&self, plot: &Plot, series: K, points: usize) {
-        let refit = match &*self.0.borrow() {
-            None => true,
-            Some((last, had, moves)) => {
-                *last != series || (*had != points && *moves == plot.moves())
-            }
-        };
-        if refit {
-            *self.0.borrow_mut() = Some((series, points, plot.moves()));
-            plot.viewport.set(Viewport::showing(points.max(2) as f64));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Runtime, create_root};
-
     use super::*;
-
-    #[test]
-    fn a_plot_follows_its_series_as_it_grows_until_the_user_moves_it() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (root, ()) = create_root(|| {
-            let plot = Plot::new(Mode::Line, 100.0);
-            let refit = Refit::default();
-            let looks = || plot.viewport.get_untracked();
-            refit.fit(&plot, "tvl", 10);
-            assert_eq!(looks(), Viewport::showing(10.0));
-            // Grown, and never moved: the plot follows it.
-            refit.fit(&plot, "tvl", 12);
-            assert_eq!(looks(), Viewport::showing(12.0));
-            // Moved by the user: the plot stays where they left it as the
-            // series grows.
-            plot.move_view(|view, _| Viewport {
-                visible: 5.0,
-                ..view
-            });
-            let left = looks();
-            refit.fit(&plot, "tvl", 14);
-            assert_eq!(looks(), left);
-            // Another series starts over on the whole of it, and is
-            // followed again.
-            refit.fit(&plot, "fees", 14);
-            assert_eq!(looks(), Viewport::showing(14.0));
-            refit.fit(&plot, "fees", 15);
-            assert_eq!(looks(), Viewport::showing(15.0));
-            // A series of one point or none still has a plot to show.
-            refit.fit(&plot, "none", 0);
-            assert_eq!(looks(), Viewport::showing(2.0));
-        });
-        root.dispose();
-    }
 
     #[test]
     fn a_style_is_a_signed_line_with_its_area_filled_or_not() {
