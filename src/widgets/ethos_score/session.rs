@@ -3,7 +3,7 @@
 //! plot, and the search its picker asks Ethos's people with (the widget's
 //! data, described in the parent module).
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -200,19 +200,18 @@ pub(super) fn choices_of(found: &People) -> Vec<Choice> {
 /// What the picker offers before anything is typed: the people Ethos has
 /// a market on, the most traded first, each once.
 pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
-    let mut choices: Vec<Choice> = Vec::new();
-    for person in list
-        .markets
+    let mut known = HashSet::new();
+    list.markets
         .iter()
         .filter_map(|market| market.subject.as_ref())
-    {
-        if let Some(choice) = Choice::of(person)
-            && !choices.iter().any(|known| known.userkey == choice.userkey)
-        {
-            choices.push(choice);
-        }
-    }
-    choices
+        .filter(|person| {
+            person
+                .userkey
+                .as_deref()
+                .is_some_and(|key| known.insert(key))
+        })
+        .filter_map(Choice::of)
+        .collect()
 }
 
 /// The picker's search: from [`SEARCH_MIN`] characters on, it asks
