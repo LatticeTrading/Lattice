@@ -3,17 +3,12 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
-use nsh_core::{
-    element::Root,
-    platform::{Idiom, Os},
-    prelude::*,
-    time::Clock,
-};
-use nsh_engine::{EngineConfig, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use nsh_core::prelude::*;
+use nsh_engine::HttpRequest;
+use nsh_testing::{Headless, StubReply, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
@@ -24,12 +19,15 @@ use super::{
 };
 use crate::{
     data::ferris::fear_greed::{Band, FearGreed, REFRESH, Reading, SOURCE_URL},
+    layout,
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
         common::{
             choice::Choice,
-            defillama::workspace_of,
+            ferris_bench::{
+                FERRIS, Routes, answer, asked, start, start_manual, workspace, workspace_of,
+            },
             figures::{NONE, Sign},
             plot::{GRID_ROWS, Prices, Range},
         },
@@ -288,8 +286,6 @@ fn the_gauge_fits_its_room_and_puts_a_value_along_its_ring() {
     );
 }
 
-/// A Ferris no test reaches.
-const FERRIS: &str = "https://ferris.test";
 /// The stubbed index's latest day (2026-12-20), in days since the epoch,
 /// and how many days of history it has before two it skipped.
 const LATEST_DAY: u64 = 20_807;
@@ -316,7 +312,7 @@ const DOWN: u8 = 2;
 
 /// What the stubbed Ferris says of the index, as the live one does (its
 /// shape read off it on 2026-12-20).
-fn reply(stale: bool) -> Value {
+fn index_reply(stale: bool) -> Value {
     let day_ms = |ago: u64| (LATEST_DAY - ago) * 86_400_000;
     let reading = |ago: u64| {
         json!({
@@ -345,63 +341,27 @@ fn reply(stale: bool) -> Value {
     })
 }
 
-/// The app rooted at `root` over a stubbed Ferris, the stub network, which
-/// keeps the requests made, and how the stub answers ([`FRESH`], [`STALE`]
-/// or [`DOWN`]), which a test may change.
-fn start(root: Root, answers: u8) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    start_on(root, answers, Clock::system())
-}
-
-/// [`start`] on a clock that moves only when the test moves it
-/// (`Headless::run_for`), for what happens over minutes.
-fn start_manual(root: Root, answers: u8) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    start_on(root, answers, Clock::manual(SystemTime::now()))
-}
-
-fn start_on(root: Root, answers: u8, clock: Clock) -> (Headless, Arc<StubNetwork>, Arc<AtomicU8>) {
-    let answers = Arc::new(AtomicU8::new(answers));
-    let stub = {
-        let answers = answers.clone();
-        move |_request: HttpRequest, sent: StubReply| {
-            let (status, answer) = match answers.load(Ordering::SeqCst) {
-                DOWN => (
-                    502,
-                    json!({ "code": "UPSTREAM_ERROR", "message": "alternative.me did not answer" }),
-                ),
-                answers => (200, reply(answers == STALE)),
-            };
-            let mut response = StubResponse::default();
-            response.status = status;
-            response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
-            sent.send(response);
-        }
+/// The stubbed Ferris's route of the index, answering as `answers` says
+/// ([`FRESH`], [`STALE`] or [`DOWN`]), which a test may change.
+fn routes(answers: &Arc<AtomicU8>) -> Routes {
+    let answers = answers.clone();
+    let stub = move |_request: HttpRequest, reply: StubReply| match answers.load(Ordering::SeqCst) {
+        DOWN => answer(
+            reply,
+            502,
+            &json!({ "code": "UPSTREAM_ERROR", "message": "alternative.me did not answer" }),
+        ),
+        answers => answer(reply, 200, &index_reply(answers == STALE)),
     };
-    let network = Arc::new(
-        StubNetwork::new([(
-            format!("GET {FERRIS}/v1/fear-greed*"),
-            StubRoute::Handler(Arc::new(stub)),
-        )])
-        .with_clock(clock.clone()),
-    );
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.clock = clock;
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let app = Headless::start(config).expect("the app starts");
-    (app, network, answers)
+    vec![(
+        format!("GET {FERRIS}/v1/fear-greed*"),
+        StubRoute::Handler(Arc::new(stub)),
+    )]
 }
 
-/// What was asked of the stubbed Ferris so far: each request's path and
-/// query, in order.
-fn asked(network: &StubNetwork) -> Vec<String> {
-    network
-        .requests()
-        .into_iter()
-        .filter_map(|request| request.url.strip_prefix(FERRIS).map(str::to_owned))
-        .collect()
+/// [`routes`] answering as `answers` says, always.
+fn answering(answers: u8) -> Routes {
+    routes(&Arc::new(AtomicU8::new(answers)))
 }
 
 /// One with its defaults: the gauge and the history.
@@ -428,33 +388,10 @@ fn ChartOnly() -> impl IntoElement {
 /// Two side by side.
 #[component]
 fn Pair() -> impl IntoElement {
-    use crate::{
-        data::{DataServices, ferris::FerrisConfig},
-        layout,
-        shell::clock::Clock as BarClock,
-        storage::StoredWorkspace,
-        widgets::picker::Picker,
-    };
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(BarClock::restore());
-    let mut workspace = StoredWorkspace::default();
-    layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, WidgetKind::FearGreed);
-    layout::spawn(&mut workspace, WidgetKind::FearGreed);
-    let workspace = signal(workspace);
-    let picker = Picker::new();
-    services
-        .sessions
-        .follow(move || layout::widget_ids(&workspace.get()));
-    view()
-        .size_full()
-        .flex_col()
-        .child(layout::workspace(workspace, picker))
-        .child(picker.view(workspace))
+    workspace(move |workspace| {
+        layout::spawn(workspace, WidgetKind::FearGreed);
+        layout::spawn(workspace, WidgetKind::FearGreed);
+    })
 }
 
 /// Whether the part `id` of the widget reads `read`.
@@ -492,7 +429,7 @@ fn credited(app: &Headless) -> bool {
 
 #[test]
 fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
-    let (mut app, network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
 
     // The gauge: the latest reading, what it is called, and the readings
     // of a day, a week and a month before.
@@ -543,7 +480,7 @@ fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
 
 #[test]
 fn a_range_is_cut_from_the_one_reply() {
-    let (mut app, network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
     app.wait_for("id:fear-greed-change >> text:-12").unwrap();
 
     // From the badge's menu, which marks the range plotted.
@@ -578,7 +515,7 @@ fn a_range_is_cut_from_the_one_reply() {
 #[test]
 fn every_layout_credits_alternative_me() {
     // Both, in a wide pane: the gauge beside the plot.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(FRESH));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     let (body, _) = room(&app, "body");
     assert!(body >= SIDE_FROM);
@@ -644,7 +581,7 @@ fn every_layout_credits_alternative_me() {
 
 #[test]
 fn a_saved_layout_and_range_show_as_saved() {
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<GaugeOnly>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<GaugeOnly>(), answering(FRESH));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     assert!(laid(&app, "gauge-pane") && !laid(&app, "chart-pane"));
     // The gauge has the body to itself: the dial over its rows.
@@ -652,7 +589,7 @@ fn a_saved_layout_and_range_show_as_saved() {
     assert!(reads(&app, "last-week", "27"));
     assert!(credited(&app));
 
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<ChartOnly>(), FRESH);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<ChartOnly>(), answering(FRESH));
     app.wait_for("id:fear-greed-change >> text:-37").unwrap();
     assert!(reads(&app, "range", "90D"));
     assert!(!laid(&app, "gauge-pane") && laid(&app, "chart-pane"));
@@ -663,7 +600,7 @@ fn a_saved_layout_and_range_show_as_saved() {
 #[test]
 fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
     // Ferris's last good copy: all of it shows, under a hint.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), STALE);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(STALE));
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
     app.wait_for("id:fear-greed-notice >> text:/alternative\\.me is not answering/")
         .unwrap();
@@ -678,7 +615,7 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
     assert!(credited(&app));
 
     // No reply at all: an error, and nothing made up.
-    let (mut app, _network, _answers) = start(nsh_testing::windowed_root::<Index>(), DOWN);
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Index>(), answering(DOWN));
     app.wait_for("id:fear-greed-notice >> text:/Could not load the index/")
         .unwrap();
     assert!(
@@ -696,7 +633,8 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
 
 #[test]
 fn widgets_share_one_request_asked_again_every_ten_minutes() {
-    let (mut app, network, answers) = start_manual(nsh_testing::windowed_root::<Pair>(), FRESH);
+    let answers = Arc::new(AtomicU8::new(FRESH));
+    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Pair>(), routes(&answers));
     app.wait_until("the layout", WAIT, |screen| {
         screen.count("id:fear-greed-value >> text:13").unwrap() == 2
     })

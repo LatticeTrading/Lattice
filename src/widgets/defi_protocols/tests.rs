@@ -14,7 +14,8 @@ use crate::{
         WidgetKind,
         common::{
             choice::Choice as _,
-            defillama::{LATEST_MS, asked, start, workspace_of},
+            defillama::{self, LATEST_MS},
+            ferris_bench::{asked, start, workspace_of},
             figures::NONE,
             table::{self, TableSettings as _, Tone},
         },
@@ -245,7 +246,7 @@ fn names(app: &Headless) -> Vec<String> {
 
 #[test]
 fn the_table_lists_protocols_by_tvl_and_orders_filters_and_searches_them() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>(), defillama::routes());
 
     // Every category, largest first, with what the strip says of them.
     app.wait_for("$108.1B").unwrap();
@@ -368,7 +369,10 @@ fn the_table_lists_protocols_by_tvl_and_orders_filters_and_searches_them() {
 
 #[test]
 fn a_saved_category_and_order_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Filtered>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Filtered>(),
+        defillama::routes(),
+    );
     app.wait_for("$567.1M").unwrap();
     app.wait_for("Name ▴").unwrap();
     assert_eq!(

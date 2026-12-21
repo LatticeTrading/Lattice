@@ -1,30 +1,16 @@
-//! What the tests of the widgets that show Ethos Network's data share: a
-//! stubbed Ferris that answers its Ethos routes as the live one does
-//! (shapes read off it on 2026-12-20), and a workspace of one widget over
-//! it.
+//! What the tests of the widgets that show Ethos Network's data share: the
+//! routes of a stubbed Ferris ([`routes`], [`losing`], for
+//! [`super::ferris_bench`]) that answer as the live one does (shapes read
+//! off it on 2026-12-20).
 
 use std::{sync::Arc, time::Duration};
 
-use nsh_core::{
-    element::Root,
-    platform::{Idiom, Os},
-    prelude::*,
-};
-use nsh_engine::{EngineConfig, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
+use nsh_engine::HttpRequest;
+use nsh_testing::{StubReply, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
-use crate::{
-    data::{DataServices, ferris::FerrisConfig},
-    layout,
-    shell::clock::Clock,
-    storage::StoredWorkspace,
-    widgets::{WidgetKind, WidgetSettings, picker::Picker},
-};
+use super::ferris_bench::{FERRIS, Routes, answer, member, route_of};
 
-/// A Ferris no test reaches: its HTTP is the test's stub network, and
-/// nothing listens where its socket would connect.
-const FERRIS: &str = "https://ferris.test";
 /// When the stubbed Ferris got everything from Ethos.
 const FETCHED_MS: u64 = 1_795_268_687_000;
 /// The start of the latest bar and the latest score, a whole day.
@@ -33,8 +19,8 @@ const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 /// The bars the stubbed Ferris has of a market at an interval shorter
 /// than a week, and of a week.
-pub(crate) const BARS: u64 = 337;
-pub(crate) const WEEKS: u64 = 10;
+const BARS: u64 = 337;
+const WEEKS: u64 = 10;
 
 /// A person as the stubbed Ethos knows them.
 fn person(userkey: &str, name: &str, handle: &str, score: f64, level: &str) -> Value {
@@ -202,13 +188,7 @@ pub(crate) fn trust_range(id: u64) -> Option<(f64, f64)> {
 /// moves evenly from where it began to where it is, each bar opening at
 /// the last one's close; nothing for a market with no bars.
 fn candles_reply(id: u64, query: &[(String, String)]) -> Value {
-    let of = |name: &str, or: &'static str| {
-        query
-            .iter()
-            .find(|(member, _)| member == name)
-            .map_or(or, |(_, value)| value.as_str())
-            .to_owned()
-    };
+    let of = |name: &str, or: &'static str| member(query, name).unwrap_or(or).to_owned();
     let (interval, side) = (of("interval", "1h"), of("side", "trust"));
     let (count, step) = match interval.as_str() {
         "1w" => (WEEKS, 7 * DAY_MS),
@@ -316,28 +296,16 @@ fn search_reply(text: &str) -> Value {
 
 /// Answers the stubbed Ferris's Ethos routes.
 fn stub(request: HttpRequest, reply: StubReply) {
-    let url = url::Url::parse(&request.url).ok();
-    let path = url
-        .as_ref()
-        .map(|url| url.path().replace("%3A", ":"))
-        .unwrap_or_default();
-    let query: Vec<(String, String)> = url
-        .as_ref()
-        .map(|url| url.query_pairs().into_owned().collect())
-        .unwrap_or_default();
-    let of = |name: &str| {
-        query
-            .iter()
-            .find(|(member, _)| member == name)
-            .map(|(_, value)| value.as_str())
-    };
+    let (path, query) = route_of(&request);
+    let path = path.replace("%3A", ":");
+    let of = |name: &str| member(&query, name);
     let missing = |message: &str| (404, json!({ "code": "NOT_FOUND", "message": message }));
     let route: Vec<&str> = path
         .strip_prefix("/v1/ethos/")
         .unwrap_or_default()
         .split('/')
         .collect();
-    let (status, answer) = match route.as_slice() {
+    let (status, body) = match route.as_slice() {
         ["markets"] => (200, markets_reply()),
         ["markets", id, "candles"] => match id.parse() {
             Ok(id) => (200, candles_reply(id, &query)),
@@ -379,111 +347,28 @@ fn stub(request: HttpRequest, reply: StubReply) {
         },
         _ => missing("no such route"),
     };
-    let mut response = StubResponse::default();
-    response.status = status;
-    response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
-    reply.send(response);
+    answer(reply, status, &body);
 }
 
-/// A workspace of one `kind` widget with `saved` as its settings (none:
-/// its defaults), with its data services as the shell provides them, over
-/// the stubbed Ferris. What a test's root component returns.
-pub(crate) fn workspace_of(kind: WidgetKind, saved: Option<Value>) -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(Clock::restore());
-    let mut workspace = StoredWorkspace::default();
-    layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, kind);
-    let widget = layout::widget_ids(&workspace)
-        .into_iter()
-        .next()
-        .expect("the widget just added");
-    if let Some(saved) = saved {
-        let settings = WidgetSettings::read(kind, saved);
-        assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
-    }
-    let workspace = signal(workspace);
-    let picker = Picker::new();
-    services
-        .sessions
-        .follow(move || layout::widget_ids(&workspace.get()));
-    view()
-        .size_full()
-        .flex_col()
-        .child(layout::workspace(workspace, picker))
-        .child(picker.view(workspace))
+/// The stubbed Ferris's Ethos routes.
+pub(crate) fn routes() -> Routes {
+    vec![(
+        format!("GET {FERRIS}/v1/ethos/*"),
+        StubRoute::Handler(Arc::new(stub)),
+    )]
 }
 
-/// The app rooted at `root` over the stubbed Ferris, and the stub network,
-/// which keeps the requests made.
-pub(crate) fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
-    start_on(root, Vec::new())
-}
-
-/// [`start`], with the stubbed Ferris answering what `route` matches (a
-/// glob of a path and query under `/v1/ethos/`) with a `404 NOT_FOUND`
-/// after `delay`: Ethos's, passed on when it lost what it has.
-pub(crate) fn start_losing(
-    root: Root,
-    route: &str,
-    delay: Duration,
-) -> (Headless, Arc<StubNetwork>) {
+/// [`routes`], with what `route` matches (a glob of a path and query under
+/// `/v1/ethos/`) answered with a `404 NOT_FOUND` after `delay`: Ethos's,
+/// passed on when it lost what it has.
+pub(crate) fn losing(route: &str, delay: Duration) -> Routes {
     let mut lost = StubResponse::default();
     lost.status = 404;
     lost.body =
         serde_json::to_vec(&json!({ "code": "NOT_FOUND", "message": "not found on Ethos" }))
             .expect("the answer is JSON");
     lost.delay = delay;
-    start_on(
-        root,
-        vec![(format!("GET {FERRIS}/v1/ethos/{route}"), lost.into())],
-    )
-}
-
-/// The app rooted at `root` over the stubbed Ferris, which answers with
-/// `first` before its routes.
-fn start_on(root: Root, mut first: Vec<(String, StubRoute)>) -> (Headless, Arc<StubNetwork>) {
-    first.push((
-        format!("GET {FERRIS}/v1/ethos/*"),
-        StubRoute::Handler(Arc::new(stub)),
-    ));
-    let network = Arc::new(StubNetwork::new(first));
-    (started(root, network.clone()), network)
-}
-
-/// The app rooted at `root` over a Ferris that answers nothing: every
-/// request fails.
-pub(crate) fn start_unanswered(root: Root) -> Headless {
-    started(root, Arc::new(StubNetwork::new::<StubRoute>([])))
-}
-
-/// The app rooted at `root` over `network`.
-fn started(root: Root, network: Arc<StubNetwork>) -> Headless {
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    Headless::start(config).expect("the app starts")
-}
-
-/// What was asked of the stubbed Ferris's Ethos routes so far: each
-/// request's path and query, in order.
-pub(crate) fn asked(network: &StubNetwork) -> Vec<String> {
-    network
-        .requests()
-        .into_iter()
-        .filter_map(|request| {
-            request
-                .url
-                .strip_prefix(FERRIS)
-                .filter(|path| path.starts_with("/v1/ethos/"))
-                .map(str::to_owned)
-        })
-        .collect()
+    let mut answered = vec![(format!("GET {FERRIS}/v1/ethos/{route}"), lost.into())];
+    answered.extend(routes());
+    answered
 }

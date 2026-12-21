@@ -13,7 +13,8 @@ use crate::{
         WidgetKind,
         common::{
             choice::Choice,
-            defillama::{DAYS, LATEST_TVL, asked, day_tvl, start, workspace_of},
+            defillama::{self, DAYS, LATEST_TVL, day_tvl},
+            ferris_bench::{asked, start, workspace_of},
             figures::{NONE, Sign},
             plot::{Mode, Range},
             request::Standing,
@@ -282,7 +283,10 @@ fn moved_since(ago: u64) -> String {
 
 #[test]
 fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        defillama::routes(),
+    );
 
     // A year of Hyperliquid's TVL by default: its latest figure, how far it
     // moved since the range began, and where it is.
@@ -342,7 +346,10 @@ fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
 
 #[test]
 fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        defillama::routes(),
+    );
     app.wait_for("id:protocol-tvl-value >> text:$7.151B")
         .unwrap();
 
@@ -410,13 +417,16 @@ fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
 
 #[test]
 fn a_protocol_with_no_tvl_or_that_is_not_listed_says_so() {
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unlocked>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unlocked>(),
+        defillama::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     assert!(reads(&app, "protocol", "Variational"));
     assert!(reads(&app, "value", NONE));
     assert!(reads(&app, "chains", "No chain breakdown"));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>());
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>(), defillama::routes());
     app.wait_for(UNLISTED).unwrap();
     // Until DefiLlama names it, it goes by its slug's words.
     assert!(reads(&app, "protocol", "Nowhere"));

@@ -13,11 +13,13 @@
 //! that says a change is colored ([`figures`]), a grid of figures' cells
 //! ([`stats`]), a sortable table of a list's rows ([`table`]), and what
 //! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
-//! ([`ethos`]) share. Then the rows that connect a wallet and enable an
-//! exchange for it, with the strips a widget says something in
-//! ([`access`], the Everything Bar's wallet panel's too), and how an order
-//! is typed and said wherever one is sent from ([`orders`]; the tests of
-//! the widgets that send one share [`trade_bench`]).
+//! ([`ethos`]) share (their tests share [`ferris_bench`], a stubbed
+//! Ferris each source's bench gives its routes to: [`defillama`],
+//! [`ethos_bench`], `bitcoin::testing`). Then the rows that connect a
+//! wallet and enable an exchange for it, with the strips a widget says
+//! something in ([`access`], the Everything Bar's wallet panel's too), and
+//! how an order is typed and said wherever one is sent from ([`orders`];
+//! the tests of the widgets that send one share [`trade_bench`]).
 //! [`Shared`] (signals of big values) and [`Keyed`] (watches and leases kept
 //! in step with what is wanted) are the data layer's, named here too for
 //! the widgets that use them. What every widget needs (app-wide controls,
@@ -35,6 +37,8 @@ pub(crate) mod ethos;
 #[cfg(test)]
 pub(crate) mod ethos_bench;
 mod exchange_logo;
+#[cfg(test)]
+pub(crate) mod ferris_bench;
 pub(crate) mod figures;
 mod market_chooser;
 mod market_picker;

@@ -16,11 +16,9 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::testing::{
-                HASHRATE_STEP, LATEST_HASHRATE, Mood, asked, asked_times, hashrate_days, start,
-                start_as, start_manual, tabbed, workspace_of,
-            },
+            bitcoin::testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
             choice::Choice,
+            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
             figures::{NONE, Sign},
         },
     },
@@ -301,7 +299,10 @@ fn rose_over(period: &str) -> String {
 
 #[test]
 fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Well),
+    );
 
     // The hashrate over a year by default: its latest day's and how far it
     // rose.
@@ -353,7 +354,13 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
 
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["difficulty-adjustment", "hashrate?period=1y"]);
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/difficulty-adjustment",
+            "/v1/bitcoin/hashrate?period=1y"
+        ]
+    );
 
     // The difficulty is read off the same reply.
     app.press("id:bitcoin-hashrate-measure").unwrap();
@@ -381,8 +388,11 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
     ))
     .unwrap();
     assert!(reads(&app, "period", "3M"));
-    assert_eq!(asked_times(&network, "hashrate?period=3m"), 1);
-    assert_eq!(asked_times(&network, "difficulty-adjustment"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
+    assert_eq!(
+        asked_times(&network, "/v1/bitcoin/difficulty-adjustment"),
+        1
+    );
 
     // The settings panel hides the epoch.
     app.press("Widget settings").unwrap();
@@ -409,25 +419,34 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
 
 #[test]
 fn a_saved_period_and_measure_are_charted_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Plain>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Plain>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:134.7T")
         .unwrap();
     assert!(reads(&app, "period", "3M"));
     assert!(reads(&app, "measure", "Difficulty"));
     assert!(!app.screen().matches("id:bitcoin-hashrate-epoch").unwrap());
-    assert_eq!(asked_times(&network, "hashrate?period=3m"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
 }
 
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-warning >> text:mempool.space is not answering: showing the last hashrate and difficulty epoch Lattice's backend has.")
         .unwrap();
     assert!(reads(&app, "due-value", "6d 8h"));
 
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Charting>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for(UNAVAILABLE).unwrap();
     assert!(
         app.screen()
@@ -443,14 +462,17 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 
 #[test]
 fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
-    const EPOCH: &str = "difficulty-adjustment";
+    const EPOCH: &str = "/v1/bitcoin/difficulty-adjustment";
     let warned = |app: &Headless, what: &str| {
         app.screen()
             .texts()
             .iter()
             .any(|text| text.contains(&format!("Could not load the {what}")))
     };
-    let (mut app, network) = start_as(nsh_testing::windowed_root::<Plain>(), Mood::Limited);
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Plain>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for(UNAVAILABLE).unwrap();
     assert!(warned(&app, "hashrate"));
     assert!(!warned(&app, "difficulty epoch"));
@@ -486,13 +508,16 @@ fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
 
 #[test]
 fn the_epoch_is_asked_again_every_minute_and_the_hashrate_every_ten() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
         .unwrap();
-    const EPOCH: &str = "difficulty-adjustment";
-    const YEAR: &str = "hashrate?period=1y";
+    const EPOCH: &str = "/v1/bitcoin/difficulty-adjustment";
+    const YEAR: &str = "/v1/bitcoin/hashrate?period=1y";
     assert_eq!(
         (asked_times(&network, EPOCH), asked_times(&network, YEAR)),
         (1, 1)
@@ -509,7 +534,10 @@ fn the_epoch_is_asked_again_every_minute_and_the_hashrate_every_ten() {
 
 #[test]
 fn two_widgets_share_their_requests() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Twice>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Twice>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.press("id:pane-tab-1-1").unwrap();
@@ -520,5 +548,11 @@ fn two_widgets_share_their_requests() {
         .unwrap();
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["difficulty-adjustment", "hashrate?period=1y"]);
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/difficulty-adjustment",
+            "/v1/bitcoin/hashrate?period=1y"
+        ]
+    );
 }

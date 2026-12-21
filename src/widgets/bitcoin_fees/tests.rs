@@ -13,9 +13,8 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::testing::{
-                Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
-            },
+            bitcoin::testing::{self, Mood},
+            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
             figures::NONE,
         },
     },
@@ -263,7 +262,10 @@ fn reads(app: &Headless, id: &str, read: &str) -> bool {
 
 #[test]
 fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Watching>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Watching>(),
+        testing::routes(Mood::Well),
+    );
 
     // The recommended rates, their fractions kept.
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
@@ -335,7 +337,7 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
     // One request each.
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["fees", "mempool"]);
+    assert_eq!(requests, ["/v1/bitcoin/fees", "/v1/bitcoin/mempool"]);
 
     // The credit opens mempool.space.
     app.press("label:Open mempool.space").unwrap();
@@ -348,7 +350,10 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
 
 #[test]
 fn the_projected_blocks_are_hidden_and_shown_from_the_settings_panel() {
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Brief>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Brief>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
     assert!(!app.screen().matches("id:bitcoin-fees-blocks").unwrap());
@@ -370,7 +375,10 @@ fn the_projected_blocks_are_hidden_and_shown_from_the_settings_panel() {
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
     // Ferris's last good copy: everything shows, under a hint.
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Watching>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Watching>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
     app.wait_for("id:bitcoin-fees-warning >> text:mempool.space is not answering: showing the last fee rates and mempool Lattice's backend has.")
@@ -379,7 +387,10 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
     assert!(reads(&app, "block-0", "~10m"));
 
     // No copy at all: dashes, and what Ferris said.
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Watching>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Watching>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for("id:bitcoin-fees-warning").unwrap();
     app.wait_until("the warning", WAIT, |screen| {
         screen
@@ -401,32 +412,39 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 
 #[test]
 fn the_rates_are_asked_again_every_half_minute() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Watching>());
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Watching>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
-    assert_eq!(asked_times(&network, "fees"), 1);
-    assert_eq!(asked_times(&network, "mempool"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/mempool"), 1);
 
     // Not before its time.
     app.run_for(Duration::from_secs(20)).unwrap();
-    assert_eq!(asked_times(&network, "fees"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
     app.run_for(Duration::from_secs(15)).unwrap();
-    assert_eq!(asked_times(&network, "fees"), 2);
-    assert_eq!(asked_times(&network, "mempool"), 2);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 2);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/mempool"), 2);
     app.run_for(Duration::from_secs(30)).unwrap();
-    assert_eq!(asked_times(&network, "fees"), 3);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 3);
 }
 
 #[test]
 fn a_hidden_widget_keeps_its_watch_and_shows_what_came_once_revealed() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Behind>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Behind>(),
+        testing::routes(Mood::Well),
+    );
 
     // The mempool's tab shows; the fees behind it asked for its data all
     // the same.
     app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
         .unwrap();
     app.wait_until("the hidden widget's requests", WAIT, |_| {
-        asked_times(&network, "fees") == 1 && asked_times(&network, "mempool") == 1
+        asked_times(&network, "/v1/bitcoin/fees") == 1
+            && asked_times(&network, "/v1/bitcoin/mempool") == 1
     })
     .unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
@@ -436,12 +454,15 @@ fn a_hidden_widget_keeps_its_watch_and_shows_what_came_once_revealed() {
     app.press("id:pane-tab-1-1").unwrap();
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
-    assert_eq!(asked_times(&network, "fees"), 1);
+    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
 }
 
 #[test]
 fn two_widgets_share_one_request() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Twice>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Twice>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
     app.press("id:pane-tab-1-1").unwrap();
@@ -450,5 +471,5 @@ fn two_widgets_share_one_request() {
         .unwrap();
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["fees", "mempool"]);
+    assert_eq!(requests, ["/v1/bitcoin/fees", "/v1/bitcoin/mempool"]);
 }

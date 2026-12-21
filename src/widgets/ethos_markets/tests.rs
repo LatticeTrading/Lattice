@@ -15,7 +15,8 @@ use crate::{
         common::{
             choice::Choice as _,
             ethos::Unit,
-            ethos_bench::{asked, start, start_losing, workspace_of},
+            ethos_bench,
+            ferris_bench::{asked, start, workspace_of},
             figures::NONE,
             table::{TableSettings as _, Tone},
         },
@@ -252,7 +253,10 @@ const NARROWEST: f32 = 872.0;
 
 #[test]
 fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        ethos_bench::routes(),
+    );
 
     // Every market, the most traded first, with what the strip says.
     app.wait_for("0.4145").unwrap();
@@ -372,7 +376,10 @@ fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
 
 #[test]
 fn a_saved_order_and_unit_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Scored>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Scored>(),
+        ethos_bench::routes(),
+    );
     app.wait_for("$14.50").unwrap();
     app.wait_for("Score ▾").unwrap();
     assert_eq!(
@@ -386,10 +393,9 @@ fn a_saved_order_and_unit_are_listed_as_saved() {
 fn a_list_ethos_lost_is_a_failure_that_says_so() {
     // Ferris passes Ethos's `404` on as `NOT_FOUND`: the markets exist, so
     // it is a failure, not a list of nothing.
-    let (mut app, _network) = start_losing(
+    let (mut app, _network) = start(
         nsh_testing::windowed_root::<Listing>(),
-        "markets?*",
-        std::time::Duration::ZERO,
+        ethos_bench::losing("markets?*", std::time::Duration::ZERO),
     );
     app.wait_for("id:ethos-markets-warning >> text:Could not load the markets: not found on Ethos")
         .unwrap();

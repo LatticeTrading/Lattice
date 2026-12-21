@@ -317,7 +317,14 @@ mod tests {
         layout,
         shell::clock::Clock,
         storage::StoredWorkspace,
-        widgets::{WidgetKind, common::defillama::start, picker::Picker},
+        widgets::{
+            WidgetKind,
+            common::{
+                defillama,
+                ferris_bench::{FERRIS, start},
+            },
+            picker::Picker,
+        },
     };
 
     /// The window's width under which [`Tabbed`] shows its second tab.
@@ -330,7 +337,7 @@ mod tests {
     #[component]
     fn Tabbed() -> impl IntoElement {
         let services = DataServices::provide_with(FerrisConfig {
-            http_base: "https://ferris.test".to_owned(),
+            http_base: FERRIS.to_owned(),
             ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
             ..FerrisConfig::production()
         });
@@ -362,7 +369,8 @@ mod tests {
 
     #[test]
     fn a_menu_is_closed_when_its_tab_is_hidden() {
-        let (mut app, _network) = start(nsh_testing::windowed_root::<Tabbed>());
+        let (mut app, _network) =
+            start(nsh_testing::windowed_root::<Tabbed>(), defillama::routes());
         let open = |app: &nsh_testing::Headless| {
             app.screen().matches("id:protocol-tvl-range-menu").unwrap()
         };

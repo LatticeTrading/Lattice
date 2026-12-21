@@ -18,7 +18,8 @@ use crate::{
         WidgetKind,
         common::{
             choice::Choice,
-            ethos_bench::{asked, start, start_losing, trust_range, workspace_of},
+            ethos_bench::{self, trust_range},
+            ferris_bench::{asked, start, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
         },
@@ -245,7 +246,10 @@ fn moved(id: u64, distrust: bool) -> String {
 
 #[test]
 fn the_plot_shows_the_series_its_badges_and_settings_pick() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
 
     // Trust in Ethos, an hour a bar, by default: the latest price, how far
     // it moved over the two weeks of bars, and what its market holds.
@@ -340,7 +344,10 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
 
 #[test]
 fn the_market_badge_opens_the_picker_which_lists_and_narrows_the_markets() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Charting>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
     app.wait_for("id:ethos-market-value >> text:0.9120")
         .unwrap();
 
@@ -400,14 +407,20 @@ fn the_market_badge_opens_the_picker_which_lists_and_narrows_the_markets() {
 
 #[test]
 fn a_market_with_no_history_or_that_is_not_listed_says_so() {
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Untraded>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Untraded>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-market-market >> text:Market 31")
         .unwrap();
     assert!(reads(&app, "value", NONE));
     assert!(reads(&app, "details", "Backing 0.00 WHUF"));
 
-    let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>());
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Unknown>(),
+        ethos_bench::routes(),
+    );
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-market-details >> text:Ethos lists no such market")
         .unwrap();
@@ -418,10 +431,9 @@ fn a_market_with_no_history_or_that_is_not_listed_says_so() {
 fn a_history_or_a_list_ethos_lost_is_a_failure_that_says_so() {
     // A market Ethos does not have answers with no bars: a `404` on its
     // bars is Ethos losing them.
-    let (mut app, _network) = start_losing(
+    let (mut app, _network) = start(
         nsh_testing::windowed_root::<Charting>(),
-        "markets/*/candles*",
-        Duration::ZERO,
+        ethos_bench::losing("markets/*/candles*", Duration::ZERO),
     );
     app.wait_for(
         "id:ethos-market-warning >> text:Could not load the price history: not found on Ethos",
@@ -430,10 +442,9 @@ fn a_history_or_a_list_ethos_lost_is_a_failure_that_says_so() {
     app.wait_for(UNAVAILABLE).unwrap();
 
     // The markets lost, the strip and the picker say so.
-    let (mut app, _network) = start_losing(
+    let (mut app, _network) = start(
         nsh_testing::windowed_root::<Charting>(),
-        "markets?*",
-        Duration::ZERO,
+        ethos_bench::losing("markets?*", Duration::ZERO),
     );
     app.wait_for("id:ethos-market-warning >> text:Could not load the markets: not found on Ethos")
         .unwrap();

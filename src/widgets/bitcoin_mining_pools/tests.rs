@@ -15,10 +15,9 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::testing::{
-                Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
-            },
+            bitcoin::testing::{self, Mood},
             choice::Choice as _,
+            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
             figures::NONE,
             table::{self, TableSettings as _, Tone},
         },
@@ -267,7 +266,10 @@ fn names(app: &Headless) -> Vec<String> {
 
 #[test]
 fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Listing>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Well),
+    );
 
     // A week's pools, most blocks first, with what the bar and the strip
     // say of them.
@@ -285,7 +287,7 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
     assert!(reads(&app, "credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY));
     assert!(!app.shows("mempool.space is not answering"));
-    assert_eq!(asked(&network), ["mining/pools?period=1w"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
 
     // The titles sit side by side across the table, which fills its pane.
     let (table_left, table_width) = span(&app, "bitcoin-mining-pools-table");
@@ -322,7 +324,7 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
         ["F2Pool", "Foundry USA", "AntPool", "Braiins Solo"]
     );
     // An order asks nothing.
-    assert_eq!(asked(&network), ["mining/pools?period=1w"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
 
     // Another period is another request.
     app.press("label:Period").unwrap();
@@ -332,7 +334,10 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
     assert!(app.shows("944"));
     assert_eq!(
         asked(&network),
-        ["mining/pools?period=1w", "mining/pools?period=1m"]
+        [
+            "/v1/bitcoin/mining/pools?period=1w",
+            "/v1/bitcoin/mining/pools?period=1m"
+        ]
     );
 
     // The credit opens mempool.space's own ranking.
@@ -349,24 +354,33 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
 
 #[test]
 fn a_saved_period_and_order_are_listed_as_saved() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Named>());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Named>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("Pool ▴").unwrap();
     app.wait_for("Foundry USA").unwrap();
     assert_eq!(
         names(&app),
         ["AntPool", "Braiins Solo", "F2Pool", "Foundry USA"]
     );
-    assert_eq!(asked(&network), ["mining/pools?period=1y"]);
+    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1y"]);
 }
 
 #[test]
 fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Listing>(), Mood::Stale);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Stale),
+    );
     app.wait_for("Foundry USA").unwrap();
     app.wait_for("id:bitcoin-mining-pools-warning >> text:mempool.space is not answering: showing the last mining pools Lattice's backend has.")
         .unwrap();
 
-    let (mut app, _network) = start_as(nsh_testing::windowed_root::<Listing>(), Mood::Limited);
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        testing::routes(Mood::Limited),
+    );
     app.wait_for("id:bitcoin-mining-pools-warning").unwrap();
     app.wait_until("the warning", WAIT, |screen| {
         screen.texts().iter().any(|text| {
@@ -380,9 +394,12 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 
 #[test]
 fn the_ranking_is_asked_again_every_ten_minutes_and_shared() {
-    let (mut app, network) = start_manual(nsh_testing::windowed_root::<Twice>());
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Twice>(),
+        testing::routes(Mood::Well),
+    );
     app.wait_for("Foundry USA").unwrap();
-    const WEEK: &str = "mining/pools?period=1w";
+    const WEEK: &str = "/v1/bitcoin/mining/pools?period=1w";
     // Two widgets, one request.
     assert_eq!(asked(&network), [WEEK]);
     app.run_for(Duration::from_secs(9 * 60)).unwrap();

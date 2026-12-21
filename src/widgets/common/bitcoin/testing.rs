@@ -1,33 +1,17 @@
-//! What the tests of the widgets that show Bitcoin's network share: a
-//! stubbed Ferris that answers its Bitcoin routes as the live one does
-//! (shapes and figures read off it on 2026-12-20, its lists cut short),
-//! and the app over it. The workspace of one widget is the DefiLlama
-//! tests' ([`workspace_of`]); [`tabbed`] is one of two widgets in a pane,
-//! the first behind the second.
+//! What the tests of the widgets that show Bitcoin's network share: the
+//! routes of a stubbed Ferris ([`routes`], for
+//! [`crate::widgets::common::ferris_bench`]) that answer as the live one
+//! does (shapes and figures read off it on 2026-12-20, its lists cut
+//! short), and what they answer ([`answered`]).
 
 use std::sync::Arc;
 
-use nsh_core::{
-    element::Root,
-    platform::{Idiom, Os},
-    prelude::*,
-    time::Clock,
-};
-use nsh_engine::{EngineConfig, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
+use nsh_engine::HttpRequest;
+use nsh_testing::{StubReply, StubRoute};
 use serde_json::{Value, json};
 
-pub(crate) use crate::widgets::common::defillama::workspace_of;
-use crate::{
-    data::{DataServices, ferris::FerrisConfig},
-    layout,
-    shell::clock::Clock as BarClock,
-    storage::StoredWorkspace,
-    widgets::{WidgetKind, picker::Picker},
-};
+use crate::widgets::common::ferris_bench::{FERRIS, Routes, answer, member, route_of};
 
-/// The Ferris [`workspace_of`] asks: no test reaches it.
-const FERRIS: &str = "https://ferris.test";
 /// A day and a minute, in milliseconds.
 const DAY_MS: u64 = 86_400_000;
 const MINUTE_MS: u64 = 60_000;
@@ -56,13 +40,13 @@ pub(crate) enum Mood {
     Limited,
 }
 
-/// What every reply says of itself, credited to `page`.
-fn credited(page: &str, mood: Mood, mut reply: Value) -> Value {
+/// What every reply says of itself, credited to `page`, fresh.
+fn credited(page: &str, mut reply: Value) -> Value {
     let members = reply.as_object_mut().expect("a reply is an object");
     members.insert("source".to_owned(), json!("mempool.space"));
     members.insert("sourceUrl".to_owned(), json!(page));
     members.insert("fetchedAt".to_owned(), json!(FETCHED_MS));
-    members.insert("stale".to_owned(), json!(mood == Mood::Stale));
+    members.insert("stale".to_owned(), json!(false));
     reply
 }
 
@@ -222,34 +206,31 @@ fn pools(period: &str) -> Value {
     })
 }
 
+/// What the stubbed Ferris answers at `path` (under `/v1/bitcoin/`) for
+/// `period` while mempool.space answers it; nothing at a path it has no
+/// route for.
+pub(crate) fn answered(path: &str, period: &str) -> Option<Value> {
+    let (page, body) = match path {
+        "fees" => ("https://mempool.space", fees()),
+        "mempool" => ("https://mempool.space", mempool()),
+        "mempool/history" => ("https://mempool.space/graphs/mempool", history(period)),
+        "hashrate" => (
+            "https://mempool.space/graphs/mining/hashrate-difficulty",
+            hashrate(period),
+        ),
+        "difficulty-adjustment" => ("https://mempool.space/mining", epoch()),
+        "mining/pools" => ("https://mempool.space/graphs/mining/pools", pools(period)),
+        _ => return None,
+    };
+    Some(credited(page, body))
+}
+
 /// Answers the stubbed Ferris's Bitcoin routes in `mood`.
 fn stub(mood: Mood, request: &HttpRequest, reply: StubReply) {
-    let url = url::Url::parse(&request.url).ok();
-    let path = url
-        .as_ref()
-        .map(|url| url.path().to_owned())
-        .unwrap_or_default();
-    let period = url
-        .as_ref()
-        .and_then(|url| {
-            url.query_pairs()
-                .find(|(name, _)| name == "period")
-                .map(|(_, period)| period.into_owned())
-        })
-        .unwrap_or_default();
-    let answer = match path.strip_prefix("/v1/bitcoin/").unwrap_or_default() {
-        "fees" => Some(("https://mempool.space", fees())),
-        "mempool" => Some(("https://mempool.space", mempool())),
-        "mempool/history" => Some(("https://mempool.space/graphs/mempool", history(&period))),
-        "hashrate" => Some((
-            "https://mempool.space/graphs/mining/hashrate-difficulty",
-            hashrate(&period),
-        )),
-        "difficulty-adjustment" => Some(("https://mempool.space/mining", epoch())),
-        "mining/pools" => Some(("https://mempool.space/graphs/mining/pools", pools(&period))),
-        _ => None,
-    };
-    let (status, answer) = match (mood, answer) {
+    let (path, query) = route_of(request);
+    let path = path.strip_prefix("/v1/bitcoin/").unwrap_or_default();
+    let period = member(&query, "period").unwrap_or_default();
+    let (status, body) = match (mood, answered(path, period)) {
         (Mood::Limited, _) => (
             503,
             json!({
@@ -257,106 +238,22 @@ fn stub(mood: Mood, request: &HttpRequest, reply: StubReply) {
                 "message": "mempool.space's request budget is spent",
             }),
         ),
-        (_, Some((page, answer))) => (200, credited(page, mood, answer)),
+        (_, Some(mut body)) => {
+            body["stale"] = json!(mood == Mood::Stale);
+            (200, body)
+        }
         (_, None) => (
             404,
             json!({ "code": "NOT_FOUND", "message": "no such route" }),
         ),
     };
-    let mut response = StubResponse::default();
-    response.status = status;
-    response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
-    reply.send(response);
+    answer(reply, status, &body);
 }
 
-/// A workspace of one pane with two tabs, a `behind` widget and a `shown`
-/// one, each with its default settings: the second is the active tab, so
-/// the first is hidden until its tab (`pane-tab-1-1`) is pressed.
-pub(crate) fn tabbed(behind: WidgetKind, shown: WidgetKind) -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(BarClock::restore());
-    let mut workspace = StoredWorkspace::default();
-    layout::normalize(&mut workspace);
-    layout::spawn(&mut workspace, behind);
-    layout::add_tab(&mut workspace, 1, shown);
-    assert_eq!(layout::widget_ids(&workspace).len(), 2);
-    let workspace = signal(workspace);
-    let picker = Picker::new();
-    services
-        .sessions
-        .follow(move || layout::widget_ids(&workspace.get()));
-    view()
-        .size_full()
-        .flex_col()
-        .child(layout::workspace(workspace, picker))
-        .child(picker.view(workspace))
-}
-
-/// The app rooted at `root` over the stubbed Ferris, and the stub network,
-/// which keeps the requests made.
-pub(crate) fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
-    start_in(root, Mood::Well, Clock::system())
-}
-
-/// [`start`] over a Ferris that answers in `mood`.
-pub(crate) fn start_as(root: Root, mood: Mood) -> (Headless, Arc<StubNetwork>) {
-    start_in(root, mood, Clock::system())
-}
-
-/// [`start`] on a clock that moves only when the test moves it
-/// (`Headless::run_for`), for what is asked again over minutes.
-pub(crate) fn start_manual(root: Root) -> (Headless, Arc<StubNetwork>) {
-    start_in(
-        root,
-        Mood::Well,
-        Clock::manual(std::time::SystemTime::now()),
-    )
-}
-
-fn start_in(root: Root, mood: Mood, clock: Clock) -> (Headless, Arc<StubNetwork>) {
-    let network = Arc::new(
-        StubNetwork::new([(
-            format!("GET {FERRIS}/v1/bitcoin/*"),
-            StubRoute::Handler(Arc::new(move |request, reply| stub(mood, &request, reply))),
-        )])
-        .with_clock(clock.clone()),
-    );
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.clock = clock;
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let app = Headless::start(config).expect("the app starts");
-    (app, network)
-}
-
-/// What was asked of the stubbed Ferris's Bitcoin routes so far: each
-/// request's path and query under `/v1/bitcoin/`, in order.
-pub(crate) fn asked(network: &StubNetwork) -> Vec<String> {
-    network
-        .requests()
-        .into_iter()
-        .filter_map(|request| {
-            request
-                .url
-                .strip_prefix(FERRIS)
-                .and_then(|path| path.strip_prefix("/v1/bitcoin/"))
-                .map(str::to_owned)
-        })
-        .collect()
-}
-
-/// How many times `route` (a path and query under `/v1/bitcoin/`) was
-/// asked so far.
-pub(crate) fn asked_times(network: &StubNetwork, route: &str) -> usize {
-    asked(network)
-        .iter()
-        .filter(|asked| asked.as_str() == route)
-        .count()
+/// The stubbed Ferris's Bitcoin routes, answered in `mood`.
+pub(crate) fn routes(mood: Mood) -> Routes {
+    vec![(
+        format!("GET {FERRIS}/v1/bitcoin/*"),
+        StubRoute::Handler(Arc::new(move |request, reply| stub(mood, &request, reply))),
+    )]
 }
