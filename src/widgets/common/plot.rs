@@ -214,6 +214,12 @@ impl Plot {
     pub(super) fn resize_pane(&self, at: usize, height: f32) {
         let (_, room) = self.room.get();
         let wanted = panes::share_drawing(room, &self.shares.borrow(), at, height);
+        self.set_pane_share(at, wanted);
+    }
+
+    /// Gives pane `at` `wanted` of the plot's height ([`share`]): what a
+    /// cancelled drag of its divider puts back.
+    pub(super) fn set_pane_share(&self, at: usize, wanted: f32) {
         match self.shares.borrow_mut().get_mut(at) {
             Some(held) => *held = wanted,
             None => return,

@@ -13,7 +13,7 @@ use nsh_core::{
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{
     DragOptions, Headless, MemoryStorage, Screen, StubNetwork, StubReply, StubResponse, StubRoute,
-    WAIT,
+    TouchAction, TouchPointer, WAIT,
 };
 use serde_json::{Value, json};
 
@@ -3566,6 +3566,33 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     assert_eq!(taller.size.height.0, (share as f32 * room).round());
     assert_eq!(taller.origin.y.0 + taller.size.height.0, top + room);
     assert_eq!(saved()[0].get("height"), None);
+
+    // A drag the system cancels puts the pane back as tall as it was, on
+    // the share its indicator saved.
+    let down = TouchAction::Down {
+        target: "id:chart-pane-1-divider".into(),
+        position: Some(Point::new(px(20.0), px(3.0))),
+    };
+    let up = TouchAction::Move {
+        position: Point::new(px(20.0), px(-27.0)),
+    };
+    app.touch(&[TouchPointer::new(1, vec![down, up])]).unwrap();
+    let tall_as = |height: f32| {
+        move |screen: &Screen| {
+            let mut nodes = screen.layout_nodes().into_iter();
+            nodes.any(|node| {
+                node.test_id.as_deref() == Some("chart-pane-1")
+                    && node.bounds.size.height.0 == height
+            })
+        }
+    };
+    app.wait_until("the drag", WAIT, tall_as(taller.size.height.0 + 30.0))
+        .unwrap();
+    app.touch(&[TouchPointer::new(1, vec![TouchAction::Cancel])])
+        .unwrap();
+    app.wait_until("its height back", WAIT, tall_as(taller.size.height.0))
+        .unwrap();
+    assert_eq!(saved()[1]["height"].as_f64(), Some(share));
 
     // Moved over the bars, the index gives its pane up and is drawn
     // along the bottom of the area, without its levels.

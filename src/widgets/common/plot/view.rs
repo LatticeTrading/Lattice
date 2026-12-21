@@ -288,7 +288,8 @@ fn pane_marks(id: &'static str, scene: Signal<Shared<Scene>>, size: Signal<(f32,
 
 /// The surface over each pane's divider: dragging it makes the pane
 /// taller or shorter (the area takes or gives the room), and tells
-/// `resized` the share it takes once the drag ends.
+/// `resized` the share it takes once the drag ends. A cancelled drag puts
+/// the share back.
 fn pane_dividers(id: &'static str, plot: Rc<Plot>, resized: Resized) -> AnyElement {
     /// How tall the surface is, the divider in its middle.
     const REACH: f32 = 7.0;
@@ -298,10 +299,12 @@ fn pane_dividers(id: &'static str, plot: Rc<Plot>, resized: Resized) -> AnyEleme
         |at: &usize| *at,
         move |at, _| {
             let at = at.get_untracked();
-            // The pane's height when a drag began.
-            let origin = Rc::new(Cell::new(None::<f32>));
+            // The pane's height and share when a drag began.
+            let origin = Rc::new(Cell::new(None::<(f32, f32)>));
             let (began, ended, cancelled) = (origin.clone(), origin.clone(), origin.clone());
-            let (drag, release, resized) = (plot.clone(), plot.clone(), resized.clone());
+            let (grant, drag, release, cancel) =
+                (plot.clone(), plot.clone(), plot.clone(), plot.clone());
+            let resized = resized.clone();
             let strip = move || strips.with(|strips| strips.get(at).copied().unwrap_or_default());
             view()
                 .absolute()
@@ -315,10 +318,11 @@ fn pane_dividers(id: &'static str, plot: Rc<Plot>, resized: Resized) -> AnyEleme
                 .claim_touches(TouchClaim::on_start())
                 .keep_touches(true)
                 .on_responder_grant(move |_: &ResponderEvent| {
-                    began.set(Some(untracked(strip).height));
+                    let share = grant.pane_share(at);
+                    began.set(share.map(|share| (untracked(strip).height, share)));
                 })
                 .on_responder_move(move |event: &ResponderEvent| {
-                    if let Some(start) = origin.get() {
+                    if let Some((start, _)) = origin.get() {
                         drag.resize_pane(at, start - event.gesture.delta.y.0);
                     }
                 })
@@ -329,7 +333,11 @@ fn pane_dividers(id: &'static str, plot: Rc<Plot>, resized: Resized) -> AnyEleme
                         resized(at, share);
                     }
                 })
-                .on_responder_terminate(move |_: &ResponderEvent| cancelled.set(None))
+                .on_responder_terminate(move |_: &ResponderEvent| {
+                    if let Some((_, share)) = cancelled.take() {
+                        cancel.set_pane_share(at, share);
+                    }
+                })
         },
     )
 }
