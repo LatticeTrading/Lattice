@@ -20,7 +20,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Viewport},
         request::{self, Standing, Words},
         search_picker::Search,
     },
@@ -62,27 +62,12 @@ pub(super) fn bars_of(history: &[TvlPoint], range: Range) -> Vec<Candle> {
     let from = range
         .days()
         .map_or(f64::NEG_INFINITY, |days| latest.time_ms - days * DAY_MS);
-    let mut bars: Vec<Candle> = Vec::new();
-    for point in history.iter().filter(|point| point.time_ms >= from) {
-        let bar = Candle {
-            time: (point.time_ms / 1000.0).floor(),
-            open: point.usd,
-            high: point.usd,
-            low: point.usd,
-            close: point.usd,
-            volume: None,
-        };
-        match bars.last_mut() {
-            Some(last) if last.time >= bar.time => {
-                *last = Candle {
-                    time: last.time,
-                    ..bar
-                };
-            }
-            _ => bars.push(bar),
-        }
-    }
-    bars
+    plot::bars_of(
+        history
+            .iter()
+            .filter(|point| point.time_ms >= from)
+            .map(|point| (point.time_ms, point.usd)),
+    )
 }
 
 /// How `style` draws the series: green above its baseline, red below.
@@ -116,12 +101,7 @@ impl Readout {
             _ => "TVL",
         };
         let latest = bars.last().map(|bar| bar.close);
-        let moved = match (bars.first(), bars.last()) {
-            (Some(first), Some(last)) if bars.len() > 1 && first.close > 0.0 => {
-                Some((last.close - first.close) / first.close)
-            }
-            _ => None,
-        };
+        let moved = plot::moved(bars);
         Self {
             measure,
             value: latest.map_or_else(|| NONE.to_owned(), format::compact_usd),

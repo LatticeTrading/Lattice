@@ -33,8 +33,8 @@ use crate::{
         common::{
             Shared, access,
             accounts::menu_badge,
-            ethos::{self, CREDIT, choice_badge, figure, level_label, score_text},
-            plot::{self, PlotLook, Scene, Times, plot_view},
+            ethos::{self, CREDIT, choice_badge, level_label, score_text},
+            plot::{self, LINE, PlotLook, Scene, Times, figure, plot_view},
             source_credit,
         },
     },
@@ -44,9 +44,7 @@ use crate::{
 const ID: &str = "ethos-score";
 /// How far apart the header's badges are.
 const GAP: f32 = 6.0;
-/// A figure's line under the header, its text's size, and how many there
-/// are.
-const LINE: f32 = 15.0;
+/// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
@@ -232,8 +230,7 @@ fn levels(scene: Signal<Shared<Scene>>, marked: Memo<bool>) -> View {
 fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
     let (left, top) = plot::UNDER_HEADER;
     let now = figure(
-        LINE,
-        || "Score".to_owned(),
+        "Score",
         move || {
             readout.with(|readout| match readout.level.as_str() {
                 "" => readout.score.clone(),
@@ -244,7 +241,6 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
     )
     .test_id(&format!("{ID}-value"));
     let moved = figure(
-        LINE,
         move || saved.with(|settings| span_label(settings.span()).to_owned()),
         move || readout.with(|readout| readout.change.clone()),
         move || readout.with(|readout| readout.sign).color(),

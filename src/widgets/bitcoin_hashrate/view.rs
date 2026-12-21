@@ -30,9 +30,9 @@ use crate::{
         TabContext,
         common::{
             access,
-            bitcoin::{self as common, Choice, LINE, as_of, hashrate, short},
+            bitcoin::{self as common, Choice, as_of, hashrate, short},
             figures::Sign,
-            plot::{PlotLook, Times},
+            plot::{self, LINE, PlotLook, Times},
             request,
         },
     },
@@ -149,19 +149,19 @@ fn plot(session: &Rc<BitcoinHashrateSession>, tab: &TabContext<BitcoinHashrateSe
             },
         )
     };
-    let latest = common::figure(
+    let latest = plot::figure(
         move || measure.get().label().to_owned(),
         move || readout.with(|readout| readout.value.clone()),
         || theme::TEXT.get(),
     )
     .test_id(&format!("{ID}-value"));
-    let moved = common::figure(
+    let moved = plot::figure(
         move || period.get().label().to_owned(),
         move || readout.with(|readout| readout.change.clone()),
         move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    common::plot_block(
+    plot::plot_block(
         &session.plot,
         look,
         vec![period_badge, measure_badge],

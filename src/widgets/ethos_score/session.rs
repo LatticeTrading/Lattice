@@ -24,7 +24,7 @@ use crate::{
         Shared,
         ethos::{level_label, score_text},
         figures::{NONE, Sign},
-        plot::{Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Viewport},
         request::{self, Standing},
         search_picker::Search,
     },
@@ -51,27 +51,7 @@ pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
 /// What is plotted of `points`: a bar of one value a point, oldest first,
 /// whole seconds apart at least.
 pub(super) fn bars_of(points: &[ScorePoint]) -> Vec<Candle> {
-    let mut bars: Vec<Candle> = Vec::with_capacity(points.len());
-    for point in points {
-        let bar = Candle {
-            time: (point.time_ms / 1000.0).floor(),
-            open: point.score,
-            high: point.score,
-            low: point.score,
-            close: point.score,
-            volume: None,
-        };
-        match bars.last_mut() {
-            Some(last) if last.time >= bar.time => {
-                *last = Candle {
-                    time: last.time,
-                    ..bar
-                };
-            }
-            _ => bars.push(bar),
-        }
-    }
-    bars
+    plot::bars_of(points.iter().map(|point| (point.time_ms, point.score)))
 }
 
 /// How `style` draws the series: green above its baseline, red below.

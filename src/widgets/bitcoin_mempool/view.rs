@@ -25,8 +25,8 @@ use crate::{
         TabContext,
         common::{
             access,
-            bitcoin::{self as common, Choice, LINE, count, short},
-            plot::{PlotLook, Times},
+            bitcoin::{self as common, Choice, count, short},
+            plot::{self, LINE, PlotLook, Times},
             request,
         },
     },
@@ -118,20 +118,20 @@ fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSett
             },
         )
     };
-    let latest = common::figure(
+    let latest = plot::figure(
         move || measure.get().label().to_owned(),
         move || readout.with(|readout| readout.value.clone()),
         || theme::TEXT.get(),
     )
     .test_id(&format!("{ID}-value"));
     // A backlog that grew is not a gain: the change has no color.
-    let moved = common::figure(
+    let moved = plot::figure(
         move || period.get().label().to_owned(),
         move || readout.with(|readout| readout.change.clone()),
         || theme::TEXT_MUTED.get(),
     )
     .test_id(&format!("{ID}-change"));
-    common::plot_block(
+    plot::plot_block(
         &session.plot,
         look,
         vec![period_badge, measure_badge],

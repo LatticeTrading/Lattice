@@ -34,8 +34,8 @@ use crate::{
         common::{
             access,
             accounts::menu_badge,
-            ethos::{self, CREDIT, choice_badge, figure, price_text},
-            plot::{self, PlotLook, Times, plot_view},
+            ethos::{self, CREDIT, choice_badge, price_text},
+            plot::{self, LINE, PlotLook, Times, figure, plot_view},
             request::Standing,
             source_credit,
         },
@@ -46,9 +46,7 @@ use crate::{
 const ID: &str = "ethos-market";
 /// How far apart the header's badges are.
 const GAP: f32 = 6.0;
-/// A figure's line under the header, its text's size, and how many there
-/// are.
-const LINE: f32 = 15.0;
+/// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
@@ -196,14 +194,12 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
 fn figures(readout: Signal<Readout>) -> View {
     let (left, top) = plot::UNDER_HEADER;
     let latest = figure(
-        LINE,
-        || "WHUF".to_owned(),
+        "WHUF",
         move || readout.with(|readout| readout.price.clone()),
         || theme::TEXT.get(),
     )
     .test_id(&format!("{ID}-value"));
     let moved = figure(
-        LINE,
         move || readout.with(|readout| readout.reach.clone()),
         move || readout.with(|readout| readout.change.clone()),
         move || readout.with(|readout| readout.sign).color(),

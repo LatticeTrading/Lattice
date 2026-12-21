@@ -43,7 +43,7 @@ use crate::{
         common::{
             accounts::menu_badge,
             figures::NONE,
-            plot::{self, PlotLook, Times, plot_view},
+            plot::{self, LINE, PlotLook, Times, plot_view},
             request::Standing,
             source_credit,
         },
@@ -58,9 +58,7 @@ pub(super) const SIDE_FROM: f32 = 560.0;
 const SIDE_WIDTH: f32 = 236.0;
 /// The gauge's height over the plot.
 const BAND_HEIGHT: f32 = 112.0;
-/// A figure's line under the header, its text's size, and how many there
-/// are.
-const LINE: f32 = 15.0;
+/// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
 /// The range menu's narrowest, and a row's height (the Chart's timeframe

@@ -2,8 +2,8 @@
 //! Markets, the Ethos Market and the Ethos Score): the words they warn of
 //! a request in ([`WORDS`]; how one is watched and stands is
 //! [`super::request`]'s), how they write a price, an amount, a score and a
-//! level, a figure under a plot's header ([`figure`]) and a badge there
-//! that opens a menu of choices ([`choice_badge`]).
+//! level, and a badge over a plot that opens a menu of choices
+//! ([`choice_badge`]).
 
 use std::rc::Rc;
 
@@ -110,36 +110,6 @@ pub(crate) fn level_label(level: &str) -> String {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => String::new(),
     }
-}
-
-/// One figure under a plot's header: its name in faint text, then what it
-/// reads in `color`, on a line `height` high.
-pub(crate) fn figure(
-    height: f32,
-    name: impl Fn() -> String + 'static,
-    read: impl Fn() -> String + 'static,
-    color: impl Fn() -> AdaptiveColor + 'static,
-) -> View {
-    view()
-        .h(px(height))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            text(name)
-                .flex_none()
-                .number_of_lines(1)
-                .text_color(theme::TEXT_FAINT),
-        )
-        .child(
-            text(read)
-                .flex_none()
-                .number_of_lines(1)
-                .tabular_nums()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color),
-        )
 }
 
 /// A badge over a plot that says which of `choices` (each its id and its

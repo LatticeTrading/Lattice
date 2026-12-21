@@ -1,0 +1,103 @@
+//! The series a widget plots of one value over time: the bars a plot draws
+//! of its points ([`bars_of`]), how far they moved ([`moved`]), and when
+//! the plot starts over on the whole of them ([`Refit`]).
+
+use std::cell::RefCell;
+
+use super::{Plot, Viewport};
+use crate::data::ferris::Candle;
+
+/// The series a plot draws of `points` (a time in Unix milliseconds and a
+/// value, oldest first): a bar of one value a point, whole seconds apart
+/// at least (of two in one second the later stays).
+pub(crate) fn bars_of(points: impl IntoIterator<Item = (f64, f64)>) -> Vec<Candle> {
+    let points = points.into_iter();
+    let mut bars: Vec<Candle> = Vec::with_capacity(points.size_hint().0);
+    for (time_ms, value) in points {
+        if !time_ms.is_finite() || !value.is_finite() {
+            continue;
+        }
+        let bar = Candle {
+            time: (time_ms / 1000.0).floor(),
+            open: value,
+            high: value,
+            low: value,
+            close: value,
+            volume: None,
+        };
+        match bars.last_mut() {
+            Some(last) if last.time >= bar.time => {
+                *last = Candle {
+                    time: last.time,
+                    ..bar
+                };
+            }
+            _ => bars.push(bar),
+        }
+    }
+    bars
+}
+
+/// How far `bars` moved from their first to their last, as a fraction;
+/// nothing for fewer than two, or for a series that began at nothing.
+pub(crate) fn moved(bars: &[Candle]) -> Option<f64> {
+    match (bars.first(), bars.last()) {
+        (Some(first), Some(last)) if bars.len() > 1 && first.close > 0.0 => {
+            Some((last.close - first.close) / first.close)
+        }
+        _ => None,
+    }
+}
+
+/// When a plot starts over on the whole of its series: another series
+/// (`K` names it) does; the same one grown is followed until the user
+/// looks elsewhere.
+pub(crate) struct Refit<K>(RefCell<Option<(K, usize, u64)>>);
+
+impl<K> Default for Refit<K> {
+    fn default() -> Self {
+        Self(RefCell::new(None))
+    }
+}
+
+impl<K: PartialEq> Refit<K> {
+    /// Fits `plot` to the `points` of `series` when it should start over.
+    pub fn fit(&self, plot: &Plot, series: K, points: usize) {
+        let refit = match &*self.0.borrow() {
+            None => true,
+            Some((last, had, moves)) => {
+                *last != series || (*had != points && *moves == plot.moves())
+            }
+        };
+        if refit {
+            *self.0.borrow_mut() = Some((series, points, plot.moves()));
+            plot.viewport.set(Viewport::showing(points.max(2) as f64));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_series_is_a_bar_a_point_and_reads_how_far_it_moved() {
+        let bars = bars_of([
+            (1_000.0, 10.0),
+            (1_400.0, 11.0),
+            (2_000.0, f64::NAN),
+            (3_500.0, 15.0),
+        ]);
+        // Whole seconds; of two in one second the later stays.
+        let read: Vec<(f64, f64)> = bars.iter().map(|bar| (bar.time, bar.close)).collect();
+        assert_eq!(read, [(1.0, 11.0), (3.0, 15.0)]);
+        assert!(
+            bars.iter()
+                .all(|bar| bar.open == bar.close && bar.high == bar.low)
+        );
+        assert_eq!(moved(&bars), Some((15.0 - 11.0) / 11.0));
+        assert_eq!(moved(&bars[..1]), None);
+        assert_eq!(moved(&bars_of([(0.0, 0.0), (1_000.0, 5.0)])), None);
+        assert_eq!(moved(&[]), None);
+    }
+}

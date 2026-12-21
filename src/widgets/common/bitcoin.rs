@@ -8,19 +8,17 @@
 //! - how its figures are written: a fee rate with its fractions
 //!   ([`fee_rate`]), satoshis ([`sats`]), virtual bytes ([`vsize`]), a
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
-//! - the series a plot draws of points over time ([`bars_of`]) and when it
-//!   starts over on the whole of it ([`Refit`]);
-//! - the blocks their views are made of: a plot with
-//!   its badges and figures, a grid of figures' cells, a badge that opens
-//!   a menu of choices, a settings row of the same choices, and the strip
-//!   with when the data is from and the credit, which opens mempool.space.
+//! - the blocks their views are made of: a grid of figures' cells, a badge
+//!   that opens a menu of choices, a settings row of the same choices, and
+//!   the strip with when the data is from and the credit, which opens
+//!   mempool.space.
 //!
 //! Their tests share a stubbed Ferris ([`testing`]).
 
 #[cfg(test)]
 pub(crate) mod testing;
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_base::SelectItem;
 use nsh_core::{
@@ -31,19 +29,13 @@ use nsh_core::{
 
 use crate::{
     data::ferris::{
-        Candle, Credit,
+        Credit,
         bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
     },
     format,
     shell::clock::{self, ClockPrefs},
     theme, ui,
-    widgets::common::{
-        accounts::menu_badge,
-        figures::NONE,
-        plot::{self, Plot, PlotLook, Viewport, plot_view},
-        request::Words,
-        source_credit,
-    },
+    widgets::common::{accounts::menu_badge, figures::NONE, request::Words, source_credit},
 };
 
 /// The words the Bitcoin widgets warn of a request in.
@@ -52,11 +44,6 @@ pub(crate) const WORDS: Words = Words {
     last: "showing the last",
     kept: "showing what last came",
 };
-/// How far apart a plot's badges are.
-const GAP: f32 = 6.0;
-/// A figure's line under a plot's header, and its text's size.
-pub(crate) const LINE: f32 = 15.0;
-const FIGURE_SIZE: f32 = 11.0;
 /// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
 const MENU_WIDTH: f32 = 96.0;
 const MENU_ROW: f32 = 26.0;
@@ -249,74 +236,6 @@ pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
     let fetched = credit.fetched_at_ms?;
     let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
     Some(format!("as of {at}"))
-}
-
-/// The series a plot draws of `points` (a time in Unix milliseconds and a
-/// value, oldest first): a bar of one value a point, whole seconds apart
-/// at least (of two in one second the later stays).
-pub(crate) fn bars_of(points: impl IntoIterator<Item = (f64, f64)>) -> Vec<Candle> {
-    let mut bars: Vec<Candle> = Vec::new();
-    for (time_ms, value) in points {
-        if !time_ms.is_finite() || !value.is_finite() {
-            continue;
-        }
-        let bar = Candle {
-            time: (time_ms / 1000.0).floor(),
-            open: value,
-            high: value,
-            low: value,
-            close: value,
-            volume: None,
-        };
-        match bars.last_mut() {
-            Some(last) if last.time >= bar.time => {
-                *last = Candle {
-                    time: last.time,
-                    ..bar
-                };
-            }
-            _ => bars.push(bar),
-        }
-    }
-    bars
-}
-
-/// How far `bars` moved from their first to their last, as a fraction;
-/// nothing for fewer than two, or for a series that began at nothing.
-pub(crate) fn moved(bars: &[Candle]) -> Option<f64> {
-    match (bars.first(), bars.last()) {
-        (Some(first), Some(last)) if bars.len() > 1 && first.close > 0.0 => {
-            Some((last.close - first.close) / first.close)
-        }
-        _ => None,
-    }
-}
-
-/// When a plot starts over on the whole of its series: another series
-/// (`K` names it) does; the same one grown is followed until the user
-/// looks elsewhere.
-pub(crate) struct Refit<K>(RefCell<Option<(K, usize, u64)>>);
-
-impl<K> Default for Refit<K> {
-    fn default() -> Self {
-        Self(RefCell::new(None))
-    }
-}
-
-impl<K: PartialEq> Refit<K> {
-    /// Fits `plot` to the `points` of `series` when it should start over.
-    pub fn fit(&self, plot: &Plot, series: K, points: usize) {
-        let refit = match &*self.0.borrow() {
-            None => true,
-            Some((last, had, moves)) => {
-                *last != series || (*had != points && *moves == plot.moves())
-            }
-        };
-        if refit {
-            *self.0.borrow_mut() = Some((series, points, plot.moves()));
-            plot.viewport.set(Viewport::showing(points.max(2) as f64));
-        }
-    }
 }
 
 /// A title in the widgets' small capitals.
@@ -624,81 +543,6 @@ pub(crate) fn choice_setting(
     ui::label_edge_row(name).child(select)
 }
 
-/// One figure under a plot's header: its name in faint text, then what it
-/// reads in `color`.
-pub(crate) fn figure(
-    name: impl Fn() -> String + 'static,
-    read: impl Fn() -> String + 'static,
-    color: impl Fn() -> AdaptiveColor + 'static,
-) -> View {
-    view()
-        .h(px(LINE))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            text(name)
-                .flex_none()
-                .number_of_lines(1)
-                .text_color(theme::TEXT_FAINT),
-        )
-        .child(
-            text(read)
-                .flex_none()
-                .number_of_lines(1)
-                .tabular_nums()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color),
-        )
-}
-
-/// A widget's plot: the shared one ([`plot_view`]) as `look` says, with
-/// `figures` a line each under its header and, laid over its view (after
-/// it, so over its surfaces: a press on a badge is its own), `badges` in
-/// its top left corner. The header's test id is `<id>-header`.
-pub(crate) fn plot_block(
-    plot: &Rc<Plot>,
-    look: PlotLook,
-    badges: Vec<View>,
-    figures: Vec<View>,
-) -> View {
-    let id = look.id;
-    let (under_left, under_top) = plot::UNDER_HEADER;
-    let over = view().absolute().size_full().child(
-        view()
-            .absolute()
-            .left(px(under_left))
-            .top(px(under_top))
-            .flex_col()
-            .text_size(px(FIGURE_SIZE))
-            .children(figures),
-    );
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{id}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .children(badges);
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(plot, look, over))
-        .child(header)
-}
-
 /// The strip under a widget: what `says`, which takes what room there is
 /// (its test id is `<id>-summary`), then mempool.space's credit
 /// (`<id>-credit`), which opens `page`.
@@ -854,26 +698,5 @@ mod tests {
         };
         assert_eq!(as_of(&dated, utc).unwrap(), "as of Dec 20 09:32");
         assert_eq!(as_of(&Credit::default(), utc), None);
-    }
-
-    #[test]
-    fn a_series_is_a_bar_a_point_and_reads_how_far_it_moved() {
-        let bars = bars_of([
-            (1_000.0, 10.0),
-            (1_400.0, 11.0),
-            (2_000.0, f64::NAN),
-            (3_500.0, 15.0),
-        ]);
-        // Whole seconds; of two in one second the later stays.
-        let read: Vec<(f64, f64)> = bars.iter().map(|bar| (bar.time, bar.close)).collect();
-        assert_eq!(read, [(1.0, 11.0), (3.0, 15.0)]);
-        assert!(
-            bars.iter()
-                .all(|bar| bar.open == bar.close && bar.high == bar.low)
-        );
-        assert_eq!(moved(&bars), Some((15.0 - 11.0) / 11.0));
-        assert_eq!(moved(&bars[..1]), None);
-        assert_eq!(moved(&bars_of([(0.0, 0.0), (1_000.0, 5.0)])), None);
-        assert_eq!(moved(&[]), None);
     }
 }

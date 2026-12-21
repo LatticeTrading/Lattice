@@ -22,7 +22,7 @@ use crate::{
         Shared,
         ethos::{self, amount_text, level_label, price_text, score_text, whuf_text},
         figures::{NONE, Sign},
-        plot::{Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Viewport},
         request::{self, Standing},
     },
 };
@@ -76,12 +76,7 @@ impl Readout {
     /// The readout of `bars`; dashes with nothing plotted, and no change
     /// from a series that began at nothing.
     pub fn of(bars: &[Candle]) -> Self {
-        let moved = match (bars.first(), bars.last()) {
-            (Some(first), Some(last)) if bars.len() > 1 && first.close > 0.0 => {
-                Some((last.close - first.close) / first.close)
-            }
-            _ => None,
-        };
+        let moved = plot::moved(bars);
         Self {
             price: bars
                 .last()

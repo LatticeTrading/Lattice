@@ -21,7 +21,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Viewport},
         request::{Standing, Words},
     },
 };
@@ -202,18 +202,12 @@ pub(super) fn bars_of(history: &[Reading], range: Range) -> Vec<Candle> {
     let from = range
         .days()
         .map_or(f64::NEG_INFINITY, |days| latest.time_ms - days * DAY_MS);
-    history
-        .iter()
-        .filter(|reading| reading.time_ms >= from)
-        .map(|reading| Candle {
-            time: (reading.time_ms / 1000.0).floor(),
-            open: reading.value,
-            high: reading.value,
-            low: reading.value,
-            close: reading.value,
-            volume: None,
-        })
-        .collect()
+    plot::bars_of(
+        history
+            .iter()
+            .filter(|reading| reading.time_ms >= from)
+            .map(|reading| (reading.time_ms, reading.value)),
+    )
 }
 
 /// The reading the bar `bar` plots.

@@ -36,7 +36,7 @@ use crate::{
         common::{
             access,
             accounts::menu_badge,
-            plot::{self, PlotLook, Times, plot_view},
+            plot::{self, LINE, PlotLook, Times, figure, plot_view},
             source_credit,
         },
     },
@@ -46,9 +46,7 @@ use crate::{
 const ID: &str = "protocol-tvl";
 /// How far apart the header's badges are.
 const GAP: f32 = 6.0;
-/// A figure's line under the header, its text's size, and how many there
-/// are.
-const LINE: f32 = 15.0;
+/// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
 /// The range menu's narrowest, and a row's height (the Chart's timeframe
@@ -165,34 +163,6 @@ fn figures(readout: Signal<Readout>, range: Memo<Range>) -> View {
         .text_size(px(FIGURE_SIZE))
         .child(latest)
         .child(moved)
-}
-
-/// One figure: its name in faint text, then what it reads in `color`.
-fn figure(
-    name: impl Fn() -> String + 'static,
-    read: impl Fn() -> String + 'static,
-    color: impl Fn() -> AdaptiveColor + 'static,
-) -> View {
-    view()
-        .h(px(LINE))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            text(name)
-                .flex_none()
-                .number_of_lines(1)
-                .text_color(theme::TEXT_FAINT),
-        )
-        .child(
-            text(read)
-                .flex_none()
-                .number_of_lines(1)
-                .tabular_nums()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color),
-        )
 }
 
 /// The badge that names the protocol charted and opens the picker of them:

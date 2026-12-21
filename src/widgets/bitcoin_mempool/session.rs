@@ -25,9 +25,8 @@ use crate::{
     },
     format,
     widgets::common::{
-        bitcoin::{self as common, Refit},
         figures::NONE,
-        plot::{Mode, Plot},
+        plot::{self, Mode, Plot, Refit},
         request::{self, Standing, State},
     },
 };
@@ -43,7 +42,7 @@ const UNFITTED: f64 = 100.0;
 /// What `measure` plots of `history`: a bar a point that says it, oldest
 /// first.
 pub(super) fn bars_of(history: &MempoolHistory, measure: Measure) -> Vec<Candle> {
-    common::bars_of(
+    plot::bars_of(
         history
             .points
             .iter()
@@ -70,7 +69,7 @@ impl Readout {
             value: bars
                 .last()
                 .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            change: common::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent),
+            change: plot::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent),
             points: bars.len(),
         }
     }

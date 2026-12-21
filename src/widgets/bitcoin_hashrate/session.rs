@@ -30,9 +30,9 @@ use crate::{
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
-        bitcoin::{self as common, Refit, count, span},
+        bitcoin::{count, span},
         figures::{NONE, Sign},
-        plot::{Mode, Plot},
+        plot::{self, Mode, Plot, Refit},
         request::{self, Standing, State},
     },
 };
@@ -57,7 +57,7 @@ pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
             .filter(|difficulty| difficulty.is_finite() && *difficulty > 0.0),
         None => hashrate.current_difficulty,
     };
-    common::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
+    plot::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
         let in_force = hashrate
             .retargets
             .iter()
@@ -72,7 +72,7 @@ pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
 /// What `measure` plots of `hashrate`, oldest first.
 pub(super) fn bars_of(hashrate: &Hashrate, measure: Measure) -> Vec<Candle> {
     match measure {
-        Measure::Hashrate => common::bars_of(hashrate.hashrates.iter().copied()),
+        Measure::Hashrate => plot::bars_of(hashrate.hashrates.iter().copied()),
         Measure::Difficulty => difficulty_bars(hashrate),
     }
 }
@@ -92,7 +92,7 @@ impl Readout {
     /// The readout of `bars`, the series plotted of `measure`; dashes with
     /// nothing plotted.
     pub fn of(measure: Measure, bars: &[Candle]) -> Self {
-        let moved = common::moved(bars);
+        let moved = plot::moved(bars);
         Self {
             value: bars
                 .last()
