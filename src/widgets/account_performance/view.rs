@@ -8,8 +8,8 @@
 //! - its header: the account's exchange's logo and its address (of several
 //!   accounts: their exchanges' logos and how many they are), which opens
 //!   the panel that changes them ([`account_badge`]), then the period's badge,
-//!   which says the period plotted (`30D`) and opens the menu of them, as
-//!   the Chart's timeframe badge does;
+//!   which says the period plotted (`30D`) and opens the menu of them
+//!   ([`choice_badge`]);
 //! - under it, a line each: what the window plotted made (green above zero,
 //!   red below) and traded.
 //!
@@ -19,24 +19,20 @@
 
 use std::rc::Rc;
 
-use nsh_base::SelectItem;
-use nsh_core::{
-    Checked,
-    overlay::{Align, Placement},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 
 use super::{
     session::{AccountPerformanceSession, Readout},
-    settings::{AccountPerformanceSettings, Choice},
+    settings::{AccountPerformanceSettings, PERIOD},
 };
 use crate::{
     data::portfolio::Period,
-    theme, ui,
+    theme,
     widgets::{
         TabContext,
         common::{
-            accounts::{Tone, account_badge, bare_account_frame, menu_badge},
+            accounts::{Tone, account_badge, bare_account_frame},
+            choice::choice_badge,
             plot::{self, LINE, PlotLook, Times, figure, plot_view},
         },
     },
@@ -49,12 +45,6 @@ const GAP: f32 = 6.0;
 /// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
-/// The period menu's narrowest, and a row's height (the Chart's timeframe
-/// menu's).
-const MENU_WIDTH: f32 = 96.0;
-const ROW_HEIGHT: f32 = 26.0;
-/// What the period's badge and menu are named.
-const PERIOD: &str = "Period";
 
 /// The Account Performance of `session`, as its tab's settings say.
 pub(super) fn performance_view(
@@ -67,34 +57,6 @@ pub(super) fn performance_view(
         session.reports.standing,
         "account history",
         plot(session, tab),
-    )
-}
-
-/// The compact select of a choice the settings hold, named `name` for
-/// assistive tech: it shows what `read` reads of the settings, and a pick
-/// saves what `write` makes of them. The settings panel's.
-pub(super) fn choice_select<C: Choice>(
-    tab: &TabContext<AccountPerformanceSettings>,
-    name: &'static str,
-    read: fn(&AccountPerformanceSettings) -> C,
-    write: fn(AccountPerformanceSettings, C) -> AccountPerformanceSettings,
-) -> impl IntoElement + use<C> {
-    let (tab, saved) = (tab.clone(), tab.settings);
-    ui::compact_dropdown(
-        || {
-            C::ALL
-                .iter()
-                .map(|choice| SelectItem::new(choice.id(), choice.label()))
-                .collect()
-        },
-        move || SharedString::from(saved.with(|settings| read(settings).id())),
-        move || saved.with(|settings| read(settings).label().to_owned()),
-        move |id| {
-            if let Some(choice) = C::from_id(id) {
-                tab.save(&write(saved.get_untracked(), choice));
-            }
-        },
-        name,
     )
 }
 
@@ -144,7 +106,12 @@ fn plot(
         .gap(px(GAP))
         .overflow_hidden()
         .child(account_badge(tab, &session.portfolio))
-        .child(period_badge(tab));
+        .child(choice_badge(
+            tab,
+            &format!("{ID}-period"),
+            &PERIOD,
+            signal(false),
+        ));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -178,95 +145,4 @@ fn figures(readout: Signal<Readout>) -> View {
         .text_size(px(FIGURE_SIZE))
         .child(made)
         .child(traded)
-}
-
-/// The badge that says the period plotted and opens the menu of them.
-fn period_badge(tab: &TabContext<AccountPerformanceSettings>) -> View {
-    let (saved, tab) = (tab.settings, tab.clone());
-    let period = computed(move || saved.with(AccountPerformanceSettings::period));
-    let open = signal(false);
-    let anchor = element_ref();
-    let menu = dynamic(move || open.get().then(|| period_menu(&tab, &anchor, open)));
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("{PERIOD} {}", period.get().label()))
-        .test_id(&format!("{ID}-period"))
-        .tooltip(ui::hint(|| PERIOD.to_owned()))
-        .child(
-            text(move || period.get().label().to_owned())
-                .number_of_lines(1)
-                .tabular_nums(),
-        )
-        .child(menu)
-}
-
-/// The period menu below `anchor` (its badge), which `open` says is open:
-/// in an overlay, so it takes its presses wherever it hangs.
-fn period_menu(
-    tab: &TabContext<AccountPerformanceSettings>,
-    anchor: &ElementRef,
-    open: Signal<bool>,
-) -> Overlay {
-    let rows = Period::ALL.map(|period| period_row(tab.clone(), period, open));
-    overlay()
-        .anchor(anchor)
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(2.0))
-        .on_press_outside(move |_: &Point<Points>| open.set(false))
-        .on_cancel(move || open.set(false))
-        .child(
-            view()
-                .test_id(&format!("{ID}-period-menu"))
-                .min_w(px(MENU_WIDTH))
-                .flex_col()
-                .py(px(4.0))
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .text_size(px(11.0))
-                .text_color(theme::TEXT)
-                .role(AccessibilityRole::Menu)
-                .label(PERIOD)
-                .children(rows),
-        )
-}
-
-/// One period of the menu, in the accent while it is the one plotted. A
-/// press plots it and closes the menu.
-fn period_row(
-    tab: TabContext<AccountPerformanceSettings>,
-    period: Period,
-    open: Signal<bool>,
-) -> View {
-    let saved = tab.settings;
-    let plotted = move || saved.with(|settings| settings.period() == period);
-    view()
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .px(px(10.0))
-        .role(AccessibilityRole::Menuitem)
-        .label(period.label())
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if plotted() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .test_id(&format!("{ID}-period-{}", period.id()))
-        .hover(|s| s.bg(theme::SURFACE))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(plotted, |s| s.text_color(theme::ACCENT))
-        .on_press(move || {
-            open.set(false);
-            let settings = saved.get_untracked();
-            if settings.period() != period {
-                tab.save(&settings.with_period(period));
-            }
-        })
-        .child(text(period.label()).number_of_lines(1).tabular_nums())
 }

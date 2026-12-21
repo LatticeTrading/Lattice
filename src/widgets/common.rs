@@ -1,7 +1,9 @@
 //! Building blocks several widgets use: the market picker, exchange logos,
 //! market tags, a settings panel's market box, the compact number field,
 //! the picker a badge opens to pick what a widget shows
-//! ([`search_picker`]), double clicks, wheel steps, a canvas pen, the
+//! ([`search_picker`]), one of a few things its settings pick between,
+//! with the settings row and the badge over a plot that pick it
+//! ([`choice`]), double clicks, wheel steps, a canvas pen, the
 //! credit of an outside source of data ([`source_credit`]), what the
 //! widgets that draw order books share ([`books`]), what the ones that
 //! plot a series over time do ([`plot`]), what the ones that show an
@@ -24,6 +26,7 @@ pub(crate) mod access;
 pub(crate) mod accounts;
 pub(crate) mod bitcoin;
 pub(crate) mod books;
+pub(crate) mod choice;
 mod clicks;
 #[cfg(test)]
 pub(crate) mod defillama;

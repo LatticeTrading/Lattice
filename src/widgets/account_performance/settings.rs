@@ -18,36 +18,23 @@
 //! leniently: a choice it does not know is the default, a switch that is
 //! not a boolean is on.
 
-use serde::{Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::{
     data::portfolio::{Period, Scope},
-    widgets::common::accounts::{AccountSettings, Watched},
+    widgets::common::{
+        accounts::{AccountSettings, Watched},
+        choice::{self, Choice, Offer, save},
+    },
 };
 
-/// One of a few things the settings pick between: what they save it as,
-/// and what the controls call it.
-pub(crate) trait Choice: Copy + PartialEq + 'static {
-    /// Every choice, in the order the controls list them.
-    const ALL: &'static [Self];
-    /// The one picked until told otherwise.
-    const DEFAULT: Self;
-
-    /// What settings save for it.
-    fn id(self) -> &'static str;
-
-    /// What the controls call it.
-    fn label(self) -> &'static str;
-
-    fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|choice| choice.id() == id)
-    }
-}
+/// The period and the part of the account plotted until told otherwise.
+const DEFAULT_PERIOD: Period = Period::Month;
+const DEFAULT_SCOPE: Scope = Scope::Total;
 
 impl Choice for Period {
     const ALL: &'static [Self] = &Period::ALL;
-    const DEFAULT: Self = Self::Month;
 
     fn id(self) -> &'static str {
         match self {
@@ -70,7 +57,6 @@ impl Choice for Period {
 
 impl Choice for Scope {
     const ALL: &'static [Self] = &Scope::ALL;
-    const DEFAULT: Self = Self::Total;
 
     fn id(self) -> &'static str {
         match self {
@@ -96,9 +82,13 @@ pub(crate) enum Metric {
     Pnl,
 }
 
+impl Metric {
+    /// The one plotted until told otherwise.
+    pub const DEFAULT: Self = Self::Value;
+}
+
 impl Choice for Metric {
     const ALL: &'static [Self] = &[Self::Value, Self::Pnl];
-    const DEFAULT: Self = Self::Value;
 
     fn id(self) -> &'static str {
         match self {
@@ -124,9 +114,12 @@ pub(crate) enum Style {
     Area,
 }
 
+impl Style {
+    pub const DEFAULT: Self = Self::Line;
+}
+
 impl Choice for Style {
     const ALL: &'static [Self] = &[Self::Line, Self::Area];
-    const DEFAULT: Self = Self::Line;
 
     fn id(self) -> &'static str {
         match self {
@@ -141,29 +134,6 @@ impl Choice for Style {
             Self::Area => "Area",
         }
     }
-}
-
-/// Saves a choice as its id (a choice left out is not saved at all).
-fn save<C: Choice, S: Serializer>(choice: &Option<C>, serializer: S) -> Result<S::Ok, S::Error> {
-    match choice {
-        Some(choice) => serializer.serialize_str(choice.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-/// The choice saved as `name` among `members`; the default for anything
-/// else.
-fn read<C: Choice>(members: &Map<String, Value>, name: &str) -> C {
-    members
-        .get(name)
-        .and_then(Value::as_str)
-        .and_then(C::from_id)
-        .unwrap_or(C::DEFAULT)
-}
-
-/// `choice` as it is kept: `None` for the default.
-fn kept<C: Choice>(choice: C) -> Option<C> {
-    (choice != C::DEFAULT).then_some(choice)
 }
 
 /// One Account Performance's settings.
@@ -191,19 +161,19 @@ pub(crate) struct AccountPerformanceSettings {
 
 impl From<Value> for AccountPerformanceSettings {
     fn from(value: Value) -> Self {
-        let Value::Object(members) = value else {
+        let Some(members) = value.as_object() else {
             return Self::default();
         };
         Self {
-            watched: Watched::read(&members),
+            watched: Watched::read(members),
             ..Self::default()
         }
-        .with_period(read(&members, "period"))
-        .with_scope(read(&members, "scope"))
-        .with_metric(read(&members, "metric"))
-        .with_style(read(&members, "style"))
+        .with_period(choice::read(&value, "period", DEFAULT_PERIOD))
+        .with_scope(choice::read(&value, "scope", DEFAULT_SCOPE))
+        .with_metric(choice::read(&value, "metric", Metric::DEFAULT))
+        .with_style(choice::read(&value, "style", Style::DEFAULT))
         .with_grid(
-            members
+            value
                 .get("showGrid")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
@@ -211,26 +181,52 @@ impl From<Value> for AccountPerformanceSettings {
     }
 }
 
+/// The settings' choices as the controls pick them.
+pub(super) const PERIOD: Offer<AccountPerformanceSettings, Period> = Offer {
+    name: "Period",
+    choices: &Period::ALL,
+    read: AccountPerformanceSettings::period,
+    write: AccountPerformanceSettings::with_period,
+};
+pub(super) const METRIC: Offer<AccountPerformanceSettings, Metric> = Offer {
+    name: "Plot",
+    choices: Metric::ALL,
+    read: AccountPerformanceSettings::metric,
+    write: AccountPerformanceSettings::with_metric,
+};
+pub(super) const SCOPE: Offer<AccountPerformanceSettings, Scope> = Offer {
+    name: "Of",
+    choices: &Scope::ALL,
+    read: AccountPerformanceSettings::scope,
+    write: AccountPerformanceSettings::with_scope,
+};
+pub(super) const STYLE: Offer<AccountPerformanceSettings, Style> = Offer {
+    name: "Style",
+    choices: Style::ALL,
+    read: AccountPerformanceSettings::style,
+    write: AccountPerformanceSettings::with_style,
+};
+
 impl AccountPerformanceSettings {
     /// The stretch of history plotted.
     pub fn period(&self) -> Period {
-        self.period.unwrap_or(Period::DEFAULT)
+        self.period.unwrap_or(DEFAULT_PERIOD)
     }
 
     #[must_use]
     pub fn with_period(mut self, period: Period) -> Self {
-        self.period = kept(period);
+        self.period = choice::kept(period, DEFAULT_PERIOD);
         self
     }
 
     /// The part of the account plotted.
     pub fn scope(&self) -> Scope {
-        self.scope.unwrap_or(Scope::DEFAULT)
+        self.scope.unwrap_or(DEFAULT_SCOPE)
     }
 
     #[must_use]
     pub fn with_scope(mut self, scope: Scope) -> Self {
-        self.scope = kept(scope);
+        self.scope = choice::kept(scope, DEFAULT_SCOPE);
         self
     }
 
@@ -241,7 +237,7 @@ impl AccountPerformanceSettings {
 
     #[must_use]
     pub fn with_metric(mut self, metric: Metric) -> Self {
-        self.metric = kept(metric);
+        self.metric = choice::kept(metric, Metric::DEFAULT);
         self
     }
 
@@ -252,7 +248,7 @@ impl AccountPerformanceSettings {
 
     #[must_use]
     pub fn with_style(mut self, style: Style) -> Self {
-        self.style = kept(style);
+        self.style = choice::kept(style, Style::DEFAULT);
         self
     }
 

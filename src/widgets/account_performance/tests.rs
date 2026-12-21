@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
-    settings::{AccountPerformanceSettings, Choice, Metric, Style},
+    settings::{AccountPerformanceSettings, Metric, Style},
 };
 use crate::{
     data::portfolio::{Period, Point, Scope, Unavailable, Window},
@@ -18,6 +18,7 @@ use crate::{
                     asked_lighter, count, on, start, workspace_of,
                 },
             },
+            choice::Choice,
             plot::{Mode, Scene, Viewport},
         },
     },
