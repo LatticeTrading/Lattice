@@ -3112,6 +3112,30 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         (newest.text.as_str(), newest.rising),
         ("100.00", Some(false))
     );
+    // Large amounts in thousands to trillions, one that rounds to a
+    // thousand of its size in the next.
+    let text = indicators::Kind::Volume.text();
+    let written = [
+        999.0,
+        1_000.0,
+        19_340.0,
+        999_949.0,
+        999_950.0,
+        1_250_000.0,
+        999_994_999.0,
+        999_999_999.0,
+        1_250_000_000.0,
+        2.5e12,
+        1.5e15,
+    ]
+    .map(text);
+    assert_eq!(
+        written,
+        [
+            "999.00", "1.0k", "19.3k", "999.9k", "1.00M", "1.25M", "999.99M", "1.00B", "1.25B",
+            "2.50T", "1500.00T",
+        ]
+    );
 
     // In a pane it fills the pane, under the plot, on a scale from
     // nothing to a little over the most that shows.
