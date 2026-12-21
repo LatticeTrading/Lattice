@@ -1,6 +1,6 @@
 //! The picker a widget's badge opens below itself to pick what the widget
 //! shows (the Protocol TVL's protocol, the Ethos Score's person, the Ethos
-//! Market's market).
+//! Market's market), and the search that fills it ([`Search`]).
 //!
 //! The panel ([`Picker::panel`]) is flush blocks, top to bottom:
 //!
@@ -15,16 +15,19 @@
 //!
 //! A press on a line picks it, closes the panel and empties the search.
 
-use std::{fmt::Display, rc::Rc};
+use std::{cell::Cell, fmt::Display, future::Future, rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 
 use super::{LogoStyle, exchange_logo};
 use crate::{
+    data::net::ApiError,
     theme,
     ui::{self, RowScroll, Side},
 };
 
+/// How long a search waits after a keystroke before it asks.
+const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The panel's width: the widgets' settings panels'.
 const PANEL_WIDTH: Points = px(340.0);
 /// A line of the list, with the line under it.
@@ -273,5 +276,129 @@ where
                 .text_color(theme::TEXT_MUTED),
         ),
         None => row,
+    }
+}
+
+/// What a searching picker lists.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Found<T> {
+    /// Nothing typed, and what is offered then not here yet.
+    Waiting,
+    /// Nothing typed: what is offered then.
+    Offered(Vec<T>),
+    /// Too little typed to search by: what the picker says of it.
+    Short(&'static str),
+    /// Asked, not answered yet.
+    Searching,
+    Listed(Vec<T>),
+    /// What was asked failed: what the picker says of it.
+    Failed(String),
+}
+
+impl<T: Clone> Found<T> {
+    /// What the picker's strip says of it, `nothing` of a search that
+    /// found nothing; nothing while it lists something.
+    pub fn said(&self, nothing: &str) -> Option<String> {
+        match self {
+            Self::Waiting => Some("Loading…".to_owned()),
+            Self::Short(said) => Some((*said).to_owned()),
+            Self::Searching => Some("Searching…".to_owned()),
+            Self::Failed(said) => Some(said.clone()),
+            Self::Listed(choices) if choices.is_empty() => Some(nothing.to_owned()),
+            Self::Offered(_) | Self::Listed(_) => None,
+        }
+    }
+
+    /// What it lists.
+    pub fn choices(&self) -> Vec<T> {
+        match self {
+            Self::Offered(choices) | Self::Listed(choices) => choices.clone(),
+            Self::Waiting | Self::Short(_) | Self::Searching | Self::Failed(_) => Vec::new(),
+        }
+    }
+}
+
+/// A picker's search, kept by its widget's session so it is as it was left
+/// when the widget's page shows again.
+pub(crate) struct Search<T: 'static> {
+    /// Whether the picker is open: nothing is asked while it is not.
+    pub open: Signal<bool>,
+    /// What is typed.
+    pub text: Signal<String>,
+    /// What it lists for what is typed.
+    pub found: Signal<Found<T>>,
+}
+
+impl<T: Clone + PartialEq + 'static> Search<T> {
+    /// A search that asks `ask` for what is typed once typing has stopped
+    /// for [`DEBOUNCE`], and lists the answer unless something else was
+    /// typed meanwhile (what it listed before stays until then). With
+    /// `short`, a text of fewer characters than it says asks nothing and
+    /// says its text. With nothing typed it lists what `offered` gives, or
+    /// says why it could not.
+    pub fn new<Offer, Ask>(
+        short: Option<(usize, &'static str)>,
+        offered: impl Fn() -> Offer + 'static,
+        ask: impl Fn(String) -> Ask + 'static,
+    ) -> Self
+    where
+        Offer: Future<Output = Result<Vec<T>, String>> + 'static,
+        Ask: Future<Output = Result<Vec<T>, ApiError>> + 'static,
+    {
+        let (open, text) = (signal(false), signal(String::new()));
+        let found = signal(Found::Waiting);
+        let asked = Rc::new(Cell::new(0_u64));
+        effect(move || {
+            let wanted = text.with(|text| text.trim().to_owned());
+            let turn = asked.get().wrapping_add(1);
+            asked.set(turn);
+            if !open.get() {
+                return;
+            }
+            let asked = asked.clone();
+            if wanted.is_empty() {
+                if !found.with_untracked(|found| matches!(found, Found::Offered(_))) {
+                    found.try_set(Found::Waiting);
+                }
+                let offer = offered();
+                spawn(async move {
+                    let answer = offer.await;
+                    if asked.get() != turn {
+                        return;
+                    }
+                    found.try_set(match answer {
+                        Ok(choices) => Found::Offered(choices),
+                        Err(said) => Found::Failed(said),
+                    });
+                });
+                return;
+            }
+            if let Some((least, said)) = short
+                && wanted.chars().count() < least
+            {
+                found.try_set(Found::Short(said));
+                return;
+            }
+            // What was found last stays until the next answer.
+            if !found.with_untracked(|found| matches!(found, Found::Listed(_))) {
+                found.try_set(Found::Searching);
+            }
+            let asking = ask(wanted);
+            spawn(async move {
+                timer(DEBOUNCE).await;
+                if asked.get() != turn {
+                    return;
+                }
+                let answer = asking.await;
+                if asked.get() != turn {
+                    return;
+                }
+                found.try_set(match answer {
+                    Ok(choices) => Found::Listed(choices),
+                    Err(error) => Found::Failed(format!("Could not search: {}", error.message)),
+                });
+            });
+        });
+        Self { open, text, found }
     }
 }

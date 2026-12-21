@@ -3,10 +3,7 @@
 //! plot, and the search its picker asks Ethos's people with (the widget's
 //! data, described in the parent module).
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -25,8 +22,9 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{self, DEBOUNCE, NONE, Sign, Standing, level_label, score_text},
+        ethos::{self, NONE, Sign, Standing, level_label, score_text},
         plot::{Mode, Plot, Viewport},
+        search_picker::Search,
     },
 };
 
@@ -217,101 +215,33 @@ pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
     choices
 }
 
-/// What the picker lists.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Found {
-    /// Nothing typed, and the people with a market not here yet.
-    Waiting,
-    /// Nothing typed: the people with a market ([`market_choices`]).
-    Markets(Vec<Choice>),
-    /// Too little typed for Ethos to search by.
-    Short,
-    /// Asked, not answered yet.
-    Searching,
-    Listed(Vec<Choice>),
-    /// What was asked failed: what the picker says of it.
-    Failed(String),
-}
-
-/// The picker's search, kept by the session so it is as it was left when
-/// the widget's page shows again.
-#[derive(Clone, Copy)]
-pub(super) struct Search {
-    /// Whether the picker is open: nothing is asked while it is not.
-    pub open: Signal<bool>,
-    /// What is typed.
-    pub text: Signal<String>,
-    /// What it lists for what is typed.
-    pub found: Signal<Found>,
-}
-
-impl Search {
-    /// A search that asks `ferris` for what is typed, once typing has
-    /// stopped for [`DEBOUNCE`] and it is [`SEARCH_MIN`] characters at
-    /// least, and lists the answer unless something else was typed
-    /// meanwhile (what it listed before stays until then). One request
-    /// per text, shared and kept by the query hub, so typing the same
-    /// again asks nothing. With nothing typed it lists the people of the
-    /// markets' list, asked for once unless the hub has it fresh.
-    fn new(ferris: Ferris) -> Self {
-        let (open, text) = (signal(false), signal(String::new()));
-        let found = signal(Found::Waiting);
-        let asked = Rc::new(Cell::new(0_u64));
-        effect(move || {
-            let wanted = text.with(|text| text.trim().to_owned());
-            let turn = asked.get().wrapping_add(1);
-            asked.set(turn);
-            if !open.get() {
-                return;
+/// The picker's search: from [`SEARCH_MIN`] characters on, it asks
+/// `ferris` for the people a text finds, one request per text, shared and
+/// kept by the query hub, so typing the same again asks nothing. With
+/// nothing typed it offers the people with a market ([`market_choices`]),
+/// whose list is asked for once unless the hub has it fresh.
+fn search(ferris: Ferris) -> Search<Choice> {
+    let asker = ferris.clone();
+    Search::new(
+        Some((SEARCH_MIN, "Type two characters or more.")),
+        move || {
+            let ferris = ferris.clone();
+            async move {
+                let list = ferris.queries().get(ferris.ethos_markets_query()).await;
+                list.map(|list| market_choices(&list)).map_err(|error| {
+                    format!("Could not load the people with a market: {}", error.message)
+                })
             }
-            let (ferris, asked) = (ferris.clone(), asked.clone());
-            if wanted.is_empty() {
-                if !found.with_untracked(|found| matches!(found, Found::Markets(_))) {
-                    found.try_set(Found::Waiting);
-                }
-                spawn(async move {
-                    let answer = ferris.queries().get(ferris.ethos_markets_query()).await;
-                    if asked.get() != turn {
-                        return;
-                    }
-                    found.try_set(match answer {
-                        Ok(list) => Found::Markets(market_choices(&list)),
-                        Err(error) => Found::Failed(format!(
-                            "Could not load the people with a market: {}",
-                            error.message
-                        )),
-                    });
-                });
-                return;
+        },
+        move |wanted| {
+            let ferris = asker.clone();
+            async move {
+                let query = ferris.ethos_people_query(&wanted);
+                let people = ferris.queries().get(query).await?;
+                Ok(choices_of(&people))
             }
-            if wanted.chars().count() < SEARCH_MIN {
-                found.try_set(Found::Short);
-                return;
-            }
-            // What was found last stays until the next answer.
-            if !found.with_untracked(|found| matches!(found, Found::Listed(_))) {
-                found.try_set(Found::Searching);
-            }
-            spawn(async move {
-                timer(DEBOUNCE).await;
-                if asked.get() != turn {
-                    return;
-                }
-                let answer = ferris
-                    .queries()
-                    .get(ferris.ethos_people_query(&wanted))
-                    .await;
-                if asked.get() != turn {
-                    return;
-                }
-                found.try_set(match answer {
-                    Ok(people) => Found::Listed(choices_of(&people)),
-                    Err(error) => Found::Failed(format!("Could not search: {}", error.message)),
-                });
-            });
-        });
-        Self { open, text, found }
-    }
+        },
+    )
 }
 
 /// The series the plot last started over for, and how it stood then.
@@ -346,7 +276,7 @@ pub(crate) struct EthosScoreSession {
     /// What the plot says in its middle while it has no point.
     pub(super) status: Signal<&'static str>,
     /// The picker's search.
-    pub(super) search: Search,
+    pub(super) search: Search<Choice>,
 }
 
 impl EthosScoreSession {
@@ -471,7 +401,7 @@ impl EthosScoreSession {
             plot,
             readout,
             status,
-            search: Search::new(ferris),
+            search: search(ferris),
         }
     }
 }

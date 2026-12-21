@@ -3,11 +3,7 @@
 //! search its picker asks DefiLlama's list with (the widget's data,
 //! described in the parent module).
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, future, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -25,6 +21,7 @@ use crate::{
     widgets::common::{
         Shared,
         plot::{Mode, Plot, Viewport},
+        search_picker::Search,
     },
 };
 
@@ -32,8 +29,6 @@ use crate::{
 const UNFITTED: f64 = 100.0;
 /// A day, in milliseconds.
 const DAY_MS: f64 = 86_400_000.0;
-/// How long the search waits after a keystroke before it asks.
-pub(super) const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The most protocols a search lists.
 const SEARCH_LIMIT: u32 = 20;
 /// The chains the strip under the plot names before it counts the rest.
@@ -319,77 +314,28 @@ pub(super) fn choices_of(found: &Protocols) -> Vec<Choice> {
     choices
 }
 
-/// What the picker lists.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Found {
-    /// Nothing typed: the exchanges ([`venue_choices`]).
-    Venues,
-    /// Asked, not answered yet.
-    Searching,
-    Listed(Vec<Choice>),
-    Failed(String),
-}
-
-/// The picker's search, kept by the session so it is as it was left when
-/// the widget's page shows again.
-#[derive(Clone, Copy)]
-pub(super) struct Search {
-    /// Whether the picker is open: nothing is asked while it is not.
-    pub open: Signal<bool>,
-    /// What is typed.
-    pub text: Signal<String>,
-    /// What it lists for what is typed.
-    pub found: Signal<Found>,
-}
-
-impl Search {
-    /// A search that asks `ferris` for what is typed, once typing has
-    /// stopped for [`DEBOUNCE`], and lists the answer unless something
-    /// else was typed meanwhile (what it listed before stays until then). One request per text, shared and kept by
-    /// the query hub, so typing the same again asks nothing.
-    fn new(ferris: Ferris) -> Self {
-        let (open, text) = (signal(false), signal(String::new()));
-        let found = signal(Found::Venues);
-        let asked = Rc::new(Cell::new(0_u64));
-        effect(move || {
-            let wanted = text.with(|text| text.trim().to_owned());
-            let turn = asked.get().wrapping_add(1);
-            asked.set(turn);
-            if !open.get() {
-                return;
-            }
-            if wanted.is_empty() {
-                found.try_set(Found::Venues);
-                return;
-            }
-            // What was found last stays until the next answer.
-            if !found.with_untracked(|found| matches!(found, Found::Listed(_))) {
-                found.try_set(Found::Searching);
-            }
-            let (ferris, asked) = (ferris.clone(), asked.clone());
-            spawn(async move {
-                timer(DEBOUNCE).await;
-                if asked.get() != turn {
-                    return;
-                }
+/// The picker's search: it asks `ferris` for the protocols a text finds
+/// ([`SEARCH_LIMIT`] at most), one request per text, shared and kept by
+/// the query hub, so typing the same again asks nothing. With nothing
+/// typed it offers the exchanges ([`venue_choices`]).
+fn search(ferris: Ferris) -> Search<Choice> {
+    Search::new(
+        None,
+        || future::ready(Ok(venue_choices())),
+        move |wanted| {
+            let ferris = ferris.clone();
+            async move {
                 let filter = ProtocolFilter {
                     search: Some(wanted),
                     limit: Some(SEARCH_LIMIT),
                     ..ProtocolFilter::default()
                 };
                 let query = ferris.defillama_protocols_query(&filter);
-                let answer = ferris.queries().get(query).await;
-                if asked.get() != turn {
-                    return;
-                }
-                found.try_set(match answer {
-                    Ok(list) => Found::Listed(choices_of(&list)),
-                    Err(error) => Found::Failed(error.message),
-                });
-            });
-        });
-        Self { open, text, found }
-    }
+                let list = ferris.queries().get(query).await?;
+                Ok(choices_of(&list))
+            }
+        },
+    )
 }
 
 /// The series the plot last started over for, and how it stood then.
@@ -420,7 +366,7 @@ pub(crate) struct ProtocolTvlSession {
     /// What the plot says in its middle while it has no point.
     pub(super) status: Signal<&'static str>,
     /// The picker's search.
-    pub(super) search: Search,
+    pub(super) search: Search<Choice>,
 }
 
 impl ProtocolTvlSession {
@@ -525,7 +471,7 @@ impl ProtocolTvlSession {
             plot,
             readout,
             status,
-            search: Search::new(ferris),
+            search: search(ferris),
         }
     }
 }

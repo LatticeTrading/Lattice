@@ -13,14 +13,14 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{Choice, EthosScoreSession, Found, Search},
+    session::{Choice, EthosScoreSession},
     settings::EthosScoreSettings,
 };
 use crate::widgets::{
     TabContext,
     common::{
         ethos::score_text,
-        search_picker::{Line, Picker},
+        search_picker::{Found, Line, Picker, Search},
     },
 };
 
@@ -52,19 +52,9 @@ pub(super) fn panel(
         open,
         text,
         current: computed(move || saved.with(|settings| settings.user().to_owned())),
-        choices: computed(move || match found.get() {
-            Found::Markets(choices) | Found::Listed(choices) => choices,
-            Found::Waiting | Found::Short | Found::Searching | Found::Failed(_) => Vec::new(),
-        }),
+        choices: computed(move || found.with(Found::choices)),
     };
-    let said = move || match found.get() {
-        Found::Waiting => Some("Loading…".to_owned()),
-        Found::Short => Some("Type two characters or more.".to_owned()),
-        Found::Searching => Some("Searching…".to_owned()),
-        Found::Failed(said) => Some(said),
-        Found::Listed(choices) if choices.is_empty() => Some("Nobody found.".to_owned()),
-        Found::Markets(_) | Found::Listed(_) => None,
-    };
+    let said = move || found.with(|found| found.said("Nobody found."));
     let tab = tab.clone();
     picker.panel(anchor, said, move |userkey: &String| {
         tab.save(&saved.get_untracked().with_user(userkey));

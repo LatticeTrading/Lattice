@@ -27,8 +27,6 @@ use crate::{
 pub(crate) const NONE: &str = "—";
 /// What the credit calls the source.
 pub(crate) const CREDIT: &str = "Ethos";
-/// How long a search waits after a keystroke before it asks.
-pub(crate) const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 /// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
 const MENU_WIDTH: f32 = 96.0;
 const MENU_ROW: f32 = 26.0;

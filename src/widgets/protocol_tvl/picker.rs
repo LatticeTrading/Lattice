@@ -13,14 +13,14 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{Choice, Found, ProtocolTvlSession, Search, venue_choices},
+    session::{Choice, ProtocolTvlSession},
     settings::ProtocolTvlSettings,
 };
 use crate::{
     format,
     widgets::{
         TabContext,
-        common::search_picker::{Line, Picker},
+        common::search_picker::{Found, Line, Picker, Search},
     },
 };
 
@@ -52,18 +52,9 @@ pub(super) fn panel(
         open,
         text,
         current: computed(move || saved.with(|settings| settings.protocol().to_owned())),
-        choices: computed(move || match found.get() {
-            Found::Venues => venue_choices(),
-            Found::Listed(choices) => choices,
-            Found::Searching | Found::Failed(_) => Vec::new(),
-        }),
+        choices: computed(move || found.with(Found::choices)),
     };
-    let said = move || match found.get() {
-        Found::Searching => Some("Searching…".to_owned()),
-        Found::Failed(error) => Some(format!("Could not search: {error}")),
-        Found::Listed(choices) if choices.is_empty() => Some("No protocol found.".to_owned()),
-        Found::Venues | Found::Listed(_) => None,
-    };
+    let said = move || found.with(|found| found.said("No protocol found."));
     let tab = tab.clone();
     picker.panel(anchor, said, move |slug: &String| {
         tab.save(&saved.get_untracked().with_protocol(slug));
