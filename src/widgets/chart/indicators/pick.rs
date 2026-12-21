@@ -11,14 +11,11 @@
 //! is over. A press that is dragged picks nothing and leaves it armed.
 //! Escape puts it away, as does an indicator being added or removed.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::{Indicator, Kind, change};
+use super::{Indicator, change};
 use crate::widgets::{
     TabContext,
     chart::{ChartSettings, session::ChartSession},
@@ -72,31 +69,24 @@ impl Picker {
         let pick = Pick(signal(None));
         let (saved, shown) = (tab.settings, tab.shown);
         // Armed for an indicator that is no longer there to anchor, it is
-        // put away, as it is when the chart's indicators are others than
-        // when it was armed (one was added or removed: their numbers
-        // moved).
-        let kinds = computed(move || {
-            saved.with(|settings| {
-                let listed = settings.indicators().iter();
-                listed.map(Indicator::kind).collect::<Vec<_>>()
-            })
-        });
-        let armed_with: RefCell<Option<(usize, Vec<Kind>)>> = RefCell::default();
+        // put away, as it is when the chart has another number of
+        // indicators than when it was armed (one was added or removed:
+        // their numbers moved).
+        let armed_with: Cell<Option<usize>> = Cell::default();
         effect(move || {
-            let (armed, kinds) = (pick.armed(), kinds.get());
-            let Some(at) = armed else {
-                *armed_with.borrow_mut() = None;
+            let Some(at) = pick.armed() else {
+                armed_with.set(None);
                 return;
             };
-            let anchored = kinds.get(at).is_some_and(|kind| kind.anchored());
-            let moved = armed_with
-                .borrow()
-                .as_ref()
-                .is_some_and(|(with, listed)| *with == at && *listed != kinds);
-            if anchored && !moved {
-                *armed_with.borrow_mut() = Some((at, kinds));
+            let (count, anchored) = saved.with(|settings| {
+                let listed = settings.indicators();
+                let kind = listed.get(at).map(Indicator::kind);
+                (listed.len(), kind.is_some_and(|kind| kind.anchored()))
+            });
+            if anchored && armed_with.get().is_none_or(|with| with == count) {
+                armed_with.set(Some(count));
             } else {
-                *armed_with.borrow_mut() = None;
+                armed_with.set(None);
                 untracked(|| pick.put_away());
             }
         });
