@@ -10,36 +10,17 @@
 
 use nsh_core::prelude::*;
 
-use super::{ChartSettings, badges, settings::Interval};
+use super::{
+    ChartSettings, badges,
+    settings::{Interval, TIMEFRAME},
+};
 use crate::{
     ui,
     widgets::{
         TabContext,
-        common::choice::{Choice, MENU_WIDTH, Offer, choice_menu},
+        common::choice::{MENU_WIDTH, choice_menu},
     },
 };
-
-/// What the badge and the menu are named.
-const NAME: &str = "Timeframe";
-/// The interval as the menu picks it.
-const TIMEFRAME: Offer<ChartSettings, Interval> = Offer {
-    name: NAME,
-    choices: &Interval::ALL,
-    read: ChartSettings::interval,
-    write: ChartSettings::with_interval,
-};
-
-impl Choice for Interval {
-    const ALL: &'static [Self] = &Interval::ALL;
-
-    fn id(self) -> &'static str {
-        Interval::id(self)
-    }
-
-    fn label(self) -> &'static str {
-        Interval::label(self)
-    }
-}
 
 /// How wide the badge is while it says `interval`.
 pub(super) fn badge_width(interval: Interval) -> f32 {
@@ -63,9 +44,9 @@ pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 's
     );
     badges::floating(left, move || badge_width(interval.get()), open)
         .element_ref(&anchor)
-        .label(move || format!("{NAME} {}", interval.get().label()))
+        .label(move || format!("{} {}", TIMEFRAME.name, interval.get().label()))
         .test_id("chart-timeframe")
-        .tooltip(ui::hint(|| NAME.to_owned()))
+        .tooltip(ui::hint(|| TIMEFRAME.name.to_owned()))
         .child(text(move || interval.get().label().to_owned()).number_of_lines(1))
         .child(menu)
 }

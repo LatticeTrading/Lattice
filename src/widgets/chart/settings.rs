@@ -25,6 +25,7 @@ use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
     link::LinkColor,
+    widgets::common::choice::{Choice, Offer},
 };
 
 /// What a chart's points are: every trade (a tick line), or candles of a
@@ -89,6 +90,18 @@ impl Interval {
 impl Serialize for Interval {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.id())
+    }
+}
+
+impl Choice for Interval {
+    const ALL: &'static [Self] = &Interval::ALL;
+
+    fn id(self) -> &'static str {
+        Interval::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        Interval::label(self)
     }
 }
 
@@ -187,6 +200,15 @@ impl From<Value> for ChartSettings {
             )
     }
 }
+
+/// The interval as the settings panel's select and the timeframe badge's
+/// menu pick it.
+pub(super) const TIMEFRAME: Offer<ChartSettings, Interval> = Offer {
+    name: "Timeframe",
+    choices: &Interval::ALL,
+    read: ChartSettings::interval,
+    write: ChartSettings::with_interval,
+};
 
 impl ChartSettings {
     /// The market charted.
