@@ -2364,7 +2364,7 @@ fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
         pan: -10.0,
         ..Viewport::showing(50.0)
     };
-    let moved = ahead.with_placement(Placement::Below);
+    let moved = ahead.clone().with_placement(Placement::Below);
     let computed = Computed::of(std::slice::from_ref(&moved), &bars);
     let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((scene.right, scene.bars_shown()), (110.0, Some((60, 100))));
@@ -2375,6 +2375,20 @@ fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
         close(values.low, 64.0) && close(values.high, 586.0),
         "{values:?}"
     );
+
+    // Over the bars, from the newest four on, the room it gets ahead is
+    // half the span of the bars as the plot draws them. The venue's are
+    // all at 100, which gives none; the Heikin-Ashi bar of the first of
+    // them opens at the 150 before it, which gives 25.
+    let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
+    assert_eq!(computed.room(&bars, 96, 110), Some((100.0, 100.0)));
+    let redrawn = Redrawn::default();
+    let drawn = redrawn
+        .of(Some(Style::HeikinAshi), &bars)
+        .expect("Heikin-Ashi bars");
+    assert!(close(drawn[96].high, 150.0) && drawn[96].low == 100.0);
+    let (low, high) = computed.room(&drawn, 96, 110).expect("room");
+    assert!(low == 100.0 && close(high, 175.0), "{high}");
 }
 
 #[test]

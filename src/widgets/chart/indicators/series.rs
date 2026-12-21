@@ -307,13 +307,14 @@ impl Computed {
     }
 
     /// The lowest and highest price the plot's fitted range makes room
-    /// for beside `bars` (the series they were computed over) where it
-    /// shows slots `from..to`: what their lines reach over the bars there
-    /// and, where the plot shows the empty slots past the newest bar, what
-    /// the lines displaced ahead reach in those, no further than half the
-    /// span of what shows over the bars either side of it. So a cloud
-    /// ahead of the bars shows where it is near them, and never takes
-    /// more than half the plot from them.
+    /// for beside `bars` (the series they were computed over, as the plot
+    /// draws them, which is what it fits) where it shows slots `from..to`:
+    /// what their lines reach over the bars there and, where the plot
+    /// shows the empty slots past the newest bar, what the lines displaced
+    /// ahead reach in those, no further than half the span of what shows
+    /// over the bars either side of it. So a cloud ahead of the bars shows
+    /// where it is near them, and never takes more than half the plot
+    /// from them.
     pub fn room(&self, bars: &[Candle], from: usize, to: usize) -> Option<(f64, f64)> {
         let over = self.reach(from, to.min(bars.len()));
         let ahead = (to > bars.len())

@@ -415,7 +415,11 @@ impl ChartSession {
                         let ends = ends.window(bars.len()).1.ceil().max(0.0) as usize;
                         let frame =
                             plot.frame_drawn(bars, redrawn.as_deref(), added, mode, |from, to| {
-                                computed.0.room(bars, from, to.max(ends))
+                                computed.0.room(
+                                    redrawn.as_deref().unwrap_or(bars),
+                                    from,
+                                    to.max(ends),
+                                )
                             });
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;
