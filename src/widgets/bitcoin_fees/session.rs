@@ -19,9 +19,9 @@ use crate::{
         },
         net::{QueryState, Watch},
     },
-    format,
+    format::{self, reaches},
     widgets::common::{
-        bitcoin::{count, counted, fee_rate, fee_rate_unit, reaches, vsize},
+        bitcoin::{count, counted, fee_rate, fee_rate_unit, vsize},
         figures::NONE,
         request::Standing,
     },

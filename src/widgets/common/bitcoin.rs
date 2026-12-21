@@ -25,7 +25,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     data::ferris::bitcoin::{Period, SOURCE, SOURCE_URL},
-    format,
+    format::{self, reaches},
     widgets::common::{
         choice::Choice, credit_strip, figures::NONE, request::Words, source_credit, strip_cell,
     },
@@ -91,13 +91,6 @@ pub(crate) fn counted(value: f64, one: &str, many: &str) -> String {
         many
     };
     format!("{} {noun}", count(value))
-}
-
-/// Whether `size` reaches `step` once rounded to `places` decimals, as it
-/// is written: `9.9996` reaches 10 at three.
-pub(crate) fn reaches(size: f64, step: f64, places: i32) -> bool {
-    let scale = 10f64.powi(places);
-    (size * scale).round() >= step * scale
 }
 
 /// Four figures of `scaled`, to the places of what it rounds to: `921.8`,
