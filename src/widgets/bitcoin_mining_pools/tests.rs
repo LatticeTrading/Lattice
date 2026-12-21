@@ -5,7 +5,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, Table, Tone},
+    session::{self, EMPTY, LOADING},
     settings::{BitcoinMiningPoolsSettings, Column, DEFAULT_PERIOD},
     view,
 };
@@ -19,6 +19,7 @@ use crate::{
                 Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
             },
             figures::NONE,
+            table::{self, Column as _, TableSettings as _, Tone},
         },
     },
 };
@@ -112,7 +113,7 @@ fn ranking() -> Pools {
 
 /// The names of `ranking`'s pools in the order `column` gives them.
 fn ordered(ranking: &Pools, column: Column, descending: bool) -> Vec<&str> {
-    session::order_of(ranking, column, descending)
+    table::order_of(ranking, column, descending, |_| true)
         .into_iter()
         .map(|place| ranking.pools[place].name.as_str())
         .collect()
@@ -151,16 +152,14 @@ fn pools_are_ordered_by_a_column_with_what_it_lacks_last() {
         ["AntPool", "Foundry USA", "F2Pool", "Braiins Solo"]
     );
 
-    // The table's bars are drawn against the largest share.
-    let table = Table::of(Some(std::rc::Rc::new(ranking)), Column::Blocks, false);
-    assert_eq!(table.len(), 4);
-    assert_eq!(table.row(0).unwrap().name, "Braiins Solo");
-    assert_eq!(table.bar(3), 1.0);
-    assert!((table.bar(1) - 130.0 / 236.0).abs() < 1e-4);
-    assert!(table.row(4).is_none());
-    assert_eq!(table.bar(4), 0.0);
-    let nothing = Table::of(None, Column::Blocks, true);
-    assert_eq!((nothing.len(), nothing.bar(0)), (0, 0.0));
+    // The shares' bars are drawn against the largest share.
+    let largest = session::largest(&ranking);
+    assert_eq!(session::bar(&ranking.pools[0], largest), 1.0);
+    assert!((session::bar(&ranking.pools[2], largest) - 130.0 / 236.0).abs() < 1e-4);
+    // A pool with no share has no bar, as none has in a ranking of none.
+    let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown" }] })).unwrap();
+    assert_eq!(session::bar(&bare.pools[0], largest), 0.0);
+    assert_eq!(session::bar(&bare.pools[0], session::largest(&bare)), 0.0);
 }
 
 #[test]
@@ -187,7 +186,7 @@ fn cells_read_short_figures_and_tone_what_moved() {
 
     // A pool with nothing but its name.
     let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown", "share": "most" }] })).unwrap();
-    for column in Column::ALL {
+    for &column in Column::ALL {
         let (text, _) = session::cell_of(&bare.pools[0], column);
         let expected = if column == Column::Name {
             "Unknown"

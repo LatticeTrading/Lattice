@@ -63,11 +63,16 @@ pub(crate) fn bar() -> View {
 }
 
 /// What a column's cell has besides its text.
+// One is made to be read where it is given and never kept, so the view a
+// mark is costs no room a box would save.
+#[expect(clippy::large_enum_variant)]
 pub(crate) enum Extra<R> {
     None,
     /// What its row has to say after its text, in small faint text (a
     /// token's symbol, a handle).
     After(fn(&R) -> Option<Cow<'_, str>>),
+    /// A mark its widget places in its box (a share's bar).
+    Mark(View),
 }
 
 /// What a cell reads and how it is toned, for the row and the column it is
@@ -336,7 +341,8 @@ where
 }
 
 /// A row's cell as one text: binding it to another row only typesets it.
-/// What comes after it is a span of the same text.
+/// What comes after it is a span of the same text, and only a cell with a
+/// mark is a box around its text.
 fn cell<L, C>(cells: &Cells<L, C>, column: C, at: Position, last: bool) -> AnyElement
 where
     L: Rows,
@@ -387,5 +393,9 @@ where
             .text_color(theme::TEXT_FAINT);
             placed(figure.child(after), column, name_width, last).into_element()
         }
+        Extra::Mark(mark) => placed(view().relative(), column, name_width, last)
+            .child(figure.size_full())
+            .child(mark)
+            .into_element(),
     }
 }
