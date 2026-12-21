@@ -21,7 +21,8 @@
 //!   market Ethos does not have answers with no bars, not an error.
 //! - `GET /v1/ethos/users/{userkey}` ([`Ferris::ethos_user_query`]): one
 //!   person. A userkey is `profileId:21086`, `address:0x…`, `x:handle` or
-//!   `service:x.com:295218901`; one nobody has is `404 NOT_FOUND`.
+//!   `service:x.com:295218901`; one nobody has is `404 NOT_FOUND`
+//!   ([`NOT_FOUND`]), which is also how Ferris passes on Ethos's own `404`.
 //! - `GET /v1/ethos/users/{userkey}/score-history?duration=`
 //!   ([`Ferris::ethos_score_query`]): the person's score over the last
 //!   month, quarter, year or all of it, points of `[time, score]` a day or
@@ -70,7 +71,10 @@ const SITE: Site = Site {
     within: SITE_URL,
     home: SITE_URL,
 };
-/// The code Ferris answers a userkey nobody has with (`404`).
+/// The code Ferris answers `404` with: for a userkey nobody has, and for
+/// Ethos's own `404`, which it passes on (a markets list, a market's bars
+/// or a score's history Ethos lost). Only a request about a person reads
+/// it as nobody being there; anywhere else it is a failure.
 pub const NOT_FOUND: &str = "NOT_FOUND";
 /// The most markets Ferris sends in one reply, which is what is asked for.
 const MARKETS_LIMIT: u32 = 1000;
