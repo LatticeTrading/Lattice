@@ -1,10 +1,11 @@
 //! The Bitcoin Hashrate's session: its two watches, its plot, and what its
-//! view says of the period plotted and of the epoch under way.
+//! view says of the epoch under way.
 //!
 //! - The hashrate of a period, with the retargets inside it, is one
 //!   watched request, shared with every widget plotting the same period
-//!   and asked again every ten minutes. The watch follows the settings:
-//!   another period is watched before the last one is let go.
+//!   and asked again every ten minutes; its plot is the shared one of a
+//!   measure over a period ([`PeriodPlot`], of what [`Measure`] states
+//!   here).
 //! - The difficulty epoch is another, asked again every minute. It is
 //!   watched only while the settings show it: hidden, it is neither asked
 //!   for nor warned of.
@@ -13,7 +14,7 @@
 //! - The plot and the epoch's figures are made again while the widget
 //!   shows; a hidden one keeps its watches and makes nothing.
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 use nsh_core::prelude::*;
 
@@ -22,7 +23,7 @@ use crate::{
     data::{
         SessionScope,
         ferris::{
-            Candle, Ferris,
+            Candle, Credit, Ferris,
             bitcoin::{Epoch, Hashrate, Period},
         },
         net::Watch,
@@ -30,10 +31,13 @@ use crate::{
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
-        Shared,
-        bitcoin::{count, span},
+        bitcoin::{
+            count, hashrate,
+            period_plot::{PeriodMeasure, PeriodPlot},
+            short, span,
+        },
         figures::{NONE, Sign},
-        plot::{self, Mode, Series, SeriesPlot},
+        plot,
         request::{self, Standing, State},
     },
 };
@@ -49,7 +53,7 @@ pub(super) const UNAVAILABLE: &str = "Hashrate unavailable.";
 /// period's first retarget are at what that retarget moved it from; a
 /// period with no retarget is at the difficulty now. The days and the
 /// retargets both run oldest first, so each retarget is passed once.
-pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
+fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
     let before = match hashrate.retargets.first() {
         Some(first) => first
             .change_percent
@@ -67,36 +71,34 @@ pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
     }))
 }
 
-/// What `measure` plots of `hashrate`, oldest first.
-pub(super) fn bars_of(hashrate: &Hashrate, measure: Measure) -> Vec<Candle> {
-    match measure {
-        Measure::Hashrate => plot::bars_of(hashrate.hashrates.iter().copied()),
-        Measure::Difficulty => difficulty_bars(hashrate),
+impl PeriodMeasure for Measure {
+    type History = Hashrate;
+
+    const SAYS: [&'static str; 3] = [LOADING, UNAVAILABLE, EMPTY];
+    /// More hashrate, or a higher difficulty, is the network growing.
+    const GAINS: bool = true;
+
+    fn watch(ferris: &Ferris, period: Period) -> Watch<Hashrate> {
+        ferris.watch_bitcoin_hashrate(period)
     }
-}
 
-/// What the widget says of the period plotted, under its header.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Readout {
-    /// The latest figure plotted (`893.3 EH/s`).
-    pub value: String,
-    /// How far it moved over the period (`+68.75%`).
-    pub change: String,
-    /// What colors [`Self::change`], by what shows of it.
-    pub sign: Sign,
-}
+    fn credit(hashrate: &Hashrate) -> &Credit {
+        &hashrate.credit
+    }
 
-impl Readout {
-    /// The readout of `bars`, the series plotted of `measure`; dashes with
-    /// nothing plotted.
-    pub fn of(measure: Measure, bars: &[Candle]) -> Self {
-        let moved = plot::moved(bars);
-        Self {
-            value: bars
-                .last()
-                .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
-            sign: moved.map_or(Sign::Flat, Sign::of_percent),
+    fn bars(self, hashrate: &Hashrate) -> Vec<Candle> {
+        match self {
+            Self::Hashrate => plot::bars_of(hashrate.hashrates.iter().copied()),
+            Self::Difficulty => difficulty_bars(hashrate),
+        }
+    }
+
+    /// A hashrate with its unit (`921.8 EH/s`), a difficulty in short
+    /// (`134.7T`).
+    fn written(self, value: f64) -> String {
+        match self {
+            Self::Hashrate => hashrate(value),
+            Self::Difficulty => short(value),
         }
     }
 }
@@ -270,16 +272,12 @@ impl EpochBoard {
 }
 
 /// A Bitcoin Hashrate's session state: its watches, its plot, and what
-/// its view says.
+/// its view says of the epoch.
 pub(crate) struct BitcoinHashrateSession {
-    /// The hashrate of the period, as watched.
-    pub(super) hashrate: Signal<State<Hashrate>>,
-    /// How each stands.
-    pub(super) standing: Memo<Standing>,
+    /// The hashrate of the period, and its plot.
+    pub(super) plot: PeriodPlot<Measure>,
+    /// How the epoch's request stands.
     pub(super) epoch_standing: Memo<Standing>,
-    /// Its plot of the period, with the latest figure and how far it
-    /// moved.
-    pub(super) plotted: SeriesPlot<Readout>,
     /// What is said of the epoch, made again while the widget shows.
     pub(super) board: Signal<EpochBoard>,
 }
@@ -291,14 +289,7 @@ impl BitcoinHashrateSession {
         ferris: Ferris,
         settings: Signal<BitcoinHashrateSettings>,
     ) -> Self {
-        let period = computed(move || settings.with(BitcoinHashrateSettings::period));
-        let measure = computed(move || settings.with(BitcoinHashrateSettings::measure));
-        let hashrate = {
-            let ferris = ferris.clone();
-            request::follow(scope, period, move |period: &Period| {
-                ferris.watch_bitcoin_hashrate(*period)
-            })
-        };
+        let plot = PeriodPlot::new(scope, ferris.clone(), settings);
         // The epoch is watched only while the settings show it: hidden, it
         // has no watch, so it is not asked for and warns of nothing.
         let shown = computed(move || settings.with(BitcoinHashrateSettings::epoch));
@@ -315,14 +306,8 @@ impl BitcoinHashrateSession {
                 });
             });
         }
-        let standing =
-            computed(move || Standing::read(hashrate.get(), |hashrate| hashrate.credit.stale));
         let epoch_standing =
             computed(move || Standing::read(epoch.get(), |epoch| epoch.credit.stale));
-        // The reply as it last came, whatever came after: asking for it
-        // again changes nothing that is plotted.
-        let data = computed(move || request::data_of(hashrate.get()).map(Shared));
-
         let board = signal(EpochBoard::of(None));
         scope.while_visible(move || {
             effect(move || {
@@ -332,33 +317,9 @@ impl BitcoinHashrateSession {
                 }
             });
         });
-        // New data, another period or another measure: the series is made
-        // again.
-        let initial = Readout::of(Measure::DEFAULT, &[]);
-        let plotted = SeriesPlot::new(scope, Mode::Line, initial, LOADING, move || {
-            let measure = measure.get();
-            let bars = data.with(|data| {
-                data.as_ref()
-                    .map_or_else(Vec::new, |hashrate| bars_of(&hashrate.0, measure))
-            });
-            Some(Series {
-                key: (period.get(), measure),
-                mode: Mode::Line,
-                baseline: None,
-                room: None,
-                readout: Readout::of(measure, &bars),
-                status: standing.with(|standing| {
-                    standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
-                }),
-                bars: Rc::new(bars),
-            })
-        });
-
         Self {
-            hashrate,
-            standing,
+            plot,
             epoch_standing,
-            plotted,
             board,
         }
     }

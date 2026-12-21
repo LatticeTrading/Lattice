@@ -23,9 +23,12 @@
 //!
 //! Settings ([`BitcoinMempoolSettings`]: the period, the measure and the
 //! grid) are saved in its tab record; the badges set the first two, and
-//! its settings panel ([`panel`]) all of them.
+//! its settings panel all of them.
+//!
+//! All of it but its measures and what its strip says is the shared plot
+//! of a measure over a period ([`period_plot`]), which the Bitcoin
+//! Hashrate is too.
 
-mod panel;
 mod session;
 mod settings;
 #[cfg(test)]
@@ -39,7 +42,11 @@ use nsh_core::prelude::*;
 use self::{session::BitcoinMempoolSession, settings::BitcoinMempoolSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{
+        Category, TabContext,
+        common::bitcoin::period_plot::{self, PeriodPlot},
+        host::Widget,
+    },
 };
 
 /// The Bitcoin Mempool, as the registry lists it.
@@ -60,7 +67,7 @@ impl Widget for BitcoinMempool {
         services: &DataServices,
         settings: Signal<BitcoinMempoolSettings>,
     ) -> BitcoinMempoolSession {
-        BitcoinMempoolSession::new(scope, services.ferris.clone(), settings)
+        PeriodPlot::new(scope, services.ferris.clone(), settings)
     }
 
     /// Its plot and its strip, for the period and the measure its tab's
@@ -69,10 +76,11 @@ impl Widget for BitcoinMempool {
         view::mempool_view(session, tab)
     }
 
+    /// The period, the measure and the grid.
     fn panel(
         _session: &Rc<BitcoinMempoolSession>,
         tab: &TabContext<BitcoinMempoolSettings>,
     ) -> Option<Overlay> {
-        Some(panel::panel(tab))
+        Some(period_plot::panel(tab, Self::TITLE, Vec::new()))
     }
 }

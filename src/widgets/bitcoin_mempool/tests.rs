@@ -5,7 +5,7 @@ use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
+    session::{EMPTY, LOADING, UNAVAILABLE},
     settings::{BitcoinMempoolSettings, Measure},
     view,
 };
@@ -15,8 +15,9 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::testing::{
-                self, Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW,
+            bitcoin::{
+                period_plot::{PeriodMeasure, PeriodSettings, Readout},
+                testing::{self, Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW},
             },
             choice::Choice,
             ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
@@ -107,7 +108,7 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
 
     // The backlog: a bar a point that has one, oldest first, whole
     // seconds, one value each.
-    let backlog = session::bars_of(&history, Measure::Backlog);
+    let backlog = Measure::Backlog.bars(&history);
     let read: Vec<(f64, f64)> = backlog.iter().map(|bar| (bar.time, bar.close)).collect();
     assert_eq!(
         read,
@@ -123,10 +124,10 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
             .all(|bar| bar.open == bar.close && bar.high == bar.low)
     );
     // Another measure skips other points.
-    let counts = session::bars_of(&history, Measure::Count);
+    let counts = Measure::Count.bars(&history);
     assert_eq!(counts.len(), 3);
     assert_eq!(counts[1].close, 104_508.0);
-    assert_eq!(session::bars_of(&history, Measure::Inflow).len(), 4);
+    assert_eq!(Measure::Inflow.bars(&history).len(), 4);
 
     // The latest figure in its unit, and how far it moved over the period.
     let readout = Readout::of(Measure::Backlog, &backlog);
@@ -138,10 +139,10 @@ fn a_measure_plots_the_points_that_say_it_and_reads_how_far_it_moved() {
     assert_eq!(readout.change, "-20.38%");
     assert_eq!(readout.points, 3);
     assert_eq!(Readout::of(Measure::Count, &counts).value, "104,640 txs");
-    let inflow = session::bars_of(&history, Measure::Inflow);
+    let inflow = Measure::Inflow.bars(&history);
     assert_eq!(Readout::of(Measure::Inflow, &inflow).value, "567 vB/s");
     // A fee rate keeps its fraction.
-    let floor = session::bars_of(&history, Measure::MinFee);
+    let floor = Measure::MinFee.bars(&history);
     let readout = Readout::of(Measure::MinFee, &floor);
     assert_eq!(
         (readout.value.as_str(), readout.change.as_str()),

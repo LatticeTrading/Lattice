@@ -11,10 +11,13 @@
 //! - a period as a choice of their settings ([`Choice`]), of which each
 //!   offers the ones its route takes;
 //! - the strip under their views, with when the data is from and the
-//!   credit, which opens mempool.space ([`strip`]).
+//!   credit, which opens mempool.space ([`strip`]);
+//! - the plot of one measure over a period that the Bitcoin Mempool and
+//!   the Bitcoin Hashrate both are ([`period_plot`]).
 //!
 //! Their tests share a stubbed Ferris ([`testing`]).
 
+pub(crate) mod period_plot;
 #[cfg(test)]
 pub(crate) mod testing;
 

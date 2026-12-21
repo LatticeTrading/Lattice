@@ -5,7 +5,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, EpochBoard, EpochFigure, LOADING, Readout, UNAVAILABLE},
+    session::{EMPTY, EpochBoard, EpochFigure, LOADING, UNAVAILABLE},
     settings::{BitcoinHashrateSettings, Measure},
     view,
 };
@@ -16,7 +16,10 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
+            bitcoin::{
+                period_plot::{PeriodMeasure, PeriodSettings, Readout},
+                testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
+            },
             choice::Choice,
             ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
             figures::{NONE, Sign},
@@ -108,7 +111,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     let hashrate = hashrate();
 
     // The hashrate: a bar a day.
-    let bars = session::bars_of(&hashrate, Measure::Hashrate);
+    let bars = Measure::Hashrate.bars(&hashrate);
     assert_eq!(bars.len(), 10);
     assert_eq!((bars[0].time, bars[0].close), (0.0, 8.0e20));
     let readout = Readout::of(Measure::Hashrate, &bars);
@@ -123,7 +126,8 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 
     // The difficulty: each day at what the last retarget before it set,
     // the days before the first at what that one moved it from.
-    let steps: Vec<f64> = session::bars_of(&hashrate, Measure::Difficulty)
+    let steps: Vec<f64> = Measure::Difficulty
+        .bars(&hashrate)
         .iter()
         .map(|bar| bar.close)
         .collect();
@@ -131,10 +135,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     assert!(steps[..4].iter().all(|step| (step - 1.2e14).abs() < 1.0));
     assert!(steps[4..8].iter().all(|step| *step == 1.5e14));
     assert!(steps[8..].iter().all(|step| *step == 1.35e14));
-    let readout = Readout::of(
-        Measure::Difficulty,
-        &session::bars_of(&hashrate, Measure::Difficulty),
-    );
+    let readout = Readout::of(Measure::Difficulty, &Measure::Difficulty.bars(&hashrate));
     assert_eq!(
         (
             readout.value.as_str(),
@@ -149,7 +150,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         retargets: Vec::new(),
         ..hashrate.clone()
     };
-    let bars = session::bars_of(&flat, Measure::Difficulty);
+    let bars = Measure::Difficulty.bars(&flat);
     assert!(bars.iter().all(|bar| bar.close == 134_676_186_573_113.9));
     let readout = Readout::of(Measure::Difficulty, &bars);
     assert_eq!(
@@ -165,7 +166,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         current_difficulty: None,
         ..flat
     };
-    assert!(session::bars_of(&unknown, Measure::Difficulty).is_empty());
+    assert!(Measure::Difficulty.bars(&unknown).is_empty());
     let nothing = Readout::of(Measure::Hashrate, &[]);
     assert_eq!(
         (
