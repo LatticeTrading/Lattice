@@ -173,7 +173,7 @@ pub(super) fn titled(slug: &str) -> String {
 
 /// One protocol the picker offers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Choice {
+pub(super) struct ProtocolChoice {
     /// What picking it charts.
     pub slug: String,
     pub name: String,
@@ -188,9 +188,9 @@ pub(super) struct Choice {
 
 /// What the picker offers before anything is typed: the exchanges Lattice
 /// shows that DefiLlama lists, each as the protocol its venue names.
-pub(super) fn venue_choices() -> Vec<Choice> {
+pub(super) fn venue_choices() -> Vec<ProtocolChoice> {
     defillama::venues()
-        .map(|(venue, slug)| Choice {
+        .map(|(venue, slug)| ProtocolChoice {
             slug: slug.to_owned(),
             name: venue.name.to_owned(),
             note: String::new(),
@@ -204,15 +204,15 @@ pub(super) fn venue_choices() -> Vec<Choice> {
 /// the first product of each parent protocol the parent itself, which is
 /// no row of DefiLlama's list (a parent's total is its own request: what
 /// its products share is counted once).
-pub(super) fn choices_of(found: &Protocols) -> Vec<Choice> {
-    let mut choices: Vec<Choice> = Vec::new();
+pub(super) fn choices_of(found: &Protocols) -> Vec<ProtocolChoice> {
+    let mut choices: Vec<ProtocolChoice> = Vec::new();
     let mut parents: Vec<&str> = Vec::new();
     for row in &found.protocols {
         if let Some(parent) = row.parent_slug.as_deref() {
             let listed = found.protocols.iter().any(|row| row.slug == parent);
             if !listed && !parents.contains(&parent) {
                 parents.push(parent);
-                choices.push(Choice {
+                choices.push(ProtocolChoice {
                     slug: parent.to_owned(),
                     name: titled(parent),
                     note: "All products".to_owned(),
@@ -221,7 +221,7 @@ pub(super) fn choices_of(found: &Protocols) -> Vec<Choice> {
                 });
             }
         }
-        choices.push(Choice {
+        choices.push(ProtocolChoice {
             slug: row.slug.clone(),
             name: row.name.clone(),
             note: row.category.clone().unwrap_or_default(),
@@ -236,7 +236,7 @@ pub(super) fn choices_of(found: &Protocols) -> Vec<Choice> {
 /// ([`SEARCH_LIMIT`] at most), one request per text, shared and kept by
 /// the query hub, so typing the same again asks nothing. With nothing
 /// typed it offers the exchanges ([`venue_choices`]).
-fn search(ferris: Ferris) -> Search<Choice> {
+fn search(ferris: Ferris) -> Search<ProtocolChoice> {
     Search::new(
         None,
         || future::ready(Ok(venue_choices())),
@@ -284,7 +284,7 @@ pub(crate) struct ProtocolTvlSession {
     /// What the plot says in its middle while it has no point.
     pub(super) status: Signal<&'static str>,
     /// The picker's search.
-    pub(super) search: Search<Choice>,
+    pub(super) search: Search<ProtocolChoice>,
 }
 
 impl ProtocolTvlSession {

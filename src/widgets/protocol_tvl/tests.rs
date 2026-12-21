@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE, UNLISTED},
+    session::{self, EMPTY, LOADING, ProtocolChoice, Readout, UNAVAILABLE, UNLISTED},
     settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Range, Style},
 };
 use crate::{
@@ -222,7 +222,7 @@ fn the_picker_offers_the_exchanges_and_a_parent_before_its_products() {
     let choices = session::choices_of(&found);
     let read: Vec<(&str, &str, &str)> = choices
         .iter()
-        .map(|choice: &Choice| {
+        .map(|choice: &ProtocolChoice| {
             (
                 choice.slug.as_str(),
                 choice.name.as_str(),

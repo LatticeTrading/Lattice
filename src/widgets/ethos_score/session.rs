@@ -150,7 +150,7 @@ pub(super) fn person_line(person: &Person) -> String {
 
 /// One person the picker offers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Choice {
+pub(super) struct PersonChoice {
     /// What picking them charts.
     pub userkey: String,
     pub name: String,
@@ -159,7 +159,7 @@ pub(super) struct Choice {
     pub score: Option<f64>,
 }
 
-impl Choice {
+impl PersonChoice {
     /// `person` as a choice; `None` for one with no userkey to ask by.
     fn of(person: &Person) -> Option<Self> {
         Some(Self {
@@ -172,13 +172,13 @@ impl Choice {
 }
 
 /// What a search's answer offers: its people as Ethos ranks them.
-pub(super) fn choices_of(found: &People) -> Vec<Choice> {
-    found.people.iter().filter_map(Choice::of).collect()
+pub(super) fn choices_of(found: &People) -> Vec<PersonChoice> {
+    found.people.iter().filter_map(PersonChoice::of).collect()
 }
 
 /// What the picker offers before anything is typed: the people Ethos has
 /// a market on, the most traded first, each once.
-pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
+pub(super) fn market_choices(list: &Markets) -> Vec<PersonChoice> {
     let mut known = HashSet::new();
     list.markets
         .iter()
@@ -189,7 +189,7 @@ pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
                 .as_deref()
                 .is_some_and(|key| known.insert(key))
         })
-        .filter_map(Choice::of)
+        .filter_map(PersonChoice::of)
         .collect()
 }
 
@@ -198,7 +198,7 @@ pub(super) fn market_choices(list: &Markets) -> Vec<Choice> {
 /// kept by the query hub, so typing the same again asks nothing. With
 /// nothing typed it offers the people with a market ([`market_choices`]),
 /// whose list is asked for once unless the hub has it fresh.
-fn search(ferris: Ferris) -> Search<Choice> {
+fn search(ferris: Ferris) -> Search<PersonChoice> {
     let asker = ferris.clone();
     Search::new(
         Some((SEARCH_MIN, "Type two characters or more.")),
@@ -254,7 +254,7 @@ pub(crate) struct EthosScoreSession {
     /// What the plot says in its middle while it has no point.
     pub(super) status: Signal<&'static str>,
     /// The picker's search.
-    pub(super) search: Search<Choice>,
+    pub(super) search: Search<PersonChoice>,
 }
 
 impl EthosScoreSession {

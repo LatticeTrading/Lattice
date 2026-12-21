@@ -143,7 +143,7 @@ pub(super) fn market_detail(market: &Market, rate: Option<f64>) -> String {
 
 /// One market the picker offers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Choice {
+pub(super) struct MarketChoice {
     /// What picking it charts.
     pub id: u64,
     pub name: String,
@@ -155,7 +155,7 @@ pub(super) struct Choice {
 
 /// The markets of `list` that `search` names (every one, for none), the
 /// most traded over the day first, as the list has them.
-pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<Choice> {
+pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<MarketChoice> {
     let search = search.trim().to_lowercase();
     list.markets
         .iter()
@@ -166,7 +166,7 @@ pub(super) fn choices_of(list: &Markets, search: &str) -> Vec<Choice> {
                     .as_ref()
                     .is_some_and(|subject| subject.matches(&search))
         })
-        .map(|market| Choice {
+        .map(|market| MarketChoice {
             id: market.id,
             name: market.name(),
             handle: market

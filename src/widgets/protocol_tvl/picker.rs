@@ -13,7 +13,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{Choice, ProtocolTvlSession},
+    session::{ProtocolChoice, ProtocolTvlSession},
     settings::ProtocolTvlSettings,
 };
 use crate::{
@@ -24,8 +24,8 @@ use crate::{
     },
 };
 
-impl From<Choice> for Line<String> {
-    fn from(choice: Choice) -> Self {
+impl From<ProtocolChoice> for Line<String> {
+    fn from(choice: ProtocolChoice) -> Self {
         Self {
             key: choice.slug,
             name: choice.name,

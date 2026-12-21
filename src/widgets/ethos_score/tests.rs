@@ -5,7 +5,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE, UNKNOWN},
+    session::{self, EMPTY, LOADING, PersonChoice, Readout, UNAVAILABLE, UNKNOWN},
     settings::{DEFAULT_USER, EthosScoreSettings, Style},
     view,
 };
@@ -225,7 +225,7 @@ fn the_strip_and_the_picker_say_who_ethos_knows() {
     let choices = session::choices_of(&found);
     let read: Vec<(&str, &str, &str, Option<f64>)> = choices
         .iter()
-        .map(|choice: &Choice| {
+        .map(|choice: &PersonChoice| {
             (
                 choice.userkey.as_str(),
                 choice.name.as_str(),

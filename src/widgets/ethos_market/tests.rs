@@ -5,7 +5,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE},
+    session::{self, EMPTY, LOADING, MarketChoice, Readout, UNAVAILABLE},
     settings::{DEFAULT_MARKET, EthosMarketSettings, Style},
     view,
 };
@@ -197,7 +197,7 @@ fn the_strip_and_the_picker_say_what_the_markets_list_knows() {
     let choices = session::choices_of(&list, "");
     let read: Vec<(u64, &str, &str)> = choices
         .iter()
-        .map(|choice: &Choice| (choice.id, choice.name.as_str(), choice.handle.as_str()))
+        .map(|choice: &MarketChoice| (choice.id, choice.name.as_str(), choice.handle.as_str()))
         .collect();
     assert_eq!(
         read,

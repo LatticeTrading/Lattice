@@ -13,7 +13,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{Choice, EthosScoreSession},
+    session::{EthosScoreSession, PersonChoice},
     settings::EthosScoreSettings,
 };
 use crate::widgets::{
@@ -24,8 +24,8 @@ use crate::widgets::{
     },
 };
 
-impl From<Choice> for Line<String> {
-    fn from(choice: Choice) -> Self {
+impl From<PersonChoice> for Line<String> {
+    fn from(choice: PersonChoice) -> Self {
         Self {
             key: choice.userkey,
             name: choice.name,

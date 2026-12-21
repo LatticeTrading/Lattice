@@ -13,7 +13,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{Choice, EthosMarketSession, Picking, choices_of},
+    session::{EthosMarketSession, MarketChoice, Picking, choices_of},
     settings::EthosMarketSettings,
 };
 use crate::widgets::{
@@ -25,8 +25,8 @@ use crate::widgets::{
     },
 };
 
-impl From<Choice> for Line<u64> {
-    fn from(choice: Choice) -> Self {
+impl From<MarketChoice> for Line<u64> {
+    fn from(choice: MarketChoice) -> Self {
         Self {
             key: choice.id,
             name: choice.name,
