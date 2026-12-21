@@ -298,6 +298,29 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
         assert!(reads(&app, "block-2", shown), "{shown}");
     }
     assert!(!app.screen().matches("id:bitcoin-fees-block-3").unwrap());
+    // The view that scrolls them sideways holds the last row, its line
+    // included.
+    let nodes = app.screen().layout_nodes();
+    let node = |id: &str| {
+        nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap()
+    };
+    let bottom =
+        |node: &nsh_testing::LayoutNode| node.bounds.origin.y.0 + node.bounds.size.height.0;
+    let mut sideways = node("bitcoin-fees-blocks");
+    while !sideways
+        .scroll
+        .as_ref()
+        .is_some_and(|scroll| scroll.horizontal)
+    {
+        sideways = nodes
+            .iter()
+            .find(|node| node.id == sideways.parent)
+            .unwrap();
+    }
+    assert!(bottom(node("bitcoin-fees-block-2")) <= bottom(sideways));
 
     // When the rates are from, and whose they are.
     assert!(reads(

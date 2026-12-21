@@ -35,7 +35,7 @@ use crate::{
 const ID: &str = "bitcoin-fees";
 /// A rate's figure's size.
 const RATE_SIZE: f32 = 16.0;
-/// A block's row, and the titles over them.
+/// A block's row, and the titles over them, each with the line under it.
 const ROW_HEIGHT: f32 = 30.0;
 const TITLE_HEIGHT: f32 = 29.0;
 const CELL_PADDING: f32 = 8.0;
@@ -273,7 +273,9 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
     view()
         .w_full()
         .flex_none()
-        .h(move || px(TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
+        // The line over the table, its titles and a row a block (one for
+        // none).
+        .h(move || px(1.0 + TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
         .border_t_1()
         .border_color(theme::BORDER)
         .child(scroll().horizontal().size_full().child(body))
