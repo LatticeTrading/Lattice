@@ -21,16 +21,17 @@ use super::{
 use crate::{
     data::ferris::ethos::{Markets, SITE_URL},
     shell::clock::{Clock, ClockPrefs},
-    theme, ui,
+    ui,
     widgets::{
         TabContext,
         common::{
             access::{Voice, strip_when, warning},
             choice::choice_select,
+            credit_strip,
             ethos::{self, CREDIT, Unit, amount_text},
             figures::NONE,
             request::{self, Standing},
-            source_credit,
+            source_credit, strip_cell,
             table::{self, Extra, Shown},
         },
     },
@@ -38,8 +39,6 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "ethos-markets";
-/// The strip under the table: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 /// The unit select's width in the bar.
 const SELECT_WIDTH: f32 = 110.0;
 
@@ -152,25 +151,8 @@ fn strip(session: &Rc<EthosMarketsSession>, unit: Memo<Unit>) -> View {
             )
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .test_id(&format!("{ID}-summary"))
-                .child(text(says).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(source_credit(CREDIT, page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(says).tabular_nums()).test_id(&format!("{ID}-summary")),
+        source_credit(CREDIT, page).test_id(&format!("{ID}-credit")),
+    )
 }

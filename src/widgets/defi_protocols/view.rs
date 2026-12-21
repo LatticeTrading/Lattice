@@ -23,13 +23,13 @@ use crate::{
     data::ferris::defillama::{Protocols, SOURCE_URL},
     format,
     shell::clock::{Clock, ClockPrefs},
-    theme, ui,
+    ui,
     widgets::{
         TabContext,
         common::{
             access::{Voice, strip_when, warning},
             books::quick_select,
-            request, source_credit,
+            credit_strip, request, source_credit, strip_cell,
             table::{self, Extra, Shown},
         },
     },
@@ -37,8 +37,6 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "defi-protocols";
-/// The strip under the table: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 /// The category select's width in the bar.
 const SELECT_WIDTH: f32 = 180.0;
 /// The category select's choice of every category (no category is named
@@ -180,25 +178,8 @@ fn strip(session: &Rc<DefiProtocolsSession>) -> View {
             )
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .test_id(&format!("{ID}-summary"))
-                .child(text(says).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(source_credit("DefiLlama", page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(says).tabular_nums()).test_id(&format!("{ID}-summary")),
+        source_credit("DefiLlama", page).test_id(&format!("{ID}-credit")),
+    )
 }
