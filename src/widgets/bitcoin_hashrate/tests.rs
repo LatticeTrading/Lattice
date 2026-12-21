@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, EpochBoard, EpochFigure, LOADING, Readout, UNAVAILABLE},
-    settings::{BitcoinHashrateSettings, DEFAULT_PERIOD, Measure},
+    settings::{BitcoinHashrateSettings, Measure},
     view,
 };
 use crate::{
@@ -33,7 +33,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.measure()),
         (Period::Y1, Measure::Hashrate)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::Y1);
     assert!(defaults.epoch() && defaults.grid());
     let written = json!({
         "period": "1y", "measure": "hashrate", "showEpoch": true, "showGrid": true,

@@ -184,16 +184,14 @@ fn the_widget_says_how_its_data_stands_and_where_its_value_is() {
     assert_eq!(session::chains_line(&bare), "");
     assert_eq!(session::chains_detail(&bare), "");
 
-    // What is said of how the request stands: a slug DefiLlama does not
-    // list is said in the plot's middle.
+    // What is said in the plot's middle while the request loads or after
+    // it failed (an unlisted slug, an empty history and a plotted one are
+    // the headless tests').
     assert_eq!(session::said(&Standing::Loading, false), LOADING);
     assert_eq!(
         session::said(&Standing::Failed(String::new()), false),
         UNAVAILABLE
     );
-    assert_eq!(session::said(&Standing::Missing, false), UNLISTED);
-    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
-    assert_eq!(session::said(&Standing::Ready, true), "");
 
     assert_eq!(session::titled("apex-protocol"), "Apex Protocol");
     assert_eq!(session::titled("hyperliquid"), "Hyperliquid");

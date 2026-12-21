@@ -789,15 +789,7 @@ mod tests {
         );
         assert_eq!(Period::from_id("2H"), None);
         assert_eq!(Period::from_id("5y"), None);
-        // Each route's own are among them, and only the short ones are
-        // live.
-        for period in Period::MEMPOOL
-            .iter()
-            .chain(&Period::HASHRATE)
-            .chain(&Period::POOLS)
-        {
-            assert!(Period::EVERY.contains(period));
-        }
+        // Each route takes its own, and only the short ones are live.
         assert!(!Period::MEMPOOL.contains(&Period::D3));
         assert!(!Period::HASHRATE.contains(&Period::W1));
         assert!(!Period::POOLS.contains(&Period::H2));

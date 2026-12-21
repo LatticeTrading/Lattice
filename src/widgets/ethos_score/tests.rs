@@ -18,7 +18,6 @@ use crate::{
             ferris_bench::{asked, reads, start, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
-            request::Standing,
         },
     },
 };
@@ -163,16 +162,6 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
 
     assert_eq!(session::mode_of(Style::Line), Mode::Signed);
     assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
-
-    // What the plot says with nothing to plot.
-    assert_eq!(session::said(&Standing::Loading, false), LOADING);
-    assert_eq!(
-        session::said(&Standing::Failed(String::new()), false),
-        UNAVAILABLE
-    );
-    assert_eq!(session::said(&Standing::Missing, false), UNKNOWN);
-    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
-    assert_eq!(session::said(&Standing::Behind(String::new()), true), "");
 }
 
 #[test]

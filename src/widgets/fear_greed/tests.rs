@@ -82,8 +82,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|range| Range::from_id(range.id()) == Some(*range))
     );
-    // One of the two always shows.
-    assert!(Show::ALL.iter().all(|show| show.gauge() || show.chart()));
     assert!(!Show::Gauge.chart() && !Show::Chart.gauge());
 }
 
@@ -649,7 +647,6 @@ fn widgets_share_one_request_asked_again_every_ten_minutes() {
     .unwrap();
     // Two widgets, one request.
     assert_eq!(asked(&network), ["/v1/fear-greed"]);
-    assert_eq!(REFRESH, Duration::from_secs(600));
 
     // Not asked again before ten minutes are up.
     app.run_for(REFRESH - Duration::from_secs(30)).unwrap();

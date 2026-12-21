@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
-    settings::{BitcoinMempoolSettings, DEFAULT_PERIOD, Measure},
+    settings::{BitcoinMempoolSettings, Measure},
     view,
 };
 use crate::{
@@ -35,7 +35,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.measure()),
         (Period::H24, Measure::Backlog)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::H24);
     assert!(defaults.grid());
     let written = json!({ "period": "24h", "measure": "vsize", "showGrid": true });
     assert_eq!(BitcoinMempoolSettings::from(written), defaults);

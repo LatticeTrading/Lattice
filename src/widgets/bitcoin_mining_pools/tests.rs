@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING},
-    settings::{BitcoinMiningPoolsSettings, Column, DEFAULT_PERIOD},
+    settings::{BitcoinMiningPoolsSettings, Column},
     view,
 };
 use crate::{
@@ -33,7 +33,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.sort(), defaults.descending()),
         (Period::W1, Column::Blocks, true)
     );
-    assert_eq!(DEFAULT_PERIOD, Period::W1);
     let written = json!({ "period": "1w", "sort": "blocks", "reversed": false });
     assert_eq!(BitcoinMiningPoolsSettings::from(written), defaults);
 

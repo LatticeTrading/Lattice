@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The period ranked until told otherwise.
-pub(crate) const DEFAULT_PERIOD: Period = Period::W1;
+const DEFAULT_PERIOD: Period = Period::W1;
 
 /// A column of the table. The rank is the blocks' order already, so the
 /// rows are not ordered by it.
