@@ -3541,7 +3541,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
 }
 
 #[test]
-fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
+fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
     let network = Arc::new(StubNetwork::new([(
         format!("POST {FERRIS}/v1/fetchOHLCV"),
         StubRoute::Handler(Arc::new(stub_candles)),
@@ -3617,10 +3617,17 @@ fn an_anchored_average_is_anchored_by_a_click_on_the_plot() {
     assert_eq!(saved(), [json!({ "type": "avwap", "color": "yellow" })]);
     assert_eq!(layer(app.screen()), (0, 0));
 
-    // A drag still pans the plot, and picks nothing.
+    // A drag neither pans the plot nor picks: the bar under the plot's
+    // middle is the one there before it.
+    app.hover("id:chart-plot").unwrap();
+    app.wait(pause).unwrap();
+    let hovered = texts_starting(&app, "T ");
+    assert_eq!(hovered.len(), 1);
     app.drag("id:chart-plot", by(60.0, 0.0), DragOptions::default())
         .unwrap();
+    app.hover("id:chart-plot").unwrap();
     app.wait(pause).unwrap();
+    assert_eq!(texts_starting(&app, "T "), hovered);
     assert!(app.shows("Click a bar to anchor it"));
     assert_eq!(saved()[0].get("from"), None);
 
