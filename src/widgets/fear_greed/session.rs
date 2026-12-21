@@ -117,9 +117,11 @@ impl Standing {
     }
 }
 
-/// A value of the index as it is written: a whole number.
+/// A value of the index as it is written: a whole number, never `-0` (the
+/// crosshair's tag reads values just under the scale's bottom).
 pub(super) fn value_text(value: f64) -> String {
-    format!("{:.0}", value.round())
+    let whole = value.round();
+    format!("{:.0}", if whole == 0.0 { 0.0 } else { whole })
 }
 
 /// A value on the plot's axis: nothing for one off the scale (the plot

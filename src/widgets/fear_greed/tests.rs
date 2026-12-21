@@ -166,6 +166,7 @@ fn the_plot_shows_the_whole_scale_whatever_the_readings_are() {
         .collect();
     assert_eq!(lines, ["", "90", "70", "50", "30", "10", ""]);
     assert_eq!(session::axis_text(0.2), "0");
+    assert_eq!(session::axis_text(-0.3), "0");
     assert_eq!(session::axis_text(100.4), "100");
     assert_eq!(session::value_text(12.6), "13");
 
