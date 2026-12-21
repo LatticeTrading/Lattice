@@ -3,7 +3,7 @@
 //! search its picker asks DefiLlama's list with (the widget's data,
 //! described in the parent module).
 
-use std::{cell::RefCell, future, rc::Rc};
+use std::{future, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -20,7 +20,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Range, Viewport},
+        plot::{self, Mode, Plot, Range, Refit},
         request::{self, Standing, Words},
         search_picker::Search,
     },
@@ -256,17 +256,6 @@ fn search(ferris: Ferris) -> Search<ProtocolChoice> {
     )
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: whose, and which range of it.
-    series: (String, Range),
-    /// How many points it had.
-    points: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
-}
-
 /// A Protocol TVL's session state: its protocol's TVL, its plot, and what
 /// its view says of the range plotted (its watch lives in the effect `new`
 /// starts).
@@ -317,7 +306,7 @@ impl ProtocolTvlSession {
         let plot = Plot::new(Mode::Signed, UNFITTED);
         let readout = signal(Readout::of(None, &[]));
         let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
+        let refit: Rc<Refit<(String, Range)>> = Rc::default();
         {
             let plot = plot.clone();
             scope.while_visible(move || {
@@ -333,33 +322,14 @@ impl ProtocolTvlSession {
                         plot.mark();
                     });
                 }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
+                let (drawn, refit) = (plot.clone(), refit.clone());
                 plot.drive(move || {
                     let plot = &drawn;
                     let (range, style) = picked.get_untracked();
                     let (tvl, standing) = untracked(|| (tvl.get(), standing.get()));
                     let tvl = tvl.as_ref().map(|tvl| &*tvl.0);
                     let bars = tvl.map_or_else(Vec::new, |tvl| bars_of(&tvl.history, range));
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let series = (slug.get_untracked(), range);
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.points != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            points: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
+                    refit.fit(plot, (slug.get_untracked(), range), bars.len());
                     let (held, scene) = plot.frame(&bars, 0, mode_of(style));
                     // Green above what the range began at, red below.
                     let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));

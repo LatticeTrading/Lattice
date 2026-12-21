@@ -3,7 +3,7 @@
 //! ([`Performance::combined`]), the series it plots of it, and its plot
 //! (the widget's data, described in the parent module).
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
@@ -12,12 +12,12 @@ use crate::{
     data::{
         Portfolio, SessionScope,
         ferris::Candle,
-        portfolio::{Account, Performance, Period, Scope, Window},
+        portfolio::{Performance, Window},
     },
     format,
     widgets::common::{
         accounts::{AccountSettings, NONE, Reports, Standing, Tone, follow_all, shown},
-        plot::{self, Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Refit},
     },
 };
 
@@ -101,17 +101,6 @@ pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
     }
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: whose, and which window and measure of it.
-    series: (Vec<Account>, Period, Scope, Metric),
-    /// How many points it had.
-    points: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
-}
-
 /// An Account Performance's session state: its accounts' histories, its
 /// plot, and what its view says of the window plotted (its watches live in
 /// the effect `follow_all` starts).
@@ -170,7 +159,7 @@ impl AccountPerformanceSession {
         let plot = Plot::new(Mode::Signed, UNFITTED);
         let readout = signal(Readout::of(None));
         let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
+        let refit = Rc::new(Refit::default());
 
         {
             let plot = plot.clone();
@@ -187,7 +176,7 @@ impl AccountPerformanceSession {
                         plot.mark();
                     });
                 }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
+                let (drawn, refit) = (plot.clone(), refit.clone());
                 plot.drive(move || {
                     let plot = &drawn;
                     let (period, part, metric, style) = picked.get_untracked();
@@ -196,26 +185,8 @@ impl AccountPerformanceSession {
                         .as_ref()
                         .and_then(|history| history.window(period, part));
                     let bars = window.map_or_else(Vec::new, |window| bars_of(window, metric));
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
                     let series = (accounts.get_untracked(), period, part, metric);
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.points != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            points: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
+                    refit.fit(plot, series, bars.len());
                     let (held, scene) = plot.frame(&bars, 0, mode_of(style));
                     let scene = scene.with_baseline(baseline_of(window, metric));
                     batch(|| {

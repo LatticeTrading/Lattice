@@ -3,7 +3,7 @@
 //! plot, and the search its picker asks Ethos's people with (the widget's
 //! data, described in the parent module).
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -24,7 +24,7 @@ use crate::{
         Shared,
         ethos::{level_label, score_text},
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Refit},
         request::{self, Standing},
         search_picker::Search,
     },
@@ -222,17 +222,6 @@ fn search(ferris: Ferris) -> Search<PersonChoice> {
     )
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: whose, and which span of it.
-    series: (String, Span),
-    /// How many points it had.
-    points: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
-}
-
 /// An Ethos Score's session state: its person and their score's history,
 /// its plot, and what its view says of the span plotted (its watches live
 /// in the effects `new` starts).
@@ -307,7 +296,7 @@ impl EthosScoreSession {
         let plot = Plot::new(Mode::Signed, UNFITTED);
         let readout = signal(Readout::of(None, &[]));
         let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
+        let refit: Rc<Refit<(String, Span)>> = Rc::default();
         {
             let plot = plot.clone();
             scope.while_visible(move || {
@@ -323,33 +312,14 @@ impl EthosScoreSession {
                         plot.mark();
                     });
                 }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
+                let (drawn, refit) = (plot.clone(), refit.clone());
                 plot.drive(move || {
                     let plot = &drawn;
                     let (style, levels) = picked.get_untracked();
                     let (history, standing) = untracked(|| (history.get(), standing.get()));
                     let history = history.as_ref().map(|history| &*history.0);
                     let bars = history.map_or_else(Vec::new, |history| bars_of(&history.points));
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let series = series.get_untracked();
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.points != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            points: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
+                    refit.fit(plot, series.get_untracked(), bars.len());
                     // With its levels marked, the plot makes room for the
                     // ones the scores that show are in.
                     let (held, scene) =

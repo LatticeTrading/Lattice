@@ -3,7 +3,7 @@
 //! widget's data, described in the parent module), with how the view
 //! writes a reading.
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
@@ -21,7 +21,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, FIT_ROOM, Mode, Plot, Range, Viewport},
+        plot::{self, FIT_ROOM, Mode, Plot, Range, Refit},
         request::{Standing, Words},
     },
 };
@@ -207,16 +207,6 @@ impl Moved {
     }
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    range: Range,
-    /// How many points it had.
-    points: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
-}
-
 /// A Fear & Greed Index's session state: the index, its plot, and what its
 /// view says of it.
 pub(crate) struct FearGreedSession {
@@ -259,7 +249,7 @@ impl FearGreedSession {
         let bars = signal(Shared::new(Vec::new()));
         let moved = signal(Moved::of(&[]));
         let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
+        let refit: Rc<Refit<Range>> = Rc::default();
         {
             let plot = plot.clone();
             scope.while_visible(move || {
@@ -275,7 +265,7 @@ impl FearGreedSession {
                         plot.mark();
                     });
                 }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
+                let (drawn, refit) = (plot.clone(), refit.clone());
                 plot.drive(move || {
                     // Nothing is drawn while the gauge shows alone.
                     if !charted.get_untracked() {
@@ -287,25 +277,7 @@ impl FearGreedSession {
                     let series = index
                         .as_ref()
                         .map_or_else(Vec::new, |index| bars_of(&index.0.history, range));
-                    // Another range starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.range != range
-                                || (last.points != series.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            range,
-                            points: series.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(series.len().max(2) as f64));
-                    }
+                    refit.fit(plot, range, series.len());
                     // The whole scale shows, whatever the readings are:
                     // the bands stay where they are from range to range.
                     let (held, scene) =

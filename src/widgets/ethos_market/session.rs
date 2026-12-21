@@ -3,7 +3,7 @@
 //! market and fill its picker), its plot, and what its picker has typed
 //! in it (the widget's data, described in the parent module).
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
@@ -22,7 +22,7 @@ use crate::{
         Shared,
         ethos::{self, amount_text, level_label, price_text, score_text, whuf_text},
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Refit},
         request::{self, Standing},
     },
 };
@@ -190,17 +190,6 @@ pub(super) struct Picking {
     pub text: Signal<String>,
 }
 
-/// The series the plot last started over for, and how it stood then.
-#[derive(Clone, PartialEq)]
-struct Fitted {
-    /// What was plotted: which market's, of which bars, on which side.
-    series: (u64, Interval, Side),
-    /// How many bars it had.
-    bars: usize,
-    /// How many times the user had moved the viewport.
-    moves: u64,
-}
-
 /// An Ethos Market's session state: its market's price history, Ethos's
 /// markets, its plot, and what its view says of the series plotted (the
 /// history's watch lives in the effect `new` starts).
@@ -254,7 +243,7 @@ impl EthosMarketSession {
         let plot = Plot::new(Mode::Signed, UNFITTED);
         let readout = signal(Readout::of(&[]));
         let status = signal(LOADING);
-        let fitted: Rc<RefCell<Option<Fitted>>> = Rc::default();
+        let refit: Rc<Refit<(u64, Interval, Side)>> = Rc::default();
         {
             let plot = plot.clone();
             scope.while_visible(move || {
@@ -270,7 +259,7 @@ impl EthosMarketSession {
                         plot.mark();
                     });
                 }
-                let (drawn, fitted) = (plot.clone(), fitted.clone());
+                let (drawn, refit) = (plot.clone(), refit.clone());
                 plot.drive(move || {
                     let plot = &drawn;
                     let style = style.get_untracked();
@@ -278,26 +267,7 @@ impl EthosMarketSession {
                     let bars: &[Candle] = candles
                         .as_ref()
                         .map_or(&[], |candles| candles.0.candles.as_slice());
-                    // Another series starts over on the whole of it; the
-                    // same one grown is followed until the user looks
-                    // elsewhere.
-                    let series = series.get_untracked();
-                    let refit = match &*fitted.borrow() {
-                        None => true,
-                        Some(last) => {
-                            last.series != series
-                                || (last.bars != bars.len() && last.moves == plot.moves())
-                        }
-                    };
-                    if refit {
-                        *fitted.borrow_mut() = Some(Fitted {
-                            series,
-                            bars: bars.len(),
-                            moves: plot.moves(),
-                        });
-                        plot.viewport
-                            .set(Viewport::showing(bars.len().max(2) as f64));
-                    }
+                    refit.fit(plot, series.get_untracked(), bars.len());
                     let (held, scene) = plot.frame(bars, 0, mode_of(style));
                     // Green above what the series began at, red below.
                     let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
