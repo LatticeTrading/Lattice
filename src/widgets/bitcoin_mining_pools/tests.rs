@@ -18,8 +18,9 @@ use crate::{
             bitcoin::testing::{
                 Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
             },
+            choice::Choice as _,
             figures::NONE,
-            table::{self, Column as _, TableSettings as _, Tone},
+            table::{self, TableSettings as _, Tone},
         },
     },
 };

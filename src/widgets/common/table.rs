@@ -27,28 +27,27 @@ pub(crate) use self::{
     sort::{Sort, TableSettings},
     view::{Extra, Shown, bar, frame},
 };
-use super::figures::{NONE, Sign};
+use super::{
+    choice::Choice,
+    figures::{NONE, Sign},
+};
 use crate::{format, theme};
 
-/// A column of a widget's table, as the widget states it.
-pub(crate) trait Column: Copy + PartialEq + 'static {
+/// A column of a widget's table, as the widget states it. It is a
+/// [`Choice`] of the widget's settings, the one the rows are ordered by:
+/// every one of them is a column, in the order the table shows them, its
+/// id is what its title's test id ends with too, and its label is its
+/// title.
+pub(crate) trait Column: Choice {
     /// A row of the list it is a column of.
     type Row: 'static;
 
-    /// Every column, in the order the table shows them.
-    const ALL: &'static [Self];
     /// The one the list comes ordered by, largest first: the rows are
     /// ordered by it until told otherwise.
     const DEFAULT: Self;
     /// The one that names a row: it takes the room the others leave, in
     /// medium weight.
     const NAME: Self;
-
-    /// What settings save for it, and its test ids end with.
-    fn id(self) -> &'static str;
-
-    /// Its title.
-    fn title(self) -> &'static str;
 
     /// What its title says on hover.
     fn hint(self) -> &'static str;
@@ -63,10 +62,6 @@ pub(crate) trait Column: Copy + PartialEq + 'static {
     /// What the rows are ordered by under it; nothing for one they cannot
     /// be ordered by.
     fn by(self) -> Option<By<Self::Row>>;
-
-    fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|column| column.id() == id)
-    }
 
     /// Whether the rows can be ordered by it.
     fn sorts(self) -> bool {

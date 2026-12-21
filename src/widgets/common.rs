@@ -2,8 +2,8 @@
 //! market tags, a settings panel's market box, the compact number field,
 //! the picker a badge opens to pick what a widget shows
 //! ([`search_picker`]), one of a few things its settings pick between,
-//! with the settings row and the badge over a plot that pick it
-//! ([`choice`]), double clicks, wheel steps, a canvas pen, the
+//! with the settings row, the bar's select and the badge over a plot that
+//! pick it ([`choice`]), double clicks, wheel steps, a canvas pen, the
 //! credit of an outside source of data ([`source_credit`]), what the
 //! widgets that draw order books share ([`books`]), what the ones that
 //! plot a series over time do ([`plot`]), what the ones that show an

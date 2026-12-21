@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::{
     data::ferris::bitcoin::{Period, Pool},
     widgets::common::{
-        bitcoin::{save_period, saved_period},
+        choice::{self, Choice, Offer, save},
         table::{self, By, Sort, TableSettings},
     },
 };
@@ -38,9 +38,7 @@ pub(crate) enum Column {
     FeeDelta,
 }
 
-impl table::Column for Column {
-    type Row = Pool;
-
+impl Choice for Column {
     const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
@@ -50,8 +48,6 @@ impl table::Column for Column {
         Self::Health,
         Self::FeeDelta,
     ];
-    const DEFAULT: Self = Self::Blocks;
-    const NAME: Self = Self::Name;
 
     fn id(self) -> &'static str {
         match self {
@@ -65,7 +61,7 @@ impl table::Column for Column {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Pool",
@@ -76,6 +72,13 @@ impl table::Column for Column {
             Self::FeeDelta => "Fee Delta",
         }
     }
+}
+
+impl table::Column for Column {
+    type Row = Pool;
+
+    const DEFAULT: Self = Self::Blocks;
+    const NAME: Self = Self::Name;
 
     fn hint(self) -> &'static str {
         match self {
@@ -131,10 +134,7 @@ impl table::Column for Column {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct BitcoinMiningPoolsSettings {
     /// `None` is a week.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_period"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     period: Option<Period>,
     #[serde(flatten)]
     sorting: Sort<Column>,
@@ -146,9 +146,18 @@ impl From<Value> for BitcoinMiningPoolsSettings {
             period: None,
             sorting: Sort::read(&value),
         }
-        .with_period(saved_period(&value, &Period::POOLS).unwrap_or(DEFAULT_PERIOD))
+        .with_period(choice::read(&value, "period", DEFAULT_PERIOD))
     }
 }
+
+/// The period as the bar's select picks it: of the periods, the ones the
+/// pool ranking takes.
+pub(super) const PERIOD: Offer<BitcoinMiningPoolsSettings, Period> = Offer {
+    name: "Period",
+    choices: &Period::POOLS,
+    read: BitcoinMiningPoolsSettings::period,
+    write: BitcoinMiningPoolsSettings::with_period,
+};
 
 impl TableSettings for BitcoinMiningPoolsSettings {
     type Column = Column;
@@ -173,8 +182,8 @@ impl BitcoinMiningPoolsSettings {
     /// is the default.
     #[must_use]
     pub fn with_period(mut self, period: Period) -> Self {
-        let offered = Period::POOLS.contains(&period);
-        self.period = (offered && period != DEFAULT_PERIOD).then_some(period);
+        self.period =
+            choice::kept(period, DEFAULT_PERIOD).filter(|period| PERIOD.choices.contains(period));
         self
     }
 }

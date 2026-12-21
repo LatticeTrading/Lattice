@@ -12,15 +12,14 @@
 
 use std::rc::Rc;
 
-use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use super::{
     session::{self, BitcoinMiningPoolsSession, EMPTY, LOADING},
-    settings::{BitcoinMiningPoolsSettings, Column},
+    settings::{BitcoinMiningPoolsSettings, Column, PERIOD},
 };
 use crate::{
-    data::ferris::bitcoin::{Period, Pools},
+    data::ferris::bitcoin::Pools,
     shell::clock::{Clock, ClockPrefs},
     theme,
     widgets::{
@@ -28,7 +27,7 @@ use crate::{
         common::{
             Shared, access,
             bitcoin::{self as common, count, hashrate},
-            books::quick_select,
+            choice::choice_select,
             request,
             table::{self, Extra, Shown, Table},
         },
@@ -92,7 +91,7 @@ pub(super) fn pools_view(
                 .test_id(&format!("{ID}-totals"))
                 .child(text(said).min_w(px(0.0)).truncate().tabular_nums()),
         )
-        .child(period_select(tab));
+        .child(choice_select(tab, &PERIOD, SELECT_WIDTH));
     let largest =
         computed(move || table.with(|table| table.0.list.as_deref().map_or(0.0, session::largest)));
     let rows = Shown {
@@ -124,36 +123,6 @@ pub(super) fn pools_view(
         )
         .child(rows)
         .child(strip(session))
-}
-
-/// The bar's period select: "Period", then the one ranked, which opens the
-/// list of them.
-fn period_select(tab: &TabContext<BitcoinMiningPoolsSettings>) -> impl IntoElement + use<> {
-    let (saved, tab) = (tab.settings, tab.clone());
-    let period = computed(move || saved.with(BitcoinMiningPoolsSettings::period));
-    let shown = text(move || period.get().label().to_owned())
-        .flex_1()
-        .min_w(px(0.0))
-        .text_right()
-        .number_of_lines(1)
-        .tabular_nums();
-    quick_select(
-        "Period",
-        SELECT_WIDTH,
-        shown,
-        || {
-            Period::POOLS
-                .iter()
-                .map(|period| SelectItem::new(period.id(), period.label()))
-                .collect()
-        },
-        move || SharedString::from(period.get().id()),
-        move |picked| {
-            if let Some(period) = Period::from_id(picked) {
-                tab.save(&saved.get_untracked().with_period(period));
-            }
-        },
-    )
 }
 
 /// The bar along the bottom edge of the share's cell of the row at `at`:

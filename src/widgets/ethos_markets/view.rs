@@ -12,12 +12,11 @@
 
 use std::{borrow::Cow, rc::Rc};
 
-use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use super::{
     session::{self, EthosMarketsSession},
-    settings::{Column, EthosMarketsSettings},
+    settings::{Column, EthosMarketsSettings, UNIT},
 };
 use crate::{
     data::ferris::ethos::{Markets, SITE_URL},
@@ -27,7 +26,7 @@ use crate::{
         TabContext,
         common::{
             access::{Voice, strip_when, warning},
-            books::quick_select,
+            choice::choice_select,
             ethos::{self, CREDIT, Unit, amount_text},
             figures::NONE,
             request::{self, Standing},
@@ -111,7 +110,11 @@ pub(super) fn markets_view(
     );
 
     table::frame(ID)
-        .child(table::bar().child(search).child(unit_select(tab)))
+        .child(
+            table::bar()
+                .child(search)
+                .child(choice_select(tab, &UNIT, SELECT_WIDTH)),
+        )
         .child(strip_when(
             move || (standing.get() == Standing::Loading).then(|| "Loading markets…".to_owned()),
             Voice::Plain,
@@ -122,35 +125,6 @@ pub(super) fn markets_view(
         )
         .child(rows)
         .child(strip(session, unit))
-}
-
-/// The bar's unit select: "Unit", then the one amounts are counted in,
-/// which opens the list of them.
-fn unit_select(tab: &TabContext<EthosMarketsSettings>) -> impl IntoElement + use<> {
-    let (saved, tab) = (tab.settings, tab.clone());
-    let unit = move || saved.with(EthosMarketsSettings::unit);
-    let shown = text(move || unit().label().to_owned())
-        .flex_1()
-        .min_w(px(0.0))
-        .text_right()
-        .truncate();
-    quick_select(
-        "Unit",
-        SELECT_WIDTH,
-        shown,
-        || {
-            Unit::ALL
-                .iter()
-                .map(|unit| SelectItem::new(unit.id(), unit.label()))
-                .collect()
-        },
-        move || SharedString::from(unit().id()),
-        move |picked| {
-            if let Some(unit) = Unit::from_id(picked) {
-                tab.save(&saved.get_untracked().with_unit(unit));
-            }
-        },
-    )
 }
 
 /// The strip under the table: what shows and when it is from, which takes

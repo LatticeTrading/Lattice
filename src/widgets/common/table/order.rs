@@ -162,6 +162,7 @@ mod tests {
     use crate::{
         data::{Sessions, WidgetId, net::QueryState},
         ui,
+        widgets::common::choice::Choice,
     };
 
     /// A row of a list of holdings: its name, what it holds, its kind.
@@ -186,18 +187,14 @@ mod tests {
         Kind,
     }
 
-    impl Column for Of {
-        type Row = Holding;
-
+    impl Choice for Of {
         const ALL: &'static [Self] = &[Self::Rank, Self::Name, Self::Held, Self::Kind];
-        const DEFAULT: Self = Self::Held;
-        const NAME: Self = Self::Name;
 
         fn id(self) -> &'static str {
-            self.title()
+            self.label()
         }
 
-        fn title(self) -> &'static str {
+        fn label(self) -> &'static str {
             match self {
                 Self::Rank => "#",
                 Self::Name => "Name",
@@ -205,9 +202,16 @@ mod tests {
                 Self::Kind => "Kind",
             }
         }
+    }
+
+    impl Column for Of {
+        type Row = Holding;
+
+        const DEFAULT: Self = Self::Held;
+        const NAME: Self = Self::Name;
 
         fn hint(self) -> &'static str {
-            self.title()
+            self.label()
         }
 
         fn width(self) -> f32 {

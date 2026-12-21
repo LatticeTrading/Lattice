@@ -225,27 +225,6 @@ impl Choice for Period {
     }
 }
 
-/// What a settings record saves for a period: its id.
-pub(crate) fn save_period<S: serde::Serializer>(
-    period: &Option<Period>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match period {
-        Some(period) => serializer.serialize_str(period.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
-/// The period a settings record names under `period`, while it is one of
-/// `offered`.
-pub(crate) fn saved_period(record: &serde_json::Value, offered: &[Period]) -> Option<Period> {
-    record
-        .get("period")
-        .and_then(serde_json::Value::as_str)
-        .and_then(Period::from_id)
-        .filter(|period| offered.contains(period))
-}
-
 /// The strip under a widget: what `says`, which takes what room there is
 /// (its test id is `<id>-summary`), then mempool.space's credit
 /// (`<id>-credit`), which opens `page`.

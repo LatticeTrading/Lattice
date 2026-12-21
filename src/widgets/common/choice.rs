@@ -8,9 +8,10 @@
 //!   know read as the default;
 //! - what a widget offers of one ([`Offer`]: which of them, in what order,
 //!   and where its settings hold it), and the controls that pick it from
-//!   that: a settings panel's row ([`choice_row`]), and over a plot a
-//!   badge that opens a menu ([`choice_badge`]; [`choice_menu`] is the menu
-//!   alone, for a badge of a widget's own: the Chart's).
+//!   that: a settings panel's row ([`choice_row`]), a select in a widget's
+//!   own bar ([`choice_select`]), and over a plot a badge that opens a
+//!   menu ([`choice_badge`]; [`choice_menu`] is the menu alone, for a
+//!   badge of a widget's own: the Chart's).
 //!
 //! Which ones are offered and which one is held until told otherwise are
 //! the widget's, not the choice's: two widgets may offer different ones of
@@ -30,7 +31,7 @@ use nsh_core::{
 use serde::Serializer;
 use serde_json::Value;
 
-use super::accounts::menu_badge;
+use super::{accounts::menu_badge, books::quick_select};
 use crate::{
     theme, ui,
     widgets::{TabContext, host::KindSettings},
@@ -97,6 +98,19 @@ pub(crate) struct Offer<S, C: 'static> {
     pub write: fn(S, C) -> S,
 }
 
+/// `choices` as a select lists them.
+fn items<C: Choice>(choices: &[C]) -> Vec<SelectItem> {
+    choices
+        .iter()
+        .map(|choice| SelectItem::new(choice.id(), choice.label()))
+        .collect()
+}
+
+/// The one of `choices` a select picked: it names it by its `id`.
+fn picked<C: Choice>(choices: &[C], id: &str) -> Option<C> {
+    choices.iter().copied().find(|choice| choice.id() == id)
+}
+
 /// A settings panel's row of what `offer` offers: its name at the row's
 /// left edge and, at its right, the compact select of its choices, which
 /// shows the one the settings of `tab` hold and saves the one picked.
@@ -112,23 +126,53 @@ pub(crate) fn choice_row<S: KindSettings, C: Choice>(
     } = offer;
     let (tab, saved) = (tab.clone(), tab.settings);
     let select = ui::compact_dropdown(
-        move || {
-            choices
-                .iter()
-                .map(|choice| SelectItem::new(choice.id(), choice.label()))
-                .collect()
-        },
+        move || items(choices),
         move || SharedString::from(saved.with(|settings| read(settings).id())),
         move || saved.with(|settings| read(settings).label().to_owned()),
-        // A select names what was picked by its id.
         move |id| {
-            if let Some(&choice) = choices.iter().find(|choice| choice.id() == id) {
+            if let Some(choice) = picked(choices, id) {
                 tab.save(&write(saved.get_untracked(), choice));
             }
         },
         name,
     );
     ui::label_edge_row(name).child(select)
+}
+
+/// The select of what `offer` offers in a widget's own bar, `width` points
+/// wide: its name in faint text, then the one the settings of `tab` hold,
+/// which opens the list of them and saves the one picked.
+pub(crate) fn choice_select<S: KindSettings, C: Choice>(
+    tab: &TabContext<S>,
+    offer: &Offer<S, C>,
+    width: f32,
+) -> impl IntoElement + use<S, C> {
+    let &Offer {
+        name,
+        choices,
+        read,
+        write,
+    } = offer;
+    let (tab, saved) = (tab.clone(), tab.settings);
+    let held = computed(move || saved.with(read));
+    let shown = text(move || held.get().label().to_owned())
+        .flex_1()
+        .min_w(px(0.0))
+        .text_right()
+        .truncate()
+        .tabular_nums();
+    quick_select(
+        name,
+        width,
+        shown,
+        move || items(choices),
+        move || SharedString::from(held.get().id()),
+        move |id| {
+            if let Some(choice) = picked(choices, id) {
+                tab.save(&write(saved.get_untracked(), choice));
+            }
+        },
+    )
 }
 
 /// The badge over a plot that says which of `offer`'s choices the settings

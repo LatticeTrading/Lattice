@@ -16,7 +16,10 @@ use serde_json::Value;
 
 use crate::{
     data::ferris::defillama::ProtocolRow,
-    widgets::common::table::{self, By, Sort, TableSettings},
+    widgets::common::{
+        choice::Choice,
+        table::{self, By, Sort, TableSettings},
+    },
 };
 
 /// The longest category kept: DefiLlama's run to about thirty characters.
@@ -39,9 +42,7 @@ pub(crate) enum Column {
     McapTvl,
 }
 
-impl table::Column for Column {
-    type Row = ProtocolRow;
-
+impl Choice for Column {
     const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
@@ -54,8 +55,6 @@ impl table::Column for Column {
         Self::Mcap,
         Self::McapTvl,
     ];
-    const DEFAULT: Self = Self::Tvl;
-    const NAME: Self = Self::Name;
 
     fn id(self) -> &'static str {
         match self {
@@ -72,7 +71,7 @@ impl table::Column for Column {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Name",
@@ -86,6 +85,13 @@ impl table::Column for Column {
             Self::McapTvl => "Mcap/TVL",
         }
     }
+}
+
+impl table::Column for Column {
+    type Row = ProtocolRow;
+
+    const DEFAULT: Self = Self::Tvl;
+    const NAME: Self = Self::Name;
 
     fn hint(self) -> &'static str {
         match self {

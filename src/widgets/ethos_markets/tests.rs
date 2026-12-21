@@ -13,10 +13,11 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice as _,
             ethos::Unit,
             ethos_bench::{asked, start, start_losing, workspace_of},
             figures::NONE,
-            table::{Column as _, TableSettings as _, Tone},
+            table::{TableSettings as _, Tone},
         },
     },
 };

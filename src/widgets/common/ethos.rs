@@ -4,7 +4,7 @@
 //! [`super::request`]'s), and how they write a price, an amount, a score
 //! and a level.
 
-use super::{figures::NONE, request::Words};
+use super::{choice::Choice, figures::NONE, request::Words};
 use crate::format;
 
 /// What the credit calls the source.
@@ -26,26 +26,25 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
-    pub const ALL: [Self; 2] = [Self::Whuf, Self::Usd];
+    /// The one amounts are counted in until told otherwise.
     pub const DEFAULT: Self = Self::Whuf;
+}
 
-    /// What settings save for it.
-    pub fn id(self) -> &'static str {
+impl Choice for Unit {
+    const ALL: &'static [Self] = &[Self::Whuf, Self::Usd];
+
+    fn id(self) -> &'static str {
         match self {
             Self::Whuf => "whuf",
             Self::Usd => "usd",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Whuf => "WHUF",
             Self::Usd => "USD",
         }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|unit| unit.id() == id)
     }
 }
 

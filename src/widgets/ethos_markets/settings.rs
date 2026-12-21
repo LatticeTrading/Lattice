@@ -10,12 +10,13 @@
 
 use std::borrow::Cow;
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
     data::ferris::ethos::Market,
     widgets::common::{
+        choice::{self, Choice, Offer, save},
         ethos::Unit,
         table::{self, By, Sort, TableSettings},
     },
@@ -38,9 +39,7 @@ pub(crate) enum Column {
     Level,
 }
 
-impl table::Column for Column {
-    type Row = Market;
-
+impl Choice for Column {
     const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
@@ -53,8 +52,6 @@ impl table::Column for Column {
         Self::Score,
         Self::Level,
     ];
-    const DEFAULT: Self = Self::Volume24h;
-    const NAME: Self = Self::Name;
 
     fn id(self) -> &'static str {
         match self {
@@ -71,7 +68,7 @@ impl table::Column for Column {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Person",
@@ -85,6 +82,13 @@ impl table::Column for Column {
             Self::Level => "Level",
         }
     }
+}
+
+impl table::Column for Column {
+    type Row = Market;
+
+    const DEFAULT: Self = Self::Volume24h;
+    const NAME: Self = Self::Name;
 
     fn hint(self) -> &'static str {
         match self {
@@ -135,36 +139,33 @@ impl table::Column for Column {
     }
 }
 
-fn save_unit<S: Serializer>(unit: &Option<Unit>, serializer: S) -> Result<S::Ok, S::Error> {
-    match unit {
-        Some(unit) => serializer.serialize_str(unit.id()),
-        None => serializer.serialize_none(),
-    }
-}
-
 /// One Ethos Markets' settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct EthosMarketsSettings {
     #[serde(flatten)]
     sorting: Sort<Column>,
     /// `None` counts in WHUF.
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_unit")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     unit: Option<Unit>,
 }
 
 impl From<Value> for EthosMarketsSettings {
     fn from(value: Value) -> Self {
-        let unit = value
-            .get("unit")
-            .and_then(Value::as_str)
-            .and_then(Unit::from_id);
         Self {
             sorting: Sort::read(&value),
             unit: None,
         }
-        .with_unit(unit.unwrap_or(Unit::DEFAULT))
+        .with_unit(choice::read(&value, "unit", Unit::DEFAULT))
     }
 }
+
+/// The unit as the bar's select picks it.
+pub(super) const UNIT: Offer<EthosMarketsSettings, Unit> = Offer {
+    name: "Unit",
+    choices: Unit::ALL,
+    read: EthosMarketsSettings::unit,
+    write: EthosMarketsSettings::with_unit,
+};
 
 impl TableSettings for EthosMarketsSettings {
     type Column = Column;
@@ -187,7 +188,7 @@ impl EthosMarketsSettings {
 
     #[must_use]
     pub fn with_unit(mut self, unit: Unit) -> Self {
-        self.unit = (unit != Unit::DEFAULT).then_some(unit);
+        self.unit = choice::kept(unit, Unit::DEFAULT);
         self
     }
 }

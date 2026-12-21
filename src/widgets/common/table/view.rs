@@ -23,7 +23,7 @@ use crate::{
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{Shared, request::Standing},
+        common::{Shared, choice::Choice, request::Standing},
     },
 };
 
@@ -244,9 +244,9 @@ fn title<S: TableSettings>(
     let says = move || {
         saved.with(
             |settings| match (settings.sort() == column, settings.descending()) {
-                (false, _) => column.title().to_owned(),
-                (true, true) => format!("{} ▾", column.title()),
-                (true, false) => format!("{} ▴", column.title()),
+                (false, _) => column.label().to_owned(),
+                (true, true) => format!("{} ▾", column.label()),
+                (true, false) => format!("{} ▴", column.label()),
             },
         )
     };
@@ -274,7 +274,7 @@ fn title<S: TableSettings>(
         return cell;
     }
     cell.role(AccessibilityRole::Button)
-        .label(format!("Sort by {}", column.title()))
+        .label(format!("Sort by {}", column.label()))
         .accessibility_state(move || AccessibilityState {
             selected: ordered(),
             ..Default::default()

@@ -13,9 +13,10 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice as _,
             defillama::{LATEST_MS, asked, start, workspace_of},
             figures::NONE,
-            table::{self, Column as _, TableSettings as _, Tone},
+            table::{self, TableSettings as _, Tone},
         },
     },
 };

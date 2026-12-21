@@ -5,21 +5,36 @@
 //! - `reversed`: `true` for the column's other direction (a figure's
 //!   smallest first, a text's last first); left out otherwise.
 //!
-//! Both are read leniently: a column the table does not have, or one its
-//! rows cannot be ordered by, is the default.
+//! The column is saved and read as any [`choice`] of settings is, and both
+//! are read leniently: a column the table does not have, or one its rows
+//! cannot be ordered by, is the default.
 
-use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{By, Column};
-use crate::widgets::host::KindSettings;
+use crate::widgets::{
+    common::choice::{self, Choice},
+    host::KindSettings,
+};
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// How a table's rows are ordered: by which column, and which way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(bound = "C: Choice")]
 pub(crate) struct Sort<C> {
     /// `None` is the default column.
+    #[serde(
+        rename = "sort",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
     column: Option<C>,
     /// The column's other direction.
+    #[serde(skip_serializing_if = "is_false")]
     reversed: bool,
 }
 
@@ -32,36 +47,18 @@ impl<C> Default for Sort<C> {
     }
 }
 
-impl<C: Column> Serialize for Sort<C> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut members = serializer.serialize_map(None)?;
-        if let Some(column) = self.column {
-            members.serialize_entry("sort", column.id())?;
-        }
-        if self.reversed {
-            members.serialize_entry("reversed", &true)?;
-        }
-        members.end()
-    }
-}
-
 impl<C: Column> Sort<C> {
     /// The order saved in `saved`, a widget's settings, read leniently.
     pub fn read(saved: &Value) -> Self {
-        let column = saved
-            .get("sort")
-            .and_then(Value::as_str)
-            .and_then(C::from_id)
-            .filter(|column| column.sorts())
-            .unwrap_or(C::DEFAULT);
+        let column: C = choice::read(saved, "sort", C::DEFAULT);
         let reversed = saved.get("reversed").and_then(Value::as_bool) == Some(true);
-        Self::of(column, reversed)
+        Self::of(if column.sorts() { column } else { C::DEFAULT }, reversed)
     }
 
     /// By `column`, the other way round when `reversed`.
     fn of(column: C, reversed: bool) -> Self {
         Self {
-            column: (column != C::DEFAULT).then_some(column),
+            column: choice::kept(column, C::DEFAULT),
             reversed,
         }
     }
