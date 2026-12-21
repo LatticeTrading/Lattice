@@ -306,6 +306,8 @@ impl BitcoinHashrateSession {
                 ferris.watch_bitcoin_hashrate(*period)
             })
         };
+        // The epoch is watched only while the settings show it: hidden, it
+        // has no watch, so it is not asked for and warns of nothing.
         let shown = computed(move || settings.with(BitcoinHashrateSettings::epoch));
         let epoch: Signal<State<Epoch>> = signal(None);
         {

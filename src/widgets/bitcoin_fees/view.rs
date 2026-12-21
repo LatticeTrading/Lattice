@@ -374,7 +374,7 @@ fn strip(session: &Rc<BitcoinFeesSession>) -> View {
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
         match fees.with(|state| state.data.clone()) {
-            Some(fees) => common::as_of(&fees.credit, prefs)
+            Some(fees) => request::as_of(&fees.credit, prefs)
                 .map(|at| format!("Fee rates in sat/vB · {at}"))
                 .unwrap_or_else(|| "Fee rates in sat/vB".to_owned()),
             None if standing.get() == Standing::Loading => LOADING.to_owned(),

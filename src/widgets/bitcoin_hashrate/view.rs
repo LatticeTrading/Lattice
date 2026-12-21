@@ -30,7 +30,7 @@ use crate::{
         TabContext,
         common::{
             access,
-            bitcoin::{self as common, Choice, as_of, hashrate, short},
+            bitcoin::{self as common, Choice, hashrate, short},
             figures::Sign,
             plot::{self, LINE, PlotLook, Times},
             request, stats,
@@ -56,7 +56,7 @@ pub(super) fn summary(hashrate_now: &Hashrate, prefs: ClockPrefs) -> String {
         hashrate_now
             .current_difficulty
             .map(|difficulty| format!("difficulty {}", short(difficulty))),
-        as_of(&hashrate_now.credit, prefs),
+        request::as_of(&hashrate_now.credit, prefs),
     ]
     .into_iter()
     .flatten()

@@ -153,7 +153,7 @@ fn strip(session: &Rc<BitcoinMempoolSession>) -> View {
             1 => "1 point".to_owned(),
             points => format!("{} points", count(points as f64)),
         };
-        match common::as_of(&history.credit, prefs) {
+        match request::as_of(&history.credit, prefs) {
             Some(at) => format!("{points} · {at}"),
             None => points,
         }

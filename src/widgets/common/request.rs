@@ -7,7 +7,8 @@
 //! - how the request stands ([`Standing`]): what the widget says in its
 //!   middle with nothing to show ([`Standing::said`]) and what its strip
 //!   warns of ([`Standing::warning`], [`warnings`]), in the words its
-//!   source's widgets share ([`Words`]).
+//!   source's widgets share ([`Words`]);
+//! - when Ferris got what shows ([`as_of`]).
 //!
 //! A request that never changes is watched with `scope.run(..)` and its
 //! watch held by the session; only one a setting names is followed.
@@ -16,9 +17,13 @@ use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use crate::data::{
-    SessionScope,
-    net::{ApiError, QueryState, Watch},
+use crate::{
+    data::{
+        SessionScope,
+        ferris::Credit,
+        net::{ApiError, QueryState, Watch},
+    },
+    shell::clock::{self, ClockPrefs},
 };
 
 /// The state of a watched request, once there is a watch.
@@ -155,7 +160,6 @@ impl Standing {
 /// The words the widgets of one source warn of its requests in
 /// ([`Standing::warning`]): the source's name, and the two turns of phrase
 /// its widgets have of their own.
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct Words {
     /// What the source is called: `DefiLlama`.
     pub source: &'static str,
@@ -204,9 +208,28 @@ pub(crate) fn warnings(words: &Words, parts: &[(&Standing, &str)]) -> Option<Str
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// When Ferris got a reply from its source, on the clock `prefs` set:
+/// `as of Dec 20 09:32`; nothing for a reply that does not say.
+pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
+    let fetched = credit.fetched_at_ms?;
+    let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
+    Some(format!("as of {at}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_says_when_ferris_got_it() {
+        let utc = ClockPrefs::default();
+        let dated = Credit {
+            fetched_at_ms: Some(1_797_759_126_700.0),
+            ..Credit::default()
+        };
+        assert_eq!(as_of(&dated, utc).unwrap(), "as of Dec 20 09:32");
+        assert_eq!(as_of(&Credit::default(), utc), None);
+    }
 
     #[test]
     fn a_request_stands_as_its_data_and_its_error_say() {

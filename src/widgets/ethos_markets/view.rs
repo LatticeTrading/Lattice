@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     data::ferris::ethos::{Markets, SITE_URL},
-    shell::clock::{self, Clock, ClockPrefs},
+    shell::clock::{Clock, ClockPrefs},
     theme,
     ui::{self, RowScroll},
     widgets::{
@@ -39,7 +39,7 @@ use crate::{
             books::quick_select,
             ethos::{self, CREDIT, Unit, amount_text},
             figures::NONE,
-            request::Standing,
+            request::{self, Standing},
             source_credit,
         },
     },
@@ -104,10 +104,7 @@ pub(super) fn summary(list: &Markets, shown: usize, unit: Unit, prefs: ClockPref
     if let Some(volume) = amount(list.volume_24h) {
         parts.push(format!("{volume} 24h volume"));
     }
-    if let Some(fetched) = list.credit.fetched_at_ms {
-        let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
-        parts.push(format!("as of {at}"));
-    }
+    parts.extend(request::as_of(&list.credit, prefs));
     parts.join(" · ")
 }
 

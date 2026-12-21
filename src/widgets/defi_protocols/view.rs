@@ -29,7 +29,7 @@ use super::{
 use crate::{
     data::ferris::defillama::{Protocols, SOURCE_URL},
     format,
-    shell::clock::{self, Clock, ClockPrefs},
+    shell::clock::{Clock, ClockPrefs},
     theme,
     ui::{self, RowScroll},
     widgets::{
@@ -38,7 +38,7 @@ use crate::{
             Shared,
             access::{Voice, strip_when, warning},
             books::quick_select,
-            request::Standing,
+            request::{self, Standing},
             source_credit,
         },
     },
@@ -96,9 +96,9 @@ pub(super) fn summary(list: &Protocols, prefs: ClockPrefs) -> String {
         }
         (shown, _) => format!("{} protocols", count(shown)),
     };
-    if let Some(fetched) = list.credit.fetched_at_ms {
-        let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
-        summary.push_str(&format!(" · as of {at}"));
+    if let Some(at) = request::as_of(&list.credit, prefs) {
+        summary.push_str(" · ");
+        summary.push_str(&at);
     }
     summary
 }

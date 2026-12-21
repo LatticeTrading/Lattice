@@ -30,7 +30,7 @@ use crate::{
         TabContext,
         common::{
             Shared, access,
-            bitcoin::{self as common, as_of, count, hashrate},
+            bitcoin::{self as common, count, hashrate},
             books::quick_select,
             request::{self, Standing},
         },
@@ -97,7 +97,7 @@ pub(super) fn summary(ranking: &Pools, prefs: ClockPrefs) -> String {
         1 => "1 pool".to_owned(),
         pools => format!("{} pools", count(pools as f64)),
     };
-    match as_of(&ranking.credit, prefs) {
+    match request::as_of(&ranking.credit, prefs) {
         Some(at) => format!("{pools} · {at}"),
         None => pools,
     }

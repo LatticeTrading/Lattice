@@ -27,13 +27,8 @@ use nsh_core::{
 };
 
 use crate::{
-    data::ferris::{
-        Credit,
-        bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
-    },
-    format,
-    shell::clock::{self, ClockPrefs},
-    theme, ui,
+    data::ferris::bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
+    format, theme, ui,
     widgets::common::{accounts::menu_badge, figures::NONE, request::Words, source_credit},
 };
 
@@ -225,14 +220,6 @@ pub(crate) fn span(ms: f64) -> String {
         (0, _, _) => format!("{hours}h {minutes}m"),
         _ => format!("{days}d {hours}h"),
     }
-}
-
-/// When Ferris got a reply from mempool.space, on the clock `prefs` set:
-/// `as of Dec 20 09:32`; nothing for a reply that does not say.
-pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
-    let fetched = credit.fetched_at_ms?;
-    let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
-    Some(format!("as of {at}"))
 }
 
 /// One of the things a badge's menu or a settings row offers.
@@ -579,16 +566,5 @@ mod tests {
                 .unwrap(),
             "Could not refresh the mempool (offline): showing what last came."
         );
-    }
-
-    #[test]
-    fn a_reply_says_when_ferris_got_it() {
-        let utc = ClockPrefs::default();
-        let dated = Credit {
-            fetched_at_ms: Some(1_797_759_126_700.0),
-            ..Credit::default()
-        };
-        assert_eq!(as_of(&dated, utc).unwrap(), "as of Dec 20 09:32");
-        assert_eq!(as_of(&Credit::default(), utc), None);
     }
 }
