@@ -83,6 +83,8 @@ where
 
 /// A row as its table shows it.
 pub(crate) struct Listed<'a, L: Rows> {
+    /// The list it is of.
+    pub list: &'a L,
     /// Its rank in the list, whatever the order shown.
     pub rank: usize,
     pub row: &'a L::Row,
@@ -114,8 +116,10 @@ impl<L: Rows> Table<L> {
     /// The row shown at `at`.
     pub fn row(&self, at: usize) -> Option<Listed<'_, L>> {
         let place = *self.order.get(at)?;
-        let row = self.list.as_deref()?.rows().get(place)?;
+        let list = self.list.as_deref()?;
+        let row = list.rows().get(place)?;
         Some(Listed {
+            list,
             rank: place + 1,
             row,
         })

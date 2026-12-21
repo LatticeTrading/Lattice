@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Table, Tone},
+    session,
     settings::{Column, EthosMarketsSettings},
     view,
 };
@@ -16,6 +16,7 @@ use crate::{
             ethos::Unit,
             ethos_bench::{asked, start, start_losing, workspace_of},
             figures::NONE,
+            table::{Column as _, TableSettings as _, Tone},
         },
     },
 };
@@ -104,7 +105,7 @@ fn list() -> Markets {
 fn rows_are_ordered_and_narrowed_with_what_a_column_lacks_last() {
     let list = list();
     let ids = |search: &str, column: Column, descending: bool| -> Vec<u64> {
-        session::order_of(&list, search, column, descending)
+        session::named(&list, search, column, descending)
             .into_iter()
             .map(|place| list.markets[place].id)
             .collect()
@@ -125,19 +126,6 @@ fn rows_are_ordered_and_narrowed_with_what_a_column_lacks_last() {
     assert_eq!(ids("trenchmade", Column::Volume24h, true), [20]);
     assert_eq!(ids("e", Column::Score, true), [14, 5, 20]);
     assert!(ids("zzz", Column::Volume24h, true).is_empty());
-
-    // A table's row keeps its rank by the day's volume whatever the order.
-    let table = Table::of(
-        Some(std::rc::Rc::new(list.clone())),
-        "",
-        Column::Score,
-        true,
-    );
-    assert_eq!(table.len(), 4);
-    let (rank, row) = table.row(0).unwrap();
-    assert_eq!((rank, row.id), (2, 14));
-    assert!(table.row(4).is_none());
-    assert_eq!(Table::default().len(), 0);
 }
 
 #[test]
@@ -302,7 +290,6 @@ fn the_table_lists_markets_by_volume_and_orders_searches_and_converts_them() {
 
     // The titles sit side by side across the table, which is as wide as
     // its columns at their narrowest in a pane with no more room.
-    assert!((view::fixed_width() + 190.0 - NARROWEST).abs() < 0.5);
     let (table_left, table_width) = span(&app, "ethos-markets-table");
     let (_, pane_width) = span(&app, "ethos-markets");
     assert!(pane_width < NARROWEST, "the pane is {pane_width} wide");

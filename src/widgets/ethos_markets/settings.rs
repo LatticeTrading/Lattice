@@ -1,20 +1,28 @@
 //! The Ethos Markets' settings, saved in its tab's record:
 //!
-//! - `sort`: the column the rows are ordered by, under its id (`"name"`,
-//!   `"backing"`); the day's volume while left out;
-//! - `reversed`: `true` for the column's other direction (a figure's
-//!   smallest first, a name's last first); left out otherwise;
+//! - `sort` and `reversed`: the table's order ([`Sort`]), by a column's id
+//!   (`"name"`, `"backing"`); by the day's volume, largest first, while
+//!   left out;
 //! - `unit`: `"usd"` for amounts in US dollars; WHUF while left out.
 //!
 //! Each is left out of the saved form while it holds its default, and read
 //! leniently: a column or a unit it does not know is the default.
 
+use std::borrow::Cow;
+
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use crate::widgets::common::ethos::Unit;
+use crate::{
+    data::ferris::ethos::Market,
+    widgets::common::{
+        ethos::Unit,
+        table::{self, By, Sort, TableSettings},
+    },
+};
 
-/// A column of the table.
+/// A column of the table. The rank is the day's volume's order already,
+/// and a level's order is its score's, so the rows are ordered by neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Column {
     /// The market's place by the day's volume among every market.
@@ -30,9 +38,10 @@ pub(crate) enum Column {
     Level,
 }
 
-impl Column {
-    /// Every column, in the order the table shows them.
-    pub const ALL: [Self; 10] = [
+impl table::Column for Column {
+    type Row = Market;
+
+    const ALL: &'static [Self] = &[
         Self::Rank,
         Self::Name,
         Self::Trust,
@@ -44,11 +53,10 @@ impl Column {
         Self::Score,
         Self::Level,
     ];
-    /// The one the rows are ordered by until told otherwise.
-    pub const DEFAULT: Self = Self::Volume24h;
+    const DEFAULT: Self = Self::Volume24h;
+    const NAME: Self = Self::Name;
 
-    /// What settings save for it, and its test ids end with.
-    pub fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Self::Rank => "rank",
             Self::Name => "name",
@@ -63,12 +71,7 @@ impl Column {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|column| column.id() == id)
-    }
-
-    /// Its title.
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Self::Rank => "#",
             Self::Name => "Person",
@@ -83,8 +86,7 @@ impl Column {
         }
     }
 
-    /// What its title says on hover.
-    pub fn hint(self) -> &'static str {
+    fn hint(self) -> &'static str {
         match self {
             Self::Rank => "Place by the last day's volume among every market",
             Self::Name => "The person the market is on, and their handle on X",
@@ -101,28 +103,35 @@ impl Column {
         }
     }
 
-    /// Whether its cells are figures: set against its right edge.
-    pub fn numeric(self) -> bool {
+    /// The person's is its narrowest.
+    fn width(self) -> f32 {
+        match self {
+            Self::Rank => 40.0,
+            Self::Name => 190.0,
+            Self::Trust | Self::Distrust | Self::Change => 72.0,
+            Self::Volume24h | Self::Volume | Self::Backing => 84.0,
+            Self::Score => 64.0,
+            Self::Level => 110.0,
+        }
+    }
+
+    fn numeric(self) -> bool {
         !matches!(self, Self::Name | Self::Level)
     }
 
-    /// Whether the rows can be ordered by it (the rank is the day's
-    /// volume's order already, and a level's order is its score's).
-    pub fn sorts(self) -> bool {
-        !matches!(self, Self::Rank | Self::Level)
-    }
-
-    /// Whether it is ordered largest first until reversed: a figure is, a
-    /// name reads from A.
-    pub fn descends(self) -> bool {
-        self != Self::Name
-    }
-}
-
-fn save_column<S: Serializer>(column: &Option<Column>, serializer: S) -> Result<S::Ok, S::Error> {
-    match column {
-        Some(column) => serializer.serialize_str(column.id()),
-        None => serializer.serialize_none(),
+    fn by(self) -> Option<By<Market>> {
+        Some(match self {
+            Self::Rank | Self::Level => return None,
+            // A market with no person goes by its number.
+            Self::Name => By::Text(|market| Some(Cow::Owned(market.name()))),
+            Self::Trust => By::Figure(|market| market.trust_price),
+            Self::Distrust => By::Figure(|market| market.distrust_price),
+            Self::Change => By::Figure(|market| market.change_24h),
+            Self::Volume24h => By::Figure(|market| market.volume_24h),
+            Self::Volume => By::Figure(|market| market.volume_total),
+            Self::Backing => By::Figure(|market| market.backing),
+            Self::Score => By::Figure(Market::score),
+        })
     }
 }
 
@@ -133,22 +142,11 @@ fn save_unit<S: Serializer>(unit: &Option<Unit>, serializer: S) -> Result<S::Ok,
     }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// One Ethos Markets' settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct EthosMarketsSettings {
-    /// `None` orders by the day's volume.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_column"
-    )]
-    sort: Option<Column>,
-    /// The sorted column's other direction.
-    #[serde(skip_serializing_if = "is_false")]
-    reversed: bool,
+    #[serde(flatten)]
+    sorting: Sort<Column>,
     /// `None` counts in WHUF.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save_unit")]
     unit: Option<Unit>,
@@ -156,50 +154,32 @@ pub(crate) struct EthosMarketsSettings {
 
 impl From<Value> for EthosMarketsSettings {
     fn from(value: Value) -> Self {
-        let text = |name: &str| value.get(name).and_then(Value::as_str);
-        let sort = text("sort")
-            .and_then(Column::from_id)
-            .filter(|column| column.sorts())
-            .unwrap_or(Column::DEFAULT);
-        let reversed = value.get("reversed").and_then(Value::as_bool) == Some(true);
-        Self::default().with_sort(sort, reversed).with_unit(
-            text("unit")
-                .and_then(Unit::from_id)
-                .unwrap_or(Unit::DEFAULT),
-        )
+        let unit = value
+            .get("unit")
+            .and_then(Value::as_str)
+            .and_then(Unit::from_id);
+        Self {
+            sorting: Sort::read(&value),
+            unit: None,
+        }
+        .with_unit(unit.unwrap_or(Unit::DEFAULT))
+    }
+}
+
+impl TableSettings for EthosMarketsSettings {
+    type Column = Column;
+
+    fn sorting(&self) -> Sort<Column> {
+        self.sorting
+    }
+
+    fn with_sorting(mut self, sorting: Sort<Column>) -> Self {
+        self.sorting = sorting;
+        self
     }
 }
 
 impl EthosMarketsSettings {
-    /// The column the rows are ordered by.
-    pub fn sort(&self) -> Column {
-        self.sort.unwrap_or(Column::DEFAULT)
-    }
-
-    /// Whether the rows run largest (or last, for a name) first.
-    pub fn descending(&self) -> bool {
-        self.sort().descends() != self.reversed
-    }
-
-    #[must_use]
-    fn with_sort(mut self, column: Column, reversed: bool) -> Self {
-        self.sort = (column != Column::DEFAULT).then_some(column);
-        self.reversed = reversed;
-        self
-    }
-
-    /// These settings after a press on `column`'s title: ordered by it,
-    /// the other way round when they already were. A column the rows
-    /// cannot be ordered by changes nothing.
-    #[must_use]
-    pub fn sorted_by(self, column: Column) -> Self {
-        if !column.sorts() {
-            return self;
-        }
-        let reversed = self.sort() == column && !self.reversed;
-        self.with_sort(column, reversed)
-    }
-
     /// What amounts are counted in.
     pub fn unit(&self) -> Unit {
         self.unit.unwrap_or(Unit::DEFAULT)
