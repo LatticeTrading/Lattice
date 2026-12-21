@@ -695,12 +695,11 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
         },
     );
     assert_eq!(wider.fit, Prices::fitting(0.0, 30.0));
-    // No bars to draw instead, or not one for each bar: the series' own.
-    for own in [build(None), build(Some(&drawn[..3]))] {
-        assert!(!own.redrawn);
-        assert_eq!(own.fit, plain.fit);
-        assert_eq!(own.tiles, plain.tiles);
-    }
+    // No bars to draw instead: the series' own.
+    let own = build(None);
+    assert!(!own.redrawn);
+    assert_eq!(own.fit, plain.fit);
+    assert_eq!(own.tiles, plain.tiles);
 
     // Zoomed out, the drawn bars merge into the buckets the series' do,
     // counted from its first bar: panning changes neither.

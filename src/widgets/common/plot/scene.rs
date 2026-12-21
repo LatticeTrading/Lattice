@@ -179,19 +179,15 @@ impl Scene {
         let total = bars.len().div_ceil(bucket);
         let first_bucket = index(from.floor() - 1.0).min(total);
         let end = index(to.floor() + 2.0).min(total);
-        let buckets: Vec<Candle> = (first_bucket..end)
-            .map(|at| merged(&bars[at * bucket..((at + 1) * bucket).min(bars.len())]))
-            .collect();
+        // A series' buckets from `first_bucket` to `end`, each merged.
+        let bucketed = |series: &[Candle]| -> Vec<Candle> {
+            let under = series.chunks(bucket).skip(first_bucket);
+            under.take(end - first_bucket).map(merged).collect()
+        };
+        let buckets = bucketed(bars);
         let newest = (end < total).then(|| merged(&bars[(total - 1) * bucket..]));
         // What is drawn of them, where that is not the bars themselves.
-        let redrawn: Option<Vec<Candle>> =
-            drawn
-                .filter(|drawn| drawn.len() == bars.len())
-                .map(|drawn| {
-                    (first_bucket..end)
-                        .map(|at| merged(&drawn[at * bucket..((at + 1) * bucket).min(drawn.len())]))
-                        .collect()
-                });
+        let redrawn = drawn.map(bucketed);
         let painted = redrawn.as_deref().unwrap_or(&buckets);
 
         let showing = painted
@@ -232,9 +228,14 @@ impl Scene {
                     from + x0 / plot * (to - from),
                     from + x1 / plot * (to - from),
                 );
-                let start = index(u0.floor() - 1.0).clamp(first_bucket, end);
-                let stop = index(u1.floor() + 2.0).clamp(start, end);
-                let shown = &painted[start - first_bucket..stop - first_bucket];
+                // Where the tile's buckets are in `painted`.
+                let start = index(u0.floor() - 1.0)
+                    .saturating_sub(first_bucket)
+                    .min(painted.len());
+                let stop = index(u1.floor() + 2.0)
+                    .saturating_sub(first_bucket)
+                    .clamp(start, painted.len());
+                let shown = &painted[start..stop];
                 let shown = &shown[..shown.len().min(capacity)];
                 let values = match mode {
                     Mode::Candles | Mode::Hollow | Mode::Bars => shown
@@ -249,7 +250,7 @@ impl Scene {
                 Tile {
                     left: x0 as f32,
                     width: (x1 - x0) as f32,
-                    first: (u0 - start as f64) as f32,
+                    first: (u0 - (first_bucket + start) as f64) as f32,
                     per: (u1 - u0) as f32,
                     count: shown.len(),
                     values,
