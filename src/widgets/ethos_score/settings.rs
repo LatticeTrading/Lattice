@@ -28,9 +28,9 @@ use crate::{
 };
 
 /// The person charted until another is picked: Ethos's own profile.
-pub(crate) const DEFAULT_USER: &str = "profileId:1";
+pub(super) const DEFAULT_USER: &str = "profileId:1";
 /// The stretch plotted until told otherwise.
-pub(crate) const DEFAULT_SPAN: Span = Span::Year;
+const DEFAULT_SPAN: Span = Span::Year;
 /// The longest userkey kept: an address' runs to about fifty characters.
 const MAX_USERKEY: usize = 128;
 

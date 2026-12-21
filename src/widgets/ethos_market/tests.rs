@@ -82,6 +82,17 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
     );
+    // No two intervals or sides are saved, or asked for, under one id.
+    assert!(
+        Interval::ALL
+            .into_iter()
+            .all(|interval| Interval::from_id(interval.id()) == Some(interval))
+    );
+    assert!(
+        Side::ALL
+            .into_iter()
+            .all(|side| Side::from_id(side.id()) == Some(side))
+    );
 }
 
 /// Bars closing at `closes`, `step` seconds apart.

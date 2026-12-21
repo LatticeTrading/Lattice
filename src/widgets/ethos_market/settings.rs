@@ -28,10 +28,10 @@ use crate::{
 };
 
 /// The market charted until another is picked: the one on Ethos itself.
-pub(crate) const DEFAULT_MARKET: u64 = 14;
+pub(super) const DEFAULT_MARKET: u64 = 14;
 /// What a bar spans until told otherwise, and the side charted.
-pub(crate) const DEFAULT_INTERVAL: Interval = Interval::Hour;
-pub(crate) const DEFAULT_SIDE: Side = Side::Trust;
+const DEFAULT_INTERVAL: Interval = Interval::Hour;
+const DEFAULT_SIDE: Side = Side::Trust;
 
 impl Choice for Interval {
     const ALL: &'static [Self] = &Interval::ALL;

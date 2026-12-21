@@ -111,7 +111,7 @@ pub fn level_of(score: f64) -> &'static str {
 }
 
 /// The reviews a person has received, by what they said of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reviews {
     pub positive: u64,
     pub neutral: u64,
@@ -180,7 +180,7 @@ impl Person {
 }
 
 /// One reputation market. Amounts are in WHUF.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Market {
     /// Its number, which the market routes know it by.
     pub id: u64,
@@ -296,10 +296,6 @@ impl Interval {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|interval| interval.id() == id)
-    }
-
     /// Whether its bars are a day or longer: a time of day says nothing
     /// of one.
     pub fn is_daily(self) -> bool {
@@ -331,14 +327,10 @@ impl Side {
             Self::Distrust => "Distrust",
         }
     }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|side| side.id() == id)
-    }
 }
 
 /// One side's price in a market over time.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarketCandles {
     /// The bars, oldest first, each later than the last, in WHUF. None
     /// carries a volume.
@@ -367,7 +359,7 @@ impl MarketCandles {
 }
 
 /// One person, asked for by their userkey.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
     pub person: Person,
     /// Ferris is serving its last good copy: Ethos did not answer.
@@ -421,10 +413,6 @@ impl Span {
             Self::All => "all",
         }
     }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|span| span.id() == id)
-    }
 }
 
 /// A person's score at one time.
@@ -475,7 +463,7 @@ impl ScoreHistory {
 }
 
 /// The people a search found.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct People {
     /// The ones with a userkey, as Ethos ranks them.
     pub people: Vec<Person>,
@@ -683,15 +671,6 @@ mod tests {
             "service%3Ax.com%3A295218901"
         );
         assert_eq!(normalized(" x:VitalikButerin "), "x:VitalikButerin");
-        for interval in Interval::ALL {
-            assert_eq!(Interval::from_id(interval.id()), Some(interval));
-        }
-        for span in Span::ALL {
-            assert_eq!(Span::from_id(span.id()), Some(span));
-        }
-        for side in Side::ALL {
-            assert_eq!(Side::from_id(side.id()), Some(side));
-        }
         assert!(Interval::Day.is_daily() && !Interval::Hour.is_daily());
     }
 

@@ -34,7 +34,7 @@ pub(crate) const FERRIS: &str = "https://ferris.test";
 pub(crate) type Routes = Vec<(String, StubRoute)>;
 
 /// The path of `request` and its query's members.
-pub(crate) fn route_of(request: &HttpRequest) -> (String, Vec<(String, String)>) {
+pub(super) fn route_of(request: &HttpRequest) -> (String, Vec<(String, String)>) {
     url::Url::parse(&request.url).map_or_else(
         |_| (String::new(), Vec::new()),
         |url| {

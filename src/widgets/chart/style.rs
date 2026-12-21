@@ -54,7 +54,7 @@ use crate::{
 };
 
 /// How a candle chart's candles are drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Style {
     #[default]
     Candles,
@@ -76,7 +76,7 @@ impl Style {
         Self::Area,
     ];
 
-    /// What settings save for it.
+    /// What settings save for it, and the badge says in capitals.
     pub fn id(self) -> &'static str {
         match self {
             Self::Candles => "candles",
@@ -97,18 +97,6 @@ impl Style {
             Self::Bars => "Bars",
             Self::Line => "Line",
             Self::Area => "Area",
-        }
-    }
-
-    /// What the badge says while it is the chart's.
-    fn word(self) -> &'static str {
-        match self {
-            Self::Candles => "CANDLES",
-            Self::HeikinAshi => "HEIKIN-ASHI",
-            Self::Hollow => "HOLLOW",
-            Self::Bars => "BARS",
-            Self::Line => "LINE",
-            Self::Area => "AREA",
         }
     }
 
@@ -238,12 +226,12 @@ const STYLE: Offer<ChartSettings, Style> = Offer {
 
 /// How wide the badge is while it says `style`.
 pub(super) fn badge_width(style: Style) -> f32 {
-    badges::width(style.word().len(), 0.0)
+    badges::width(style.id().len(), 0.0)
 }
 
-/// The badge that says the style the chart in `tab` draws its candles in
-/// and opens the menu of them, `left` points from the plot's view's left
-/// edge; none on a tick chart.
+/// The badge that says the style the chart in `tab` draws its candles in,
+/// its id in capitals (`HEIKIN-ASHI`), and opens the menu of them, `left`
+/// points from the plot's view's left edge; none on a tick chart.
 pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 'static) -> View {
     let saved = tab.settings;
     let style = computed(move || saved.with(ChartSettings::style));
@@ -257,6 +245,6 @@ pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 's
         .test_id("chart-style")
         .tooltip(ui::hint(|| NAME.to_owned()))
         .style_when(ticks, |s| s.hidden())
-        .child(text(move || style.get().word().to_owned()).number_of_lines(1))
+        .child(text(move || style.get().id().to_ascii_uppercase()).number_of_lines(1))
         .child(menu)
 }

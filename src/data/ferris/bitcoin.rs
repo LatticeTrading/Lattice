@@ -83,7 +83,7 @@ pub const SATS_PER_BTC: f64 = 100_000_000.0;
 pub const BLOCK_VSIZE: f64 = 1_000_000.0;
 
 /// A stretch of time a route reports on, counted back from now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Period {
     H2,
     H24,
@@ -217,7 +217,7 @@ pub struct Recommended {
 }
 
 /// A block mempool.space projects from the mempool as it is.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedBlock {
     /// Its transactions' virtual size, in vB. The last block of a deep
     /// queue stands for everything left and runs to many blocks' worth.
@@ -264,7 +264,7 @@ impl ProjectedBlock {
 }
 
 /// The fee market as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fees {
     pub recommended: Recommended,
     /// The projected blocks, the next one first.
@@ -301,7 +301,7 @@ impl Fees {
 }
 
 /// What waits unconfirmed, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mempool {
     /// How many transactions wait.
     pub count: Option<f64>,
@@ -370,7 +370,7 @@ pub struct MempoolPoint {
 }
 
 /// The mempool over a period, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MempoolHistory {
     /// The points, oldest first.
     pub points: Vec<MempoolPoint>,
@@ -419,7 +419,7 @@ pub struct Retarget {
 }
 
 /// The network's hashrate over a period, as Ferris last had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hashrate {
     /// A time in Unix milliseconds and the hashes a second then, a point a
     /// day, oldest first.
@@ -474,7 +474,7 @@ impl Hashrate {
 /// The current difficulty epoch, as Ferris last had it. An epoch is 2,016
 /// blocks, after which the difficulty is set again so that blocks come ten
 /// minutes apart.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Epoch {
     /// How much of the epoch is mined, in percent.
     pub progress_percent: Option<f64>,
@@ -522,7 +522,7 @@ impl Epoch {
 }
 
 /// One mining pool of a ranking.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pool {
     pub name: String,
     /// Its place by blocks found, from 1.
@@ -556,7 +556,7 @@ impl Pool {
 }
 
 /// The mining pools over a period, as Ferris last had them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pools {
     /// The pools, the one that found most blocks first.
     pub pools: Vec<Pool>,

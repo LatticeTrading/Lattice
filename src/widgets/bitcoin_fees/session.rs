@@ -101,7 +101,7 @@ impl Tier {
 
 /// A figure's cell: what it reads, the note beside its title, and its
 /// tooltip.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Figure {
     pub text: String,
     pub note: String,
@@ -156,7 +156,7 @@ impl Waiting {
 }
 
 /// A projected block's row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BlockRow {
     /// When it is due (`~10m`), or `Later` for the one that stands for the
     /// rest of the queue.
@@ -224,7 +224,7 @@ impl BlockRow {
 }
 
 /// What the view reads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Board {
     /// The recommended rates, one a [`Tier`], in their order.
     pub rates: Vec<Figure>,

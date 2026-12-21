@@ -84,6 +84,12 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
     );
+    // No two spans are saved, or asked for, under one id.
+    assert!(
+        Span::ALL
+            .into_iter()
+            .all(|span| Span::from_id(span.id()) == Some(span))
+    );
 }
 
 const DAY: f64 = 86_400_000.0;

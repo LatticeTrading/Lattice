@@ -30,7 +30,7 @@ use crate::{
 const DAY_MS: f64 = 86_400_000.0;
 /// The value the plot's line is colored about: the middle of the scale,
 /// greed above it and fear below.
-pub(super) const MIDDLE: f64 = 50.0;
+const MIDDLE: f64 = 50.0;
 /// The values at the plot's bottom and top: the whole scale and a tenth of
 /// it past each end, which puts a round value on every line of the plot's
 /// grid (10, 30, 50, 70, 90).
