@@ -32,22 +32,25 @@
 //!
 //! The badge ([`badge`]) is the last beside the plot's header
 //! ([`badges`]), right of fast mode's: it says the style in capitals and
-//! opens the menu of them, as the timeframe's does. A tick chart has none.
+//! opens the menu of them ([`choice_menu`]), as the timeframe's does. A
+//! tick chart has none.
 
 use std::cell::{Cell, Ref, RefCell};
 
-use nsh_core::{
-    Checked,
-    overlay::{Align, Placement},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 use serde::{Serialize, Serializer};
 
 use super::{ChartSettings, badges, settings::Interval};
 use crate::{
     data::ferris::Candle,
-    theme, ui,
-    widgets::{TabContext, common::plot::Mode},
+    ui,
+    widgets::{
+        TabContext,
+        common::{
+            choice::{Choice, Offer, choice_menu},
+            plot::Mode,
+        },
+    },
 };
 
 /// How a candle chart's candles are drawn.
@@ -132,6 +135,18 @@ impl Serialize for Style {
     }
 }
 
+impl Choice for Style {
+    const ALL: &'static [Self] = &Style::ALL;
+
+    fn id(self) -> &'static str {
+        Style::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        Style::label(self)
+    }
+}
+
 /// `bars` as Heikin-Ashi draws them, in `drawn` (emptied first): a bar
 /// closes at the mean of its candle's open, high, low and close and opens
 /// at the mean of the bar before's open and close (the first at the mean
@@ -207,12 +222,19 @@ impl Redrawn {
     }
 }
 
-/// The menu's narrowest, and a row's height.
+/// The menu's narrowest: the styles' names are longer than a badge's menu
+/// is wide.
 const MENU_WIDTH: f32 = 128.0;
-const ROW_HEIGHT: f32 = 26.0;
 
 /// What the badge and the menu are named.
 const NAME: &str = "Chart style";
+/// The style as the menu picks it.
+const STYLE: Offer<ChartSettings, Style> = Offer {
+    name: NAME,
+    choices: &Style::ALL,
+    read: ChartSettings::style,
+    write: ChartSettings::with_style,
+};
 
 /// How wide the badge is while it says `style`.
 pub(super) fn badge_width(style: Style) -> f32 {
@@ -223,12 +245,12 @@ pub(super) fn badge_width(style: Style) -> f32 {
 /// and opens the menu of them, `left` points from the plot's view's left
 /// edge; none on a tick chart.
 pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 'static) -> View {
-    let (saved, tab) = (tab.settings, tab.clone());
+    let saved = tab.settings;
     let style = computed(move || saved.with(ChartSettings::style));
     let ticks = move || saved.with(|settings| settings.interval() == Interval::Tick);
     let open = signal(false);
     let anchor = element_ref();
-    let menu = dynamic(move || open.get().then(|| menu(&tab, &anchor, open)));
+    let menu = choice_menu(tab, "chart-style", &STYLE, MENU_WIDTH, &anchor, open);
     badges::floating(left, move || badge_width(style.get()), open)
         .element_ref(&anchor)
         .label(move || format!("{NAME} {}", style.get().label()))
@@ -237,67 +259,4 @@ pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 's
         .style_when(ticks, |s| s.hidden())
         .child(text(move || style.get().word().to_owned()).number_of_lines(1))
         .child(menu)
-}
-
-/// The menu below `anchor` (the badge), which `open` says is open: in an
-/// overlay, so it takes its presses wherever it hangs.
-fn menu(tab: &TabContext<ChartSettings>, anchor: &ElementRef, open: Signal<bool>) -> Overlay {
-    let rows = Style::ALL.map(|style| row(tab.clone(), style, open));
-    overlay()
-        .anchor(anchor)
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(2.0))
-        .on_press_outside(move |_: &Point<Points>| open.set(false))
-        .on_cancel(move || open.set(false))
-        .child(
-            view()
-                .test_id("chart-style-menu")
-                .min_w(px(MENU_WIDTH))
-                .flex_col()
-                .py(px(4.0))
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .text_size(px(11.0))
-                .text_color(theme::TEXT)
-                .role(AccessibilityRole::Menu)
-                .label(NAME)
-                .children(rows),
-        )
-}
-
-/// One style of the menu: its name, in the accent while it is the
-/// chart's. A press draws the chart in it and closes the menu.
-fn row(tab: TabContext<ChartSettings>, style: Style, open: Signal<bool>) -> View {
-    let saved = tab.settings;
-    let drawn = move || saved.with(|settings| settings.style() == style);
-    view()
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .px(px(10.0))
-        .role(AccessibilityRole::Menuitem)
-        .label(style.label())
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if drawn() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .test_id(&format!("chart-style-{}", style.id()))
-        .hover(|s| s.bg(theme::SURFACE))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(drawn, |s| s.text_color(theme::ACCENT))
-        .on_press(move || {
-            open.set(false);
-            let settings = saved.get_untracked();
-            if settings.style() != style {
-                tab.save(&settings.with_style(style));
-            }
-        })
-        .child(text(style.label()).number_of_lines(1))
 }
