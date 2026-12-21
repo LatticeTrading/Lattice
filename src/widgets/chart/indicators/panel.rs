@@ -138,13 +138,8 @@ fn anchor_row(
         let Some(anchor) = anchor else {
             return "Not set".to_owned();
         };
-        // The day with its year, then the time of day: `Nov 14 2026 14:05`.
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        let date = clock::format_date(anchor as i64, prefs);
-        let day_time = clock::format_day_time(anchor as i64, prefs);
-        let (day, year) = date.rsplit_once(' ').unwrap_or((&date, ""));
-        let time = day_time.strip_prefix(day).unwrap_or(&day_time);
-        format!("{day} {year}{time}")
+        clock::format_date_time(anchor as i64, prefs)
     };
     let picks = view()
         .flex_none()

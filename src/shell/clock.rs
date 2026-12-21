@@ -126,10 +126,27 @@ pub(crate) fn format_day_time(secs: i64, prefs: ClockPrefs) -> String {
     let local = secs + i64::from(prefs.offset) * 60;
     let (_, month, day) = crate::format::civil_date(local.div_euclid(86_400));
     let month = MONTHS[(month - 1).clamp(0, 11) as usize];
+    format!("{month} {day} {}", format_minute(secs, prefs))
+}
+
+/// `secs` (since the Unix epoch) as a day of a year and a time of day on
+/// the clock, without seconds: `Nov 14 2026 14:05` (an indicator's
+/// anchor).
+pub(crate) fn format_date_time(secs: i64, prefs: ClockPrefs) -> String {
+    format!(
+        "{} {}",
+        format_date(secs, prefs),
+        format_minute(secs, prefs)
+    )
+}
+
+/// `secs` as a time of day on the clock, without seconds: `14:05`, or
+/// `02:05 PM` in 12-hour time.
+fn format_minute(secs: i64, prefs: ClockPrefs) -> String {
     let time = format_time(secs, prefs);
     // `14:05:09` or `02:05:09 PM`, less its seconds.
     let (clock, suffix) = time.split_at(8.min(time.len()));
-    format!("{month} {day} {}{suffix}", &clock[..5.min(clock.len())])
+    format!("{}{suffix}", &clock[..5.min(clock.len())])
 }
 
 /// `secs` (since the Unix epoch) as a day of a year on the clock: `Nov 14
@@ -173,5 +190,18 @@ mod tests {
         let new_year = 1_767_225_600 - 1;
         assert_eq!(format_date(new_year, utc), "Dec 31 2025");
         assert_eq!(format_date(new_year, ahead), "Jan 1 2026");
+    }
+
+    #[test]
+    fn a_date_time_is_the_date_then_the_minute() {
+        // 2025-03-13T17:23:50Z.
+        const AT: i64 = 1_741_886_630;
+        let utc = ClockPrefs::default();
+        assert_eq!(format_date_time(AT, utc), "Mar 13 2025 17:23");
+        let twelve = ClockPrefs {
+            hour12: true,
+            offset: 8 * 60,
+        };
+        assert_eq!(format_date_time(AT, twelve), "Mar 14 2025 01:23 AM");
     }
 }
