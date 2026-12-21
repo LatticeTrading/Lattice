@@ -361,12 +361,12 @@ fn a_dragged_pane_is_as_tall_as_the_pointer_asks() {
 #[test]
 fn a_pane_places_and_names_the_values_of_its_own_scale() {
     let whole = |value: f64| format!("{value:.0}");
-    let pane = |height: f32, low: f64, high: f64, marks: &[f64]| Pane {
+    let pane = |height: f32, low: f64, high: f64, marks: &'static [f64]| Pane {
         top: 240.0,
         height,
         scale: Some(Scale {
             values: Prices { low, high },
-            marks: marks.to_vec(),
+            marks,
             text: whole,
         }),
     };

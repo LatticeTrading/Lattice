@@ -844,7 +844,7 @@ fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> O
 fn scale(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Scale> {
     Some(Scale {
         values: range(indicator, lines, scene, ticks)?,
-        marks: indicator.kind().guides().to_vec(),
+        marks: indicator.kind().guides(),
         text: indicator.kind().text(),
     })
 }
@@ -897,7 +897,7 @@ fn grounds<'a>(
                 height: scene.height,
                 scale: Some(Scale {
                     values: scene.prices,
-                    marks: Vec::new(),
+                    marks: &[],
                     text: price_text,
                 }),
             }),

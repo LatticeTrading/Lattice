@@ -108,7 +108,7 @@ pub(crate) struct Scale {
     /// The values its axis names, where it has ones worth naming (an
     /// oscillator's bounds); with none, the ones a quarter, a half and
     /// three quarters of the way down it.
-    pub marks: Vec<f64>,
+    pub marks: &'static [f64],
     /// How a value is written, on the axis and under the crosshair.
     pub text: fn(f64) -> String,
 }
@@ -161,14 +161,15 @@ impl Pane {
         let (Some(values), Some(scale)) = (self.values(), &self.scale) else {
             return Vec::new();
         };
-        let named = if scale.marks.is_empty() {
-            [0.25, 0.5, 0.75].map(|down| values.price_at(down)).to_vec()
+        let fitted = [0.25, 0.5, 0.75].map(|down| values.price_at(down));
+        let named: &[f64] = if scale.marks.is_empty() {
+            &fitted
         } else {
-            scale.marks.clone()
+            scale.marks
         };
         let mut spots: Vec<(f32, f64)> = named
-            .into_iter()
-            .map(|value| {
+            .iter()
+            .map(|&value| {
                 (
                     (values.fraction(value) * f64::from(self.height)) as f32,
                     value,
