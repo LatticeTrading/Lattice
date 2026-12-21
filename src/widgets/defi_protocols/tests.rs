@@ -15,7 +15,7 @@ use crate::{
         common::{
             choice::Choice as _,
             defillama::{self, LATEST_MS},
-            ferris_bench::{asked, start, workspace_of},
+            ferris_bench::{asked, span, start, workspace_of},
             figures::NONE,
             table::{self, TableSettings as _, Tone},
         },
@@ -205,17 +205,6 @@ fn Filtered() -> impl IntoElement {
         WidgetKind::DefiProtocols,
         Some(json!({ "category": "Derivatives", "sort": "name" })),
     )
-}
-
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
 }
 
 /// The names of the rows shown, top to bottom.

@@ -1,5 +1,5 @@
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
@@ -14,7 +14,7 @@ use crate::{
         common::{
             choice::Choice,
             defillama::{self, DAYS, LATEST_TVL, day_tvl},
-            ferris_bench::{asked, start, workspace_of},
+            ferris_bench::{asked, reads, start, workspace_of},
             figures::{NONE, Sign},
             plot::{Mode, Range},
             request::Standing,
@@ -268,13 +268,6 @@ fn Unknown() -> impl IntoElement {
     )
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:protocol-tvl-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed Hyperliquid moved since the start of the day `ago`
 /// days before its latest, as the widget writes it.
 fn moved_since(ago: u64) -> String {
@@ -292,17 +285,17 @@ fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
     // moved since the range began, and where it is.
     app.wait_for("id:protocol-tvl-value >> text:$7.151B")
         .unwrap();
-    assert!(reads(&app, "value", "TVL"));
-    assert!(reads(&app, "protocol", "Hyperliquid"));
-    assert!(reads(&app, "range", "1Y"));
+    assert!(reads(&app, "protocol-tvl-value", "TVL"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Hyperliquid"));
+    assert!(reads(&app, "protocol-tvl-range", "1Y"));
     assert!(
-        reads(&app, "change", &moved_since(364)),
+        reads(&app, "protocol-tvl-change", &moved_since(364)),
         "{}",
         moved_since(364)
     );
     assert!(reads(
         &app,
-        "chains",
+        "protocol-tvl-chains",
         "Hyperliquid L1 98.9% · Arbitrum 1.1%"
     ));
     assert!(
@@ -325,7 +318,7 @@ fn the_plot_shows_the_range_its_settings_pick_of_one_reply() {
         moved_since(29)
     ))
     .unwrap();
-    assert!(reads(&app, "range", "30D"));
+    assert!(reads(&app, "protocol-tvl-range", "30D"));
     // And from the settings panel: all of it.
     app.press("Widget settings").unwrap();
     app.wait_for("id:protocol-tvl-settings").unwrap();
@@ -405,9 +398,13 @@ fn the_protocol_badge_opens_the_picker_which_lists_exchanges_and_searches() {
     app.wait_for_gone("id:protocol-tvl-picker", WAIT).unwrap();
     app.wait_for("id:protocol-tvl-value >> text:$109.5B")
         .unwrap();
-    assert!(reads(&app, "value", "Assets"));
-    assert!(reads(&app, "protocol", "Binance CEX"));
-    assert!(reads(&app, "chains", "Ethereum 54.8% · Bitcoin 45.2%"));
+    assert!(reads(&app, "protocol-tvl-value", "Assets"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Binance CEX"));
+    assert!(reads(
+        &app,
+        "protocol-tvl-chains",
+        "Ethereum 54.8% · Bitcoin 45.2%"
+    ));
     assert!(
         asked(&network).contains(&"/v1/defillama/protocol/binance-cex".to_owned()),
         "{:?}",
@@ -422,12 +419,12 @@ fn a_protocol_with_no_tvl_or_that_is_not_listed_says_so() {
         defillama::routes(),
     );
     app.wait_for(EMPTY).unwrap();
-    assert!(reads(&app, "protocol", "Variational"));
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "chains", "No chain breakdown"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Variational"));
+    assert!(reads(&app, "protocol-tvl-value", NONE));
+    assert!(reads(&app, "protocol-tvl-chains", "No chain breakdown"));
 
     let (mut app, _network) = start(nsh_testing::windowed_root::<Unknown>(), defillama::routes());
     app.wait_for(UNLISTED).unwrap();
     // Until DefiLlama names it, it goes by its slug's words.
-    assert!(reads(&app, "protocol", "Nowhere"));
+    assert!(reads(&app, "protocol-tvl-protocol", "Nowhere"));
 }

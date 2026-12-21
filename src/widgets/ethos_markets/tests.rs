@@ -16,7 +16,7 @@ use crate::{
             choice::Choice as _,
             ethos::Unit,
             ethos_bench,
-            ferris_bench::{asked, start, workspace_of},
+            ferris_bench::{asked, span, start, workspace_of},
             figures::NONE,
             table::{TableSettings as _, Tone},
         },
@@ -77,6 +77,9 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
 }
 
+/// The stubbed list's market 20 beside three of its own: one named in lower
+/// case, one with a backing in millions and a change that rounds to
+/// nothing, and one with nothing but its prices.
 fn list() -> Markets {
     let person = |name: &str, handle: &str, score: f64, level: &str| {
         json!({ "userkey": format!("x:{handle}"), "displayName": name, "username": handle,
@@ -87,10 +90,7 @@ fn list() -> Markets {
         "whufUsd": 0.5,
         "summary": { "backing": 4512.34, "volume24h": 66.34 },
         "markets": [
-            { "id": 20, "subject": person("Brandon S", "TrenchmadeB", 1406.0, "known"),
-              "trustPrice": 0.41449915801499737, "distrustPrice": 0.5855008419850026,
-              "backing": 48.56468005517073, "volume24h": 28.990352557441973,
-              "volumeTotal": 7081.040208629957, "priceChange24h": -14.836170159889262 },
+            ethos_bench::listed(20),
             { "id": 14, "subject": person("ethos", "ethos_network", 2386.0, "distinguished"),
               "trustPrice": 0.912, "distrustPrice": 0.088, "backing": 1200.0,
               "volume24h": 12.5, "volumeTotal": 3100.0, "priceChange24h": 1.25 },
@@ -212,17 +212,6 @@ fn Scored() -> impl IntoElement {
         WidgetKind::EthosMarkets,
         Some(json!({ "sort": "score", "unit": "usd" })),
     )
-}
-
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
 }
 
 /// The names of the rows shown, top to bottom.

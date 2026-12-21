@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
@@ -15,7 +15,7 @@ use crate::{
         common::{
             choice::Choice,
             ethos_bench::{self, UNPROFILED, score_began},
-            ferris_bench::{asked, start, workspace_of},
+            ferris_bench::{asked, reads, start, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
             request::Standing,
@@ -296,13 +296,6 @@ fn Unprofiled() -> impl IntoElement {
     workspace_of(WidgetKind::EthosScore, Some(json!({ "user": UNPROFILED })))
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:ethos-score-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How many points a stubbed person now at `score` moved over the span
 /// `duration` names, as the widget writes it.
 fn moved(score: f64, duration: &str) -> String {
@@ -321,16 +314,16 @@ fn the_plot_shows_the_span_its_settings_pick_with_its_levels() {
     app.wait_for("id:ethos-score-value >> text:2,386 Distinguished")
         .unwrap();
     app.wait_for("id:ethos-score-person >> text:Ethos").unwrap();
-    assert!(reads(&app, "span", "1Y"));
-    assert!(reads(&app, "change", "1Y"));
+    assert!(reads(&app, "ethos-score-span", "1Y"));
+    assert!(reads(&app, "ethos-score-change", "1Y"));
     assert!(
-        reads(&app, "change", &moved(2386.0, "1y")),
+        reads(&app, "ethos-score-change", &moved(2386.0, "1y")),
         "{}",
         moved(2386.0, "1y")
     );
     assert!(reads(
         &app,
-        "person-details",
+        "ethos-score-person-details",
         "@ethos_network · Reviews 1,204 positive, 31 neutral, 12 negative"
     ));
     assert!(
@@ -370,7 +363,7 @@ fn the_plot_shows_the_span_its_settings_pick_with_its_levels() {
         moved(2386.0, "30d")
     ))
     .unwrap();
-    assert!(reads(&app, "span", "30D") && reads(&app, "change", "30D"));
+    assert!(reads(&app, "ethos-score-span", "30D") && reads(&app, "ethos-score-change", "30D"));
     assert!(
         asked(&network)
             .contains(&"/v1/ethos/users/profileId%3A1/score-history?duration=30d".to_owned()),
@@ -454,10 +447,10 @@ fn the_person_badge_opens_the_picker_which_offers_markets_people_and_searches() 
         .unwrap();
     app.wait_for("id:ethos-score-person >> text:vitalik.eth")
         .unwrap();
-    assert!(reads(&app, "change", &moved(2623.0, "1y")));
+    assert!(reads(&app, "ethos-score-change", &moved(2623.0, "1y")));
     assert!(reads(
         &app,
-        "person-details",
+        "ethos-score-person-details",
         "@VitalikButerin · No reviews"
     ));
     let requests = asked(&network);
@@ -496,7 +489,7 @@ fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
     app.wait_for(EMPTY).unwrap();
     app.wait_for("id:ethos-score-value >> text:1,230 Neutral")
         .unwrap();
-    assert!(reads(&app, "change", NONE));
+    assert!(reads(&app, "ethos-score-change", NONE));
 
     let (mut app, _network) = start(
         nsh_testing::windowed_root::<Unknown>(),
@@ -504,8 +497,8 @@ fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
     );
     app.wait_for(UNKNOWN).unwrap();
     // Until Ethos names them, they go by their userkey.
-    assert!(reads(&app, "person", "profileId:999"));
-    assert!(reads(&app, "value", NONE));
+    assert!(reads(&app, "ethos-score-person", "profileId:999"));
+    assert!(reads(&app, "ethos-score-value", NONE));
     assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
 }
 
@@ -520,7 +513,7 @@ fn a_person_who_failed_to_load_is_warned_of_while_their_score_plots() {
     app.wait_for("id:ethos-score-warning >> text:Could not load the person: Ethos did not answer")
         .unwrap();
     // Until Ethos names them, they go by their userkey.
-    assert!(reads(&app, "person", UNPROFILED));
+    assert!(reads(&app, "ethos-score-person", UNPROFILED));
 }
 
 #[test]

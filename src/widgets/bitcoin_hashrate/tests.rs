@@ -18,7 +18,7 @@ use crate::{
         common::{
             bitcoin::testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
             choice::Choice,
-            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
             figures::{NONE, Sign},
         },
     },
@@ -193,19 +193,8 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 
 #[test]
 fn the_epoch_reads_how_far_it_is_and_what_the_next_retarget_brings() {
-    // As mempool.space had it on 2026-12-20.
-    let epoch = Epoch::read(&json!({
-        "progressPercent": 56.101_190_476_190_474,
-        "estimatedChangePercent": -2.878_052_756_435_834,
-        "estimatedRetargetAt": 1_798_306_345_510_u64,
-        "remainingBlocks": 885,
-        "remainingTimeMs": 547_218_510_u64,
-        "previousChangePercent": -7.176_806_430_652_192,
-        "previousRetargetAt": 1_797_059_800_000_u64,
-        "nextRetargetHeight": 981_792,
-        "avgBlockTimeMs": 618_326,
-    }))
-    .unwrap();
+    // The stubbed epoch under way.
+    let epoch = Epoch::read(&testing::answered("difficulty-adjustment", "").unwrap()).unwrap();
     let board = EpochBoard::of(Some(&epoch));
     assert!((board.progress.unwrap() - 0.561_011_9).abs() < 1e-6);
     assert_eq!(board.progress_text, "56.1% · 885 blocks left");
@@ -283,13 +272,6 @@ fn Twice() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinHashrate, WidgetKind::BitcoinHashrate)
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-hashrate-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed hashrate rose over `period`, as the widget writes
 /// it.
 fn rose_over(period: &str) -> String {
@@ -308,17 +290,17 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
     // rose.
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
-    assert!(reads(&app, "value", "Hashrate"));
-    assert!(reads(&app, "period", "1Y"));
-    assert!(reads(&app, "measure", "Hashrate"));
+    assert!(reads(&app, "bitcoin-hashrate-value", "Hashrate"));
+    assert!(reads(&app, "bitcoin-hashrate-period", "1Y"));
+    assert!(reads(&app, "bitcoin-hashrate-measure", "Hashrate"));
     assert!(
-        reads(&app, "change", &rose_over("1y")),
+        reads(&app, "bitcoin-hashrate-change", &rose_over("1y")),
         "{}",
         rose_over("1y")
     );
     assert!(reads(
         &app,
-        "summary",
+        "bitcoin-hashrate-summary",
         "921.8 EH/s · difficulty 134.7T · as of Dec 20 09:32"
     ));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY) && !app.shows(UNAVAILABLE));
@@ -331,12 +313,12 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
             .matches("label:Difficulty epoch: 56.1% · 885 blocks left")
             .unwrap()
     );
-    assert!(reads(&app, "estimate-value", "-2.88%"));
-    assert!(reads(&app, "estimate", "at 981,792"));
-    assert!(reads(&app, "due-value", "6d 8h"));
-    assert!(reads(&app, "due", "Dec 26 17:32"));
-    assert!(reads(&app, "previous-value", "-7.18%"));
-    assert!(reads(&app, "block-time-value", "10m 18s"));
+    assert!(reads(&app, "bitcoin-hashrate-estimate-value", "-2.88%"));
+    assert!(reads(&app, "bitcoin-hashrate-estimate", "at 981,792"));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", "6d 8h"));
+    assert!(reads(&app, "bitcoin-hashrate-due", "Dec 26 17:32"));
+    assert!(reads(&app, "bitcoin-hashrate-previous-value", "-7.18%"));
+    assert!(reads(&app, "bitcoin-hashrate-block-time-value", "10m 18s"));
     // The track is filled as far as the epoch is mined.
     let width = |id: &str| {
         app.screen()
@@ -368,7 +350,7 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
     app.press("id:bitcoin-hashrate-measure-difficulty").unwrap();
     app.wait_for("id:bitcoin-hashrate-value >> text:134.7T")
         .unwrap();
-    assert!(reads(&app, "value", "Difficulty"));
+    assert!(reads(&app, "bitcoin-hashrate-value", "Difficulty"));
     assert_eq!(asked(&network).len(), 2);
 
     // Another period is another request; the epoch is not asked again.
@@ -387,7 +369,7 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
         rose_over("3m")
     ))
     .unwrap();
-    assert!(reads(&app, "period", "3M"));
+    assert!(reads(&app, "bitcoin-hashrate-period", "3M"));
     assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
     assert_eq!(
         asked_times(&network, "/v1/bitcoin/difficulty-adjustment"),
@@ -425,8 +407,8 @@ fn a_saved_period_and_measure_are_charted_as_saved() {
     );
     app.wait_for("id:bitcoin-hashrate-value >> text:134.7T")
         .unwrap();
-    assert!(reads(&app, "period", "3M"));
-    assert!(reads(&app, "measure", "Difficulty"));
+    assert!(reads(&app, "bitcoin-hashrate-period", "3M"));
+    assert!(reads(&app, "bitcoin-hashrate-measure", "Difficulty"));
     assert!(!app.screen().matches("id:bitcoin-hashrate-epoch").unwrap());
     assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
 }
@@ -441,7 +423,7 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-warning >> text:mempool.space is not answering: showing the last hashrate and difficulty epoch Lattice's backend has.")
         .unwrap();
-    assert!(reads(&app, "due-value", "6d 8h"));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", "6d 8h"));
 
     let (mut app, _network) = start(
         nsh_testing::windowed_root::<Charting>(),
@@ -456,8 +438,8 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
                 && text.contains("Could not load the difficulty epoch")
                 && text.contains("mempool.space's request budget is spent"))
     );
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "due-value", NONE));
+    assert!(reads(&app, "bitcoin-hashrate-value", NONE));
+    assert!(reads(&app, "bitcoin-hashrate-due-value", NONE));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
@@ -19,7 +19,7 @@ use crate::{
                 self, Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW,
             },
             choice::Choice,
-            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
             figures::NONE,
             plot::Times,
         },
@@ -199,13 +199,6 @@ fn Behind() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinMempool, WidgetKind::BitcoinFees)
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-mempool-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How far the stubbed backlog moved to now from `began`, as the widget
 /// writes it.
 fn moved_from(began: f64) -> String {
@@ -223,16 +216,20 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
     // moved since the period began.
     app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
         .unwrap();
-    assert!(reads(&app, "value", "Backlog"));
-    assert!(reads(&app, "period", "24H"));
-    assert!(reads(&app, "measure", "Backlog"));
+    assert!(reads(&app, "bitcoin-mempool-value", "Backlog"));
+    assert!(reads(&app, "bitcoin-mempool-period", "24H"));
+    assert!(reads(&app, "bitcoin-mempool-measure", "Backlog"));
     assert!(
-        reads(&app, "change", &moved_from(VSIZE_DAY_AGO)),
+        reads(&app, "bitcoin-mempool-change", &moved_from(VSIZE_DAY_AGO)),
         "{}",
         moved_from(VSIZE_DAY_AGO)
     );
-    assert!(reads(&app, "summary", "5 points · as of Dec 20 09:32"));
-    assert!(reads(&app, "credit", "mempool.space"));
+    assert!(reads(
+        &app,
+        "bitcoin-mempool-summary",
+        "5 points · as of Dec 20 09:32"
+    ));
+    assert!(reads(&app, "bitcoin-mempool-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY) && !app.shows(UNAVAILABLE));
     assert!(!app.shows("mempool.space is not answering"));
     assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=24h"]);
@@ -245,7 +242,7 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
         .unwrap();
     app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
         .unwrap();
-    assert!(reads(&app, "value", "Transactions"));
+    assert!(reads(&app, "bitcoin-mempool-value", "Transactions"));
     assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=24h"]);
 
     // Another period is another request.
@@ -272,7 +269,7 @@ fn the_plot_shows_the_period_and_the_measure_its_badges_pick() {
         moved_from(VSIZE_HOURS_AGO)
     ))
     .unwrap();
-    assert!(reads(&app, "period", "2H"));
+    assert!(reads(&app, "bitcoin-mempool-period", "2H"));
     assert_eq!(
         asked(&network),
         [
@@ -320,8 +317,8 @@ fn a_saved_period_and_measure_are_charted_as_saved() {
     );
     app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
         .unwrap();
-    assert!(reads(&app, "period", "1Y"));
-    assert!(reads(&app, "measure", "Transactions"));
+    assert!(reads(&app, "bitcoin-mempool-period", "1Y"));
+    assert!(reads(&app, "bitcoin-mempool-measure", "Transactions"));
     assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=1y"]);
 }
 
@@ -348,7 +345,7 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
             .any(|text| text.contains("Could not load the mempool history")
                 && text.contains("mempool.space's request budget is spent"))
     );
-    assert!(reads(&app, "value", NONE));
+    assert!(reads(&app, "bitcoin-mempool-value", NONE));
 }
 
 #[test]

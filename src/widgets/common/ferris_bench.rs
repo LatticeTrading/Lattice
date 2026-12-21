@@ -156,3 +156,22 @@ pub(crate) fn asked_times(network: &StubNetwork, route: &str) -> usize {
         .filter(|asked| asked.as_str() == route)
         .count()
 }
+
+/// Whether the view with the test id `id` reads `read`.
+pub(crate) fn reads(app: &Headless, id: &str, read: &str) -> bool {
+    app.screen()
+        .matches(&format!("id:{id} >> text:{read}"))
+        .unwrap()
+}
+
+/// Where the view with the test id `id` is laid out: its left edge and its
+/// width.
+pub(crate) fn span(app: &Headless, id: &str) -> (f32, f32) {
+    let node = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| node.test_id.as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("no view `{id}`"));
+    (node.bounds.origin.x.0, node.bounds.size.width.0)
+}

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, WAIT};
+use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
@@ -14,7 +14,7 @@ use crate::{
         WidgetKind,
         common::{
             bitcoin::testing::{self, Mood},
-            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
             figures::NONE,
         },
     },
@@ -49,42 +49,15 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!(BitcoinFeesSettings::from(json!([false])), defaults);
 }
 
-/// The fee market as mempool.space had it on 2026-12-20: rates under one
-/// satoshi a virtual byte, and a queue whose last block stands for the
-/// rest of it.
+/// The stubbed fee market: rates under one satoshi a virtual byte, and a
+/// queue whose last block stands for the rest of it.
 fn fees() -> Fees {
-    Fees::read(&json!({
-        "source": "mempool.space", "sourceUrl": "https://mempool.space",
-        "fetchedAt": 1_797_759_126_700_u64, "stale": false,
-        "recommended": {
-            "fastest": 1, "halfHour": 0.5, "hour": 0.235, "economy": 0.2, "minimum": 0.1,
-        },
-        "projectedBlocks": [
-            { "blockSize": 1_860_374, "blockVsize": 997_877.75, "txCount": 5344,
-              "totalFees": 791_090, "medianFee": 0.236_266_666_666_666_74,
-              "feeRange": [0.234_472_542_588_085_92, 0.236, 0.236, 0.236,
-                           0.236_266_666_666_666_68, 1.202_846_975_088_967_9,
-                           30.160_427_807_486_63] },
-            { "blockSize": 1_644_709, "blockVsize": 997_994.5, "txCount": 7784,
-              "totalFees": 234_505, "medianFee": 0.236,
-              "feeRange": [0.225_865_209_471_766_86, 0.236] },
-            { "blockSize": 106_532_864, "blockVsize": 32_142_506.75, "txCount": 52_942,
-              "totalFees": 3_842_845, "medianFee": 0.12,
-              "feeRange": [0.1, 0.12, 0.175] },
-        ],
-    }))
-    .unwrap()
+    Fees::read(&testing::answered("fees", "").unwrap()).unwrap()
 }
 
+/// What the stubbed mempool holds.
 fn mempool() -> Mempool {
-    Mempool::read(&json!({
-        "count": 102_949, "vsize": 39_103_561, "totalFee": 5_929_574,
-        "feeHistogram": [
-            [30.160_427, 3_561], [1.202_846, 400_000], [0.5, 600_000],
-            [0.236, 3_100_000], [0.2, 5_000_000], [0.12, 29_971_448], [0.0, 28_552],
-        ],
-    }))
-    .unwrap()
+    Mempool::read(&testing::answered("mempool", "").unwrap()).unwrap()
 }
 
 #[test]
@@ -253,13 +226,6 @@ fn Behind() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinFees, WidgetKind::BitcoinMempool)
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-fees-{id} >> text:{read}"))
-        .unwrap()
-}
-
 #[test]
 fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
     let (mut app, network) = start(
@@ -276,28 +242,39 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
         ("economy", "0.2"),
         ("minimum", "0.1"),
     ] {
-        assert!(reads(&app, &format!("rate-{tier}-value"), rate), "{tier}");
+        assert!(
+            reads(&app, &format!("bitcoin-fees-rate-{tier}-value"), rate),
+            "{tier}"
+        );
     }
-    assert!(reads(&app, "rate-fastest", "FASTEST"));
-    assert!(reads(&app, "rate-fastest", "sat/vB"));
+    assert!(reads(&app, "bitcoin-fees-rate-fastest", "FASTEST"));
+    assert!(reads(&app, "bitcoin-fees-rate-fastest", "sat/vB"));
     assert!(app.screen().matches("label:Hour: 0.235").unwrap());
 
     // What waits.
     app.wait_for("id:bitcoin-fees-waiting-count-value >> text:102,949")
         .unwrap();
-    assert!(reads(&app, "waiting-size-value", "39.10 MvB"));
-    assert!(reads(&app, "waiting-size", "40 blocks"));
-    assert!(reads(&app, "waiting-fees-value", "0.0593 BTC"));
-    assert!(reads(&app, "waiting-next-block-value", "791,090 sats"));
-    assert!(reads(&app, "waiting-next-block", "median 0.236"));
+    assert!(reads(&app, "bitcoin-fees-waiting-size-value", "39.10 MvB"));
+    assert!(reads(&app, "bitcoin-fees-waiting-size", "40 blocks"));
+    assert!(reads(&app, "bitcoin-fees-waiting-fees-value", "0.0593 BTC"));
+    assert!(reads(
+        &app,
+        "bitcoin-fees-waiting-next-block-value",
+        "791,090 sats"
+    ));
+    assert!(reads(
+        &app,
+        "bitcoin-fees-waiting-next-block",
+        "median 0.236"
+    ));
 
     // The projected blocks, the next one first.
     for shown in ["~10m", "0.234 – 30.2", "5,344", "997.9 kvB"] {
-        assert!(reads(&app, "block-0", shown), "{shown}");
+        assert!(reads(&app, "bitcoin-fees-block-0", shown), "{shown}");
     }
-    assert!(reads(&app, "block-1", "~20m"));
+    assert!(reads(&app, "bitcoin-fees-block-1", "~20m"));
     for shown in ["Later", "0.12", "0.1 – 0.175", "0.0384 BTC", "32.14 MvB"] {
-        assert!(reads(&app, "block-2", shown), "{shown}");
+        assert!(reads(&app, "bitcoin-fees-block-2", shown), "{shown}");
     }
     assert!(!app.screen().matches("id:bitcoin-fees-block-3").unwrap());
     // The view that scrolls them sideways holds the last row, its line
@@ -327,10 +304,10 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
     // When the rates are from, and whose they are.
     assert!(reads(
         &app,
-        "summary",
+        "bitcoin-fees-summary",
         "Fee rates in sat/vB · as of Dec 20 09:32"
     ));
-    assert!(reads(&app, "credit", "mempool.space"));
+    assert!(reads(&app, "bitcoin-fees-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(NO_BLOCKS));
     assert!(!app.shows("Could not load") && !app.shows("mempool.space is not answering"));
 
@@ -383,8 +360,8 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
         .unwrap();
     app.wait_for("id:bitcoin-fees-warning >> text:mempool.space is not answering: showing the last fee rates and mempool Lattice's backend has.")
         .unwrap();
-    assert!(reads(&app, "waiting-count-value", "102,949"));
-    assert!(reads(&app, "block-0", "~10m"));
+    assert!(reads(&app, "bitcoin-fees-waiting-count-value", "102,949"));
+    assert!(reads(&app, "bitcoin-fees-block-0", "~10m"));
 
     // No copy at all: dashes, and what Ferris said.
     let (mut app, _network) = start(
@@ -405,8 +382,8 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
             .iter()
             .any(|text| text.contains("mempool.space's request budget is spent"))
     );
-    assert!(reads(&app, "rate-hour-value", NONE));
-    assert!(reads(&app, "waiting-count-value", NONE));
+    assert!(reads(&app, "bitcoin-fees-rate-hour-value", NONE));
+    assert!(reads(&app, "bitcoin-fees-waiting-count-value", NONE));
     assert!(!app.shows(LOADING));
 }
 

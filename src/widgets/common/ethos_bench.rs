@@ -1,7 +1,7 @@
 //! What the tests of the widgets that show Ethos Network's data share: the
 //! routes of a stubbed Ferris ([`routes`], [`losing`], for
 //! [`super::ferris_bench`]) that answer as the live one does (shapes read
-//! off it on 2026-12-20).
+//! off it on 2026-12-20), and the markets they list ([`listed`]).
 
 use std::{sync::Arc, time::Duration};
 
@@ -126,11 +126,11 @@ fn market(
     })
 }
 
-/// The stubbed list of every market, the most traded over the day first,
-/// the one with no day's volume last.
-fn markets_reply() -> Value {
+/// The stubbed markets, the most traded over the day first, the one with
+/// no day's volume last.
+fn markets() -> Vec<Value> {
     let people = people();
-    let markets = vec![
+    vec![
         market(
             20,
             people[0].clone(),
@@ -159,7 +159,20 @@ fn markets_reply() -> Value {
             310.25,
         ),
         market(31, Value::Null, 0.5, Value::Null, Value::Null, 0.0, 0.0),
-    ];
+    ]
+}
+
+/// The stubbed market `id`, as the list has it.
+pub(crate) fn listed(id: u64) -> Value {
+    markets()
+        .into_iter()
+        .find(|market| market["id"] == id)
+        .expect("the stubbed list has the market")
+}
+
+/// The stubbed list of every market.
+fn markets_reply() -> Value {
+    let markets = markets();
     credited(
         "https://app.ethos.network/markets",
         false,

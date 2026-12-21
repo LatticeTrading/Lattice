@@ -26,7 +26,7 @@ use crate::{
         common::{
             choice::Choice,
             ferris_bench::{
-                FERRIS, Routes, answer, asked, start, start_manual, workspace, workspace_of,
+                FERRIS, Routes, answer, asked, reads, start, start_manual, workspace, workspace_of,
             },
             figures::{NONE, Sign},
             plot::{GRID_ROWS, Prices, Range},
@@ -394,13 +394,6 @@ fn Pair() -> impl IntoElement {
     })
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:fear-greed-{id} >> text:{read}"))
-        .unwrap()
-}
-
 /// How much room the part `id` of the widget is laid out in: its width
 /// and height, nothing for one that is not laid out.
 fn room(app: &Headless, id: &str) -> (f32, f32) {
@@ -423,7 +416,7 @@ fn laid(app: &Headless, id: &str) -> bool {
 /// Whether alternative.me is credited where it can be seen and pressed.
 fn credited(app: &Headless) -> bool {
     laid(app, "credit")
-        && reads(app, "credit", "alternative.me")
+        && reads(app, "fear-greed-credit", "alternative.me")
         && app.screen().matches("label:Open alternative.me").unwrap()
 }
 
@@ -434,27 +427,38 @@ fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
     // The gauge: the latest reading, what it is called, and the readings
     // of a day, a week and a month before.
     app.wait_for("id:fear-greed-value >> text:13").unwrap();
-    assert!(reads(&app, "class", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-class", "Extreme Fear"));
     assert!(
         app.screen()
             .matches("label:Fear & Greed Index: 13 of 100, Extreme Fear")
             .unwrap()
     );
-    assert!(reads(&app, "yesterday", "21") && reads(&app, "yesterday", "Extreme Fear"));
-    assert!(reads(&app, "last-week", "27") && reads(&app, "last-week", "Fear"));
-    assert!(reads(&app, "last-month", "50") && reads(&app, "last-month", "Neutral"));
+    assert!(
+        reads(&app, "fear-greed-yesterday", "21")
+            && reads(&app, "fear-greed-yesterday", "Extreme Fear")
+    );
+    assert!(
+        reads(&app, "fear-greed-last-week", "27") && reads(&app, "fear-greed-last-week", "Fear")
+    );
+    assert!(
+        reads(&app, "fear-greed-last-month", "50")
+            && reads(&app, "fear-greed-last-month", "Neutral")
+    );
 
     // The history: a year by default, the latest reading and how far the
     // index moved over it, over the five classes' bands, each named.
     app.wait_for("id:fear-greed-change >> text:-12").unwrap();
-    assert!(reads(&app, "range", "1Y"));
-    assert!(reads(&app, "reading", "Latest") && reads(&app, "reading", "13"));
-    assert!(reads(&app, "reading", "Extreme Fear"));
-    assert!(reads(&app, "change", "1Y"));
+    assert!(reads(&app, "fear-greed-range", "1Y"));
+    assert!(reads(&app, "fear-greed-reading", "Latest") && reads(&app, "fear-greed-reading", "13"));
+    assert!(reads(&app, "fear-greed-reading", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-change", "1Y"));
     for band in Band::ALL {
         let id = format!("band-{}", band.id());
         assert!(laid(&app, &id), "{id}");
-        assert!(reads(&app, &id, band.label()), "{id}");
+        assert!(
+            reads(&app, &format!("fear-greed-{id}"), band.label()),
+            "{id}"
+        );
     }
     // The bands are stacked up the scale and sized by their share of it:
     // extreme fear (26 values) is over three times neutral (8).
@@ -469,7 +473,11 @@ fn the_widget_shows_the_gauge_and_the_history_with_the_credit() {
 
     // The strip: the reading's day, when the next is due, and the credit,
     // which opens the page the reply names.
-    assert!(reads(&app, "dated", "Dec 20 2026 · Next Dec 21 00:05"));
+    assert!(reads(
+        &app,
+        "fear-greed-dated",
+        "Dec 20 2026 · Next Dec 21 00:05"
+    ));
     assert!(credited(&app));
     app.press("id:fear-greed-credit").unwrap();
     assert_eq!(app.screen().opened_urls(), [SOURCE_URL]);
@@ -496,7 +504,7 @@ fn a_range_is_cut_from_the_one_reply() {
     app.press("id:fear-greed-range-30d").unwrap();
     app.wait_for_gone("id:fear-greed-range-menu", WAIT).unwrap();
     app.wait_for("id:fear-greed-change >> text:-37").unwrap();
-    assert!(reads(&app, "range", "30D") && reads(&app, "change", "30D"));
+    assert!(reads(&app, "fear-greed-range", "30D") && reads(&app, "fear-greed-change", "30D"));
 
     // And from the settings panel: all of it.
     app.press("Widget settings").unwrap();
@@ -504,7 +512,7 @@ fn a_range_is_cut_from_the_one_reply() {
     app.press("id:fear-greed-settings >> label:Range").unwrap();
     app.press("role:option[All]").unwrap();
     app.wait_for("id:fear-greed-change >> text:-46").unwrap();
-    assert!(reads(&app, "range", "All"));
+    assert!(reads(&app, "fear-greed-range", "All"));
     app.press("label:Close Fear & Greed Index settings")
         .unwrap();
     app.wait_for_gone("id:fear-greed-settings", WAIT).unwrap();
@@ -586,14 +594,14 @@ fn a_saved_layout_and_range_show_as_saved() {
     assert!(laid(&app, "gauge-pane") && !laid(&app, "chart-pane"));
     // The gauge has the body to itself: the dial over its rows.
     assert_eq!(room(&app, "gauge-pane"), room(&app, "body"));
-    assert!(reads(&app, "last-week", "27"));
+    assert!(reads(&app, "fear-greed-last-week", "27"));
     assert!(credited(&app));
 
     let (mut app, _network) = start(nsh_testing::windowed_root::<ChartOnly>(), answering(FRESH));
     app.wait_for("id:fear-greed-change >> text:-37").unwrap();
-    assert!(reads(&app, "range", "90D"));
+    assert!(reads(&app, "fear-greed-range", "90D"));
     assert!(!laid(&app, "gauge-pane") && laid(&app, "chart-pane"));
-    assert!(reads(&app, "reading", "13"));
+    assert!(reads(&app, "fear-greed-reading", "13"));
     assert!(credited(&app));
 }
 
@@ -611,7 +619,7 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
             .unwrap()
     );
     assert!(!app.screen().matches("role:alert").unwrap());
-    assert!(reads(&app, "class", "Extreme Fear"));
+    assert!(reads(&app, "fear-greed-class", "Extreme Fear"));
     assert!(credited(&app));
 
     // No reply at all: an error, and nothing made up.
@@ -623,9 +631,9 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
             .matches("role:alert >> text:/Could not load the index/")
             .unwrap()
     );
-    assert!(reads(&app, "value", NONE));
-    assert!(reads(&app, "class", "Unavailable"));
-    assert!(reads(&app, "yesterday", NONE));
+    assert!(reads(&app, "fear-greed-value", NONE));
+    assert!(reads(&app, "fear-greed-class", "Unavailable"));
+    assert!(reads(&app, "fear-greed-yesterday", NONE));
     assert!(app.shows(UNAVAILABLE));
     assert!(!laid(&app, "band-neutral"));
     assert!(credited(&app));

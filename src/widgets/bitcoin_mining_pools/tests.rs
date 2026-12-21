@@ -17,7 +17,9 @@ use crate::{
         common::{
             bitcoin::testing::{self, Mood},
             choice::Choice as _,
-            ferris_bench::{asked, asked_times, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{
+                asked, asked_times, reads, span, start, start_manual, tabbed, workspace_of,
+            },
             figures::NONE,
             table::{self, TableSettings as _, Tone},
         },
@@ -86,29 +88,10 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
 }
 
-/// A week's ranking as Ferris sends it, cut short: a pool with no fee
-/// figure, as mempool.space has for one whose blocks it did not audit.
+/// The stubbed week's ranking, cut short: a pool with no fee figure, as
+/// mempool.space has for one whose blocks it did not audit.
 fn ranking() -> Pools {
-    Pools::read(&json!({
-        "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/pools",
-        "fetchedAt": 1_797_759_126_700_u64, "stale": false, "period": "1w",
-        "blockCount": 951, "estimatedHashrate": 8.833_780_791_867_59e20,
-        "pools": [
-            { "slug": "foundryusa", "name": "Foundry USA", "link": "https://foundrydigital.com",
-              "rank": 1, "blockCount": 236, "share": 0.248_159_831_756_046_27, "emptyBlocks": 0,
-              "avgMatchRate": 99.98, "avgFeeDelta": -0.018_919_38 },
-            { "slug": "antpool", "name": "AntPool", "link": "https://www.antpool.com",
-              "rank": 2, "blockCount": 201, "share": 0.211_356_466_876_971_6, "emptyBlocks": 1,
-              "avgMatchRate": 99.39, "avgFeeDelta": -0.041_965_66 },
-            { "slug": "f2pool", "name": "F2Pool", "link": "https://www.f2pool.com",
-              "rank": 3, "blockCount": 130, "share": 0.136_698_212_407_991_6, "emptyBlocks": 2,
-              "avgMatchRate": 99.2, "avgFeeDelta": 0.006_632_26 },
-            { "slug": "braiinssolo", "name": "Braiins Solo", "link": "https://solo.braiins.com",
-              "rank": 17, "blockCount": 1, "share": 0.001_051_524_710_830_704_6,
-              "emptyBlocks": 0, "avgMatchRate": 100, "avgFeeDelta": null },
-        ],
-    }))
-    .unwrap()
+    Pools::read(&testing::answered("mining/pools", "1w").unwrap()).unwrap()
 }
 
 /// The names of `ranking`'s pools in the order `column` gives them.
@@ -228,24 +211,6 @@ fn Twice() -> impl IntoElement {
     )
 }
 
-/// Whether the part `id` of the widget reads `read`.
-fn reads(app: &Headless, id: &str, read: &str) -> bool {
-    app.screen()
-        .matches(&format!("id:bitcoin-mining-pools-{id} >> text:{read}"))
-        .unwrap()
-}
-
-/// Where a view with a test id is laid out: its left edge and its width.
-fn span(app: &Headless, test_id: &str) -> (f32, f32) {
-    let node = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .find(|node| node.test_id.as_deref() == Some(test_id))
-        .unwrap_or_else(|| panic!("no view `{test_id}`"));
-    (node.bounds.origin.x.0, node.bounds.size.width.0)
-}
-
 /// The names of the rows shown, top to bottom.
 fn names(app: &Headless) -> Vec<String> {
     const NAMES: [&str; 4] = ["Foundry USA", "AntPool", "F2Pool", "Braiins Solo"];
@@ -282,9 +247,17 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
         ["Foundry USA", "AntPool", "F2Pool", "Braiins Solo"]
     );
     assert!(app.shows("Blocks ▾"));
-    assert!(reads(&app, "totals", "951 blocks · est. 883.4 EH/s"));
-    assert!(reads(&app, "summary", "4 pools · as of Dec 20 09:32"));
-    assert!(reads(&app, "credit", "mempool.space"));
+    assert!(reads(
+        &app,
+        "bitcoin-mining-pools-totals",
+        "951 blocks · est. 883.4 EH/s"
+    ));
+    assert!(reads(
+        &app,
+        "bitcoin-mining-pools-summary",
+        "4 pools · as of Dec 20 09:32"
+    ));
+    assert!(reads(&app, "bitcoin-mining-pools-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY));
     assert!(!app.shows("mempool.space is not answering"));
     assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
