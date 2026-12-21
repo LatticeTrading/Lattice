@@ -3,7 +3,7 @@
 //! (shapes read off it on 2026-12-20), and a workspace of one widget over
 //! it.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use nsh_core::{
     element::Root,
@@ -421,27 +421,52 @@ pub(crate) fn workspace_of(kind: WidgetKind, saved: Option<Value>) -> impl IntoE
 /// The app rooted at `root` over the stubbed Ferris, and the stub network,
 /// which keeps the requests made.
 pub(crate) fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
-    let network = Arc::new(StubNetwork::new([(
+    start_on(root, Vec::new())
+}
+
+/// [`start`], with the stubbed Ferris answering what `route` matches (a
+/// glob of a path and query under `/v1/ethos/`) with a `404 NOT_FOUND`
+/// after `delay`: Ethos's, passed on when it lost what it has.
+pub(crate) fn start_losing(
+    root: Root,
+    route: &str,
+    delay: Duration,
+) -> (Headless, Arc<StubNetwork>) {
+    let mut lost = StubResponse::default();
+    lost.status = 404;
+    lost.body =
+        serde_json::to_vec(&json!({ "code": "NOT_FOUND", "message": "not found on Ethos" }))
+            .expect("the answer is JSON");
+    lost.delay = delay;
+    start_on(
+        root,
+        vec![(format!("GET {FERRIS}/v1/ethos/{route}"), lost.into())],
+    )
+}
+
+/// The app rooted at `root` over the stubbed Ferris, which answers with
+/// `first` before its routes.
+fn start_on(root: Root, mut first: Vec<(String, StubRoute)>) -> (Headless, Arc<StubNetwork>) {
+    first.push((
         format!("GET {FERRIS}/v1/ethos/*"),
         StubRoute::Handler(Arc::new(stub)),
-    )]));
-    let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let app = Headless::start(config).expect("the app starts");
-    (app, network)
+    ));
+    let network = Arc::new(StubNetwork::new(first));
+    (started(root, network.clone()), network)
 }
 
 /// The app rooted at `root` over a Ferris that answers nothing: every
 /// request fails.
 pub(crate) fn start_unanswered(root: Root) -> Headless {
+    started(root, Arc::new(StubNetwork::new::<StubRoute>([])))
+}
+
+/// The app rooted at `root` over `network`.
+fn started(root: Root, network: Arc<StubNetwork>) -> Headless {
     let mut config = EngineConfig::new(root);
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(Arc::new(StubNetwork::new::<StubRoute>([])));
+    config.network = Some(network);
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     Headless::start(config).expect("the app starts")

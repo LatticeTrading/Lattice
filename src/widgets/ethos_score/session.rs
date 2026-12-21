@@ -331,9 +331,11 @@ struct Fitted {
 pub(crate) struct EthosScoreSession {
     /// The person as they last came, whatever came after.
     pub(super) profile: Memo<Option<Shared<Profile>>>,
-    /// How the request for the person stands.
+    /// How the request for the person stands: unknown when Ethos has
+    /// nobody under the userkey.
     pub(super) person: Memo<Standing>,
-    /// How the score's history stands.
+    /// How the score's history stands, or that Ethos knows nobody under
+    /// the userkey.
     pub(super) standing: Memo<Standing>,
     /// Its plot. Where it looks starts over, on the whole span, when
     /// another series is plotted, and follows the span as it grows until
@@ -377,8 +379,22 @@ impl EthosScoreSession {
                 .and_then(|state| state.with(|state| state.data.clone()))
                 .map(Shared)
         });
-        let person = ethos::standing_of(person, |profile: &Profile| profile.stale);
-        let standing = ethos::standing_of(feed, |history: &ScoreHistory| history.stale);
+        let person = ethos::standing_or_missing(
+            person,
+            |profile: &Profile| profile.stale,
+            || Some(Standing::Unknown),
+        );
+        // The history's `404` is the person's when there is nobody under
+        // the userkey, and Ethos's own when it lost a history it has: which
+        // one is not known until the person's request answers.
+        let standing = ethos::standing_or_missing(
+            feed,
+            |history: &ScoreHistory| history.stale,
+            move || match person.get() {
+                missing @ (Standing::Loading | Standing::Unknown) => Some(missing),
+                _ => None,
+            },
+        );
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
 

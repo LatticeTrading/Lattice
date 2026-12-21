@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 use nsh_testing::{Headless, WAIT};
 use serde_json::json;
@@ -17,7 +19,7 @@ use crate::{
         WidgetKind,
         common::{
             ethos::{NONE, Sign, Standing},
-            ethos_bench::{asked, start, trust_range, workspace_of},
+            ethos_bench::{asked, start, start_losing, trust_range, workspace_of},
             plot::Mode,
         },
     },
@@ -426,4 +428,35 @@ fn a_market_with_no_history_or_that_is_not_listed_says_so() {
     app.wait_for("id:ethos-market-details >> text:Ethos lists no such market")
         .unwrap();
     assert!(reads(&app, "market", "Market 99"));
+}
+
+#[test]
+fn a_history_or_a_list_ethos_lost_is_a_failure_that_says_so() {
+    // A market Ethos does not have answers with no bars: a `404` on its
+    // bars is Ethos losing them.
+    let (mut app, _network) = start_losing(
+        nsh_testing::windowed_root::<Charting>(),
+        "markets/*/candles*",
+        Duration::ZERO,
+    );
+    app.wait_for(
+        "id:ethos-market-warning >> text:Could not load the price history: not found on Ethos",
+    )
+    .unwrap();
+    app.wait_for(UNAVAILABLE).unwrap();
+
+    // The markets lost, the strip and the picker say so.
+    let (mut app, _network) = start_losing(
+        nsh_testing::windowed_root::<Charting>(),
+        "markets?*",
+        Duration::ZERO,
+    );
+    app.wait_for("id:ethos-market-warning >> text:Could not load the markets: not found on Ethos")
+        .unwrap();
+    app.press("id:ethos-market-market").unwrap();
+    app.wait_for(
+        "id:ethos-market-picker-said >> text:Could not load the markets: not found on Ethos",
+    )
+    .unwrap();
+    assert!(!app.shows("Loading markets…"));
 }

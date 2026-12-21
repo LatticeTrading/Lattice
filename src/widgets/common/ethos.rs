@@ -46,17 +46,19 @@ pub(crate) enum Standing {
     Behind(String),
     /// Nothing to show: the request failed, with this.
     Failed(String),
-    /// Ethos has nobody under the userkey asked for.
+    /// Ethos has nobody under the userkey asked for. Only a person's
+    /// request says so ([`standing_or_missing`]).
     Unknown,
 }
 
 impl Standing {
     /// How a request stands whose data, when it has any, says whether it
-    /// is `stale`, and whose latest fetch gave `error`.
+    /// is `stale`, and whose latest fetch gave `error`. Ferris's `404
+    /// NOT_FOUND` is a failure like any other: it passes Ethos's on for the
+    /// markets and a market's bars, which Ethos has.
     pub fn of(stale: Option<bool>, error: Option<&ApiError>) -> Self {
         match (stale, error) {
             (None, None) => Self::Loading,
-            (None, Some(error)) if error.code == ethos::NOT_FOUND => Self::Unknown,
             (None, Some(error)) => Self::Failed(error.message.clone()),
             (Some(_), Some(error)) => Self::Behind(error.message.clone()),
             (Some(true), None) => Self::Stale,
@@ -118,10 +120,26 @@ pub(crate) fn standing_of<T: 'static>(
     feed: Signal<Option<ReadSignal<QueryState<T>>>>,
     stale: fn(&T) -> bool,
 ) -> Memo<Standing> {
+    standing_or_missing(feed, stale, || None)
+}
+
+/// [`standing_of`], for a request Ferris answers `404 NOT_FOUND` when what
+/// it names does not exist: answered so before any data came, it stands as
+/// `missing` says, and as a failure when that says nothing.
+pub(crate) fn standing_or_missing<T: 'static>(
+    feed: Signal<Option<ReadSignal<QueryState<T>>>>,
+    stale: fn(&T) -> bool,
+    missing: impl Fn() -> Option<Standing> + 'static,
+) -> Memo<Standing> {
     computed(move || match feed.get() {
-        Some(state) => {
-            state.with(|state| Standing::of(state.data.as_deref().map(stale), state.error.as_ref()))
-        }
+        Some(state) => state.with(|state| {
+            let (stale, error) = (state.data.as_deref().map(stale), state.error.as_ref());
+            match (stale, error) {
+                (None, Some(error)) if error.code == ethos::NOT_FOUND => missing(),
+                _ => None,
+            }
+            .unwrap_or_else(|| Standing::of(stale, error))
+        }),
         None => Standing::Loading,
     })
 }
@@ -454,7 +472,7 @@ mod tests {
     #[test]
     fn a_request_says_how_it_stands() {
         let failure = ApiError::network("offline");
-        let missing = ApiError::api(Some(404), "NOT_FOUND", "User not found");
+        let missing = ApiError::api(Some(404), "NOT_FOUND", "not found on Ethos");
         assert_eq!(Standing::of(None, None), Standing::Loading);
         assert_eq!(Standing::of(Some(false), None), Standing::Ready);
         assert_eq!(Standing::of(Some(true), None), Standing::Stale);
@@ -466,7 +484,11 @@ mod tests {
             Standing::of(None, Some(&failure)),
             Standing::Failed("offline".to_owned())
         );
-        assert_eq!(Standing::of(None, Some(&missing)), Standing::Unknown);
+        // Ethos losing what it has is a failure, not someone unknown.
+        assert_eq!(
+            Standing::of(None, Some(&missing)),
+            Standing::Failed("not found on Ethos".to_owned())
+        );
         // Only what is wrong warns; a stale copy is named as one.
         for quiet in [Standing::Loading, Standing::Ready, Standing::Unknown] {
             assert!(quiet.warning("the markets").is_none());

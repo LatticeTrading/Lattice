@@ -14,7 +14,7 @@ use crate::{
         WidgetKind,
         common::{
             ethos::{NONE, Unit},
-            ethos_bench::{asked, start, workspace_of},
+            ethos_bench::{asked, start, start_losing, workspace_of},
         },
     },
 };
@@ -391,4 +391,18 @@ fn a_saved_order_and_unit_are_listed_as_saved() {
         ["Ethos", "Serpin Taxt", "Brandon S", "Market 31"]
     );
     assert_eq!(asked(&network), ["/v1/ethos/markets?limit=1000"]);
+}
+
+#[test]
+fn a_list_ethos_lost_is_a_failure_that_says_so() {
+    // Ferris passes Ethos's `404` on as `NOT_FOUND`: the markets exist, so
+    // it is a failure, not a list of nothing.
+    let (mut app, _network) = start_losing(
+        nsh_testing::windowed_root::<Listing>(),
+        "markets?*",
+        std::time::Duration::ZERO,
+    );
+    app.wait_for("id:ethos-markets-warning >> text:Could not load the markets: not found on Ethos")
+        .unwrap();
+    assert!(!app.shows("Loading markets…"));
 }

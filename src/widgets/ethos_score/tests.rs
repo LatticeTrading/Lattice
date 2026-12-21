@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 use nsh_testing::{Headless, WAIT};
 use serde_json::json;
@@ -13,7 +15,9 @@ use crate::{
         WidgetKind,
         common::{
             ethos::{NONE, Sign, Standing},
-            ethos_bench::{UNPROFILED, asked, score_began, start, start_unanswered, workspace_of},
+            ethos_bench::{
+                UNPROFILED, asked, score_began, start, start_losing, start_unanswered, workspace_of,
+            },
             plot::Mode,
         },
     },
@@ -495,7 +499,7 @@ fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
     // Until Ethos names them, they go by their userkey.
     assert!(reads(&app, "person", "profileId:999"));
     assert!(reads(&app, "value", NONE));
-    assert!(!app.shows("Could not load"));
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
 }
 
 #[test]
@@ -523,4 +527,35 @@ fn a_failed_list_of_the_people_with_a_market_says_so_not_that_a_search_failed() 
             .any(|said| said.starts_with("Could not load the people with a market: "))
     })
     .unwrap();
+}
+
+#[test]
+fn a_history_ethos_lost_is_a_failure_not_someone_unknown() {
+    // The person is there; only their history's route fails, with the
+    // `404` Ferris passes on from Ethos.
+    let (mut app, _network) = start_losing(
+        nsh_testing::windowed_root::<Charting>(),
+        "users/*/score-history*",
+        Duration::ZERO,
+    );
+    app.wait_for("id:ethos-score-warning >> text:Could not load the score: not found on Ethos")
+        .unwrap();
+    app.wait_for(UNAVAILABLE).unwrap();
+    assert!(!app.shows(UNKNOWN));
+}
+
+#[test]
+fn a_history_missing_before_the_person_answers_is_still_loading() {
+    // The history's `404` comes first: until the person's does too, it is
+    // not known that Ethos knows nobody under the userkey.
+    let (mut app, _network) = start_losing(
+        nsh_testing::windowed_root::<Unknown>(),
+        "users/profileId%3A999",
+        Duration::from_secs(1),
+    );
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(app.shows(LOADING));
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
+    app.wait_for(UNKNOWN).unwrap();
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
 }
