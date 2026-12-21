@@ -329,13 +329,13 @@ pub fn compare_decimals(left: &str, right: &str) -> Ordering {
 }
 
 /// Text in a reader's order: letters regardless of case first, then case.
+/// Each character is folded to lower case as the two are read, so nothing
+/// is built to compare them.
 pub fn compare_text(left: &str, right: &str) -> Ordering {
-    let fold = |text: &str| {
-        text.chars()
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    fold(left).cmp(&fold(right)).then_with(|| left.cmp(right))
+    fn fold(text: &str) -> impl Iterator<Item = char> {
+        text.chars().flat_map(char::to_lowercase)
+    }
+    fold(left).cmp(fold(right)).then_with(|| left.cmp(right))
 }
 
 /// The date of the day `days` after 1970-01-01: its year, month (1 to 12)
@@ -440,5 +440,43 @@ mod tests {
         assert_eq!(quantity(0.0), "0");
         assert_eq!(quantity(-0.1), "-0.1");
         assert_eq!(quantity(100.0), "100");
+    }
+
+    #[test]
+    fn text_reads_regardless_of_case_and_then_by_it() {
+        let mut names = [
+            "lido",
+            "Zeta",
+            "éclair",
+            "aave",
+            "İstanbul",
+            "Aave",
+            "ab",
+            "istanbul",
+            "Éclair",
+            "AAVE",
+            "Aa",
+        ];
+        names.sort_by(|a, b| compare_text(a, b));
+        assert_eq!(
+            names,
+            [
+                // A text that begins another comes before it.
+                "Aa",
+                // The same letters: capitals first.
+                "AAVE",
+                "Aave",
+                "aave",
+                "ab",
+                // A dotted capital I folds to an i and the dot over it.
+                "istanbul",
+                "İstanbul",
+                "lido",
+                "Zeta",
+                // Letters past the alphabet come after it.
+                "Éclair",
+                "éclair",
+            ]
+        );
     }
 }
