@@ -81,14 +81,21 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(loading_older(session.loading_older, legend));
     // Where the badges beside the header start: the timeframe's, as wide
     // as the interval it says, then the indicators', then fast mode's,
-    // then the style's, as wide as the style it says.
+    // then the style's, as wide as the style it says. A tick chart hides
+    // the last two, which then take no room.
     let drawn = computed(move || saved.with(ChartSettings::style));
     let lefts = badges::lefts(&session.plot, title, move || {
+        let interval = interval.get();
+        let candles = interval != Interval::Tick;
         [
-            timeframe::badge_width(interval.get()),
+            timeframe::badge_width(interval),
             indicators::BADGE_WIDTH,
-            fast::BADGE_WIDTH,
-            style::badge_width(drawn.get()),
+            if candles { fast::BADGE_WIDTH } else { 0.0 },
+            if candles {
+                style::badge_width(drawn.get())
+            } else {
+                0.0
+            },
         ]
     });
     // The plot, and laid over its view (after it, so over its surfaces)

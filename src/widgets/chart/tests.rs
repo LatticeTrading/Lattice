@@ -3806,6 +3806,41 @@ fn the_timeframe_badge_charts_the_interval_picked() {
 }
 
 #[test]
+fn hidden_badges_take_no_room_in_a_narrow_pane() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    )]));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(400.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    // How far the view `id` ends left of the plot's area's right edge.
+    let short = |app: &Headless, id: &str| -> f32 {
+        let area = placed(app, "chart-plot").expect("the plot");
+        let view = placed(app, id).expect("the view");
+        (area.origin.x.0 + area.size.width.0) - (view.origin.x.0 + view.size.width.0)
+    };
+
+    // Too narrow for the header and every badge, the last ends at the
+    // plot's area.
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for("label:Fast mode").unwrap();
+    assert_eq!(short(&app, "chart-style"), 0.0);
+
+    // A tick chart hides fast mode's and the style's: the indicators'
+    // is then the last, and ends there.
+    app.press("id:chart-timeframe").unwrap();
+    app.press("id:chart-timeframe-tick").unwrap();
+    app.wait_for("label:Timeframe Tick").unwrap();
+    app.wait_for_gone("label:Fast mode", WAIT).unwrap();
+    assert_eq!(short(&app, "chart-indicators"), 0.0);
+}
+
+#[test]
 fn fast_mode_makes_the_newest_candles_from_prints() {
     let bar = |time: f64, open: f64, high: f64, low: f64, close: f64| Candle {
         time,

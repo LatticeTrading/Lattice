@@ -39,7 +39,8 @@ pub(super) const fn width(characters: usize, beside: f32) -> f32 {
 /// Where the badges start on `plot` (the chart's), in points from its
 /// view's left edge: the first beside the header saying `title` and on a
 /// whole point, each of the others right of the one before it, as wide as
-/// `widths` says each is, and none past the plot's area.
+/// `widths` says each is, and none past the plot's area. A badge `widths`
+/// says is 0 wide is hidden, and takes no room.
 pub(super) fn lefts<const N: usize>(
     plot: &Plot,
     title: Memo<String>,
@@ -51,11 +52,14 @@ pub(super) fn lefts<const N: usize>(
         let beside = (title.with(|title| plot::header_end(title)) + GAP).ceil();
         let (width, _) = size.get();
         let widths = widths();
-        let all = widths.iter().sum::<f32>() + SPACE * N.saturating_sub(1) as f32;
+        let shown = widths.iter().filter(|&&badge| badge > 0.0).count();
+        let all = widths.iter().sum::<f32>() + SPACE * shown.saturating_sub(1) as f32;
         let mut left = beside.min(area_left + width - all).max(area_left);
         widths.map(|badge| {
             let at = left;
-            left += badge + SPACE;
+            if badge > 0.0 {
+                left += badge + SPACE;
+            }
             at
         })
     })
