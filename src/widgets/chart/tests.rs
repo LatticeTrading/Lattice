@@ -3121,10 +3121,15 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         ("100.00", Some(false))
     );
     // Large amounts in thousands to trillions, one that rounds to a
-    // thousand of its size in the next.
+    // thousand of its size in the next; below that, the decimals of what
+    // an amount rounds to.
     let text = indicators::Kind::Volume.text();
     let written = [
+        0.999_94,
+        0.999_96,
         999.0,
+        999.994,
+        999.996,
         1_000.0,
         19_340.0,
         999_949.0,
@@ -3140,8 +3145,8 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     assert_eq!(
         written,
         [
-            "999.00", "1.0k", "19.3k", "999.9k", "1.00M", "1.25M", "999.99M", "1.00B", "1.25B",
-            "2.50T", "1500.00T",
+            "0.9999", "1.00", "999.00", "999.99", "1.0k", "1.0k", "19.3k", "999.9k", "1.00M",
+            "1.25M", "999.99M", "1.00B", "1.25B", "2.50T", "1500.00T",
         ]
     );
 

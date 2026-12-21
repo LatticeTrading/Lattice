@@ -12,7 +12,7 @@
 //! rose or fell, and a market whose venue sends none.
 
 use super::series::Note;
-use crate::data::ferris::Candle;
+use crate::{data::ferris::Candle, format::reaches};
 
 /// What a row says of a market whose venue sends no volume: Volume's, and
 /// that of an anchored average, which weighs what traded.
@@ -46,21 +46,19 @@ const UNITS: [(f64, &str, usize); 4] =
 
 /// An amount traded as it is written: thousands to trillions short
 /// (`19.3k`, `1.25M`, `1.25B`), smaller ones with the decimals that tell
-/// them apart. One that would round to a thousand of its size is written
-/// in the next (`1.00B`, not `1000.00M`).
+/// them apart. One that would round to the next step is written as that
+/// one is (`1.00B`, not `1000.00M`; `1.0k`, not `1000.00`; `1.00`, not
+/// `1.0000`).
 pub(super) fn text(volume: f64) -> String {
     match volume {
-        large if large >= 1_000.0 => {
+        large if reaches(large, 1_000.0, 2) => {
             let (size, letter, places) = UNITS
                 .into_iter()
-                .find(|&(size, _, places)| {
-                    let figures = 10_f64.powi(places as i32);
-                    (large / size * figures).round() < 1_000.0 * figures
-                })
+                .find(|&(size, _, places)| !reaches(large / size, 1_000.0, places as i32))
                 .unwrap_or(UNITS[UNITS.len() - 1]);
             format!("{:.places$}{letter}", large / size)
         }
-        small if small >= 1.0 => format!("{small:.2}"),
+        small if reaches(small, 1.0, 4) => format!("{small:.2}"),
         tiny => format!("{tiny:.4}"),
     }
 }
