@@ -124,9 +124,10 @@ impl Line {
         self
     }
 
-    /// Whether it is drawn in the bars' colors, as a trend's line is.
-    pub fn is_trend(&self) -> bool {
-        self.rising.is_some()
+    /// Whether it is a trend's line that changes sides, so is drawn in
+    /// both the bars' colors.
+    pub fn changes_sides(&self) -> bool {
+        self.rising.is_some() && !self.restarts.is_empty()
     }
 
     /// Whether it is under the bars at bar `bar` (a rising trend) or over

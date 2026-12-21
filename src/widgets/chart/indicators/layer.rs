@@ -194,9 +194,10 @@ fn filled(
 /// `computed`'s indicators painted in order (later ones over earlier
 /// ones) on the plot showing `scene`, in `ink`'s colors, each kept to
 /// where it is drawn: a line is cut where it has no value, and where it
-/// starts over. A trend's line is painted a side at a time, each in its
-/// color. What an indicator's kind has filled is painted under its lines,
-/// each color's shapes at once.
+/// starts over. A trend's line that changes sides is painted a side at a
+/// time, each in its color; any other line in one stroke. What an
+/// indicator's kind has filled is painted under its lines, each color's
+/// shapes at once.
 pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
     let width = f64::from(scene.width);
     let buckets = buckets(scene, computed.end());
@@ -229,11 +230,16 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
             }
         }
         for line in lines {
-            let strokes = if line.is_trend() {
-                vec![(ink.rising, Some(true)), (ink.falling, Some(false))]
-            } else {
-                let color = after(indicator.color(), line.color_after());
-                vec![(ink.of(color, line.is_quiet()), None)]
+            let strokes = match line.rising_at(0) {
+                _ if line.changes_sides() => {
+                    vec![(ink.rising, Some(true)), (ink.falling, Some(false))]
+                }
+                Some(true) => vec![(ink.rising, None)],
+                Some(false) => vec![(ink.falling, None)],
+                None => {
+                    let color = after(indicator.color(), line.color_after());
+                    vec![(ink.of(color, line.is_quiet()), None)]
+                }
             };
             for (stroke, side) in strokes {
                 pen.with(|painter| {

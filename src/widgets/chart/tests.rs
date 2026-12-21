@@ -1890,10 +1890,10 @@ fn indicators_are_computed_from_the_closes() {
             Some(false)
         ]
     );
-    assert!(trail.is_trend() && trail.restarts(2, 3) && trail.restarts(4, 5));
+    assert!(trail.changes_sides() && trail.restarts(2, 3) && trail.restarts(4, 5));
     assert!(!trail.restarts(3, 4));
     // Another kind's line is no trend's: it has no side.
-    assert!(!sma[0].is_trend() && sma[0].rising_at(3).is_none());
+    assert!(!sma[0].changes_sides() && sma[0].rising_at(3).is_none());
 
     // Too few bars compute nothing, and a hidden one has no line.
     let long = indicator(Kind::Ema, &[20.0]).lines(&rising);
