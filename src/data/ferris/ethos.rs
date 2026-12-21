@@ -338,12 +338,8 @@ pub struct MarketCandles {
     /// The bars, oldest first, each later than the last, in WHUF. None
     /// carries a volume.
     pub candles: Vec<Candle>,
-    /// When Ferris got them from Ethos, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: Ethos did not answer.
     pub stale: bool,
-    /// The page of Ethos they are credited to.
-    pub source_url: String,
 }
 
 impl MarketCandles {
@@ -362,9 +358,7 @@ impl MarketCandles {
         }
         Ok(Self {
             candles,
-            fetched_at_ms: number(reply, "fetchedAt"),
             stale: stale(reply),
-            source_url: source_url(reply),
         })
     }
 }
@@ -373,8 +367,6 @@ impl MarketCandles {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
     pub person: Person,
-    /// When Ferris got them from Ethos, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: Ethos did not answer.
     pub stale: bool,
     /// The person's page on Ethos, which they are credited to.
@@ -390,7 +382,6 @@ impl Profile {
             .ok_or_else(|| ApiError::invalid_response("the reply names no user"))?;
         Ok(Self {
             person,
-            fetched_at_ms: number(reply, "fetchedAt"),
             stale: stale(reply),
             source_url: source_url(reply),
         })
@@ -450,12 +441,8 @@ pub struct ScoreHistory {
     pub level: Option<String>,
     /// Their score over time, oldest first, each time later than the last.
     pub points: Vec<ScorePoint>,
-    /// When Ferris got it from Ethos, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: Ethos did not answer.
     pub stale: bool,
-    /// The page of Ethos that breaks the score down.
-    pub source_url: String,
 }
 
 impl ScoreHistory {
@@ -479,9 +466,7 @@ impl ScoreHistory {
             score: number(reply, "score"),
             level: string(reply, "level"),
             points,
-            fetched_at_ms: number(reply, "fetchedAt"),
             stale: stale(reply),
-            source_url: source_url(reply),
         })
     }
 }
@@ -900,7 +885,6 @@ mod tests {
         );
         assert_eq!(candles.candles[1].close, 0.5022094884455364);
         assert_eq!(candles.candles[2].low, 0.4052010496528451);
-        assert_eq!(candles.fetched_at_ms, Some(1_797_759_237_870.0));
 
         // A market Ethos does not have: no bars, no error.
         let none = MarketCandles::read(&json!({ "marketId": 99999, "candles": [] })).unwrap();

@@ -284,8 +284,6 @@ pub struct ProtocolTvl {
     pub extras: Vec<Share>,
     /// Its TVL over time, oldest first, each time later than the last.
     pub history: Vec<TvlPoint>,
-    /// When Ferris got it from DefiLlama, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: DefiLlama did not answer.
     pub stale: bool,
     /// The protocol's page on DefiLlama, which it is credited to.
@@ -317,7 +315,6 @@ impl ProtocolTvl {
             chains: shares(reply, "chainTvls"),
             extras: shares(reply, "extraTvls"),
             history,
-            fetched_at_ms: number(reply, "fetchedAt"),
             stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
             source_url: source_url(reply),
         })

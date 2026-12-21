@@ -182,8 +182,6 @@ pub struct FearGreed {
     /// Every reading, oldest first, each later than the last. Days
     /// alternative.me skipped have no point.
     pub history: Vec<Reading>,
-    /// When Ferris got it from alternative.me, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
     /// Ferris is serving its last good copy: alternative.me did not answer.
     pub stale: bool,
     /// The page of alternative.me the index is credited to.
@@ -217,7 +215,6 @@ impl FearGreed {
             last_month: member("lastMonth"),
             next_update_at_ms: number(reply, "nextUpdateAt"),
             history,
-            fetched_at_ms: number(reply, "fetchedAt"),
             stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
             source_url: source_url(reply),
         })
@@ -338,7 +335,6 @@ mod tests {
         assert_eq!(index.last_week.map(|reading| reading.value), Some(7.0));
         assert_eq!(index.last_month.map(|reading| reading.value), Some(12.0));
         assert_eq!(index.next_update_at_ms, Some(1_797_811_200_424.0));
-        assert_eq!(index.fetched_at_ms, Some(1_797_759_009_959.0));
         assert!(!index.stale);
         assert_eq!(index.source_url, SOURCE_URL);
         assert_eq!(index.history.len(), 3);
@@ -382,7 +378,7 @@ mod tests {
             (index.yesterday, index.last_week, index.last_month),
             (None, None, None)
         );
-        assert_eq!((index.next_update_at_ms, index.fetched_at_ms), (None, None));
+        assert_eq!(index.next_update_at_ms, None);
         assert!(index.stale);
         // A page that is not alternative.me's is never what a press opens.
         assert_eq!(index.source_url, SOURCE_URL);

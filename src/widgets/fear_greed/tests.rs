@@ -190,7 +190,6 @@ fn index_of(current: f64, earlier: [Option<f64>; 3]) -> FearGreed {
         last_month: earlier[2].map(|value| reading(30.0, value)),
         next_update_at_ms: Some(20_808.0 * DAY + 300_000.0),
         history: Vec::new(),
-        fetched_at_ms: None,
         stale: false,
         source_url: SOURCE_URL.to_owned(),
     }

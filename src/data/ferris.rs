@@ -55,11 +55,11 @@
 //!   ([`Ferris::fear_greed_query`]).
 //! - Bitcoin's network ([`bitcoin`]): fees, the mempool, mining pools,
 //!   hashrate and difficulty as mempool.space reports them, which Ferris
-//!   proxies and caches, each a shared query ([`Ferris::bitcoin_fees_query`],
-//!   [`Ferris::bitcoin_mempool_query`],
-//!   [`Ferris::bitcoin_mempool_history_query`],
-//!   [`Ferris::bitcoin_hashrate_query`], [`Ferris::bitcoin_epoch_query`],
-//!   [`Ferris::bitcoin_pools_query`]).
+//!   proxies and caches, each a shared query ([`Ferris::watch_bitcoin_fees`],
+//!   [`Ferris::watch_bitcoin_mempool`],
+//!   [`Ferris::watch_bitcoin_mempool_history`],
+//!   [`Ferris::watch_bitcoin_hashrate`], [`Ferris::watch_bitcoin_epoch`],
+//!   [`Ferris::watch_bitcoin_pools`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
