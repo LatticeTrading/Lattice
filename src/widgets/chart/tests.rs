@@ -451,6 +451,43 @@ fn stub_candles(request: HttpRequest, reply: StubReply) {
     reply.send(response);
 }
 
+/// The workspace of `Harness` on a desktop `width` points wide, with
+/// nothing stored yet, and its Ferris a stub network that answers
+/// `fetchOHLCV` with `stub_candles` and each of `routes` as it says.
+fn start_chart(
+    width: f32,
+    routes: impl IntoIterator<Item = (String, StubRoute)>,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    );
+    let network = Arc::new(StubNetwork::new(std::iter::once(candles).chain(routes)));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(width), px(800.0));
+    config.storage = Some(storage.clone());
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    (Headless::start(config).unwrap(), storage, network)
+}
+
+/// What the chart's tab saved as `name`.
+fn saved_member(storage: &MemoryStorage, name: &str) -> Option<Value> {
+    let entries = storage.entries();
+    let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
+    member(&workspace, name).cloned()
+}
+
+/// The list the chart's tab saved as `name`, empty when it saved none.
+fn saved_list(storage: &MemoryStorage, name: &str) -> Vec<Value> {
+    let listed = saved_member(storage, name);
+    listed
+        .and_then(|listed| listed.as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// The texts on screen that start with `prefix`.
 fn texts_starting(app: &Headless, prefix: &str) -> Vec<String> {
     app.screen()
@@ -463,26 +500,13 @@ fn texts_starting(app: &Headless, prefix: &str) -> Vec<String> {
 
 #[test]
 fn a_chart_loads_its_candles_and_follows_the_pointer() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let asked = {
-        let network = network.clone();
-        move || {
-            let histories = network.requests().into_iter();
-            histories
-                .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
-                .count()
-        }
+    let (mut app, _, network) = start_chart(1280.0, []);
+    let asked = move || {
+        let histories = network.requests().into_iter();
+        histories
+            .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
+            .count()
     };
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network.clone());
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
     // The uniforms of every tile drawn, newest last.
     let layers = Arc::new(Mutex::new(Vec::<Vec<f32>>::new()));
     {
@@ -1197,18 +1221,7 @@ fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 
 #[test]
 fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     let shown = Arc::new(Mutex::new(Painted::default()));
     // The plot's width, as the tile drawn last was told it.
     let plot = Arc::new(Mutex::new(None::<f32>));
@@ -1238,21 +1251,12 @@ fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     }
     let painted = move || shown.lock().unwrap().clone();
     let plot_width = move || *plot.lock().unwrap();
-    // What the chart's tab saved under `name`.
-    let saved = move |name: &str| -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, name).cloned()
+    // What the chart's tab saved under `name`, and as its drawings.
+    let saved = {
+        let storage = storage.clone();
+        move |name: &str| saved_member(&storage, name)
     };
-    let drawings = {
-        let saved = saved.clone();
-        move || -> Vec<Value> {
-            let drawings = saved("drawings");
-            drawings
-                .and_then(|drawings| drawings.as_array().cloned())
-                .unwrap_or_default()
-        }
-    };
+    let drawings = move || saved_list(&storage, "drawings");
     let pause = Duration::from_millis(200);
     let by = |x: f32, y: f32| Point::new(px(x), px(y));
 
@@ -1533,6 +1537,22 @@ fn indicator(kind: indicators::Kind, inputs: &[f64]) -> Indicator {
     inputs.fold(Indicator::new(kind, &[]), |indicator, (at, value)| {
         indicator.with_input(at, *value)
     })
+}
+
+/// The colors the indicators' layer paints in, each told apart.
+fn indicator_ink() -> indicators::Ink {
+    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
+    indicators::Ink {
+        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
+        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
+        rising: shade(0.45),
+        falling: shade(0.95),
+        rose: shade(0.25),
+        fell: shade(0.75),
+        guide: shade(0.15),
+        filled_rising: shade(0.35),
+        filled_falling: shade(0.85),
+    }
 }
 
 /// Whether `line` has `values` at the bars from the first on, but for
@@ -1933,18 +1953,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         candle.close = 100.0 + bar as f64;
     }
     let scene = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    let ink = indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        rose: shade(0.25),
-        fell: shade(0.75),
-        guide: shade(0.15),
-        filled_rising: shade(0.25),
-        filled_falling: shade(0.75),
-    };
+    let ink = indicator_ink();
     let painted = |listed: &[Indicator], scene: &Scene| {
         let computed = Computed::of(listed, &bars);
         Record::of(&indicators::paint(scene, &computed, &ink).finish())
@@ -2578,18 +2587,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
         let price = 100.0 + bar as f64;
         (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
     }
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    let ink = indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        filled_rising: shade(0.25),
-        filled_falling: shade(0.75),
-        rose: shade(0.35),
-        fell: shade(0.85),
-        guide: shade(0.15),
-    };
+    let ink = indicator_ink();
     let painted = |listed: &[Indicator], bars: &[Candle], scene: &Scene| {
         let computed = Computed::of(listed, bars);
         Record::of(&indicators::paint(scene, &computed, &ink).finish())
@@ -2727,18 +2725,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
 
 #[test]
 fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // How many lines each canvas ruled when it was last painted (an icon
     // is a canvas too), and how opaque each view is.
     let ruled = Arc::new(Mutex::new(HashMap::<NodeId, usize>::new()));
@@ -2779,16 +2766,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         ruled.lock().unwrap().get(&layer).copied().unwrap_or(0)
     };
     // What the chart's tab saved as its indicators.
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     // The text after `name` on screen: a row's values after its name.
     let after = |screen: &Screen, name: &str| -> Option<String> {
         let texts = screen.texts();
@@ -2963,22 +2941,6 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         .unwrap();
     app.wait(pause).unwrap();
     assert!(!app.shows("EMA 50") && placed(&app, "chart-indicator-0").is_none());
-}
-
-/// The colors the indicators' layer paints in, each told apart.
-fn indicator_ink() -> indicators::Ink {
-    let shade = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
-    indicators::Ink {
-        plain: [0.0, 0.1, 0.2, 0.3, 0.4].map(shade),
-        quiet: [0.5, 0.6, 0.7, 0.8, 0.9].map(shade),
-        rising: shade(0.45),
-        falling: shade(0.95),
-        rose: shade(0.25),
-        fell: shade(0.75),
-        guide: shade(0.15),
-        filled_rising: shade(0.35),
-        filled_falling: shade(0.85),
-    }
 }
 
 #[test]
@@ -3427,18 +3389,7 @@ fn volume_says_plainly_where_there_is_none() {
 
 #[test]
 fn indicators_move_between_the_bars_and_panes_of_their_own() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What each canvas last painted: its columns, its lines and how many
     // of those are dashed.
     let painted = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, usize)>::new()));
@@ -3470,16 +3421,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
             .copied()
             .unwrap_or_default()
     };
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     let after = |screen: &Screen, name: &str| -> Option<String> {
         let texts = screen.texts();
         let at = texts.iter().position(|text| *text == name)?;
@@ -3642,18 +3584,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
 
 #[test]
 fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What each canvas ruled and filled when it was last painted, and how
     // far right of its first line's end (the first indicator's first
     // line: it ends at the newest bar) its rightmost line starts.
@@ -3690,16 +3621,7 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
         let (lines, areas, _) = painted(screen);
         (lines, areas)
     };
-    let saved = move || -> Vec<Value> {
-        let entries = storage.entries();
-        let workspace = entries.get("lattice.workspace.v1");
-        let workspace: Option<Value> =
-            workspace.and_then(|workspace| serde_json::from_str(workspace).ok());
-        let listed = workspace.and_then(|workspace| member(&workspace, "indicators").cloned());
-        listed
-            .and_then(|listed| listed.as_array().cloned())
-            .unwrap_or_default()
-    };
+    let saved = move || saved_list(&storage, "indicators");
     let pause = Duration::from_millis(200);
     let by = |x: f32, y: f32| Point::new(px(x), px(y));
 
@@ -3839,24 +3761,9 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
 
 #[test]
 fn the_timeframe_badge_charts_the_interval_picked() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // What the chart's tab saved as its timeframe.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "timeframe").cloned()
-    };
+    let saved = move || saved_member(&storage, "timeframe");
     // How far right of the plot's view's left edge the view `id` starts.
     let from_left = |app: &Headless, id: &str| -> f32 {
         let surface = placed(app, "chart-plot").expect("the plot");
@@ -3914,17 +3821,7 @@ fn the_timeframe_badge_charts_the_interval_picked() {
 
 #[test]
 fn hidden_badges_take_no_room_in_a_narrow_pane() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(400.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, ..) = start_chart(400.0, []);
     // How far the view `id` ends left of the plot's area's right edge.
     let short = |app: &Headless, id: &str| -> f32 {
         let area = placed(app, "chart-plot").expect("the plot");
@@ -4101,39 +3998,19 @@ fn stub_trades(_request: HttpRequest, reply: StubReply) {
 
 #[test]
 fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
-    let network = Arc::new(StubNetwork::new([
-        (
-            format!("POST {FERRIS}/v1/fetchOHLCV"),
-            StubRoute::Handler(Arc::new(stub_candles)),
-        ),
-        (
-            format!("POST {FERRIS}/v1/fetchTrades"),
-            StubRoute::Handler(Arc::new(stub_trades)),
-        ),
-    ]));
-    let asked = {
-        let network = network.clone();
-        move || {
-            let requests = network.requests().into_iter();
-            requests
-                .filter(|request| request.url.ends_with("/v1/fetchTrades"))
-                .count()
-        }
+    let trades = (
+        format!("POST {FERRIS}/v1/fetchTrades"),
+        StubRoute::Handler(Arc::new(stub_trades)),
+    );
+    let (mut app, storage, network) = start_chart(1280.0, [trades]);
+    let asked = move || {
+        let requests = network.requests().into_iter();
+        requests
+            .filter(|request| request.url.ends_with("/v1/fetchTrades"))
+            .count()
     };
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
     // What the chart's tab saved as its fast mode.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "fastMode").cloned()
-    };
+    let saved = move || saved_member(&storage, "fastMode");
 
     // The badge is right of the indicators', and off: the candles are the
     // venue's, whose trades are not asked for, and nothing is saved.
@@ -4175,18 +4052,7 @@ fn the_fast_mode_badge_makes_the_newest_candle_from_trades() {
 
 #[test]
 fn the_style_badge_draws_the_candles_another_way() {
-    let network = Arc::new(StubNetwork::new([(
-        format!("POST {FERRIS}/v1/fetchOHLCV"),
-        StubRoute::Handler(Arc::new(stub_candles)),
-    )]));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(storage.clone());
-    config.network = Some(network);
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let (mut app, storage, _) = start_chart(1280.0, []);
     // The uniforms of the tile drawn last.
     let layer = Arc::new(Mutex::new(Vec::<f32>::new()));
     {
@@ -4211,11 +4077,7 @@ fn the_style_badge_draws_the_candles_another_way() {
     };
     let first = || layer.lock().unwrap()[28..32].to_vec();
     // What the chart's tab saved as its style.
-    let saved = move || -> Option<Value> {
-        let entries = storage.entries();
-        let workspace: Value = serde_json::from_str(entries.get("lattice.workspace.v1")?).ok()?;
-        member(&workspace, "style").cloned()
-    };
+    let saved = move || saved_member(&storage, "style");
     // What the newest price's tag says.
     let marked = |app: &Headless| -> Option<String> {
         let screen = app.screen();
