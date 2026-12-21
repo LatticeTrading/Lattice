@@ -8,10 +8,9 @@
 //! - how its figures are written: a fee rate with its fractions
 //!   ([`fee_rate`]), satoshis ([`sats`]), virtual bytes ([`vsize`]), a
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
-//! - the blocks their views are made of: a grid of figures' cells, a badge
-//!   that opens a menu of choices, a settings row of the same choices, and
-//!   the strip with when the data is from and the credit, which opens
-//!   mempool.space.
+//! - the blocks their views are made of: a badge that opens a menu of
+//!   choices, a settings row of the same choices, and the strip with when
+//!   the data is from and the credit, which opens mempool.space.
 //!
 //! Their tests share a stubbed Ferris ([`testing`]).
 
@@ -49,8 +48,6 @@ const MENU_WIDTH: f32 = 96.0;
 const MENU_ROW: f32 = 26.0;
 /// The strip under a widget: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
-/// A figure's cell in a grid of them: 44 and its line.
-pub(crate) const CELL_HEIGHT: f32 = 45.0;
 
 /// A figure without the zeros its decimals end in (`0.500` reads `0.5`).
 fn trimmed(figure: String) -> String {
@@ -236,111 +233,6 @@ pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
     let fetched = credit.fetched_at_ms?;
     let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
     Some(format!("as of {at}"))
-}
-
-/// A title in the widgets' small capitals.
-pub(crate) fn heading(name: &'static str) -> Text {
-    text(name)
-        .min_w(px(0.0))
-        .truncate()
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .letter_spacing(px(0.8))
-        .uppercase()
-        .text_color(theme::TEXT_FAINT)
-}
-
-/// A figure's cell in a grid of them ([`stat_grid`]): its title with
-/// `note` at the far edge, over what it reads in `color`; `hint` is its
-/// tooltip. Its test id is `id`, its figure's `<id>-value`.
-pub(crate) fn stat(
-    id: &str,
-    title: &'static str,
-    note: impl Fn() -> String + 'static,
-    read: impl Fn() -> String + Clone + 'static,
-    color: impl Fn() -> AdaptiveColor + 'static,
-    hint: impl Fn() -> String + 'static,
-) -> View {
-    let head = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(heading(title))
-        .child(
-            text(note)
-                .flex_none()
-                .number_of_lines(1)
-                .tabular_nums()
-                .text_size(px(10.0))
-                .text_color(theme::TEXT_FAINT),
-        );
-    let spoken = read.clone();
-    view()
-        .test_id(id)
-        .overflow_hidden()
-        .flex_col()
-        .justify_center()
-        .gap(px(3.0))
-        .px(px(10.0))
-        .role(AccessibilityRole::Text)
-        .label(move || format!("{title}: {}", spoken()))
-        .tooltip(ui::hint(hint))
-        .child(head)
-        .child(
-            view()
-                .test_id(&format!("{id}-value"))
-                .min_w(px(0.0))
-                .flex_row()
-                .child(
-                    text(read)
-                        .min_w(px(0.0))
-                        .truncate()
-                        .tabular_nums()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color),
-                ),
-        )
-}
-
-/// A grid of cells `columns` across, each [`CELL_HEIGHT`] high with a
-/// line over it and, unless it ends its row, one at its right; the last
-/// row is filled out with empty ones. Made again when `columns` changes
-/// (`cells` makes them). Its test id is `id`.
-pub(crate) fn stat_grid(
-    id: String,
-    columns: Memo<usize>,
-    cells: impl Fn() -> Vec<View> + 'static,
-) -> AnyElement {
-    dynamic(move || {
-        let mut cells = cells();
-        let columns = columns.get().clamp(1, cells.len().max(1));
-        let whole = cells.len().div_ceil(columns) * columns;
-        cells.resize_with(whole, view);
-        let cells: Vec<View> = cells
-            .into_iter()
-            .enumerate()
-            .map(|(at, cell)| {
-                let cell = cell
-                    .h(px(CELL_HEIGHT))
-                    .min_w(px(0.0))
-                    .border_t_1()
-                    .border_color(theme::BORDER);
-                if (at + 1) % columns == 0 {
-                    cell
-                } else {
-                    cell.border_r_1()
-                }
-            })
-            .collect();
-        view()
-            .test_id(&id)
-            .w_full()
-            .flex_none()
-            .grid()
-            .grid_cols(columns as u16)
-            .children(cells)
-    })
 }
 
 /// One of the things a badge's menu or a settings row offers.

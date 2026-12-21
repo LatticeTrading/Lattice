@@ -52,7 +52,9 @@ use crate::{
         common::{
             LogoStyle,
             access::{Voice, strip},
-            exchange_logo, market_name, tag_segment, tag_text,
+            exchange_logo, market_name,
+            stats::{CELL_HEIGHT, heading, stat_grid},
+            tag_segment, tag_text,
         },
     },
 };
@@ -63,8 +65,6 @@ const ID: &str = "market-data";
 const BAR_HEIGHT: f32 = 40.0;
 /// The range's row: a panel row (`ui::ROW_HEIGHT`) and the line over it.
 const RANGE_HEIGHT: f32 = 37.0;
-/// A statistic's cell: its title over its figure, and the line over it.
-const CELL_HEIGHT: f32 = 45.0;
 /// The narrowest a statistic's cell is: the narrowest pane has two across.
 const CELL_MIN: f32 = 150.0;
 /// The side padding of the price block, the range and the cells.
@@ -244,7 +244,15 @@ fn full(
     let bar = dynamic(move || market.with(|market| bar(market, picking)));
     let columns = computed(move || shape.with(|shape| shape.columns));
     let figures = computed(move || market.with(|market| Figure::of(market.kind)));
-    let grid = dynamic(move || statistics(stats, figures.get(), columns.get()));
+    // The statistics: each cell draws the line over it and, short of the
+    // last column, the line at its right.
+    let grid = stat_grid(format!("{ID}-stats"), columns, move || {
+        figures
+            .get()
+            .iter()
+            .map(|figure| cell(stats, *figure))
+            .collect()
+    });
     let content = view()
         .selectable(true)
         .flex_col()
@@ -553,47 +561,6 @@ fn range(quote: Signal<Quote>) -> View {
         .child(range_end(quote, "Low", |quote| &quote.low, true))
         .child(track)
         .child(range_end(quote, "High", |quote| &quote.high, false))
-}
-
-/// A title in the widget's small capitals.
-fn heading(name: &'static str) -> Text {
-    text(name)
-        .min_w(px(0.0))
-        .truncate()
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .letter_spacing(px(0.8))
-        .uppercase()
-        .text_color(theme::TEXT_FAINT)
-}
-
-/// The statistics: `figures` in a grid `columns` across. Each cell draws
-/// the line over it and, short of the last column, the line at its right;
-/// blank cells fill out the last row so those lines run whole.
-fn statistics(stats: Signal<Stats>, figures: &'static [Figure], columns: usize) -> View {
-    let columns = columns.clamp(1, figures.len().max(1));
-    let cells = (0..figures.len().div_ceil(columns) * columns).map(|at| {
-        let cell = match figures.get(at) {
-            Some(figure) => cell(stats, *figure),
-            None => view(),
-        }
-        .h(px(CELL_HEIGHT))
-        .min_w(px(0.0))
-        .border_t_1()
-        .border_color(theme::BORDER);
-        if (at + 1) % columns == 0 {
-            cell
-        } else {
-            cell.border_r_1()
-        }
-    });
-    view()
-        .test_id(&format!("{ID}-stats"))
-        .w_full()
-        .flex_none()
-        .grid()
-        .grid_cols(columns as u16)
-        .children(cells.collect::<Vec<_>>())
 }
 
 /// `figure`'s cell: its title, with what its figure is in at the far edge,

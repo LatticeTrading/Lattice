@@ -30,6 +30,7 @@ use crate::{
         common::{
             access, bitcoin as common,
             request::{self, Standing},
+            stats,
         },
     },
 };
@@ -179,7 +180,7 @@ pub(super) fn fees_view(
 /// The recommended rates, a cell each.
 fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
     let columns = computed(move || columns_for(width.get(), Tier::ALL.len()));
-    common::stat_grid(format!("{ID}-rates"), columns, move || {
+    stats::stat_grid(format!("{ID}-rates"), columns, move || {
         Tier::ALL
             .into_iter()
             .map(|tier| {
@@ -188,7 +189,7 @@ fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                 };
                 let known =
                     move || board.with(|board| board.rate(tier).is_some_and(|rate| rate.is_some()));
-                common::stat(
+                stats::stat(
                     &format!("{ID}-rate-{}", tier.id()),
                     tier.title(),
                     read(|figure| figure.note.clone()),
@@ -211,7 +212,7 @@ fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
 /// What waits, a cell each.
 fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
     let columns = computed(move || columns_for(width.get(), Waiting::ALL.len()));
-    common::stat_grid(format!("{ID}-waiting"), columns, move || {
+    stats::stat_grid(format!("{ID}-waiting"), columns, move || {
         Waiting::ALL
             .into_iter()
             .map(|figure| {
@@ -221,7 +222,7 @@ fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                 let known = move || {
                     board.with(|board| board.waits(figure).is_some_and(|figure| figure.is_some()))
                 };
-                common::stat(
+                stats::stat(
                     &format!("{ID}-waiting-{}", figure.id()),
                     figure.title(),
                     read(|figure| figure.note.clone()),

@@ -33,7 +33,7 @@ use crate::{
             bitcoin::{self as common, Choice, as_of, hashrate, short},
             figures::Sign,
             plot::{self, LINE, PlotLook, Times},
-            request,
+            request, stats,
         },
     },
 };
@@ -174,11 +174,11 @@ fn plot(session: &Rc<BitcoinHashrateSession>, tab: &TabContext<BitcoinHashrateSe
 fn epoch(board: Signal<EpochBoard>, width: Signal<f32>) -> View {
     let columns = computed(move || if width.get() >= 440.0 { 4 } else { 2 });
     let clock = use_context::<Clock>();
-    let cells = common::stat_grid(format!("{ID}-epoch-figures"), columns, move || {
+    let cells = stats::stat_grid(format!("{ID}-epoch-figures"), columns, move || {
         EpochFigure::ALL
             .into_iter()
             .map(|figure| {
-                common::stat(
+                stats::stat(
                     &format!("{ID}-{}", figure.id()),
                     figure.title(),
                     move || {
@@ -251,7 +251,7 @@ fn progress(board: Signal<EpochBoard>) -> View {
              that blocks come ten minutes apart."
                 .to_owned()
         }))
-        .child(common::heading("Epoch").flex_none())
+        .child(stats::heading("Epoch").flex_none())
         .child(track)
         .child(
             text(move || board.with(|board| board.progress_text.clone()))

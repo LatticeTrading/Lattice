@@ -5,14 +5,16 @@
 //! credit of an outside source of data ([`source_credit`]), what the
 //! widgets that draw order books share ([`books`]), what the ones that
 //! plot a series over time do ([`plot`]), what the ones that show an
-//! account do ([`accounts`]), what the ones that show Bitcoin's network do
-//! ([`bitcoin`]) and the ones that show Ethos Network's ([`ethos`]), how
-//! a request watched through Ferris is followed and stands ([`request`]),
-//! how a figure there is none of reads and how one that says a change is
-//! colored ([`figures`]), the rows that connect a wallet and enable an exchange
-//! for it ([`access`], the Everything Bar's wallet panel's too), and how
-//! an order is typed and said wherever one is sent from ([`orders`]; the
-//! tests of the widgets that send one share [`trade_bench`]).
+//! account do ([`accounts`]), and for the ones that show an outside
+//! source's data: how a request watched through Ferris is followed and
+//! stands ([`request`]), how a figure there is none of reads and how one
+//! that says a change is colored ([`figures`]), a grid of figures' cells
+//! ([`stats`]), and what only the ones on Bitcoin's network ([`bitcoin`])
+//! or on Ethos Network ([`ethos`]) share. Then the rows that connect a
+//! wallet and enable an exchange for it, with the strips a widget says
+//! something in ([`access`], the Everything Bar's wallet panel's too), and
+//! how an order is typed and said wherever one is sent from ([`orders`];
+//! the tests of the widgets that send one share [`trade_bench`]).
 //! [`Shared`] (signals of big values) and [`Keyed`] (watches and leases kept
 //! in step with what is wanted) are the data layer's, named here too for
 //! the widgets that use them. What every widget needs (app-wide controls,
@@ -40,6 +42,7 @@ pub(crate) mod plot;
 pub(crate) mod request;
 pub(crate) mod search_picker;
 mod source_credit;
+pub(crate) mod stats;
 #[cfg(test)]
 pub(crate) mod trade_bench;
 mod wheel;
