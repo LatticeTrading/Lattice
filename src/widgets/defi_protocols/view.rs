@@ -20,7 +20,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use nsh_base::SelectItem;
-use nsh_core::{LineHeight, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{
     session::{self, DefiProtocolsSession, Table, Tone},
@@ -34,7 +34,13 @@ use crate::{
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{Shared, books::quick_select, request::Standing, source_credit},
+        common::{
+            Shared,
+            access::{Voice, strip_when, warning},
+            books::quick_select,
+            request::Standing,
+            source_credit,
+        },
     },
 };
 
@@ -176,10 +182,14 @@ pub(super) fn protocols_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .child(bar)
-        .child(note(move || waiting.get().map(str::to_owned)))
-        .child(warning(move || {
-            standing.with(|standing| standing.warning(&session::WORDS, "list"))
-        }))
+        .child(strip_when(
+            move || waiting.get().map(str::to_owned),
+            Voice::Plain,
+        ))
+        .child(
+            warning(move || standing.with(|standing| standing.warning(&session::WORDS, "list")))
+                .test_id(&format!("{ID}-warning")),
+        )
         .child(area)
         .child(strip(session))
 }
@@ -220,37 +230,6 @@ fn category_select(
             tab.save(&saved.get_untracked().with_category(category));
         },
     )
-}
-
-/// A strip over the table saying `content` in small muted text, with a
-/// line under it; hidden while there is nothing to say.
-fn note(content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Text)
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
-}
-
-/// A [`note`] that warns: the warning color, on a tint of it, behind a
-/// thick left edge.
-fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
-    note(content)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_color(theme::WARNING)
-        .role(AccessibilityRole::Alert)
-        .test_id(&format!("{ID}-warning"))
 }
 
 /// The titles, over the rows: a cell a column, as wide as its cells.

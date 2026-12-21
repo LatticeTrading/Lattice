@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use nsh_core::{
-    Checked, LineHeight,
+    Checked,
     overlay::{Align, Placement},
     prelude::*,
 };
@@ -34,6 +34,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
+            access,
             accounts::menu_badge,
             plot::{self, PlotLook, Times, plot_view},
             source_credit,
@@ -81,36 +82,14 @@ pub(super) fn tvl_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        .child(warning(move || {
-            standing.with(|standing| standing.warning(&session::WORDS, "TVL"))
-        }))
+        .child(
+            access::warning(move || {
+                standing.with(|standing| standing.warning(&session::WORDS, "TVL"))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(strip(session))
-}
-
-/// A strip over the plot warning of `content`, with a line under it: the
-/// warning color, on a tint of it, behind a thick left edge. Hidden while
-/// there is nothing to say.
-fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_size(px(11.0))
-        .text_color(theme::WARNING)
-        .role(AccessibilityRole::Alert)
-        .test_id(&format!("{ID}-warning"))
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
 }
 
 /// The plot, with the figures over it and, laid over its view (after it,

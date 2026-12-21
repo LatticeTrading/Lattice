@@ -29,7 +29,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
+            Shared, access,
             bitcoin::{self as common, as_of, count, hashrate},
             books::quick_select,
             request::{self, Standing},
@@ -188,9 +188,12 @@ pub(super) fn pools_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .child(bar)
-        .child(common::warning(ID, move || {
-            standing.with(|standing| standing.warning(&common::WORDS, "mining pools"))
-        }))
+        .child(
+            access::warning(move || {
+                standing.with(|standing| standing.warning(&common::WORDS, "mining pools"))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(area)
         .child(strip(session))
 }

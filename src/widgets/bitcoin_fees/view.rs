@@ -28,7 +28,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            bitcoin as common,
+            access, bitcoin as common,
             request::{self, Standing},
         },
     },
@@ -163,12 +163,15 @@ pub(super) fn fees_view(
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         .text_size(px(11.0))
-        .child(common::warning(ID, move || {
-            request::warnings(
-                &common::WORDS,
-                &[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")],
-            )
-        }))
+        .child(
+            access::warning(move || {
+                request::warnings(
+                    &common::WORDS,
+                    &[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")],
+                )
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(area)
         .child(strip(session))
 }

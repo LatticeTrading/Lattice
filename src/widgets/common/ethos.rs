@@ -1,15 +1,14 @@
 //! What the widgets that show Ethos Network's data share (the Ethos
 //! Markets, the Ethos Market and the Ethos Score): the words they warn of
 //! a request in ([`WORDS`]; how one is watched and stands is
-//! [`super::request`]'s), how they write a price, an
-//! amount, a score and a level, and the blocks their views are made of: the
-//! warning strip and a badge that opens a menu of choices
-//! ([`choice_badge`]).
+//! [`super::request`]'s), how they write a price, an amount, a score and a
+//! level, a figure under a plot's header ([`figure`]) and a badge there
+//! that opens a menu of choices ([`choice_badge`]).
 
 use std::rc::Rc;
 
 use nsh_core::{
-    Checked, LineHeight,
+    Checked,
     overlay::{Align, Placement},
     prelude::*,
 };
@@ -111,31 +110,6 @@ pub(crate) fn level_label(level: &str) -> String {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => String::new(),
     }
-}
-
-/// A strip over a widget's content warning of `content`, with a line under
-/// it: the warning color, on a tint of it, behind a thick left edge.
-/// Hidden while there is nothing to say. Its test id is `id`'s `-warning`.
-pub(crate) fn warning(id: &str, content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_size(px(11.0))
-        .text_color(theme::WARNING)
-        .role(AccessibilityRole::Alert)
-        .test_id(&format!("{id}-warning"))
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
 }
 
 /// One figure under a plot's header: its name in faint text, then what it

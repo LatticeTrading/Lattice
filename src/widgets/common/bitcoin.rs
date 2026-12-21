@@ -10,7 +10,7 @@
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
 //! - the series a plot draws of points over time ([`bars_of`]) and when it
 //!   starts over on the whole of it ([`Refit`]);
-//! - the blocks their views are made of: the warning strip, a plot with
+//! - the blocks their views are made of: a plot with
 //!   its badges and figures, a grid of figures' cells, a badge that opens
 //!   a menu of choices, a settings row of the same choices, and the strip
 //!   with when the data is from and the credit, which opens mempool.space.
@@ -24,7 +24,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use nsh_base::SelectItem;
 use nsh_core::{
-    Checked, LineHeight,
+    Checked,
     overlay::{Align, Placement},
     prelude::*,
 };
@@ -317,31 +317,6 @@ impl<K: PartialEq> Refit<K> {
             plot.viewport.set(Viewport::showing(points.max(2) as f64));
         }
     }
-}
-
-/// A strip over a widget warning of `content`, with a line under it: the
-/// warning color, on a tint of it, behind a thick left edge. Hidden while
-/// there is nothing to say. Its test id is `<id>-warning`.
-pub(crate) fn warning(id: &str, content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
-        .bg(theme::WARNING.opacity(0.1))
-        .text_size(px(11.0))
-        .text_color(theme::WARNING)
-        .role(AccessibilityRole::Alert)
-        .test_id(&format!("{id}-warning"))
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
 }
 
 /// A title in the widgets' small capitals.

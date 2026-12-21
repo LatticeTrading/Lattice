@@ -29,6 +29,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
+            access,
             bitcoin::{self as common, Choice, LINE, as_of, hashrate, short},
             figures::Sign,
             plot::{PlotLook, Times},
@@ -83,15 +84,18 @@ pub(super) fn hashrate_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
-        .child(common::warning(ID, move || {
-            request::warnings(
-                &common::WORDS,
-                &[
-                    (&standing.get(), "hashrate"),
-                    (&epoch_standing.get(), "difficulty epoch"),
-                ],
-            )
-        }))
+        .child(
+            access::warning(move || {
+                request::warnings(
+                    &common::WORDS,
+                    &[
+                        (&standing.get(), "hashrate"),
+                        (&epoch_standing.get(), "difficulty epoch"),
+                    ],
+                )
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(dynamic(move || shown.get().then(|| epoch(board, width))))
         .child(strip(session))

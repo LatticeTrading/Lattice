@@ -31,7 +31,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
+            Shared, access,
             accounts::menu_badge,
             ethos::{self, CREDIT, choice_badge, figure, level_label, score_text},
             plot::{self, PlotLook, Scene, Times, plot_view},
@@ -94,11 +94,14 @@ pub(super) fn score_view(
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         // The score's trouble first; the person's only while it has none.
-        .child(ethos::warning(ID, move || {
-            standing
-                .with(|standing| standing.warning(&ethos::WORDS, "score"))
-                .or_else(|| person.with(|person| person.warning(&ethos::WORDS, "person")))
-        }))
+        .child(
+            access::warning(move || {
+                standing
+                    .with(|standing| standing.warning(&ethos::WORDS, "score"))
+                    .or_else(|| person.with(|person| person.warning(&ethos::WORDS, "person")))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(strip(session))
 }

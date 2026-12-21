@@ -32,6 +32,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
+            access,
             accounts::menu_badge,
             ethos::{self, CREDIT, choice_badge, figure, price_text},
             plot::{self, PlotLook, Times, plot_view},
@@ -94,11 +95,14 @@ pub(super) fn market_view(
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         // The history's trouble first; the markets' only while it has none.
-        .child(ethos::warning(ID, move || {
-            standing
-                .with(|standing| standing.warning(&ethos::WORDS, "price history"))
-                .or_else(|| listing.with(|listing| listing.warning(&ethos::WORDS, "markets")))
-        }))
+        .child(
+            access::warning(move || {
+                standing
+                    .with(|standing| standing.warning(&ethos::WORDS, "price history"))
+                    .or_else(|| listing.with(|listing| listing.warning(&ethos::WORDS, "markets")))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(strip(session, tab))
 }

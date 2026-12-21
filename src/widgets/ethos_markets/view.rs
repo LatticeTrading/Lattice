@@ -20,7 +20,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use nsh_base::SelectItem;
-use nsh_core::{LineHeight, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{
     session::{self, EthosMarketsSession, Table, Tone},
@@ -35,6 +35,7 @@ use crate::{
         TabContext,
         common::{
             Shared,
+            access::{Voice, strip_when, warning},
             books::quick_select,
             ethos::{self, CREDIT, Unit, amount_text},
             figures::NONE,
@@ -190,12 +191,14 @@ pub(super) fn markets_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .child(bar)
-        .child(note(move || {
-            (standing.get() == Standing::Loading).then(|| "Loading markets…".to_owned())
-        }))
-        .child(ethos::warning(ID, move || {
-            standing.with(|standing| standing.warning(&ethos::WORDS, "markets"))
-        }))
+        .child(strip_when(
+            move || (standing.get() == Standing::Loading).then(|| "Loading markets…".to_owned()),
+            Voice::Plain,
+        ))
+        .child(
+            warning(move || standing.with(|standing| standing.warning(&ethos::WORDS, "markets")))
+                .test_id(&format!("{ID}-warning")),
+        )
         .child(area)
         .child(strip(session, unit))
 }
@@ -227,25 +230,6 @@ fn unit_select(tab: &TabContext<EthosMarketsSettings>) -> impl IntoElement + use
             }
         },
     )
-}
-
-/// A strip over the table saying `content` in small muted text, with a
-/// line under it; hidden while there is nothing to say.
-fn note(content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Text)
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(
-            text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
-        )
 }
 
 /// The titles, over the rows: a cell a column, as wide as its cells.

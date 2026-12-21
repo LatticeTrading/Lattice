@@ -24,6 +24,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
+            access,
             bitcoin::{self as common, Choice, LINE, count, short},
             plot::{PlotLook, Times},
             request,
@@ -60,9 +61,12 @@ pub(super) fn mempool_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        .child(common::warning(ID, move || {
-            standing.with(|standing| standing.warning(&common::WORDS, "mempool history"))
-        }))
+        .child(
+            access::warning(move || {
+                standing.with(|standing| standing.warning(&common::WORDS, "mempool history"))
+            })
+            .test_id(&format!("{ID}-warning")),
+        )
         .child(plot(session, tab))
         .child(strip(session))
 }
