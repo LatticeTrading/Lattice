@@ -76,6 +76,30 @@ pub(super) fn layout(room: f32, shares: &[f32]) -> (f32, Vec<Strip>) {
     (area, strips.collect())
 }
 
+/// The share pane `at` of `shares` takes to be drawn `height` of `room`
+/// points tall ([`layout`]), the others keeping theirs: what dragging its
+/// divider asks. Where they would take more than the most together each
+/// gives up the same part of its own, this one too, so it takes more than
+/// `height`'s part of the room; a height no share draws takes the least or
+/// the most.
+pub(super) fn share_drawing(room: f32, shares: &[f32], at: usize, height: f32) -> f32 {
+    let others: f32 = shares
+        .iter()
+        .enumerate()
+        .filter(|(pane, _)| *pane != at)
+        .map(|(_, wanted)| share(*wanted))
+        .sum();
+    let drawn = height / room;
+    share(if drawn + others <= MOST_SHARE {
+        drawn
+    } else if drawn < MOST_SHARE {
+        // `wanted` such that `wanted * MOST / (wanted + others)` is `drawn`.
+        drawn * others / (MOST_SHARE - drawn)
+    } else {
+        MOST_SHARE
+    })
+}
+
 /// The values a pane shows, top to bottom, and how its axis names them.
 #[derive(Clone, Debug)]
 pub(crate) struct Scale {

@@ -208,13 +208,14 @@ impl Plot {
         }
     }
 
-    /// Makes pane `at` `height` points tall, as far as a pane goes: what
-    /// dragging its divider does. [`Self::pane_share`] is what it takes
-    /// then.
+    /// Makes pane `at` `height` points tall, as far as a pane goes, the
+    /// others keeping their shares: what dragging its divider does.
+    /// [`Self::pane_share`] is what it takes then.
     pub(super) fn resize_pane(&self, at: usize, height: f32) {
         let (_, room) = self.room.get();
+        let wanted = panes::share_drawing(room, &self.shares.borrow(), at, height);
         match self.shares.borrow_mut().get_mut(at) {
-            Some(held) => *held = share(height / room),
+            Some(held) => *held = wanted,
             None => return,
         }
         self.arrange();

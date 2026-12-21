@@ -328,6 +328,37 @@ fn panes_take_their_shares_under_the_area_which_keeps_the_rest() {
 }
 
 #[test]
+fn a_dragged_pane_is_as_tall_as_the_pointer_asks() {
+    // What a divider's drag does: pane `at` of `shares` takes the share
+    // that draws it `height` of 1,000 points tall, the others theirs.
+    let drag = |shares: &mut [f32], at: usize, height: f32| {
+        shares[at] = panes::share_drawing(1_000.0, shares, at, height);
+        let (_, strips) = panes::layout(1_000.0, shares);
+        strips[at].height
+    };
+    // Four at the default take more than the most together, each giving
+    // up the same part: 150 points each. Dragged 10 points up, then 10
+    // down, one is 10 taller or shorter.
+    let mut shares = [0.2; 4];
+    assert_eq!(panes::layout(1_000.0, &shares).1[0].height, 150.0);
+    assert_eq!(drag(&mut shares, 0, 160.0), 160.0);
+    assert_eq!(drag(&mut shares, 0, 140.0), 140.0);
+    // Two, one of them past two fifths: either is as tall as asked, and
+    // once they no longer take more than the most together, a share is
+    // its part of the height.
+    let mut shares = [0.5, 0.2];
+    let (_, strips) = panes::layout(1_000.0, &shares);
+    assert_eq!((strips[0].height, strips[1].height), (429.0, 171.0));
+    assert_eq!(drag(&mut shares, 1, 181.0), 181.0);
+    assert_eq!(drag(&mut shares, 0, 409.0), 409.0);
+    assert_eq!(drag(&mut shares, 1, 91.0), 91.0);
+    assert_eq!(shares[1], 0.091);
+    // A height no share draws takes the most, or the least.
+    assert_eq!(panes::share_drawing(1_000.0, &[0.2; 4], 0, 650.0), 0.6);
+    assert_eq!(panes::share_drawing(1_000.0, &[0.2; 4], 0, 5.0), 0.08);
+}
+
+#[test]
 fn a_pane_places_and_names_the_values_of_its_own_scale() {
     let whole = |value: f64| format!("{value:.0}");
     let pane = |height: f32, low: f64, high: f64, marks: &[f64]| Pane {
