@@ -3186,8 +3186,8 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     );
     let hovered = said(&computed, &volume, &scene(), Some(4.0));
     assert_eq!(
-        (hovered.text.as_str(), hovered.rising, hovered.note),
-        ("51.00", Some(true), false)
+        (hovered.text.as_str(), hovered.rising),
+        ("51.00", Some(true))
     );
     // With the newest bar panned out of view, still the newest.
     let back = Viewport {
@@ -3339,7 +3339,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
 
 #[test]
 fn volume_says_plainly_where_there_is_none() {
-    use indicators::{Kind, Placement};
+    use indicators::{Kind, Note, Placement};
     let ink = indicator_ink();
     let view = Viewport::showing(50.0);
     for placement in Placement::ALL {
@@ -3360,17 +3360,16 @@ fn volume_says_plainly_where_there_is_none() {
         };
 
         // A venue that sends no volume: no column, no zero, and the row
-        // says why.
+        // says why, wherever the pointer is.
         let (bars, scene) = plotted();
         assert!(bars.iter().all(|bar| bar.volume.is_none()));
         let computed = Computed::of(listed, &bars);
-        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
         assert_eq!(
-            (said.text.as_str(), said.note, said.rising),
-            ("No volume from this market", true, None)
+            computed.note_of(0, &volume),
+            Some(Note::Says("This market reports no volume"))
         );
-        let hovered = indicators::said(&computed, 0, &volume, &scene, Some(40.0)).unwrap();
-        assert_eq!(hovered, said);
+        assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
+        assert!(indicators::said(&computed, 0, &volume, &scene, Some(40.0)).is_none());
         assert!(
             indicators::scales(&computed, &scene)
                 .iter()
@@ -3387,13 +3386,13 @@ fn volume_says_plainly_where_there_is_none() {
                 ..*bar
             })
             .collect();
-        let computed = Computed::of(listed, &ticks).of_ticks();
+        let computed = Computed::of_ticks(listed, &ticks);
         let scene = Scene::build(&ticks, &view, Mode::Line, 500.0, 116.0);
-        let said = indicators::said(&computed, 0, &volume, &scene, None).unwrap();
         assert_eq!(
-            (said.text.as_str(), said.note),
-            ("No volume on a tick chart", true)
+            computed.note_of(0, &volume),
+            Some(Note::Says("No volume on a tick chart"))
         );
+        assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
         assert_eq!(boxes(&computed, scene), 0);
 
         // Bars of which only some have it: a column each that has, and
@@ -3405,10 +3404,10 @@ fn volume_says_plainly_where_there_is_none() {
         let computed = Computed::of(listed, &some);
         let scene = Scene::build(&some, &view, Mode::Candles, 500.0, 116.0);
         let said = |x| indicators::said(&computed, 0, &volume, &scene, x).unwrap();
-        assert_eq!((said(None).text.as_str(), said(None).note), ("2.00", false));
+        assert_eq!(computed.note_of(0, &volume), None);
         assert_eq!(
-            (said(Some(4.0)).text.as_str(), said(Some(4.0)).note),
-            ("--", false)
+            (said(None).text.as_str(), said(Some(4.0)).text.as_str()),
+            ("2.00", "--")
         );
         assert_eq!(boxes(&computed, scene), 25);
 
@@ -3416,13 +3415,14 @@ fn volume_says_plainly_where_there_is_none() {
         let computed = Computed::of(listed, &[]);
         let scene = Scene::build(&[], &view, Mode::Candles, 500.0, 116.0);
         assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
+        assert_eq!(computed.note_of(0, &volume), None);
     }
     // The other kinds chart ticks as they do bars.
     let ema = indicator(Kind::Ema, &[3.0]);
     let (bars, scene) = plotted();
-    let computed = Computed::of(std::slice::from_ref(&ema), &bars).of_ticks();
+    let computed = Computed::of_ticks(std::slice::from_ref(&ema), &bars);
     let said = indicators::said(&computed, 0, &ema, &scene, None).unwrap();
-    assert!(!said.note && said.text == "200.000");
+    assert!(computed.note_of(0, &ema).is_none() && said.text == "200.000");
 }
 
 #[test]

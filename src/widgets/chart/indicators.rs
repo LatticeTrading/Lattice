@@ -91,7 +91,7 @@ pub(crate) use self::{
     legend::{legend, legend_height, pane_legends},
     menu::{BADGE_WIDTH, badge},
     pick::{Pick, Picker},
-    series::{Columns, Computed, Fill, Line, Note},
+    series::{Computed, Fill, Line, Note},
 };
 use super::ChartSettings;
 use crate::{
@@ -540,10 +540,11 @@ impl Kind {
         }
     }
 
-    /// The columns one draws of the plot's buckets, where it draws those
+    /// The value of a bucket of the plot one draws as the bucket's column
+    /// (none where the bucket has none), where it draws a column a bucket
     /// and no line.
-    pub fn columns(self) -> Option<Columns> {
-        matches!(self, Self::Volume).then_some(volume::COLUMNS)
+    pub fn columns(self) -> Option<fn(&Candle) -> Option<f64>> {
+        matches!(self, Self::Volume).then_some(volume::of)
     }
 
     /// How one of its values is written, in the legend and on a pane's
@@ -688,10 +689,14 @@ impl Indicator {
         self
     }
 
-    /// Its lines over `bars` (oldest first); none while it is hidden.
-    pub fn lines(&self, bars: &[Candle]) -> Vec<Line> {
+    /// Its lines over `bars` (oldest first), and what it says about them
+    /// beside their values: why it shows nothing (`ticks` says the bars
+    /// are a tick chart's points, of which some show nothing), or where
+    /// its lines start. No line and nothing said while it is hidden; most
+    /// say nothing.
+    pub fn over(&self, bars: &[Candle], ticks: bool) -> (Vec<Line>, Option<Note>) {
         if self.hidden {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let closes = || bars.iter().map(|bar| bar.close).collect::<Vec<f64>>();
         // One value an input, whole where the input is: `new`, `read` and
@@ -700,7 +705,7 @@ impl Indicator {
         let whole = |at: usize| self.inputs.get(at).map_or(1, |value| *value as usize);
         let first = self.inputs.first().copied().unwrap_or_default();
         let length = whole(0);
-        match self.kind {
+        let lines = match self.kind {
             Kind::Sma => vec![sma::line(&closes(), length)],
             Kind::Ema => vec![ema::line(&closes(), length)],
             Kind::Tema => vec![tema::line(&closes(), length)],
@@ -711,21 +716,28 @@ impl Indicator {
             Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
             Kind::Hull => vec![hull::line(&closes(), length)],
             Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
-            Kind::Avwap => avwap::lines(bars, self.anchor),
+            Kind::Avwap => {
+                let anchor = self.anchor;
+                return (avwap::lines(bars, anchor), avwap::note(bars, anchor));
+            }
             // Read from the plot's buckets, not computed.
-            Kind::Volume => Vec::new(),
+            Kind::Volume => return (Vec::new(), volume::note(bars, ticks)),
             Kind::Rsi => vec![rsi::line(&closes(), length)],
-        }
+        };
+        (lines, None)
     }
 
-    /// What it says about its lines over `bars` beside their values: why
-    /// it has none, or where they start. Nothing for most, and while it
-    /// is hidden.
+    /// Its lines over `bars` (oldest first), a series of bars.
+    #[cfg(test)]
+    pub fn lines(&self, bars: &[Candle]) -> Vec<Line> {
+        self.over(bars, false).0
+    }
+
+    /// What it says about its lines over `bars` (oldest first), a series
+    /// of bars.
+    #[cfg(test)]
     pub fn note(&self, bars: &[Candle]) -> Option<Note> {
-        match self.kind {
-            Kind::Avwap if !self.hidden => avwap::note(bars, self.anchor),
-            _ => None,
-        }
+        self.over(bars, false).1
     }
 
     /// The indicator saved as `saved`; none for a kind Lattice does not
@@ -808,26 +820,28 @@ impl Serialize for Indicator {
 }
 
 /// The values `indicator` shows on a scale of its own on `scene`'s plot
-/// (`lines` being its): its kind's bounds, else what fits what shows of
-/// it, columns from nothing up, and lines with what they reach displaced
-/// into the empty slots the plot shows past the newest bar; none while
-/// nothing of it shows (`ticks` says the series is a tick chart's, of
-/// which some show nothing).
-fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Prices> {
-    if indicator.hidden() {
+/// (`lines` being its, and `note` what it says about them): its kind's
+/// bounds, else what fits what shows of it, columns from nothing up, and
+/// lines with what they reach displaced into the empty slots the plot
+/// shows past the newest bar; none while nothing of it shows (it is
+/// hidden, or says why it shows nothing).
+fn range(
+    indicator: &Indicator,
+    lines: &[Line],
+    scene: &Scene,
+    note: Option<Note>,
+) -> Option<Prices> {
+    if indicator.hidden() || matches!(note, Some(Note::Says(_))) {
         return None;
     }
     let kind = indicator.kind();
-    if kind.columns().is_some_and(|columns| !columns.shows(ticks)) {
-        return None;
-    }
     if let Some((low, high)) = kind.bounds() {
         return Some(Prices { low, high });
     }
-    if let Some(columns) = kind.columns() {
+    if let Some(of) = kind.columns() {
         let (first, last) = scene.shown()?;
         let shown = &scene.buckets[first - scene.first_bucket..=last - scene.first_bucket];
-        let most = shown.iter().filter_map(columns.of).reduce(f64::max)?;
+        let most = shown.iter().filter_map(of).reduce(f64::max)?;
         // The tallest a little under the top.
         let high = if most > 0.0 { most * 1.08 } else { 1.0 };
         return Some(Prices { low: 0.0, high });
@@ -841,9 +855,14 @@ fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> O
 }
 
 /// `indicator`'s scale of its own on `scene`'s plot, as a pane shows it.
-fn scale(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Scale> {
+fn scale(
+    indicator: &Indicator,
+    lines: &[Line],
+    scene: &Scene,
+    note: Option<Note>,
+) -> Option<Scale> {
     Some(Scale {
-        values: range(indicator, lines, scene, ticks)?,
+        values: range(indicator, lines, scene, note)?,
         marks: indicator.kind().guides(),
         text: indicator.kind().text(),
     })
@@ -855,9 +874,9 @@ fn scale(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> O
 pub(crate) fn scales(computed: &Computed, scene: &Scene) -> Vec<Option<Scale>> {
     let below = computed
         .each()
-        .filter(|(indicator, _)| indicator.placement() == Placement::Below);
+        .filter(|(indicator, _, _)| indicator.placement() == Placement::Below);
     below
-        .map(|(indicator, lines)| scale(indicator, lines, scene, computed.ticks()))
+        .map(|(indicator, lines, note)| scale(indicator, lines, scene, note))
         .collect()
 }
 
@@ -889,7 +908,7 @@ fn grounds<'a>(
     scene: &'a Scene,
 ) -> impl Iterator<Item = (&'a Indicator, &'a [Line], Option<Pane>)> {
     let mut panes = scene.panes.iter();
-    computed.each().map(move |(indicator, lines)| {
+    computed.each().map(move |(indicator, lines, note)| {
         let ground = match indicator.placement() {
             Placement::Below => panes.next().cloned(),
             Placement::Over if indicator.kind().priced() => Some(Pane {
@@ -906,7 +925,7 @@ fn grounds<'a>(
                 Some(Pane {
                     top: scene.height - height,
                     height,
-                    scale: scale(indicator, lines, scene, computed.ticks()),
+                    scale: scale(indicator, lines, scene, note),
                 })
             }
         };
@@ -914,22 +933,21 @@ fn grounds<'a>(
     })
 }
 
-/// What an indicator's row says: its values, or why it has none.
+/// What an indicator's row says of its values.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Said {
     pub text: String,
     /// Whether the bar the values are of rose (a trend's side of the
     /// bars, a column's color); none for values in the indicator's color.
     pub rising: Option<bool>,
-    /// The text is no value but a note: why there is none.
-    pub note: bool,
 }
 
 /// What the row of `indicator` (the settings' number `at`) says on
 /// `scene`'s plot with the pointer `x` points from its left edge, or off
 /// it: each of its lines' values at the bar under the pointer, else at the
-/// newest; for one with columns the bucket's there, or plainly that the
-/// chart has none. None while it is hidden or not computed yet.
+/// newest; for one with columns the bucket's there. None while it is
+/// hidden or not computed yet, and for one with columns while it says why
+/// it shows nothing.
 pub(crate) fn said(
     computed: &Computed,
     at: usize,
@@ -944,20 +962,9 @@ pub(crate) fn said(
     }
     let text = indicator.kind().text();
     let newest = computed.bars().checked_sub(1);
-    if let Some(columns) = indicator.kind().columns() {
-        let note = |text: &str| Said {
-            text: text.to_owned(),
-            rising: None,
-            note: true,
-        };
-        if let Some(why) = columns
-            .on_ticks
-            .filter(|_| !columns.shows(computed.ticks()))
-        {
-            return Some(note(why));
-        }
-        if computed.bars() > 0 && !computed.valued(at) {
-            return Some(note(columns.missing));
+    if let Some(of) = indicator.kind().columns() {
+        if computed.note_of(at, indicator).is_some() {
+            return None;
         }
         let under = x.and_then(|x| scene.bucket_near(x));
         let bucket = match under {
@@ -965,9 +972,8 @@ pub(crate) fn said(
             None => *scene.bucket_holding(newest?)?,
         };
         return Some(Said {
-            text: (columns.of)(&bucket).map_or_else(|| NO_VALUE.to_owned(), text),
+            text: of(&bucket).map_or_else(|| NO_VALUE.to_owned(), text),
             rising: Some(bucket.close >= bucket.open),
-            note: false,
         });
     }
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
@@ -977,7 +983,6 @@ pub(crate) fn said(
     Some(Said {
         text: values.collect::<Vec<_>>().join("  "),
         rising: lines.first().and_then(|line| line.rising_at(bar)),
-        note: false,
     })
 }
 

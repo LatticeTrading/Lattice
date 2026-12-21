@@ -7,11 +7,10 @@
 //! and, in its color, the value of each of its lines at the bar under the
 //! pointer, or at the newest bar while the pointer is off the plot (a
 //! trend's line in the color of the side of the bars it is on there, what
-//! traded in a bar in the color of its rise or fall). One that has nothing
-//! to show of the chart says why, faintly, where its values would be
-//! (Volume on a tick chart, or of a market whose venue sends none). After
-//! them is what it says about its lines ([`Note`]: why it has none, or
-//! the time they start from) or, while the pick of its anchor is armed
+//! traded in a bar in the color of its rise or fall). After them, faintly,
+//! is what it says about its lines ([`Note`]: why it shows nothing, as
+//! Volume on a tick chart or of a market whose venue sends none, or the
+//! time they start from) or, while the pick of its anchor is armed
 //! ([`Pick`]), what the next click on the plot does. With
 //! the pointer over the row its controls show beside them: one hides the
 //! indicator or shows it again (hidden, it stays in the legend, dimmed,
@@ -252,11 +251,10 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
             text(move || values.with(|said| said.text.clone()))
                 .flex_none()
                 .number_of_lines(1)
-                .text_color(move || match values.with(|said| (said.note, said.rising)) {
-                    (true, _) => theme::TEXT_FAINT.get(),
-                    (_, Some(true)) => theme::BID.get(),
-                    (_, Some(false)) => theme::ASK.get(),
-                    (_, None) => {
+                .text_color(move || match values.with(|said| said.rising) {
+                    Some(true) => theme::BID.get(),
+                    Some(false) => theme::ASK.get(),
+                    None => {
                         let color = shown.with(|shown| shown.as_ref().map(Indicator::color));
                         color.map_or_else(|| theme::TEXT_MUTED.get(), |color| color.role().get())
                     }

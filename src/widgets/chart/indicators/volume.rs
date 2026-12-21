@@ -11,22 +11,32 @@
 //! column: a tick chart, whose points are single trades and not bars that
 //! rose or fell, and a market whose venue sends none.
 
-use super::series::Columns;
+use super::series::Note;
 use crate::data::ferris::Candle;
 
-/// Its columns.
-pub(super) const COLUMNS: Columns = Columns {
-    of,
-    missing: "No volume from this market",
-    on_ticks: Some("No volume on a tick chart"),
-};
+/// What a row says of a market whose venue sends no volume: Volume's, and
+/// that of an anchored average, which weighs what traded.
+pub(super) const NO_VOLUME: &str = "This market reports no volume";
+/// What its row says on a tick chart.
+const ON_TICKS: &str = "No volume on a tick chart";
 
 /// What traded in `bucket`; none where the venue sent none, or what is no
 /// amount.
-fn of(bucket: &Candle) -> Option<f64> {
+pub(super) fn of(bucket: &Candle) -> Option<f64> {
     bucket
         .volume
         .filter(|volume| volume.is_finite() && *volume >= 0.0)
+}
+
+/// Why it shows nothing of `bars` (oldest first; a tick chart's points
+/// where `ticks` says so): on a tick chart, and where none of the bars
+/// has volume. Nothing where it shows some, or has no bar yet.
+pub(super) fn note(bars: &[Candle], ticks: bool) -> Option<Note> {
+    if ticks {
+        return Some(Note::Says(ON_TICKS));
+    }
+    let none = !bars.is_empty() && bars.iter().all(|bar| of(bar).is_none());
+    none.then_some(Note::Says(NO_VOLUME))
 }
 
 /// The sizes [`text`] counts in, smallest first: each one's size, letter

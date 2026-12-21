@@ -396,13 +396,10 @@ impl ChartSession {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
                         let fresh = stale.replace(false).then(|| {
-                            let computed = settings.with_untracked(|settings| {
-                                Computed::of(settings.indicators(), bars)
-                            });
-                            Shared::new(match source {
-                                Source::Ticks(_) => computed.of_ticks(),
-                                _ => computed,
-                            })
+                            Shared::new(settings.with_untracked(|settings| match source {
+                                Source::Ticks(_) => Computed::of_ticks(settings.indicators(), bars),
+                                _ => Computed::of(settings.indicators(), bars),
+                            }))
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
                         // What the style draws instead of the bars, if it

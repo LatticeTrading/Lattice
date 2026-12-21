@@ -23,8 +23,9 @@ use std::rc::Rc;
 
 use nsh_core::{canvas::LineJoin, prelude::*};
 
-use super::{COLORS, Columns, Computed, Fill, Line, Placement, grounds};
+use super::{COLORS, Computed, Fill, Line, Placement, grounds};
 use crate::{
+    data::ferris::Candle,
     link::LinkColor,
     theme,
     widgets::{
@@ -211,8 +212,8 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
         if indicator.placement() == Placement::Below {
             guides(&mut pen, &ground, indicator.kind().guides(), width, ink);
         }
-        if let Some(columns) = indicator.kind().columns() {
-            pillars(&mut pen, scene, &ground, columns, ink);
+        if let Some(of) = indicator.kind().columns() {
+            pillars(&mut pen, scene, &ground, of, ink);
         }
         for Fill { above, below } in indicator.kind().fills() {
             let (Some(above), Some(below)) = (lines.get(*above), lines.get(*below)) else {
@@ -296,15 +297,15 @@ fn guides(pen: &mut Pen, ground: &Pane, at: &[f64], width: f64, ink: &Ink) {
     }
 }
 
-/// `columns` of each bucket of `scene` on `ground`: from its bottom up to
-/// the bucket's value, in the color of the bucket's rise or fall. A
-/// bucket with no value has none.
-fn pillars(pen: &mut Pen, scene: &Scene, ground: &Pane, columns: Columns, ink: &Ink) {
+/// The column of each bucket of `scene` on `ground`: from its bottom up
+/// to the bucket's value (`of` it), in the color of the bucket's rise or
+/// fall. A bucket with no value has none.
+fn pillars(pen: &mut Pen, scene: &Scene, ground: &Pane, of: fn(&Candle) -> Option<f64>, ink: &Ink) {
     let wide = (scene.pitch() * COLUMN_WIDTH).max(1.0);
     let bottom = f64::from(ground.top + ground.height);
     for (number, bucket) in scene.buckets.iter().enumerate() {
         let spot = scene.bucket_end(scene.first_bucket + number);
-        let value = (columns.of)(bucket).filter(|value| *value > 0.0);
+        let value = of(bucket).filter(|value| *value > 0.0);
         let (Some((x, _)), Some(y)) = (spot, value.and_then(|value| ground.y_of(value))) else {
             continue;
         };

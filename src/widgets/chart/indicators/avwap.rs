@@ -22,6 +22,7 @@
 
 use super::{
     series::{Line, Note},
+    volume::NO_VOLUME,
     vwap,
 };
 use crate::data::ferris::Candle;
@@ -30,7 +31,6 @@ use crate::data::ferris::Candle;
 const NO_ANCHOR: &str = "No anchor: pick a bar from its settings";
 const BEFORE: &str = "Anchor is before the loaded history";
 const AFTER: &str = "Anchor is after the newest bar";
-const NO_VOLUME: &str = "This market reports no volume";
 const NO_TRADES: &str = "Nothing traded since the anchor";
 
 /// Where an anchor is among a series' bars.
