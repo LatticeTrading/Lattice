@@ -30,6 +30,7 @@ use crate::{
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
+        Shared,
         bitcoin::{count, span},
         figures::{NONE, Sign},
         plot::{self, Mode, Plot, Refit},
@@ -325,6 +326,9 @@ impl BitcoinHashrateSession {
             computed(move || Standing::read(hashrate.get(), |hashrate| hashrate.credit.stale));
         let epoch_standing =
             computed(move || Standing::read(epoch.get(), |epoch| epoch.credit.stale));
+        // The reply as it last came, whatever came after: asking for it
+        // again changes nothing that is plotted.
+        let data = computed(move || request::data_of(hashrate.get()).map(Shared));
 
         let plot = Plot::new(Mode::Line, UNFITTED);
         let readout = signal(Readout::of(Measure::DEFAULT, &[]));
@@ -345,9 +349,8 @@ impl BitcoinHashrateSession {
                 {
                     let plot = plot.clone();
                     effect(move || {
-                        if let Some(state) = hashrate.get() {
-                            state.with(|_| ());
-                        }
+                        data.with(|_| ());
+                        standing.with(|_| ());
                         period.get();
                         measure.get();
                         plot.mark();
@@ -357,11 +360,10 @@ impl BitcoinHashrateSession {
                 plot.drive(move || {
                     let plot = &drawn;
                     let (period, measure) = (period.get_untracked(), measure.get_untracked());
-                    let (data, standing) =
-                        untracked(|| (request::data_of(hashrate.get()), standing.get()));
+                    let (data, standing) = untracked(|| (data.get(), standing.get()));
                     let bars = data
-                        .as_deref()
-                        .map_or_else(Vec::new, |hashrate| bars_of(hashrate, measure));
+                        .as_ref()
+                        .map_or_else(Vec::new, |hashrate| bars_of(&hashrate.0, measure));
                     refit.fit(plot, (period, measure), bars.len());
                     let (held, scene) = plot.frame(&bars, 0, Mode::Line);
                     batch(|| {
