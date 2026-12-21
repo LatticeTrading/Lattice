@@ -14,7 +14,7 @@ use crate::{
         WidgetKind,
         common::{
             bitcoin::testing::{self, Mood},
-            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
             figures::NONE,
         },
     },
@@ -214,12 +214,6 @@ fn Brief() -> impl IntoElement {
     )
 }
 
-/// Two showing the fee market, in one pane.
-#[component]
-fn Twice() -> impl IntoElement {
-    tabbed(WidgetKind::BitcoinFees, WidgetKind::BitcoinFees)
-}
-
 /// One behind a Bitcoin Mempool in the same pane.
 #[component]
 fn Behind() -> impl IntoElement {
@@ -388,27 +382,6 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 }
 
 #[test]
-fn the_rates_are_asked_again_every_half_minute() {
-    let (mut app, network) = start_manual(
-        nsh_testing::windowed_root::<Watching>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
-        .unwrap();
-    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
-    assert_eq!(asked_times(&network, "/v1/bitcoin/mempool"), 1);
-
-    // Not before its time.
-    app.run_for(Duration::from_secs(20)).unwrap();
-    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
-    app.run_for(Duration::from_secs(15)).unwrap();
-    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 2);
-    assert_eq!(asked_times(&network, "/v1/bitcoin/mempool"), 2);
-    app.run_for(Duration::from_secs(30)).unwrap();
-    assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 3);
-}
-
-#[test]
 fn a_hidden_widget_keeps_its_watch_and_shows_what_came_once_revealed() {
     let (mut app, network) = start(
         nsh_testing::windowed_root::<Behind>(),
@@ -432,21 +405,4 @@ fn a_hidden_widget_keeps_its_watch_and_shows_what_came_once_revealed() {
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
     assert_eq!(asked_times(&network, "/v1/bitcoin/fees"), 1);
-}
-
-#[test]
-fn two_widgets_share_one_request() {
-    let (mut app, network) = start(
-        nsh_testing::windowed_root::<Twice>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
-        .unwrap();
-    app.press("id:pane-tab-1-1").unwrap();
-    app.wait(Duration::from_millis(200)).unwrap();
-    app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
-        .unwrap();
-    let mut requests = asked(&network);
-    requests.sort();
-    assert_eq!(requests, ["/v1/bitcoin/fees", "/v1/bitcoin/mempool"]);
 }

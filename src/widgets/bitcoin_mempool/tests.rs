@@ -19,7 +19,7 @@ use crate::{
                 self, Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW,
             },
             choice::Choice,
-            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
             figures::NONE,
             plot::Times,
         },
@@ -187,12 +187,6 @@ fn Yearly() -> impl IntoElement {
     )
 }
 
-/// Two charting the same period, in one pane.
-#[component]
-fn Twice() -> impl IntoElement {
-    tabbed(WidgetKind::BitcoinMempool, WidgetKind::BitcoinMempool)
-}
-
 /// One behind a Bitcoin Fees in the same pane.
 #[component]
 fn Behind() -> impl IntoElement {
@@ -349,47 +343,7 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 }
 
 #[test]
-fn a_day_is_asked_again_every_minute_and_a_longer_period_every_ten() {
-    let (mut app, network) = start_manual(
-        nsh_testing::windowed_root::<Charting>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    const DAY: &str = "/v1/bitcoin/mempool/history?period=24h";
-    assert_eq!(asked_times(&network, DAY), 1);
-    app.run_for(Duration::from_secs(45)).unwrap();
-    assert_eq!(asked_times(&network, DAY), 1);
-    app.run_for(Duration::from_secs(20)).unwrap();
-    assert_eq!(asked_times(&network, DAY), 2);
-
-    let (mut app, network) = start_manual(
-        nsh_testing::windowed_root::<Yearly>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-mempool-value >> text:104,640 txs")
-        .unwrap();
-    const YEAR: &str = "/v1/bitcoin/mempool/history?period=1y";
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 1);
-    app.run_for(Duration::from_secs(70)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 2);
-}
-
-#[test]
-fn two_widgets_share_one_request_and_a_hidden_one_draws_once_revealed() {
-    let (mut app, network) = start(
-        nsh_testing::windowed_root::<Twice>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    app.press("id:pane-tab-1-1").unwrap();
-    app.wait(Duration::from_millis(200)).unwrap();
-    app.wait_for("id:bitcoin-mempool-value >> text:39.65 MvB")
-        .unwrap();
-    assert_eq!(asked(&network), ["/v1/bitcoin/mempool/history?period=24h"]);
-
+fn a_hidden_widget_keeps_its_watch_and_draws_what_came_once_revealed() {
     // Behind another tab it asks for its data all the same.
     let (mut app, network) = start(
         nsh_testing::windowed_root::<Behind>(),

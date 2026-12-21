@@ -18,7 +18,7 @@ use crate::{
         common::{
             bitcoin::testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
             choice::Choice,
-            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
             figures::{NONE, Sign},
         },
     },
@@ -489,52 +489,18 @@ fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
 }
 
 #[test]
-fn the_epoch_is_asked_again_every_minute_and_the_hashrate_every_ten() {
-    let (mut app, network) = start_manual(
-        nsh_testing::windowed_root::<Charting>(),
-        testing::routes(Mood::Well),
-    );
-    app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
-        .unwrap();
-    app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
-        .unwrap();
-    const EPOCH: &str = "/v1/bitcoin/difficulty-adjustment";
-    const YEAR: &str = "/v1/bitcoin/hashrate?period=1y";
-    assert_eq!(
-        (asked_times(&network, EPOCH), asked_times(&network, YEAR)),
-        (1, 1)
-    );
-    app.run_for(Duration::from_secs(65)).unwrap();
-    assert_eq!(
-        (asked_times(&network, EPOCH), asked_times(&network, YEAR)),
-        (2, 1)
-    );
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, YEAR), 2);
-    assert_eq!(asked_times(&network, EPOCH), 11);
-}
-
-#[test]
-fn two_widgets_share_their_requests() {
-    let (mut app, network) = start(
+fn a_hidden_widget_draws_what_came_once_revealed() {
+    let (mut app, _network) = start(
         nsh_testing::windowed_root::<Twice>(),
         testing::routes(Mood::Well),
     );
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
+    // The one behind, revealed, draws its plot and its epoch.
     app.press("id:pane-tab-1-1").unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
         .unwrap();
-    let mut requests = asked(&network);
-    requests.sort();
-    assert_eq!(
-        requests,
-        [
-            "/v1/bitcoin/difficulty-adjustment",
-            "/v1/bitcoin/hashrate?period=1y"
-        ]
-    );
 }

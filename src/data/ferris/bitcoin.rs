@@ -697,9 +697,88 @@ impl Ferris {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use nsh_core::prelude::*;
     use serde_json::json;
 
     use super::*;
+    use crate::widgets::common::{
+        bitcoin::testing::{self, Mood},
+        ferris_bench::{self, asked, asked_times, start_manual},
+    };
+
+    /// Whether what `watch` follows came, watched until the app goes.
+    fn came<T: 'static>(watch: Watch<T>) -> Box<dyn Fn() -> bool> {
+        let state = watch.release_on_cleanup();
+        Box::new(move || state.with(|state| state.data.is_some()))
+    }
+
+    /// Each Bitcoin route watched twice, as by two widgets showing it, and
+    /// how many of the fourteen watches have their reply.
+    #[component]
+    fn Watching() -> impl IntoElement {
+        let ferris = ferris_bench::services().ferris;
+        let watches: Vec<_> = (0..2)
+            .flat_map(|_| {
+                [
+                    came(ferris.watch_bitcoin_fees()),
+                    came(ferris.watch_bitcoin_mempool()),
+                    came(ferris.watch_bitcoin_mempool_history(Period::H24)),
+                    came(ferris.watch_bitcoin_mempool_history(Period::Y1)),
+                    came(ferris.watch_bitcoin_epoch()),
+                    came(ferris.watch_bitcoin_hashrate(Period::Y1)),
+                    came(ferris.watch_bitcoin_pools(Period::W1)),
+                ]
+            })
+            .collect();
+        text(move || format!("{} answered", watches.iter().filter(|came| came()).count()))
+    }
+
+    #[test]
+    fn a_route_is_asked_once_for_all_its_watchers_and_again_at_its_pace() {
+        let (mut app, network) = start_manual(
+            nsh_testing::windowed_root::<Watching>(),
+            testing::routes(Mood::Well),
+        );
+        let times = |routes: &[&str]| -> Vec<usize> {
+            routes
+                .iter()
+                .map(|route| asked_times(&network, &format!("/v1/bitcoin/{route}")))
+                .collect()
+        };
+        // Live data, the epoch and a short history, and what is charted
+        // over longer.
+        const LIVE: [&str; 2] = ["fees", "mempool"];
+        const MINUTELY: [&str; 2] = ["difficulty-adjustment", "mempool/history?period=24h"];
+        const CHARTED: [&str; 3] = [
+            "hashrate?period=1y",
+            "mempool/history?period=1y",
+            "mining/pools?period=1w",
+        ];
+
+        // One request a route answers both its watchers.
+        app.wait_for("14 answered").unwrap();
+        assert_eq!(asked(&network).len(), 7);
+
+        // Not asked again before its time.
+        app.run_for(Duration::from_secs(25)).unwrap();
+        assert_eq!(asked(&network).len(), 7);
+        // Live data every half minute.
+        app.run_for(Duration::from_secs(10)).unwrap();
+        assert_eq!(times(&LIVE), [2, 2]);
+        assert_eq!(times(&MINUTELY), [1, 1]);
+        // The epoch and a short history every minute.
+        app.run_for(Duration::from_secs(30)).unwrap();
+        assert_eq!(times(&LIVE), [3, 3]);
+        assert_eq!(times(&MINUTELY), [2, 2]);
+        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        // The rest every ten minutes.
+        app.run_for(Duration::from_secs(8 * 60 + 30)).unwrap();
+        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        app.run_for(Duration::from_secs(60)).unwrap();
+        assert_eq!(times(&CHARTED), [2, 2, 2]);
+    }
 
     #[test]
     fn periods_go_by_the_ids_ferris_takes() {

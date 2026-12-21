@@ -17,9 +17,7 @@ use crate::{
         common::{
             bitcoin::testing::{self, Mood},
             choice::Choice as _,
-            ferris_bench::{
-                asked, asked_times, reads, span, start, start_manual, tabbed, workspace_of,
-            },
+            ferris_bench::{asked, reads, span, start, tabbed, workspace_of},
             figures::NONE,
             table::{self, TableSettings as _, Tone},
         },
@@ -366,22 +364,14 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 }
 
 #[test]
-fn the_ranking_is_asked_again_every_ten_minutes_and_shared() {
-    let (mut app, network) = start_manual(
+fn a_hidden_widget_lists_what_came_once_revealed() {
+    let (mut app, _network) = start(
         nsh_testing::windowed_root::<Twice>(),
         testing::routes(Mood::Well),
     );
     app.wait_for("Foundry USA").unwrap();
-    const WEEK: &str = "/v1/bitcoin/mining/pools?period=1w";
-    // Two widgets, one request.
-    assert_eq!(asked(&network), [WEEK]);
-    app.run_for(Duration::from_secs(9 * 60)).unwrap();
-    assert_eq!(asked_times(&network, WEEK), 1);
-    app.run_for(Duration::from_secs(70)).unwrap();
-    assert_eq!(asked_times(&network, WEEK), 2);
     // The one behind shows the same once revealed.
     app.press("id:pane-tab-1-1").unwrap();
     app.wait(Duration::from_millis(200)).unwrap();
     app.wait_for("Foundry USA").unwrap();
-    assert_eq!(asked_times(&network, WEEK), 2);
 }

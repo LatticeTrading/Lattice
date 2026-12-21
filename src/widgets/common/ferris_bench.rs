@@ -62,15 +62,19 @@ pub(crate) fn answer(reply: StubReply, status: u16, body: &Value) {
     reply.send(response);
 }
 
-/// The workspace `arrange` lays out from an empty one, with its data
-/// services as the shell provides them, over the stubbed Ferris. What a
-/// test's root component returns.
-pub(crate) fn workspace(arrange: impl FnOnce(&mut StoredWorkspace)) -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
+/// The data services as the shell provides them, over the stubbed Ferris.
+pub(crate) fn services() -> DataServices {
+    DataServices::provide_with(FerrisConfig {
         http_base: FERRIS.to_owned(),
         ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
         ..FerrisConfig::production()
-    });
+    })
+}
+
+/// The workspace `arrange` lays out from an empty one, over the
+/// [`services`]. What a test's root component returns.
+pub(crate) fn workspace(arrange: impl FnOnce(&mut StoredWorkspace)) -> impl IntoElement {
+    let services = services();
     provide_context(BarClock::restore());
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
