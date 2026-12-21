@@ -73,31 +73,23 @@ fn start(bars: &[Candle], anchor: f64) -> Option<Start> {
     }
 }
 
-/// Its line over `bars` (oldest first) from `anchor`; none where it has
-/// nowhere to start.
-pub(super) fn lines(bars: &[Candle], anchor: Option<f64>) -> Vec<Line> {
-    match anchor.and_then(|anchor| start(bars, anchor)) {
-        Some(Start::At(bar)) => {
-            vec![vwap::averaged(&bars[bar..], |_| 0).shifted(bar as isize)]
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// What it says about its line over `bars` from `anchor`: the time it
-/// starts from, or why it has none; nothing without a bar.
-pub(super) fn note(bars: &[Candle], anchor: Option<f64>) -> Option<Note> {
+/// Its line over `bars` (oldest first) from `anchor`, none where it has
+/// nowhere to start, and what it says about it: the time it starts from,
+/// or why it has none; nothing without a bar.
+pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> (Vec<Line>, Option<Note>) {
+    let says = |why| (Vec::new(), Some(Note::Says(why)));
     let Some(anchor) = anchor else {
-        return Some(Note::Says(NO_ANCHOR));
+        return says(NO_ANCHOR);
     };
-    let bar = match start(bars, anchor)? {
-        Start::At(bar) => bar,
-        Start::Before => return Some(Note::Says(BEFORE)),
-        Start::After => return Some(Note::Says(AFTER)),
+    let bar = match start(bars, anchor) {
+        Some(Start::At(bar)) => bar,
+        Some(Start::Before) => return says(BEFORE),
+        Some(Start::After) => return says(AFTER),
+        None => return (Vec::new(), None),
     };
     let since = &bars[bar..];
     let traded = |volume: &f64| volume.is_finite() && *volume > 0.0;
-    Some(if since.iter().all(|bar| bar.volume.is_none()) {
+    let note = if since.iter().all(|bar| bar.volume.is_none()) {
         Note::Says(NO_VOLUME)
     } else if !since
         .iter()
@@ -106,5 +98,7 @@ pub(super) fn note(bars: &[Candle], anchor: Option<f64>) -> Option<Note> {
         Note::Says(NO_TRADES)
     } else {
         Note::From(since[0].time)
-    })
+    };
+    let line = vwap::averaged(since, |_| 0).shifted(bar as isize);
+    (vec![line], Some(note))
 }

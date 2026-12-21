@@ -716,10 +716,7 @@ impl Indicator {
             Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
             Kind::Hull => vec![hull::line(&closes(), length)],
             Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
-            Kind::Avwap => {
-                let anchor = self.anchor;
-                return (avwap::lines(bars, anchor), avwap::note(bars, anchor));
-            }
+            Kind::Avwap => return avwap::over(bars, self.anchor),
             // Read from the plot's buckets, not computed.
             Kind::Volume => return (Vec::new(), volume::note(bars, ticks)),
             Kind::Rsi => vec![rsi::line(&closes(), length)],
