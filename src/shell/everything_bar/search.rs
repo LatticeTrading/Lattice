@@ -54,8 +54,6 @@ const ROW_HEIGHT: f32 = 34.0;
 const LIST_HEIGHT: f32 = 400.0;
 /// The room a message takes while there are no results.
 const MESSAGE_HEIGHT: f32 = 50.0;
-/// The dropdown's narrowest, so a narrow field's results are still whole.
-const MIN_WIDTH: f32 = 380.0;
 /// The search icon's cell, left of the field.
 const ICON_CELL: f32 = 32.0;
 /// A result's exchange cell, and the type cell at its other end.
@@ -240,8 +238,9 @@ pub(super) fn search(workspace: Signal<StoredWorkspace>) -> View {
         .child(field)
 }
 
-/// The dropdown, below the field and at least as wide: what it has to say,
-/// then the results.
+/// The dropdown, below the field and as wide, however narrow the window
+/// makes it (a result's pair gives way first): what it has to say, then the
+/// results.
 fn dropdown(
     search: Search,
     markets: Option<(Markets, Memo<Shared<Directory>>)>,
@@ -267,7 +266,7 @@ fn dropdown(
         .child(
             view()
                 .test_id("symbol-results")
-                .w(move || px(search.width.get().max(MIN_WIDTH)))
+                .w(move || px(search.width.get()))
                 .flex_col()
                 .bg(theme::PANEL)
                 .border_1()
