@@ -1,7 +1,7 @@
 //! The Fear & Greed Index's session ([`FearGreedSession`]): the index as
-//! Ferris has it, what the gauge says of it, the series plotted of its
-//! history, and its plot (the widget's data, described in the parent
-//! module).
+//! Ferris has it, the series plotted of its history, and its plot (the
+//! widget's data, described in the parent module), with how the view
+//! writes a reading.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -13,7 +13,7 @@ use crate::{
         SessionScope,
         ferris::{
             Candle, Ferris,
-            fear_greed::{Band, FearGreed, HIGHEST, LOWEST, Reading, SOURCE},
+            fear_greed::{FearGreed, HIGHEST, LOWEST, Reading, SOURCE},
         },
         net::Watch,
     },
@@ -67,41 +67,29 @@ pub(super) fn axis_text(value: f64) -> String {
     }
 }
 
-/// One reading as the widget says it.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Shown {
-    /// Its value, 0 to 100.
-    pub value: f64,
-    /// The value as written (`13`).
-    pub text: String,
-    /// What alternative.me calls it, which colors it.
-    pub band: Band,
-    /// The start of its UTC day, in Unix milliseconds.
-    pub time_ms: f64,
+/// The day of `reading`, which is a UTC day whatever the clock is set to
+/// (`Dec 18 2026`).
+pub(super) fn day_of(reading: &Reading) -> String {
+    clock::format_date(
+        (reading.time_ms / 1000.0).floor() as i64,
+        ClockPrefs::default(),
+    )
 }
 
-impl Shown {
-    pub fn of(reading: &Reading) -> Self {
-        Self {
-            value: reading.value,
-            text: value_text(reading.value),
-            band: reading.band(),
-            time_ms: reading.time_ms,
+/// What the strip says of `index`: the latest reading's day and when the
+/// next is due on the clock `prefs` sets (`Dec 18 2026 · Next Dec 19
+/// 00:00`).
+pub(super) fn dated(index: &FearGreed, prefs: ClockPrefs) -> String {
+    let Some(current) = &index.current else {
+        return String::new();
+    };
+    let day = day_of(current);
+    match index.next_update_at_ms {
+        Some(next) => {
+            let due = clock::format_day_time((next / 1000.0).floor() as i64, prefs);
+            format!("{day} · Next {due}")
         }
-    }
-
-    /// What it is called (`Extreme Fear`).
-    pub fn label(&self) -> &'static str {
-        self.band.label()
-    }
-
-    /// Its day, which is a UTC day whatever the clock is set to (`Dec 18
-    /// 2026`).
-    pub fn day(&self) -> String {
-        clock::format_date(
-            (self.time_ms / 1000.0).floor() as i64,
-            ClockPrefs::default(),
-        )
+        None => day,
     }
 }
 
@@ -134,56 +122,14 @@ impl Earlier {
             Self::LastMonth => "last-month",
         }
     }
-}
 
-/// What the gauge and the strip say of the index.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Summary {
-    /// The latest reading.
-    pub current: Option<Shown>,
-    /// The readings it is compared to, as [`Earlier::ALL`] lists them.
-    pub earlier: [Option<Shown>; 3],
-    /// When the next reading is due, in Unix milliseconds.
-    pub next_ms: Option<f64>,
-}
-
-impl Summary {
-    /// The summary of `index`; nothing of none.
-    pub fn of(index: Option<&FearGreed>) -> Self {
-        let Some(index) = index else {
-            return Self::default();
-        };
-        let shown = |reading: &Option<Reading>| reading.as_ref().map(Shown::of);
-        Self {
-            current: shown(&index.current),
-            earlier: [
-                shown(&index.yesterday),
-                shown(&index.last_week),
-                shown(&index.last_month),
-            ],
-            next_ms: index.next_update_at_ms,
-        }
-    }
-
-    /// The reading the latest is compared to as `earlier`.
-    pub fn earlier(&self, earlier: Earlier) -> Option<&Shown> {
-        let at = Earlier::ALL.iter().position(|one| *one == earlier)?;
-        self.earlier[at].as_ref()
-    }
-
-    /// What the strip says: the latest reading's day and when the next is
-    /// due on the clock `prefs` sets (`Dec 18 2026 · Next Dec 19 00:00`).
-    pub fn line(&self, prefs: ClockPrefs) -> String {
-        let Some(current) = &self.current else {
-            return String::new();
-        };
-        let day = current.day();
-        match self.next_ms {
-            Some(next) => {
-                let due = clock::format_day_time((next / 1000.0).floor() as i64, prefs);
-                format!("{day} · Next {due}")
-            }
-            None => day,
+    /// The reading of `index` it names; none where the history does not
+    /// reach.
+    pub fn of(self, index: &FearGreed) -> Option<Reading> {
+        match self {
+            Self::Yesterday => index.yesterday,
+            Self::LastWeek => index.last_week,
+            Self::LastMonth => index.last_month,
         }
     }
 }
@@ -208,11 +154,11 @@ pub(super) fn bars_of(history: &[Reading], range: Range) -> Vec<Candle> {
 }
 
 /// The reading the bar `bar` plots.
-pub(super) fn shown_of(bar: &Candle) -> Shown {
-    Shown::of(&Reading {
+pub(super) fn reading_of(bar: &Candle) -> Reading {
+    Reading {
         time_ms: bar.time * 1000.0,
         value: bar.close,
-    })
+    }
 }
 
 /// What the plot fits besides its bars so that it shows [`PLOT_LOW`] to
@@ -278,8 +224,6 @@ pub(crate) struct FearGreedSession {
     pub(super) index: Memo<Option<Shared<FearGreed>>>,
     /// How it stands.
     pub(super) standing: Memo<Standing>,
-    /// What the gauge and the strip say of it, updated while it shows.
-    pub(super) summary: Signal<Summary>,
     /// Its plot. Where it looks starts over, on the whole range, when
     /// another range is plotted, and follows the range as it grows until
     /// the user moves it.
@@ -312,7 +256,6 @@ impl FearGreedSession {
         let charted = computed(move || settings.with(|settings| settings.show().chart()));
 
         let plot = Plot::new(Mode::Signed, UNFITTED);
-        let summary = signal(Summary::default());
         let bars = signal(Shared::new(Vec::new()));
         let moved = signal(Moved::of(&[]));
         let status = signal(LOADING);
@@ -320,11 +263,6 @@ impl FearGreedSession {
         {
             let plot = plot.clone();
             scope.while_visible(move || {
-                effect(move || {
-                    let said =
-                        index.with(|index| Summary::of(index.as_ref().map(|index| &*index.0)));
-                    summary.try_set(said);
-                });
                 // New data, another range, or the history shown again: the
                 // plot draws again.
                 {
@@ -394,7 +332,6 @@ impl FearGreedSession {
         Self {
             index,
             standing,
-            summary,
             plot,
             bars,
             moved,

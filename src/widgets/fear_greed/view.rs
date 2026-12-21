@@ -31,7 +31,7 @@ use nsh_core::{
 
 use super::{
     gauge::{self, tint},
-    session::{self, FearGreedSession, Moved, Shown},
+    session::{self, FearGreedSession, Moved},
     settings::{FearGreedSettings, Range},
 };
 use crate::{
@@ -163,7 +163,7 @@ fn body(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) -> 
         .style_when(over, |s| {
             s.flex_none().w_full().h(px(BAND_HEIGHT)).border_b_1()
         })
-        .child(gauge::gauge(session.summary, session.standing));
+        .child(gauge::gauge(session.index, session.standing));
     let chart = view()
         .test_id(&format!("{ID}-chart-pane"))
         .flex_1()
@@ -291,42 +291,40 @@ fn bands(session: &Rc<FearGreedSession>) -> View {
 /// index moved over the range.
 fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
     let (left, top) = plot::UNDER_HEADER;
-    let (summary, bars, moved) = (session.summary, session.bars, session.moved);
+    let (index, bars, moved) = (session.index, session.bars, session.moved);
     let (pointer, scene) = (session.plot.pointer, session.plot.scene);
     let hovered = computed(move || {
         let (x, _) = pointer.get()?;
         let at = scene.with(|scene| scene.0.bar_near(x))?;
-        bars.with(|bars| bars.0.get(at).map(session::shown_of))
+        bars.with(|bars| bars.0.get(at).map(session::reading_of))
     });
     // What the first line reads, and whether it is the pointer's.
     let read = computed(move || match hovered.get() {
-        Some(shown) => (Some(shown), true),
-        None => (summary.with(|summary| summary.current.clone()), false),
+        Some(reading) => (Some(reading), true),
+        None => (index.with(|index| index.as_ref()?.0.current), false),
     });
-    let ink = move || match read.with(|(shown, _)| shown.as_ref().map(|shown| shown.band)) {
+    let band = computed(move || read.get().0.map(|reading| reading.band()));
+    let ink = move || match band.get() {
         Some(band) => tint(band).get(),
         None => theme::TEXT_MUTED.get(),
     };
     let reading = figure(
-        move || {
-            read.with(|(shown, pointed)| match shown {
-                Some(shown) if *pointed => shown.day(),
-                _ => "Latest".to_owned(),
-            })
+        move || match read.get() {
+            (Some(reading), true) => session::day_of(&reading),
+            _ => "Latest".to_owned(),
         },
         move || {
-            read.with(|(shown, _)| {
-                shown
-                    .as_ref()
-                    .map_or_else(|| NONE.to_owned(), |shown| shown.text.clone())
-            })
+            read.get().0.map_or_else(
+                || NONE.to_owned(),
+                |reading| session::value_text(reading.value),
+            )
         },
         ink,
     )
     .test_id(&format!("{ID}-reading"))
     // What the reading is called, after it on its line and written alike.
     .child(
-        text(move || read.with(|(shown, _)| shown.as_ref().map_or("", Shown::label).to_owned()))
+        text(move || band.get().map_or("", Band::label).to_owned())
             .flex_none()
             .number_of_lines(1)
             .tabular_nums()
@@ -448,11 +446,15 @@ fn range_row(tab: TabContext<FearGreedSettings>, range: Range, open: Signal<bool
 /// is due, which take what room there is, then alternative.me's credit,
 /// which keeps its own.
 fn strip(session: &Rc<FearGreedSession>) -> View {
-    let (summary, index) = (session.summary, session.index);
+    let index = session.index;
     let clock = use_context::<Clock>();
     let dated = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        summary.with(|summary| summary.line(prefs))
+        index.with(|index| {
+            index
+                .as_ref()
+                .map_or_else(String::new, |index| session::dated(&index.0, prefs))
+        })
     };
     let page = move || {
         index.with_untracked(|index| {

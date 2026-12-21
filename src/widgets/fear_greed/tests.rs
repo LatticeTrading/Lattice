@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{
     gauge::{self, Fit},
-    session::{self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Summary, UNAVAILABLE},
+    session::{self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, UNAVAILABLE},
     settings::{FearGreedSettings, Range, Show},
     view::SIDE_FROM,
 };
@@ -131,10 +131,10 @@ fn a_range_plots_back_from_the_latest_reading_and_fills_no_missing_day() {
     assert!(session::bars_of(&[], Range::Year).is_empty());
 
     // A bar reads back as its reading.
-    let last = session::shown_of(all.last().unwrap());
+    let last = session::reading_of(all.last().unwrap());
     assert_eq!(
-        (last.text.as_str(), last.band, last.time_ms),
-        ("99", Band::ExtremeGreed, 399.0 * DAY)
+        (last.value, last.band(), last.time_ms),
+        (99.0, Band::ExtremeGreed, 399.0 * DAY)
     );
 
     // How far it moved over what is plotted, in points of the index.
@@ -199,45 +199,48 @@ fn index_of(current: f64, earlier: [Option<f64>; 3]) -> FearGreed {
 }
 
 #[test]
-fn the_summary_names_each_reading_and_says_when_the_next_is_due() {
+fn the_index_names_each_reading_and_says_when_the_next_is_due() {
     let index = index_of(13.0, [Some(48.0), None, Some(80.0)]);
-    let summary = Summary::of(Some(&index));
-    let current = summary.current.as_ref().unwrap();
+    let current = index.current.unwrap();
+    assert_eq!(session::day_of(&current), "Dec 20 2026");
+    let yesterday = Earlier::Yesterday.of(&index).unwrap();
     assert_eq!(
-        (current.text.as_str(), current.label(), current.band),
-        ("13", "Extreme Fear", Band::ExtremeFear)
-    );
-    assert_eq!(current.day(), "Dec 20 2026");
-    let yesterday = summary.earlier(Earlier::Yesterday).unwrap();
-    assert_eq!(
-        (yesterday.text.as_str(), yesterday.label()),
-        ("48", "Neutral")
+        (session::value_text(yesterday.value), yesterday.band()),
+        ("48".to_owned(), Band::Neutral)
     );
     // One the history does not reach is none.
-    assert!(summary.earlier(Earlier::LastWeek).is_none());
+    assert!(Earlier::LastWeek.of(&index).is_none());
     assert_eq!(
-        summary.earlier(Earlier::LastMonth).unwrap().label(),
-        "Extreme Greed"
+        Earlier::LastMonth.of(&index).unwrap().band(),
+        Band::ExtremeGreed
     );
 
     // A reading's day is its UTC day; when the next is due is on the
     // user's clock.
     assert_eq!(
-        summary.line(ClockPrefs::default()),
+        session::dated(&index, ClockPrefs::default()),
         "Dec 20 2026 · Next Dec 21 00:05"
     );
     let west = ClockPrefs {
         hour12: false,
         offset: -360,
     };
-    assert_eq!(summary.line(west), "Dec 20 2026 · Next Dec 20 18:05");
-    let undated = Summary {
-        next_ms: None,
-        ..summary
+    assert_eq!(
+        session::dated(&index, west),
+        "Dec 20 2026 · Next Dec 20 18:05"
+    );
+    let undated = FearGreed {
+        next_update_at_ms: None,
+        ..index
     };
-    assert_eq!(undated.line(ClockPrefs::default()), "Dec 20 2026");
-    assert_eq!(Summary::of(None), Summary::default());
-    assert_eq!(Summary::default().line(ClockPrefs::default()), "");
+    assert_eq!(
+        session::dated(&undated, ClockPrefs::default()),
+        "Dec 20 2026"
+    );
+    assert_eq!(
+        session::dated(&FearGreed::default(), ClockPrefs::default()),
+        ""
+    );
     assert_eq!(
         Earlier::ALL.map(Earlier::label),
         ["Yesterday", "Last Week", "Last Month"]
