@@ -7,7 +7,6 @@ use serde_json::json;
 use super::{
     session::{self, EMPTY, LOADING, MarketChoice, Readout, UNAVAILABLE},
     settings::{DEFAULT_MARKET, EthosMarketSettings, Style},
-    view,
 };
 use crate::{
     data::ferris::{
@@ -18,6 +17,7 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice,
             ethos_bench::{asked, start, start_losing, trust_range, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
@@ -80,13 +80,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         Style::ALL
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
-    );
-    // Every interval has a label of its own in the menus, not the route's
-    // id.
-    assert!(
-        Interval::ALL
-            .iter()
-            .all(|interval| view::interval_label(*interval) != interval.id())
     );
 }
 

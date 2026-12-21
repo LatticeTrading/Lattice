@@ -9,9 +9,9 @@
 //!   its top left corner its header: the person's badge, which opens the
 //!   picker of the markets ([`super::picker`]), then the interval's and
 //!   the side's, which say what is plotted (`1H`, `Trust`) and open the
-//!   menus of them, as the Chart's timeframe badge does; and under it, a
-//!   line each: the latest price and how far it moved over the series
-//!   (green up, red down);
+//!   menus of them ([`choice_badge`]); and under it, a line each: the
+//!   latest price and how far it moved over the series (green up, red
+//!   down);
 //! - a strip: what was traded in the market over the day, what it holds
 //!   and its person's score (its prices and amounts, in dollars too, in
 //!   its tooltip), then Ethos's credit, which opens the person's page
@@ -24,17 +24,18 @@ use nsh_core::prelude::*;
 use super::{
     picker,
     session::{self, EthosMarketSession, Readout},
-    settings::EthosMarketSettings,
+    settings::{EthosMarketSettings, INTERVAL, SIDE},
 };
 use crate::{
-    data::ferris::ethos::{Interval, SITE_URL, Side},
+    data::ferris::ethos::SITE_URL,
     theme, ui,
     widgets::{
         TabContext,
         common::{
             access,
             accounts::menu_badge,
-            ethos::{self, CREDIT, choice_badge, price_text},
+            choice::choice_badge,
+            ethos::{self, CREDIT, price_text},
             plot::{self, LINE, PlotLook, Times, figure, plot_view},
             request::Standing,
             source_credit,
@@ -51,24 +52,6 @@ const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
-/// The intervals and the sides as their menus list them: each one's id
-/// and what the controls call it.
-const INTERVALS: [(&str, &str); 5] = [
-    ("5m", "5M"),
-    ("15m", "15M"),
-    ("1h", "1H"),
-    ("1d", "1D"),
-    ("1w", "1W"),
-];
-const SIDES: [(&str, &str); 2] = [("trust", "Trust"), ("distrust", "Distrust")];
-
-/// What the controls call `interval`.
-pub(super) fn interval_label(interval: Interval) -> &'static str {
-    INTERVALS
-        .iter()
-        .find(|(id, _)| *id == interval.id())
-        .map_or(interval.id(), |(_, label)| label)
-}
 
 /// The Ethos Market of `session`, as its tab's settings say.
 pub(super) fn market_view(
@@ -138,34 +121,6 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
     let size = session.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
-    let interval = {
-        let tab = tab.clone();
-        choice_badge(
-            "ethos-market-interval",
-            "Interval",
-            &INTERVALS,
-            move || saved.with(|settings| settings.interval().id()),
-            Rc::new(move |id| {
-                if let Some(interval) = Interval::from_id(id) {
-                    tab.save(&saved.get_untracked().with_interval(interval));
-                }
-            }),
-        )
-    };
-    let side = {
-        let tab = tab.clone();
-        choice_badge(
-            "ethos-market-side",
-            "Price",
-            &SIDES,
-            move || saved.with(|settings| settings.side().id()),
-            Rc::new(move |id| {
-                if let Some(side) = Side::from_id(id) {
-                    tab.save(&saved.get_untracked().with_side(side));
-                }
-            }),
-        )
-    };
     let header = view()
         .test_id(&format!("{ID}-header"))
         .absolute()
@@ -177,8 +132,13 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
         .gap(px(GAP))
         .overflow_hidden()
         .child(market_badge(session, tab))
-        .child(interval)
-        .child(side);
+        .child(choice_badge(
+            tab,
+            "ethos-market-interval",
+            &INTERVAL,
+            signal(false),
+        ))
+        .child(choice_badge(tab, "ethos-market-side", &SIDE, signal(false)));
     view()
         .flex_1()
         .min_h(px(0.0))

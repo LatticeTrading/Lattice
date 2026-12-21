@@ -7,13 +7,13 @@ use serde_json::json;
 use super::{
     session::{self, EMPTY, LOADING, PersonChoice, Readout, UNAVAILABLE, UNKNOWN},
     settings::{DEFAULT_USER, EthosScoreSettings, Style},
-    view,
 };
 use crate::{
     data::ferris::ethos::{Markets, People, Person, Reviews, ScoreHistory, ScorePoint, Span},
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice,
             ethos_bench::{
                 UNPROFILED, asked, score_began, start, start_losing, start_unanswered, workspace_of,
             },
@@ -85,11 +85,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
         Style::ALL
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
-    );
-    assert!(
-        Span::ALL
-            .iter()
-            .all(|span| view::span_label(*span) != span.id())
     );
 }
 

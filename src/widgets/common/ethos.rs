@@ -1,20 +1,11 @@
 //! What the widgets that show Ethos Network's data share (the Ethos
 //! Markets, the Ethos Market and the Ethos Score): the words they warn of
 //! a request in ([`WORDS`]; how one is watched and stands is
-//! [`super::request`]'s), how they write a price, an amount, a score and a
-//! level, and a badge over a plot that opens a menu of choices
-//! ([`choice_badge`]).
+//! [`super::request`]'s), and how they write a price, an amount, a score
+//! and a level.
 
-use std::rc::Rc;
-
-use nsh_core::{
-    Checked,
-    overlay::{Align, Placement},
-    prelude::*,
-};
-
-use super::{accounts::menu_badge, figures::NONE, request::Words};
-use crate::{format, theme, ui};
+use super::{figures::NONE, request::Words};
+use crate::format;
 
 /// What the credit calls the source.
 pub(crate) const CREDIT: &str = "Ethos";
@@ -24,9 +15,6 @@ pub(crate) const WORDS: Words = Words {
     last: "this is the last copy of the",
     kept: "showing the last copy",
 };
-/// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
-const MENU_WIDTH: f32 = 96.0;
-const MENU_ROW: f32 = 26.0;
 
 /// What amounts are counted in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,111 +98,6 @@ pub(crate) fn level_label(level: &str) -> String {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => String::new(),
     }
-}
-
-/// A badge over a plot that says which of `choices` (each its id and its
-/// label) is picked and opens the menu of them, as the Chart's timeframe
-/// badge does. `name` is what the badge and its menu are called, `current`
-/// the picked one's id, and `pick` gets the id of the one pressed when it
-/// is another. Test ids: `id` for the badge, `id-menu` for the menu and
-/// `id-<choice>` for a row.
-pub(crate) fn choice_badge(
-    id: &'static str,
-    name: &'static str,
-    choices: &'static [(&'static str, &'static str)],
-    current: impl Fn() -> &'static str + Copy + 'static,
-    pick: Rc<dyn Fn(&'static str)>,
-) -> View {
-    let label = move || {
-        let current = current();
-        choices
-            .iter()
-            .find(|(choice, _)| *choice == current)
-            .map_or(current, |(_, label)| label)
-    };
-    let open = signal(false);
-    let anchor = element_ref();
-    let menu = dynamic(move || {
-        open.get()
-            .then(|| choice_menu(id, name, choices, current, pick.clone(), &anchor, open))
-    });
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("{name} {}", label()))
-        .test_id(id)
-        .tooltip(ui::hint(move || name.to_owned()))
-        .child(
-            text(move || label().to_owned())
-                .number_of_lines(1)
-                .tabular_nums(),
-        )
-        .child(menu)
-}
-
-/// The menu of a [`choice_badge`] below `anchor` (the badge), which `open`
-/// says is open: in an overlay, so it takes its presses wherever it hangs.
-fn choice_menu(
-    id: &'static str,
-    name: &'static str,
-    choices: &'static [(&'static str, &'static str)],
-    current: impl Fn() -> &'static str + Copy + 'static,
-    pick: Rc<dyn Fn(&'static str)>,
-    anchor: &ElementRef,
-    open: Signal<bool>,
-) -> Overlay {
-    let rows = choices.iter().map(move |(choice, label)| {
-        let (choice, label, pick) = (*choice, *label, pick.clone());
-        let picked = move || current() == choice;
-        view()
-            .h(px(MENU_ROW))
-            .w_full()
-            .flex_row()
-            .items_center()
-            .px(px(10.0))
-            .role(AccessibilityRole::Menuitem)
-            .label(label)
-            .accessibility_state(move || AccessibilityState {
-                checked: Some(if picked() {
-                    Checked::True
-                } else {
-                    Checked::False
-                }),
-                ..Default::default()
-            })
-            .test_id(&format!("{id}-{choice}"))
-            .hover(|s| s.bg(theme::SURFACE))
-            .active(|s| s.bg(theme::BORDER))
-            .style_when(picked, |s| s.text_color(theme::ACCENT))
-            .on_press(move || {
-                open.set(false);
-                if current() != choice {
-                    pick(choice);
-                }
-            })
-            .child(text(label).number_of_lines(1).tabular_nums())
-    });
-    overlay()
-        .anchor(anchor)
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(2.0))
-        .on_press_outside(move |_: &Point<Points>| open.set(false))
-        .on_cancel(move || open.set(false))
-        .child(
-            view()
-                .test_id(&format!("{id}-menu"))
-                .min_w(px(MENU_WIDTH))
-                .flex_col()
-                .py(px(4.0))
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .text_size(px(11.0))
-                .text_color(theme::TEXT)
-                .role(AccessibilityRole::Menu)
-                .label(name)
-                .children(rows),
-        )
 }
 
 #[cfg(test)]

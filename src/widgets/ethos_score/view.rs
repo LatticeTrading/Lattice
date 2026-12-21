@@ -23,17 +23,18 @@ use nsh_core::prelude::*;
 use super::{
     picker,
     session::{self, EthosScoreSession, Readout},
-    settings::EthosScoreSettings,
+    settings::{EthosScoreSettings, SPAN},
 };
 use crate::{
-    data::ferris::ethos::{LEVELS, SITE_URL, Span},
+    data::ferris::ethos::{LEVELS, SITE_URL},
     theme, ui,
     widgets::{
         TabContext,
         common::{
             Shared, access,
             accounts::menu_badge,
-            ethos::{self, CREDIT, choice_badge, level_label, score_text},
+            choice::{Choice, choice_badge},
+            ethos::{self, CREDIT, level_label, score_text},
             plot::{self, LINE, PlotLook, Scene, Times, figure, plot_view},
             source_credit,
         },
@@ -52,17 +53,6 @@ const STRIP_HEIGHT: f32 = 29.0;
 /// A level's name at its line: its box's height and its text's size.
 const LEVEL_LABEL: f32 = 12.0;
 const LEVEL_SIZE: f32 = 9.0;
-/// The spans as their menu lists them: each one's id and what the
-/// controls call it.
-const SPANS: [(&str, &str); 4] = [("30d", "30D"), ("90d", "90D"), ("1y", "1Y"), ("all", "All")];
-
-/// What the controls call `span`.
-pub(super) fn span_label(span: Span) -> &'static str {
-    SPANS
-        .iter()
-        .find(|(id, _)| *id == span.id())
-        .map_or(span.id(), |(_, label)| label)
-}
 
 /// A score on the plot's axis and beside its crosshair: whole.
 fn axis_text(score: f64) -> String {
@@ -133,20 +123,6 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
     let size = session.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
-    let span = {
-        let tab = tab.clone();
-        choice_badge(
-            "ethos-score-span",
-            "Span",
-            &SPANS,
-            move || saved.with(|settings| settings.span().id()),
-            Rc::new(move |id| {
-                if let Some(span) = Span::from_id(id) {
-                    tab.save(&saved.get_untracked().with_span(span));
-                }
-            }),
-        )
-    };
     let header = view()
         .test_id(&format!("{ID}-header"))
         .absolute()
@@ -158,7 +134,7 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
         .gap(px(GAP))
         .overflow_hidden()
         .child(person_badge(session, tab))
-        .child(span);
+        .child(choice_badge(tab, "ethos-score-span", &SPAN, signal(false)));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -241,7 +217,7 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
     )
     .test_id(&format!("{ID}-value"));
     let moved = figure(
-        move || saved.with(|settings| span_label(settings.span()).to_owned()),
+        move || saved.with(|settings| settings.span().label().to_owned()),
         move || readout.with(|readout| readout.change.clone()),
         move || readout.with(|readout| readout.sign).color(),
     )
