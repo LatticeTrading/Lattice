@@ -33,11 +33,11 @@ use crate::{
         TabContext,
         common::{
             access,
-            accounts::menu_badge,
             choice::choice_badge,
             ethos::{self, CREDIT, price_text},
             plot::{LINE, PlotLook, Times, figure, plot_block},
             request::Standing,
+            search_picker::picker_badge,
             source_credit,
         },
     },
@@ -56,13 +56,6 @@ pub(super) fn market_view(
     tab: &TabContext<EthosMarketSettings>,
 ) -> View {
     let (standing, listing) = (session.standing, session.listing);
-    // A tab that is not shown has no picker open.
-    let (shown, open) = (tab.shown, session.picking.open);
-    effect(move || {
-        if !shown.get() && open.get_untracked() {
-            open.set(false);
-        }
-    });
     view()
         .test_id(ID)
         .flex_1()
@@ -152,19 +145,16 @@ fn market_badge(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSe
             .with(|markets| Some(markets.as_ref()?.0.market(id)?.name()))
             .unwrap_or_else(|| format!("Market {id}"))
     });
-    let open = session.picking.open;
-    let anchor = element_ref();
-    let panel = {
-        let (session, tab) = (session.clone(), tab.clone());
-        dynamic(move || open.get().then(|| picker::panel(&session, &tab, &anchor)))
-    };
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("Change market: {}", name.get()))
-        .test_id(&format!("{ID}-market"))
-        .tooltip(ui::hint(|| "Market".to_owned()))
-        .child(text(move || name.get()).number_of_lines(1))
-        .child(panel)
+    let (session, tab) = (session.clone(), tab.clone());
+    picker_badge(
+        tab.shown,
+        &format!("{ID}-market"),
+        "Market",
+        "Change market",
+        session.picking.open,
+        name,
+        move |anchor| picker::panel(&session, &tab, anchor),
+    )
 }
 
 /// The strip under the plot: what Ethos's list says of the market, which

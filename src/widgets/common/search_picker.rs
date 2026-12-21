@@ -1,6 +1,7 @@
 //! The picker a widget's badge opens below itself to pick what the widget
 //! shows (the Protocol TVL's protocol, the Ethos Score's person, the Ethos
-//! Market's market), and the search that fills it ([`Search`]).
+//! Market's market), the badge ([`picker_badge`]), and the search that
+//! fills it ([`Search`]).
 //!
 //! The panel ([`Picker::panel`]) is flush blocks, top to bottom:
 //!
@@ -19,7 +20,7 @@ use std::{cell::Cell, fmt::Display, future::Future, rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 
-use super::{LogoStyle, exchange_logo};
+use super::{LogoStyle, accounts::menu_badge, exchange_logo};
 use crate::{
     data::net::ApiError,
     theme,
@@ -129,6 +130,37 @@ where
             body,
         )
     }
+}
+
+/// The badge over a plot that names the one a widget shows (`name`) and
+/// opens the picker of them: `title` is what it picks (`Protocol`, which
+/// its tooltip says), `label` what a press does (`Change protocol`), and
+/// `panel` makes the panel below the badge ([`Picker::panel`]) while
+/// `open` says it is open. Its test id is `id`. `shown` is whether its tab
+/// shows: one that does not has no picker open, or it would be open again
+/// when the tab shows.
+pub(crate) fn picker_badge(
+    shown: Memo<bool>,
+    id: &str,
+    title: &'static str,
+    label: &'static str,
+    open: Signal<bool>,
+    name: Memo<String>,
+    panel: impl Fn(&ElementRef) -> Overlay + 'static,
+) -> View {
+    effect(move || {
+        if !shown.get() && open.get_untracked() {
+            open.set(false);
+        }
+    });
+    let anchor = element_ref();
+    menu_badge(open)
+        .element_ref(&anchor)
+        .label(move || format!("{label}: {}", name.get()))
+        .test_id(id)
+        .tooltip(ui::hint(move || title.to_owned()))
+        .child(text(move || name.get()).number_of_lines(1))
+        .child(dynamic(move || open.get().then(|| panel(&anchor))))
 }
 
 /// A strip under the field saying `content` in small muted text, with the

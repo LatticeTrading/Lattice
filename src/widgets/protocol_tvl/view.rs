@@ -31,9 +31,9 @@ use crate::{
         TabContext,
         common::{
             access,
-            accounts::menu_badge,
             choice::{Choice, choice_badge},
             plot::{LINE, PlotLook, Range, Times, figure, plot_block},
+            search_picker::picker_badge,
             source_credit,
         },
     },
@@ -52,13 +52,6 @@ pub(super) fn tvl_view(
     tab: &TabContext<ProtocolTvlSettings>,
 ) -> View {
     let standing = session.standing;
-    // A tab that is not shown has no picker open.
-    let (shown, open) = (tab.shown, session.search.open);
-    effect(move || {
-        if !shown.get() && open.get_untracked() {
-            open.set(false);
-        }
-    });
     view()
         .test_id(ID)
         .flex_1()
@@ -133,19 +126,16 @@ fn protocol_badge(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvl
         tvl.with(|tvl| tvl.as_ref().map(|tvl| tvl.0.protocol.name.clone()))
             .unwrap_or_else(|| saved.with(|settings| session::titled(settings.protocol())))
     });
-    let open = session.search.open;
-    let anchor = element_ref();
-    let panel = {
-        let (session, tab) = (session.clone(), tab.clone());
-        dynamic(move || open.get().then(|| picker::panel(&session, &tab, &anchor)))
-    };
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("Change protocol: {}", name.get()))
-        .test_id(&format!("{ID}-protocol"))
-        .tooltip(ui::hint(|| "Protocol".to_owned()))
-        .child(text(move || name.get()).number_of_lines(1))
-        .child(panel)
+    let (session, tab) = (session.clone(), tab.clone());
+    picker_badge(
+        tab.shown,
+        &format!("{ID}-protocol"),
+        "Protocol",
+        "Change protocol",
+        session.search.open,
+        name,
+        move |anchor| picker::panel(&session, &tab, anchor),
+    )
 }
 
 /// The strip under the plot: the chains the value is on, which take what

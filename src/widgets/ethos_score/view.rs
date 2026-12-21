@@ -32,10 +32,10 @@ use crate::{
         TabContext,
         common::{
             Shared, access,
-            accounts::menu_badge,
             choice::{Choice, choice_badge},
             ethos::{self, CREDIT, level_label, score_text},
             plot::{self, LINE, PlotLook, Scene, Times, figure, plot_block},
+            search_picker::picker_badge,
             source_credit,
         },
     },
@@ -62,13 +62,6 @@ pub(super) fn score_view(
     tab: &TabContext<EthosScoreSettings>,
 ) -> View {
     let (standing, person) = (session.standing, session.person);
-    // A tab that is not shown has no picker open.
-    let (shown, open) = (tab.shown, session.search.open);
-    effect(move || {
-        if !shown.get() && open.get_untracked() {
-            open.set(false);
-        }
-    });
     view()
         .test_id(ID)
         .flex_1()
@@ -213,19 +206,16 @@ fn person_badge(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSett
             })
             .unwrap_or_else(|| saved.with(|settings| settings.user().to_owned()))
     });
-    let open = session.search.open;
-    let anchor = element_ref();
-    let panel = {
-        let (session, tab) = (session.clone(), tab.clone());
-        dynamic(move || open.get().then(|| picker::panel(&session, &tab, &anchor)))
-    };
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("Change person: {}", name.get()))
-        .test_id(&format!("{ID}-person"))
-        .tooltip(ui::hint(|| "Person".to_owned()))
-        .child(text(move || name.get()).number_of_lines(1))
-        .child(panel)
+    let (session, tab) = (session.clone(), tab.clone());
+    picker_badge(
+        tab.shown,
+        &format!("{ID}-person"),
+        "Person",
+        "Change person",
+        session.search.open,
+        name,
+        move |anchor| picker::panel(&session, &tab, anchor),
+    )
 }
 
 /// The strip under the plot: what Ethos says of the person, which takes
