@@ -33,10 +33,11 @@ use crate::{
         common::{
             Shared, access,
             choice::{Choice, choice_badge},
+            credit_strip,
             ethos::{self, CREDIT, level_label, score_text},
             plot::{self, LINE, PlotLook, Scene, Times, figure, plot_block},
             search_picker::picker_badge,
-            source_credit,
+            source_credit, strip_cell,
         },
     },
 };
@@ -45,8 +46,6 @@ use crate::{
 const ID: &str = "ethos-score";
 /// How many figures' lines are under the header.
 const FIGURES: usize = 2;
-/// The strip under the plot: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 /// A level's name at its line: its box's height and its text's size.
 const LEVEL_LABEL: f32 = 12.0;
 const LEVEL_SIZE: f32 = 9.0;
@@ -238,26 +237,8 @@ fn strip(session: &Rc<EthosScoreSession>) -> View {
             )
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .test_id(&format!("{ID}-person-details"))
-                .child(text(line).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(source_credit(CREDIT, page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(line).tabular_nums()).test_id(&format!("{ID}-person-details")),
+        source_credit(CREDIT, page).test_id(&format!("{ID}-credit")),
+    )
 }

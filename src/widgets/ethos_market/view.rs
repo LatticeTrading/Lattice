@@ -34,11 +34,12 @@ use crate::{
         common::{
             access,
             choice::choice_badge,
+            credit_strip,
             ethos::{self, CREDIT, price_text},
             plot::{LINE, PlotLook, Times, figure, plot_block},
             request::Standing,
             search_picker::picker_badge,
-            source_credit,
+            source_credit, strip_cell,
         },
     },
 };
@@ -47,8 +48,6 @@ use crate::{
 const ID: &str = "ethos-market";
 /// How many figures' lines are under the header.
 const FIGURES: usize = 2;
-/// The strip under the plot: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 
 /// The Ethos Market of `session`, as its tab's settings say.
 pub(super) fn market_view(
@@ -198,27 +197,10 @@ fn strip(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>
                 .unwrap_or_else(|| markets.0.credit.source_url.clone())
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .tooltip(ui::hint(detail))
-                .test_id(&format!("{ID}-details"))
-                .child(text(line).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(source_credit(CREDIT, page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(line).tabular_nums())
+            .tooltip(ui::hint(detail))
+            .test_id(&format!("{ID}-details")),
+        source_credit(CREDIT, page).test_id(&format!("{ID}-credit")),
+    )
 }

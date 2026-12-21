@@ -4,9 +4,10 @@
 //! ([`search_picker`]), one of a few things its settings pick between,
 //! with the settings row, the bar's select and the badge over a plot that
 //! pick it ([`choice`]), double clicks, wheel steps, a canvas pen, the
-//! credit of an outside source of data ([`source_credit`]), what the
-//! widgets that draw order books share ([`books`]), what the ones that
-//! plot a series over time do ([`plot`]), what the ones that show an
+//! strip under a widget that ends in the credit of an outside source of
+//! data ([`credit_strip`], [`source_credit`]), what the widgets that draw
+//! order books share ([`books`]), what the ones that plot a series over
+//! time do ([`plot`]), what the ones that show an
 //! account do ([`accounts`]), and for the ones that show an outside
 //! source's data: how a request watched through Ferris is followed and
 //! stands ([`request`]), how a figure there is none of reads and how one
@@ -64,7 +65,7 @@ pub(crate) use self::{
     market_tags::{market_tags, tag_segment, tag_text},
     number_field::number_field,
     pen::{FONT, Pen, SMALL_FONT, width_of},
-    source_credit::source_credit,
+    source_credit::{credit_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
 pub(crate) use crate::data::{Keyed, Shared};

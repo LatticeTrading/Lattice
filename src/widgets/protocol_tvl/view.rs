@@ -32,9 +32,10 @@ use crate::{
         common::{
             access,
             choice::{Choice, choice_badge},
+            credit_strip,
             plot::{LINE, PlotLook, Range, Times, figure, plot_block},
             search_picker::picker_badge,
-            source_credit,
+            source_credit, strip_cell,
         },
     },
 };
@@ -43,8 +44,6 @@ use crate::{
 const ID: &str = "protocol-tvl";
 /// How many figures' lines are under the header.
 const FIGURES: usize = 2;
-/// The strip under the plot: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 
 /// The Protocol TVL of `session`, as its tab's settings say.
 pub(super) fn tvl_view(
@@ -165,27 +164,10 @@ fn strip(session: &Rc<ProtocolTvlSession>) -> View {
                 .map_or_else(|| SOURCE_URL.to_owned(), |tvl| tvl.0.source_url.clone())
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .tooltip(ui::hint(detail))
-                .test_id(&format!("{ID}-chains"))
-                .child(text(chains).min_w(px(0.0)).truncate()),
-        )
-        .child(source_credit("DefiLlama", page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(chains))
+            .tooltip(ui::hint(detail))
+            .test_id(&format!("{ID}-chains")),
+        source_credit("DefiLlama", page).test_id(&format!("{ID}-credit")),
+    )
 }

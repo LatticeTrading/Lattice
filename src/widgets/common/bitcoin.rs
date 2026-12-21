@@ -22,8 +22,10 @@ use nsh_core::prelude::*;
 
 use crate::{
     data::ferris::bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
-    format, theme,
-    widgets::common::{choice::Choice, figures::NONE, request::Words, source_credit},
+    format,
+    widgets::common::{
+        choice::Choice, credit_strip, figures::NONE, request::Words, source_credit, strip_cell,
+    },
 };
 
 /// The words the Bitcoin widgets warn of a request in.
@@ -32,8 +34,6 @@ pub(crate) const WORDS: Words = Words {
     last: "showing the last",
     kept: "showing what last came",
 };
-/// The strip under a widget: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 
 /// A figure without the zeros its decimals end in (`0.500` reads `0.5`).
 fn trimmed(figure: String) -> String {
@@ -233,33 +233,13 @@ pub(crate) fn strip(
     says: impl Fn() -> String + 'static,
     page: impl Fn() -> Option<String> + 'static,
 ) -> View {
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .test_id(&format!("{id}-summary"))
-                .child(text(says).min_w(px(0.0)).truncate().tabular_nums()),
-        )
-        .child(
-            source_credit(SOURCE, move || {
-                page().unwrap_or_else(|| SOURCE_URL.to_owned())
-            })
-            .test_id(&format!("{id}-credit")),
-        )
+    credit_strip(
+        strip_cell(text(says).tabular_nums()).test_id(&format!("{id}-summary")),
+        source_credit(SOURCE, move || {
+            page().unwrap_or_else(|| SOURCE_URL.to_owned())
+        })
+        .test_id(&format!("{id}-credit")),
+    )
 }
 
 #[cfg(test)]

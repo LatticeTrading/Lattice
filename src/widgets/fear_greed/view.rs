@@ -38,10 +38,11 @@ use crate::{
         TabContext,
         common::{
             choice::{Choice, choice_badge},
+            credit_strip,
             figures::NONE,
             plot::{self, LINE, PlotLook, Range, Times, figure, plot_block},
             request::Standing,
-            source_credit,
+            source_credit, strip_cell,
         },
     },
 };
@@ -56,8 +57,6 @@ const SIDE_WIDTH: f32 = 236.0;
 const BAND_HEIGHT: f32 = 112.0;
 /// How many figures' lines are under the header.
 const FIGURES: usize = 2;
-/// The strip under the body: 28 and its line.
-const STRIP_HEIGHT: f32 = 29.0;
 /// How strong a class's band is tinted across the plot, and its name.
 const BAND_TINT: f32 = 0.08;
 const BAND_NAME: f32 = 0.85;
@@ -343,30 +342,12 @@ fn strip(session: &Rc<FearGreedSession>) -> View {
                 .map_or_else(|| SOURCE_URL.to_owned(), |index| index.0.source_url.clone())
         })
     };
-    view()
-        .h(px(STRIP_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .child(
-            view()
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .tooltip(ui::hint(|| {
-                    "One reading a UTC day, from 0 (extreme fear) to 100 (extreme greed)."
-                        .to_owned()
-                }))
-                .test_id(&format!("{ID}-dated"))
-                .child(text(dated).min_w(px(0.0)).truncate()),
-        )
-        .child(source_credit(SOURCE, page).test_id(&format!("{ID}-credit")))
+    credit_strip(
+        strip_cell(text(dated))
+            .tooltip(ui::hint(|| {
+                "One reading a UTC day, from 0 (extreme fear) to 100 (extreme greed).".to_owned()
+            }))
+            .test_id(&format!("{ID}-dated")),
+        source_credit(SOURCE, page).test_id(&format!("{ID}-credit")),
+    )
 }
