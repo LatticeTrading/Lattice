@@ -43,7 +43,7 @@ use crate::{
         common::{
             accounts::menu_badge,
             figures::NONE,
-            plot::{self, LINE, PlotLook, Times, plot_view},
+            plot::{self, LINE, PlotLook, Times, figure, plot_view},
             request::Standing,
             source_credit,
         },
@@ -307,37 +307,38 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
         Some(band) => tint(band).get(),
         None => theme::TEXT_MUTED.get(),
     };
-    let reading = line()
-        .test_id(&format!("{ID}-reading"))
-        .child(name(move || {
+    let reading = figure(
+        move || {
             read.with(|(shown, pointed)| match shown {
                 Some(shown) if *pointed => shown.day(),
                 _ => "Latest".to_owned(),
             })
-        }))
-        .child(
-            figure(move || {
-                read.with(|(shown, _)| {
-                    shown
-                        .as_ref()
-                        .map_or_else(|| NONE.to_owned(), |shown| shown.text.clone())
-                })
+        },
+        move || {
+            read.with(|(shown, _)| {
+                shown
+                    .as_ref()
+                    .map_or_else(|| NONE.to_owned(), |shown| shown.text.clone())
             })
+        },
+        ink,
+    )
+    .test_id(&format!("{ID}-reading"))
+    // What the reading is called, after it on its line and written alike.
+    .child(
+        text(move || read.with(|(shown, _)| shown.as_ref().map_or("", Shown::label).to_owned()))
+            .flex_none()
+            .number_of_lines(1)
+            .tabular_nums()
+            .font_weight(FontWeight::MEDIUM)
             .text_color(ink),
-        )
-        .child(
-            figure(move || {
-                read.with(|(shown, _)| shown.as_ref().map_or("", Shown::label).to_owned())
-            })
-            .text_color(ink),
-        );
-    let change = line()
-        .test_id(&format!("{ID}-change"))
-        .child(name(move || range.get().label().to_owned()))
-        .child(
-            figure(move || moved.with(|moved| moved.change.clone()))
-                .text_color(move || moved.with(|moved: &Moved| moved.sign).color()),
-        );
+    );
+    let change = figure(
+        move || range.get().label().to_owned(),
+        move || moved.with(|moved| moved.change.clone()),
+        move || moved.with(|moved: &Moved| moved.sign).color(),
+    )
+    .test_id(&format!("{ID}-change"));
     view()
         .absolute()
         .left(px(left))
@@ -346,33 +347,6 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
         .text_size(px(FIGURE_SIZE))
         .child(reading)
         .child(change)
-}
-
-/// One line of figures.
-fn line() -> View {
-    view()
-        .h(px(LINE))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-}
-
-/// What a line's figure is, in faint text.
-fn name(read: impl Fn() -> String + 'static) -> Text {
-    text(read)
-        .flex_none()
-        .number_of_lines(1)
-        .text_color(theme::TEXT_FAINT)
-}
-
-/// A figure of a line.
-fn figure(read: impl Fn() -> String + 'static) -> Text {
-    text(read)
-        .flex_none()
-        .number_of_lines(1)
-        .tabular_nums()
-        .font_weight(FontWeight::MEDIUM)
 }
 
 /// The badge that says the range plotted and opens the menu of them.
