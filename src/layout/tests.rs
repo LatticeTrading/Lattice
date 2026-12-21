@@ -266,6 +266,24 @@ fn responder_survives_live_updates_and_commits_on_release() {
 }
 
 #[test]
+fn a_press_on_a_close_closes_its_tab_or_its_pane() {
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(px(1280.0), px(900.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<Harness>())
+    })
+    .unwrap();
+    app.wait_for("Tabs 1: 1[1*] 2[2*]").unwrap();
+    // A tab's `×` closes the tab and leaves its pane, empty; it is not the
+    // tab, whose press would only show it.
+    app.press("id:pane-tab-close-1-1").unwrap();
+    app.wait_for("Tabs 1: 1[] 2[2*]").unwrap();
+    // A pane's closes the pane with what it holds.
+    app.press("id:pane-close-2").unwrap();
+    app.wait_for("Tabs 1: 1[]").unwrap();
+    assert!(!app.screen().matches("id:pane-2").unwrap());
+}
+
+#[test]
 fn a_dragged_tab_goes_to_another_pane_or_another_place_among_its_tabs() {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(px(1280.0), px(900.0)),
@@ -487,7 +505,7 @@ fn a_narrow_pane_keeps_its_controls_and_scrolls_its_tabs() {
 
     // The controls are whole, at the pane's right edge.
     let mut left = pane_right - 1.0;
-    for control in ["pane-move-1", "pane-settings-1"] {
+    for control in ["pane-close-1", "pane-move-1", "pane-settings-1"] {
         let (x, width) = span(&app, control);
         assert_eq!(width, 32.0, "{control}");
         assert!(x + width <= left && x > pane_left, "{control} at {x}");
