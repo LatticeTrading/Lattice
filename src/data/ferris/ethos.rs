@@ -350,13 +350,11 @@ impl MarketCandles {
             .get("candles")
             .and_then(Value::as_array)
             .ok_or_else(|| ApiError::invalid_response("the reply lists no candles"))?;
-        let mut candles: Vec<Candle> = Vec::with_capacity(rows.len());
-        for bar in rows.iter().filter_map(Candle::from_value) {
-            // Oldest first, as the plot reads a series.
-            if candles.last().is_none_or(|last| bar.time > last.time) {
-                candles.push(bar);
-            }
-        }
+        let mut candles: Vec<Candle> = rows.iter().filter_map(Candle::from_value).collect();
+        // Oldest first, as the plot reads a series, whatever the reply's
+        // order; of two bars at one time the first sent stays.
+        candles.sort_by(|a, b| a.time.total_cmp(&b.time));
+        candles.dedup_by(|later, earlier| later.time == earlier.time);
         Ok(Self {
             candles,
             stale: stale(reply),
@@ -818,8 +816,8 @@ mod tests {
             ],
         }))
         .unwrap();
-        // A bar no later than the one before, or without a price, is left
-        // out; times are whole seconds.
+        // A second bar at one time, or one without a price, is left out;
+        // times are whole seconds.
         assert_eq!(candles.candles.len(), 3);
         let first = candles.candles[0];
         assert_eq!(
@@ -828,6 +826,30 @@ mod tests {
         );
         assert_eq!(candles.candles[1].close, 0.5022094884455364);
         assert_eq!(candles.candles[2].low, 0.4052010496528451);
+
+        // Whatever order the reply sends them in, the bars read oldest
+        // first, and of two at one time the first sent stays.
+        for rows in [
+            json!([
+                [3_000, 3.0, 3.0, 3.0, 3.0, null],
+                [2_000, 2.0, 2.0, 2.0, 2.0, null],
+                [1_000, 1.0, 1.0, 1.0, 1.0, null]
+            ]),
+            json!([
+                [2_000, 2.0, 2.0, 2.0, 2.0, null],
+                [3_000, 3.0, 3.0, 3.0, 3.0, null],
+                [1_000, 1.0, 1.0, 1.0, 1.0, null],
+                [2_000, 9.0, 9.0, 9.0, 9.0, null]
+            ]),
+        ] {
+            let read = MarketCandles::read(&json!({ "candles": rows })).unwrap();
+            let bars: Vec<(f64, f64)> = read
+                .candles
+                .iter()
+                .map(|bar| (bar.time, bar.close))
+                .collect();
+            assert_eq!(bars, [(1_000.0, 1.0), (2_000.0, 2.0), (3_000.0, 3.0)]);
+        }
 
         // A market Ethos does not have: no bars, no error.
         let none = MarketCandles::read(&json!({ "marketId": 99999, "candles": [] })).unwrap();
