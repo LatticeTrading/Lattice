@@ -284,7 +284,7 @@ fn strip(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>
                 .0
                 .market(id)
                 .and_then(|market| market.subject.as_ref()?.profile_url.clone())
-                .unwrap_or_else(|| markets.0.source_url.clone())
+                .unwrap_or_else(|| markets.0.credit.source_url.clone())
         })
     };
     view()

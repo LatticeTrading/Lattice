@@ -78,6 +78,7 @@ pub mod market_stats;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
+mod reply;
 pub mod trades;
 pub mod universe;
 mod venues;
@@ -85,6 +86,7 @@ mod venues;
 use std::{rc::Rc, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 pub use candles::{Candle, CandleFeed, Timeframe};
 pub use capabilities::{
@@ -100,6 +102,7 @@ pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_sc
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
 pub use protocol::{ALL_MARKETS, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
+pub use reply::Credit;
 pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
@@ -194,7 +197,8 @@ impl Operation {
 /// Each service module owns its part of the client (`impl Ferris` in
 /// `capabilities.rs`, `catalog.rs`, `market_stats.rs`, `trades.rs`,
 /// `liquidations.rs`, `candles.rs`, `order_book.rs`, `price_pair.rs`): a
-/// polled one makes its queries with [`Self::post_query`], a streaming one
+/// polled one makes its queries with [`Self::post_query`], or with
+/// [`Self::get_query`] for a route Ferris proxies, a streaming one
 /// keeps its feeds in its own hub of `feeds`, so a new service adds no
 /// field here.
 #[derive(Clone)]
@@ -309,6 +313,24 @@ impl Ferris {
             async move { decode(http.send::<R>(request?).await?) }
         })
         .refresh_every(refresh)
+    }
+
+    /// A shared `GET` of `path` under `key`, its reply read by `read`: what
+    /// every service Ferris proxies asks (DefiLlama, Ethos, the Fear & Greed
+    /// Index, Bitcoin's network). A `path` that is an error is what each
+    /// fetch fails with, unasked. How often it is asked again is the
+    /// caller's to chain.
+    fn get_query<T: 'static>(
+        &self,
+        key: impl Into<String>,
+        path: Result<String, ApiError>,
+        read: fn(&Value) -> Result<T, ApiError>,
+    ) -> QuerySpec<T> {
+        let http = self.http.clone();
+        QuerySpec::new(key, move || {
+            let (http, path) = (http.clone(), path.clone());
+            async move { read(&http.get::<Value>(&path?).await?) }
+        })
     }
 
     /// Subscribes to a live topic on the shared socket.

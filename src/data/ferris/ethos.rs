@@ -49,7 +49,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Candle, Ferris};
+use super::{
+    Candle, Credit, Ferris,
+    reply::{Site, number, stale, string},
+};
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
 /// How often the watched markets are asked again.
@@ -62,6 +65,11 @@ pub const PEOPLE_REFRESH: Duration = Duration::from_secs(10 * 60);
 /// Ethos's site: where a view sends its reader when a reply names no page
 /// of its own, and what every page a press opens must be under.
 pub const SITE_URL: &str = "https://app.ethos.network";
+/// The site the data is credited to.
+const SITE: Site = Site {
+    within: SITE_URL,
+    home: SITE_URL,
+};
 /// The code Ferris answers a userkey nobody has with (`404`).
 pub const NOT_FOUND: &str = "NOT_FOUND";
 /// The most markets Ferris sends in one reply, which is what is asked for.
@@ -143,7 +151,7 @@ impl Person {
             profile_url: value
                 .get("profileUrl")
                 .and_then(Value::as_str)
-                .and_then(page_of)
+                .and_then(|page| SITE.page(page))
                 .map(str::to_owned),
             reviews: reviews.map(|reviews| Reviews {
                 positive: count(reviews, "positive"),
@@ -227,12 +235,7 @@ pub struct Markets {
     pub volume_24h: Option<f64>,
     /// What one WHUF is worth in US dollars.
     pub whuf_usd: Option<f64>,
-    /// When Ferris got them from Ethos, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
-    /// Ferris is serving its last good copy: Ethos did not answer.
-    pub stale: bool,
-    /// The page of Ethos they are credited to.
-    pub source_url: String,
+    pub credit: Credit,
 }
 
 impl Markets {
@@ -248,9 +251,7 @@ impl Markets {
             backing: number(summary, "backing"),
             volume_24h: number(summary, "volume24h"),
             whuf_usd: number(reply, "whufUsd").filter(|rate| *rate > 0.0),
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: stale(reply),
-            source_url: source_url(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 
@@ -383,7 +384,7 @@ impl Profile {
         Ok(Self {
             person,
             stale: stale(reply),
-            source_url: source_url(reply),
+            source_url: SITE.source_url(reply),
         })
     }
 
@@ -495,46 +496,6 @@ impl People {
     }
 }
 
-/// The finite number `value` holds as `name`.
-fn number(value: &Value, name: &str) -> Option<f64> {
-    value
-        .get(name)?
-        .as_f64()
-        .filter(|number| number.is_finite())
-}
-
-/// The text `value` holds as `name`, when it says anything.
-fn string(value: &Value, name: &str) -> Option<String> {
-    let text = value.get(name)?.as_str()?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-/// Whether `reply` is Ferris's last good copy.
-fn stale(reply: &Value) -> bool {
-    reply.get("stale").and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// `page` while it is a page of Ethos's site: what a press opens outside
-/// the app is never taken from a reply unchecked.
-fn page_of(page: &str) -> Option<&str> {
-    let within = page == SITE_URL
-        || page
-            .strip_prefix(SITE_URL)
-            .is_some_and(|rest| rest.starts_with('/'));
-    (within && !page.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(page)
-}
-
-/// The page a reply is credited to: its `sourceUrl` while that is a page
-/// of Ethos's site, else the site.
-fn source_url(reply: &Value) -> String {
-    reply
-        .get("sourceUrl")
-        .and_then(Value::as_str)
-        .and_then(page_of)
-        .unwrap_or(SITE_URL)
-        .to_owned()
-}
-
 /// `userkey` as one segment of a path: everything but letters, digits and
 /// `-._~` percent-encoded (its colons too, which Ferris reads either way).
 fn encoded(userkey: &str) -> String {
@@ -569,6 +530,15 @@ fn candles_path(market: u64, interval: Interval, side: Side) -> String {
     )
 }
 
+/// The path of `rest` (from `/`, or nothing) under the person `userkey`
+/// names; an error for no userkey.
+fn user_path(userkey: &str, rest: &str) -> Result<String, ApiError> {
+    if userkey.is_empty() {
+        return Err(ApiError::invalid_request("no user to ask Ethos for"));
+    }
+    Ok(format!("/v1/ethos/users/{}{rest}", encoded(userkey)))
+}
+
 /// The path of a search for the people `text` finds.
 fn people_path(text: &str) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -581,17 +551,14 @@ impl Ferris {
     /// Every reputation market: shared by everything listing them, and
     /// asked again every [`MARKETS_REFRESH`] while watched.
     pub fn ethos_markets_query(&self) -> QuerySpec<Markets> {
-        let (http, path) = (self.http.clone(), markets_path());
-        QuerySpec::new(format!("ferris:ethos:{path}"), move || {
-            let (http, path) = (http.clone(), path.clone());
-            async move { Markets::read(&http.get::<Value>(&path).await?) }
-        })
-        .refresh_every(MARKETS_REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: "Ethos markets".to_owned(),
-            detail: "Every reputation market".to_owned(),
-        })
+        let path = markets_path();
+        self.get_query(format!("ferris:ethos:{path}"), Ok(path), Markets::read)
+            .refresh_every(MARKETS_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: "Ethos markets".to_owned(),
+                detail: "Every reputation market".to_owned(),
+            })
     }
 
     /// Watches every reputation market.
@@ -608,17 +575,15 @@ impl Ferris {
         interval: Interval,
         side: Side,
     ) -> QuerySpec<MarketCandles> {
-        let (http, path) = (self.http.clone(), candles_path(market, interval, side));
-        QuerySpec::new(format!("ferris:ethos:{path}"), move || {
-            let (http, path) = (http.clone(), path.clone());
-            async move { MarketCandles::read(&http.get::<Value>(&path).await?) }
-        })
-        .refresh_every(CANDLES_REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: format!("Ethos market {market}"),
-            detail: format!("{} price · {}", side.label(), interval.id()),
-        })
+        let path = candles_path(market, interval, side);
+        let key = format!("ferris:ethos:{path}");
+        self.get_query(key, Ok(path), MarketCandles::read)
+            .refresh_every(CANDLES_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos market {market}"),
+                detail: format!("{} price · {}", side.label(), interval.id()),
+            })
     }
 
     /// Watches the price of `side` in the market numbered `market`.
@@ -635,24 +600,15 @@ impl Ferris {
     /// The person `userkey` names: shared by everything showing them, and
     /// asked again every [`PEOPLE_REFRESH`] while watched.
     pub fn ethos_user_query(&self, userkey: &str) -> QuerySpec<Profile> {
-        let (http, userkey) = (self.http.clone(), normalized(userkey));
-        let path = format!("/v1/ethos/users/{}", encoded(&userkey));
-        let named = userkey.clone();
-        QuerySpec::new(format!("ferris:ethos:user:{userkey}"), move || {
-            let (http, path, empty) = (http.clone(), path.clone(), userkey.is_empty());
-            async move {
-                if empty {
-                    return Err(ApiError::invalid_request("no user to ask Ethos for"));
-                }
-                Profile::read(&http.get::<Value>(&path).await?)
-            }
-        })
-        .refresh_every(PEOPLE_REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: format!("Ethos {named}"),
-            detail: "Profile".to_owned(),
-        })
+        let userkey = normalized(userkey);
+        let path = user_path(&userkey, "");
+        self.get_query(format!("ferris:ethos:user:{userkey}"), path, Profile::read)
+            .refresh_every(PEOPLE_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos {userkey}"),
+                detail: "Profile".to_owned(),
+            })
     }
 
     /// Watches the person `userkey` names.
@@ -664,29 +620,16 @@ impl Ferris {
     /// everything charting it, and asked again every [`PEOPLE_REFRESH`]
     /// while watched.
     pub fn ethos_score_query(&self, userkey: &str, span: Span) -> QuerySpec<ScoreHistory> {
-        let (http, userkey) = (self.http.clone(), normalized(userkey));
-        let path = format!(
-            "/v1/ethos/users/{}/score-history?duration={}",
-            encoded(&userkey),
-            span.id()
-        );
-        let named = userkey.clone();
+        let userkey = normalized(userkey);
+        let path = user_path(&userkey, &format!("/score-history?duration={}", span.id()));
         let key = format!("ferris:ethos:score:{userkey}:{}", span.id());
-        QuerySpec::new(key, move || {
-            let (http, path, empty) = (http.clone(), path.clone(), userkey.is_empty());
-            async move {
-                if empty {
-                    return Err(ApiError::invalid_request("no user to ask Ethos for"));
-                }
-                ScoreHistory::read(&http.get::<Value>(&path).await?)
-            }
-        })
-        .refresh_every(PEOPLE_REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: format!("Ethos {named}"),
-            detail: format!("Score history · {}", span.id()),
-        })
+        self.get_query(key, path, ScoreHistory::read)
+            .refresh_every(PEOPLE_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos {userkey}"),
+                detail: format!("Score history · {}", span.id()),
+            })
     }
 
     /// Watches the score of the person `userkey` names over `span`.
@@ -698,18 +641,15 @@ impl Ferris {
     /// served for [`PEOPLE_REFRESH`] without asking again. Ferris refuses a
     /// text shorter than [`SEARCH_MIN`] characters; ask for none.
     pub fn ethos_people_query(&self, text: &str) -> QuerySpec<People> {
-        let (http, text) = (self.http.clone(), text.trim().to_owned());
-        let path = people_path(&text);
-        QuerySpec::new(format!("ferris:ethos:{path}"), move || {
-            let (http, path) = (http.clone(), path.clone());
-            async move { People::read(&http.get::<Value>(&path).await?) }
-        })
-        .fresh_for(PEOPLE_REFRESH)
-        .subject(Subject {
-            exchange: String::new(),
-            name: "Ethos people".to_owned(),
-            detail: format!("\"{text}\""),
-        })
+        let text = text.trim();
+        let path = people_path(text);
+        self.get_query(format!("ferris:ethos:{path}"), Ok(path), People::read)
+            .fresh_for(PEOPLE_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: "Ethos people".to_owned(),
+                detail: format!("\"{text}\""),
+            })
     }
 }
 
@@ -808,10 +748,13 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(markets.markets.len(), 3);
-        assert!(markets.stale);
+        assert!(markets.credit.stale);
         assert_eq!(markets.whuf_usd, Some(0.646));
         assert_eq!((markets.backing, markets.volume_24h), (Some(4512.33), None));
-        assert_eq!(markets.source_url, "https://app.ethos.network/markets");
+        assert_eq!(
+            markets.credit.source_url,
+            "https://app.ethos.network/markets"
+        );
 
         let first = markets.market(20).unwrap();
         assert_eq!(first.name(), "Brandon S");
@@ -853,8 +796,8 @@ mod tests {
         // No list at all is the only failure.
         assert!(Markets::read(&json!({ "total": 3 })).is_err());
         let empty = Markets::read(&json!({ "markets": [], "whufUsd": 0 })).unwrap();
-        assert_eq!((empty.whuf_usd, empty.stale), (None, false));
-        assert_eq!(empty.source_url, SITE_URL);
+        assert_eq!((empty.whuf_usd, empty.credit.stale), (None, false));
+        assert_eq!(empty.credit.source_url, SITE_URL);
     }
 
     #[test]

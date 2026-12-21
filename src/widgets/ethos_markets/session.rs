@@ -209,7 +209,7 @@ impl EthosMarketsSession {
         let standing = computed(move || {
             feed.with(|state| {
                 Standing::of(
-                    state.data.as_deref().map(|list| list.stale),
+                    state.data.as_deref().map(|list| list.credit.stale),
                     state.error.as_ref(),
                 )
             })

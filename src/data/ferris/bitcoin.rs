@@ -55,7 +55,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::Ferris;
+use super::{
+    Credit, Ferris,
+    reply::{Site, number, string},
+};
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
 /// How often watched fees and the watched mempool are asked again.
@@ -69,6 +72,11 @@ pub const CHART_REFRESH: Duration = Duration::from_secs(10 * 60);
 pub const SOURCE: &str = "mempool.space";
 /// Where a view sends its reader when a reply names no page of its own.
 pub const SOURCE_URL: &str = "https://mempool.space";
+/// The site the data is credited to.
+const SITE: Site = Site {
+    within: SOURCE_URL,
+    home: SOURCE_URL,
+};
 /// The satoshis in a bitcoin.
 pub const SATS_PER_BTC: f64 = 100_000_000.0;
 /// The virtual bytes a block holds.
@@ -193,52 +201,6 @@ impl Period {
     }
 }
 
-/// What every reply says of itself.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Credit {
-    /// When Ferris got it from mempool.space, in Unix milliseconds.
-    pub fetched_at_ms: Option<f64>,
-    /// Ferris is serving its last good copy: mempool.space did not answer.
-    pub stale: bool,
-    /// The page of mempool.space the reply is credited to.
-    pub source_url: String,
-}
-
-impl Default for Credit {
-    fn default() -> Self {
-        Self {
-            fetched_at_ms: None,
-            stale: false,
-            source_url: SOURCE_URL.to_owned(),
-        }
-    }
-}
-
-impl Credit {
-    /// What `reply` says of itself. Its page is its `sourceUrl` while that
-    /// is a page of mempool.space's site (what a press opens outside the
-    /// app is never taken from a reply unchecked), else the site.
-    fn read(reply: &Value) -> Self {
-        let source_url = reply
-            .get("sourceUrl")
-            .and_then(Value::as_str)
-            .filter(|page| {
-                *page == SOURCE_URL
-                    || page
-                        .strip_prefix(SOURCE_URL)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-            .filter(|page| !page.chars().any(|c| c.is_whitespace() || c.is_control()))
-            .unwrap_or(SOURCE_URL)
-            .to_owned();
-        Self {
-            fetched_at_ms: number(reply, "fetchedAt"),
-            stale: reply.get("stale").and_then(Value::as_bool).unwrap_or(false),
-            source_url,
-        }
-    }
-}
-
 /// The fee rates mempool.space recommends, in sat/vB.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recommended {
@@ -333,7 +295,7 @@ impl Fees {
                 .flatten()
                 .filter_map(ProjectedBlock::read)
                 .collect(),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -375,7 +337,7 @@ impl Mempool {
             vsize,
             total_fee: amount(reply, "totalFee"),
             histogram,
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 
@@ -440,7 +402,7 @@ impl MempoolHistory {
         points.dedup_by(|later, earlier| later.time_ms == earlier.time_ms);
         Ok(Self {
             points,
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -504,7 +466,7 @@ impl Hashrate {
             retargets,
             current_hashrate: amount(reply, "currentHashrate"),
             current_difficulty: amount(reply, "currentDifficulty"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -554,7 +516,7 @@ impl Epoch {
             previous_change_percent: number(reply, "previousChangePercent"),
             next_retarget_height: amount(reply, "nextRetargetHeight"),
             avg_block_time_ms: amount(reply, "avgBlockTimeMs"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
 }
@@ -616,17 +578,9 @@ impl Pools {
             pools: rows.iter().filter_map(Pool::read).collect(),
             block_count: amount(reply, "blockCount"),
             estimated_hashrate: amount(reply, "estimatedHashrate"),
-            credit: Credit::read(reply),
+            credit: Credit::read(reply, &SITE),
         })
     }
-}
-
-/// The finite number `value` holds as `name`.
-fn number(value: &Value, name: &str) -> Option<f64> {
-    value
-        .get(name)?
-        .as_f64()
-        .filter(|number| number.is_finite())
 }
 
 /// [`number`] for what is counted or measured: one below zero is no
@@ -641,12 +595,6 @@ fn at(value: &Value, place: usize) -> Option<f64> {
         .get(place)?
         .as_f64()
         .filter(|number| number.is_finite())
-}
-
-/// The text `value` holds as `name`, when it says anything.
-fn string(value: &Value, name: &str) -> Option<String> {
-    let text = value.get(name)?.as_str()?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// What the connection panel calls a request for `detail`.
@@ -669,14 +617,10 @@ impl Ferris {
         detail: &str,
         read: fn(&Value) -> Result<T, ApiError>,
     ) -> QuerySpec<T> {
-        let http = self.http.clone();
-        let key = format!("ferris:bitcoin:{path}");
-        QuerySpec::new(key, move || {
-            let (http, path) = (http.clone(), format!("/v1/bitcoin/{path}"));
-            async move { read(&http.get::<Value>(&path).await?) }
-        })
-        .refresh_every(refresh)
-        .subject(subject(detail))
+        let route = format!("/v1/bitcoin/{path}");
+        self.get_query(format!("ferris:bitcoin:{path}"), Ok(route), read)
+            .refresh_every(refresh)
+            .subject(subject(detail))
     }
 
     /// Watches the recommended fee rates and the projected blocks, asked
@@ -1028,7 +972,7 @@ mod tests {
 
     #[test]
     fn a_credit_opens_only_a_page_of_mempool_space() {
-        let page = |url: Value| Credit::read(&json!({ "sourceUrl": url })).source_url;
+        let page = |url: Value| Credit::read(&json!({ "sourceUrl": url }), &SITE).source_url;
         assert_eq!(
             page(json!("https://mempool.space/mining")),
             "https://mempool.space/mining"
@@ -1043,6 +987,12 @@ mod tests {
         ] {
             assert_eq!(page(other), SOURCE_URL);
         }
-        assert_eq!(Credit::read(&json!({})), Credit::default());
+        assert_eq!(
+            Credit::read(&json!({}), &SITE),
+            Credit {
+                source_url: SOURCE_URL.to_owned(),
+                ..Credit::default()
+            }
+        );
     }
 }

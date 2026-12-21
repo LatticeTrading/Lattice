@@ -90,7 +90,7 @@ pub(super) fn summary(list: &Protocols, prefs: ClockPrefs) -> String {
         }
         (shown, _) => format!("{} protocols", count(shown)),
     };
-    if let Some(fetched) = list.fetched_at_ms {
+    if let Some(fetched) = list.credit.fetched_at_ms {
         let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
         summary.push_str(&format!(" · as of {at}"));
     }
@@ -459,11 +459,10 @@ fn strip(session: &Rc<DefiProtocolsSession>) -> View {
     };
     let page = move || {
         table.with_untracked(|table| {
-            table
-                .0
-                .list
-                .as_deref()
-                .map_or_else(|| SOURCE_URL.to_owned(), |list| list.source_url.clone())
+            table.0.list.as_deref().map_or_else(
+                || SOURCE_URL.to_owned(),
+                |list| list.credit.source_url.clone(),
+            )
         })
     };
     view()

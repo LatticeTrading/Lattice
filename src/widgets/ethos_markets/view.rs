@@ -101,7 +101,7 @@ pub(super) fn summary(list: &Markets, shown: usize, unit: Unit, prefs: ClockPref
     if let Some(volume) = amount(list.volume_24h) {
         parts.push(format!("{volume} 24h volume"));
     }
-    if let Some(fetched) = list.fetched_at_ms {
+    if let Some(fetched) = list.credit.fetched_at_ms {
         let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
         parts.push(format!("as of {at}"));
     }
@@ -466,11 +466,10 @@ fn strip(session: &Rc<EthosMarketsSession>, unit: Memo<Unit>) -> View {
     };
     let page = move || {
         table.with_untracked(|table| {
-            table
-                .0
-                .list
-                .as_deref()
-                .map_or_else(|| SITE_URL.to_owned(), |list| list.source_url.clone())
+            table.0.list.as_deref().map_or_else(
+                || SITE_URL.to_owned(),
+                |list| list.credit.source_url.clone(),
+            )
         })
     };
     view()

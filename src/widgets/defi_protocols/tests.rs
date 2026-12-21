@@ -195,10 +195,8 @@ fn cells_read_short_figures_and_tone_what_moved() {
 
     // How a list stands, and what is said of it.
     let failure = ApiError::network("offline");
-    let stale = Protocols {
-        stale: true,
-        ..list.clone()
-    };
+    let mut stale = list.clone();
+    stale.credit.stale = true;
     assert_eq!(Standing::of(None, None), Standing::Loading);
     assert_eq!(Standing::of(Some(&list), None), Standing::Ready);
     assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);

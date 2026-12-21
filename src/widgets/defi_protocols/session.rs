@@ -57,7 +57,7 @@ impl Standing {
             (None, None) => Self::Loading,
             (None, Some(error)) => Self::Failed(error.message.clone()),
             (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(list), None) if list.stale => Self::Stale,
+            (Some(list), None) if list.credit.stale => Self::Stale,
             (Some(_), None) => Self::Ready,
         }
     }

@@ -33,8 +33,8 @@ use crate::{
     data::{
         SessionScope,
         ferris::{
-            Candle,
-            bitcoin::{BLOCK_VSIZE, Credit, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
+            Candle, Credit,
+            bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
         },
         net::{ApiError, QueryState, Watch},
     },
