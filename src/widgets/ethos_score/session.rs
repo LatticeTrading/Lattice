@@ -22,7 +22,8 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{self, NONE, Sign, Standing, level_label, score_text},
+        ethos::{self, Standing, level_label, score_text},
+        figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
         search_picker::Search,
     },
@@ -137,15 +138,15 @@ impl Readout {
             (None, Some(score)) => level_label(level_of(score)),
             (_, None) => String::new(),
         };
-        let change = match (bars.first(), bars.last()) {
-            (Some(first), Some(last)) if bars.len() > 1 => signed_points(last.close - first.close),
-            _ => NONE.to_owned(),
+        let moved = match (bars.first(), bars.last()) {
+            (Some(first), Some(last)) if bars.len() > 1 => Some(last.close - first.close),
+            _ => None,
         };
         Self {
             score: now.map_or_else(|| NONE.to_owned(), score_text),
             level,
-            sign: Sign::of(&change),
-            change,
+            change: moved.map_or_else(|| NONE.to_owned(), signed_points),
+            sign: moved.map_or(Sign::Flat, |points| Sign::of(points, 0)),
         }
     }
 }

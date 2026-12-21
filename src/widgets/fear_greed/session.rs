@@ -20,6 +20,7 @@ use crate::{
     shell::clock::{self, ClockPrefs},
     widgets::common::{
         Shared,
+        figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
     },
 };
@@ -40,8 +41,6 @@ pub(super) const PLOT_HIGH: f64 = HIGHEST + 10.0;
 /// what it fits (`Prices::fitting`'s).
 const FIT_ROOM: f64 = 0.08;
 
-/// What a figure with nothing to show reads.
-pub(super) const NONE: &str = "—";
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading the index...";
 pub(super) const UNAVAILABLE: &str = "The index is unavailable.";
@@ -296,14 +295,6 @@ pub(super) fn fitted_scale() -> (f64, f64) {
     let span = (PLOT_HIGH - PLOT_LOW) / (1.0 + 2.0 * FIT_ROOM);
     let room = span * FIT_ROOM;
     (PLOT_LOW + room, PLOT_HIGH - room)
-}
-
-/// Which way a change reads: what colors it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Sign {
-    Up,
-    Down,
-    Flat,
 }
 
 /// How far the index moved over the range plotted.

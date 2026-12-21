@@ -23,7 +23,10 @@ use crate::{
         },
     },
     format,
-    widgets::common::bitcoin::{self as common, NONE, Standing, State, count},
+    widgets::common::{
+        bitcoin::{self as common, Standing, State, count},
+        figures::NONE,
+    },
 };
 
 /// What the table says until a ranking came, and of one with no pool.

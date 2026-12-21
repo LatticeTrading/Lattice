@@ -13,7 +13,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::accounts::menu_badge;
+use super::{accounts::menu_badge, figures::NONE};
 use crate::{
     data::{
         SessionScope,
@@ -23,8 +23,6 @@ use crate::{
     format, theme, ui,
 };
 
-/// What a figure with nothing to show reads.
-pub(crate) const NONE: &str = "—";
 /// What the credit calls the source.
 pub(crate) const CREDIT: &str = "Ethos";
 /// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
@@ -140,35 +138,6 @@ pub(crate) fn standing_or_missing<T: 'static>(
         }),
         None => Standing::Loading,
     })
-}
-
-/// Which way a change reads: what colors it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sign {
-    Up,
-    Down,
-    Flat,
-}
-
-impl Sign {
-    /// The sign of a change as it is written (`+1.25%`, `-3`): one that
-    /// rounds to nothing has none.
-    pub fn of(written: &str) -> Self {
-        match written.as_bytes().first() {
-            Some(b'+') => Self::Up,
-            Some(b'-') => Self::Down,
-            _ => Self::Flat,
-        }
-    }
-
-    /// Its color: `flat` for no change.
-    pub fn color(self, flat: theme::Role) -> AdaptiveColor {
-        match self {
-            Self::Up => theme::POSITIVE.get(),
-            Self::Down => theme::NEGATIVE.get(),
-            Self::Flat => flat.get(),
-        }
-    }
 }
 
 /// What amounts are counted in.
@@ -436,10 +405,6 @@ mod tests {
         assert_eq!(score_text(1406.0), "1,406");
         assert_eq!(level_label("known"), "Known");
         assert_eq!(level_label(""), "");
-        assert_eq!(
-            (Sign::of("+1.25%"), Sign::of("-3"), Sign::of("0.00%")),
-            (Sign::Up, Sign::Down, Sign::Flat)
-        );
         assert!(
             Unit::ALL
                 .iter()

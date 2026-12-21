@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 use super::{
     gauge::{self, Fit},
     session::{
-        self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Sign, Standing, Summary,
-        UNAVAILABLE,
+        self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Standing, Summary, UNAVAILABLE,
     },
     settings::{FearGreedSettings, Range, Show},
     view::SIDE_FROM,
@@ -31,7 +30,13 @@ use crate::{
         net::ApiError,
     },
     shell::clock::ClockPrefs,
-    widgets::{WidgetKind, common::defillama::workspace_of},
+    widgets::{
+        WidgetKind,
+        common::{
+            defillama::workspace_of,
+            figures::{NONE, Sign},
+        },
+    },
 };
 
 #[test]
@@ -144,7 +149,7 @@ fn a_range_plots_back_from_the_latest_reading_and_fills_no_missing_day() {
     assert_eq!((moved.change.as_str(), moved.sign), ("-12", Sign::Down));
     let flat = session::bars_of(&history_of(&[(0.0, 50.0), (1.0, 50.0)]), Range::All);
     assert_eq!(Moved::of(&flat).change, "0");
-    assert_eq!(Moved::of(&flat[..1]).change, session::NONE);
+    assert_eq!(Moved::of(&flat[..1]).change, NONE);
     assert_eq!(Moved::of(&[]).sign, Sign::Flat);
 }
 
@@ -718,9 +723,9 @@ fn a_stale_index_shows_with_a_hint_and_a_failed_one_says_so() {
             .matches("role:alert >> text:/Could not load the index/")
             .unwrap()
     );
-    assert!(reads(&app, "value", session::NONE));
+    assert!(reads(&app, "value", NONE));
     assert!(reads(&app, "class", "Unavailable"));
-    assert!(reads(&app, "yesterday", session::NONE));
+    assert!(reads(&app, "yesterday", NONE));
     assert!(app.shows(UNAVAILABLE));
     assert!(!laid(&app, "band-neutral"));
     assert!(credited(&app));

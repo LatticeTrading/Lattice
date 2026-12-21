@@ -22,7 +22,7 @@ use crate::{
         net::{ApiError, QueryState, Watch},
     },
     format,
-    widgets::common::Shared,
+    widgets::common::{Shared, figures::NONE},
 };
 
 /// The most protocols listed: what Ferris sends unless asked for more. The
@@ -30,8 +30,6 @@ use crate::{
 pub(super) const LIMIT: u32 = 500;
 /// How long the search waits after a keystroke before it asks.
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(250);
-/// What a cell with nothing to show reads.
-pub(super) const NONE: &str = "—";
 
 /// How the list stands: what the widget says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]

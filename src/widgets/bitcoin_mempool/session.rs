@@ -25,7 +25,8 @@ use crate::{
     },
     format,
     widgets::common::{
-        bitcoin::{self as common, NONE, Refit, Standing, State},
+        bitcoin::{self as common, Refit, Standing, State},
+        figures::NONE,
         plot::{Mode, Plot},
     },
 };

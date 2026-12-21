@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::{
     figures::{
-        Day, Discovery, Figure, Held, Live, NONE, Quote, Source, Standing, Stats, Tone, day_of,
-        live_of, price_text, stats_of,
+        Day, Discovery, Figure, Held, Live, Quote, Source, Standing, Stats, Tone, day_of, live_of,
+        price_text, stats_of,
     },
     settings::MarketDataSettings,
     view::{Shape, price_size},
@@ -34,7 +34,7 @@ use crate::{
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
-    widgets::{WidgetKind, WidgetSettings, picker::Picker},
+    widgets::{WidgetKind, WidgetSettings, common::figures::NONE, picker::Picker},
 };
 
 /// A catalog's row for a market, and the id its statistics share.

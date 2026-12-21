@@ -36,7 +36,8 @@ use crate::{
         common::{
             Shared,
             books::quick_select,
-            ethos::{self, CREDIT, NONE, Standing, Unit, amount_text},
+            ethos::{self, CREDIT, Standing, Unit, amount_text},
+            figures::NONE,
             source_credit,
         },
     },

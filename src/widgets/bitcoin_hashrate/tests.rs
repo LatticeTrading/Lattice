@@ -15,12 +15,12 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::bitcoin::{
-            NONE, Sign,
-            testing::{
+        common::{
+            bitcoin::testing::{
                 HASHRATE_STEP, LATEST_HASHRATE, Mood, asked, asked_times, hashrate_days, start,
                 start_as, start_manual, tabbed, workspace_of,
             },
+            figures::{NONE, Sign},
         },
     },
 };

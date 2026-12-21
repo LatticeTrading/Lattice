@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, NONE, Standing, Table, Tone},
+    session::{self, Standing, Table, Tone},
     settings::{Column, DefiProtocolsSettings},
     view,
 };
@@ -12,7 +12,10 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::defillama::{LATEST_MS, asked, start, workspace_of},
+        common::{
+            defillama::{LATEST_MS, asked, start, workspace_of},
+            figures::NONE,
+        },
     },
 };
 

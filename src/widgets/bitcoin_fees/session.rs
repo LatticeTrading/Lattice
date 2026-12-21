@@ -18,9 +18,12 @@ use crate::{
             bitcoin::{Fees, Mempool, ProjectedBlock, Recommended},
         },
     },
-    widgets::common::bitcoin::{
-        self as common, NONE, Standing, State, blocks_deep, count, fee_rate, fee_rate_unit, sats,
-        vsize,
+    widgets::common::{
+        bitcoin::{
+            self as common, Standing, State, blocks_deep, count, fee_rate, fee_rate_unit, sats,
+            vsize,
+        },
+        figures::NONE,
     },
 };
 

@@ -20,6 +20,7 @@ use crate::{
     format,
     widgets::common::{
         Shared,
+        figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
         search_picker::Search,
     },
@@ -34,8 +35,6 @@ const SEARCH_LIMIT: u32 = 20;
 /// The chains the strip under the plot names before it counts the rest.
 const CHAINS_NAMED: usize = 3;
 
-/// What a figure with nothing to show reads.
-pub(super) const NONE: &str = "—";
 /// What the plot says in its middle while it has no point.
 pub(super) const LOADING: &str = "Loading TVL history...";
 pub(super) const UNAVAILABLE: &str = "TVL history is unavailable.";
@@ -141,14 +140,6 @@ pub(super) fn mode_of(style: Style) -> Mode {
     }
 }
 
-/// Which way a change reads: what colors it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Sign {
-    Up,
-    Down,
-    Flat,
-}
-
 /// What the widget says of the range plotted, under its header.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Readout {
@@ -178,17 +169,11 @@ impl Readout {
             }
             _ => None,
         };
-        let change = moved.map_or_else(|| NONE.to_owned(), format::signed_percent);
-        let sign = match change.as_bytes().first() {
-            Some(b'+') => Sign::Up,
-            Some(b'-') => Sign::Down,
-            _ => Sign::Flat,
-        };
         Self {
             measure,
             value: latest.map_or_else(|| NONE.to_owned(), format::compact_usd),
-            change,
-            sign,
+            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
+            sign: moved.map_or(Sign::Flat, Sign::of_percent),
         }
     }
 }

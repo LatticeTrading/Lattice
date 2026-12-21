@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, NONE, Readout, Sign, Standing, UNAVAILABLE, UNLISTED},
+    session::{self, Choice, EMPTY, LOADING, Readout, Standing, UNAVAILABLE, UNLISTED},
     settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Range, Style},
 };
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
         WidgetKind,
         common::{
             defillama::{DAYS, LATEST_TVL, asked, day_tvl, start, workspace_of},
+            figures::{NONE, Sign},
             plot::Mode,
         },
     },

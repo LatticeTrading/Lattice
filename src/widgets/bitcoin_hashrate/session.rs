@@ -30,7 +30,8 @@ use crate::{
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
-        bitcoin::{self as common, NONE, Refit, Sign, Standing, State, count, span},
+        bitcoin::{self as common, Refit, Standing, State, count, span},
+        figures::{NONE, Sign},
         plot::{Mode, Plot},
     },
 };
@@ -90,13 +91,13 @@ impl Readout {
     /// The readout of `bars`, the series plotted of `measure`; dashes with
     /// nothing plotted.
     pub fn of(measure: Measure, bars: &[Candle]) -> Self {
-        let change = common::moved(bars).map_or_else(|| NONE.to_owned(), format::signed_percent);
+        let moved = common::moved(bars);
         Self {
             value: bars
                 .last()
                 .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            sign: Sign::of(&change),
-            change,
+            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
+            sign: moved.map_or(Sign::Flat, Sign::of_percent),
         }
     }
 }
@@ -172,14 +173,11 @@ impl Cell {
 
     /// A change of `percent`, colored by what shows of it.
     fn change(percent: Option<f64>, note: Option<String>) -> Self {
-        let text = percent.map_or_else(
-            || NONE.to_owned(),
-            |percent| format::signed_percent(percent / 100.0),
-        );
+        let fraction = percent.map(|percent| percent / 100.0);
         Self {
-            sign: Sign::of(&text),
-            text,
+            text: fraction.map_or_else(|| NONE.to_owned(), format::signed_percent),
             note: note.unwrap_or_default(),
+            sign: fraction.map_or(Sign::Flat, Sign::of_percent),
         }
     }
 }

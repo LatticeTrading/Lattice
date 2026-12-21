@@ -43,13 +43,12 @@ use crate::{
     theme, ui,
     widgets::common::{
         accounts::menu_badge,
+        figures::NONE,
         plot::{self, Plot, PlotLook, Viewport, plot_view},
         source_credit,
     },
 };
 
-/// What a figure with nothing to show reads.
-pub(crate) const NONE: &str = "—";
 /// How far apart a plot's badges are.
 const GAP: f32 = 6.0;
 /// A figure's line under a plot's header, and its text's size.
@@ -185,34 +184,6 @@ pub(crate) fn warnings(parts: &[(&Standing, &str)]) -> Option<String> {
         )
         .collect();
     (!said.is_empty()).then(|| said.join(" "))
-}
-
-/// Which way a change reads: what colors it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sign {
-    Up,
-    Down,
-    Flat,
-}
-
-impl Sign {
-    /// The sign `written` shows: a figure that rounds to nothing has none.
-    pub fn of(written: &str) -> Self {
-        match written.as_bytes().first() {
-            Some(b'+') => Self::Up,
-            Some(b'-') => Self::Down,
-            _ => Self::Flat,
-        }
-    }
-
-    /// Its color: green up, red down.
-    pub fn color(self) -> AdaptiveColor {
-        match self {
-            Self::Up => theme::POSITIVE.get(),
-            Self::Down => theme::NEGATIVE.get(),
-            Self::Flat => theme::TEXT_MUTED.get(),
-        }
-    }
 }
 
 /// A figure without the zeros its decimals end in (`0.500` reads `0.5`).
@@ -1094,10 +1065,5 @@ mod tests {
         assert_eq!(moved(&bars[..1]), None);
         assert_eq!(moved(&bars_of([(0.0, 0.0), (1_000.0, 5.0)])), None);
         assert_eq!(moved(&[]), None);
-
-        assert_eq!(Sign::of("+1.25%"), Sign::Up);
-        assert_eq!(Sign::of("-0.27%"), Sign::Down);
-        assert_eq!(Sign::of("0.00%"), Sign::Flat);
-        assert_eq!(Sign::of(NONE), Sign::Flat);
     }
 }

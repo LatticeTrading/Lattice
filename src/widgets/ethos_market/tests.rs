@@ -18,8 +18,9 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Sign, Standing},
+            ethos::Standing,
             ethos_bench::{asked, start, start_losing, trust_range, workspace_of},
+            figures::{NONE, Sign},
             plot::Mode,
         },
     },

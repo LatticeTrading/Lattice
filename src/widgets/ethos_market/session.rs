@@ -20,9 +20,8 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{
-            self, NONE, Sign, Standing, amount_text, level_label, price_text, score_text, whuf_text,
-        },
+        ethos::{self, Standing, amount_text, level_label, price_text, score_text, whuf_text},
+        figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
     },
 };
@@ -93,7 +92,6 @@ impl Readout {
             }
             _ => None,
         };
-        let change = moved.map_or_else(|| NONE.to_owned(), format::signed_percent);
         Self {
             price: bars
                 .last()
@@ -102,8 +100,8 @@ impl Readout {
                 reach if reach.is_empty() => "Change".to_owned(),
                 reach => reach,
             },
-            sign: Sign::of(&change),
-            change,
+            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
+            sign: moved.map_or(Sign::Flat, Sign::of_percent),
         }
     }
 }

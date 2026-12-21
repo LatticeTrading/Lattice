@@ -18,10 +18,11 @@ use std::f32::consts::PI;
 
 use nsh_core::{LineHeight, canvas::LineCap, element::color, prelude::*};
 
-use super::session::{Earlier, NONE, Shown, Standing, Summary};
+use super::session::{Earlier, Shown, Standing, Summary};
 use crate::{
     data::ferris::fear_greed::{Band, HIGHEST, LOWEST},
     theme, ui,
+    widgets::common::figures::NONE,
 };
 
 /// What its test ids start with.

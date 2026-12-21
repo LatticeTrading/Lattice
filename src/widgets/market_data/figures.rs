@@ -29,10 +29,9 @@ use crate::{
         universe::{DayStat, DayStats, FeedSnap},
     },
     exchanges, format,
+    widgets::common::figures::NONE,
 };
 
-/// What a figure with nothing to show reads.
-pub(super) const NONE: &str = "—";
 /// An hourly candle's length, and the window's, in seconds.
 const HOUR: f64 = 3_600.0;
 const DAY: f64 = 24.0 * HOUR;

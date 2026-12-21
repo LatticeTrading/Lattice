@@ -29,7 +29,8 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            bitcoin::{self as common, Choice, LINE, Sign, as_of, hashrate, short},
+            bitcoin::{self as common, Choice, LINE, as_of, hashrate, short},
+            figures::Sign,
             plot::{PlotLook, Times},
         },
     },

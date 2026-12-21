@@ -6,7 +6,9 @@
 //! widgets that draw order books share ([`books`]), what the ones that
 //! plot a series over time do ([`plot`]), what the ones that show an
 //! account do ([`accounts`]), what the ones that show Bitcoin's network do
-//! ([`bitcoin`]), the rows that connect a wallet and enable an exchange
+//! ([`bitcoin`]) and the ones that show Ethos Network's ([`ethos`]), how
+//! a figure there is none of reads and how one that says a change is
+//! colored ([`figures`]), the rows that connect a wallet and enable an exchange
 //! for it ([`access`], the Everything Bar's wallet panel's too), and how
 //! an order is typed and said wherever one is sent from ([`orders`]; the
 //! tests of the widgets that send one share [`trade_bench`]).
@@ -26,6 +28,7 @@ pub(crate) mod ethos;
 #[cfg(test)]
 pub(crate) mod ethos_bench;
 mod exchange_logo;
+pub(crate) mod figures;
 mod market_chooser;
 mod market_picker;
 mod market_tags;

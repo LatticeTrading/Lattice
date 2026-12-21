@@ -13,8 +13,9 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Unit},
+            ethos::Unit,
             ethos_bench::{asked, start, start_losing, workspace_of},
+            figures::NONE,
         },
     },
 };

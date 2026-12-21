@@ -25,7 +25,7 @@ use nsh_core::{
 
 use super::{
     picker,
-    session::{self, ProtocolTvlSession, Readout, Sign, Standing},
+    session::{self, ProtocolTvlSession, Readout, Standing},
     settings::{ProtocolTvlSettings, Range},
 };
 use crate::{
@@ -173,11 +173,7 @@ fn figures(readout: Signal<Readout>, range: Memo<Range>) -> View {
     let moved = figure(
         move || range.get().label().to_owned(),
         move || readout.with(|readout| readout.change.clone()),
-        move || match readout.with(|readout| readout.sign) {
-            Sign::Up => theme::POSITIVE.get(),
-            Sign::Down => theme::NEGATIVE.get(),
-            Sign::Flat => theme::TEXT_MUTED.get(),
-        },
+        move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
     view()

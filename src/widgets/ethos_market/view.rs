@@ -201,11 +201,7 @@ fn figures(readout: Signal<Readout>) -> View {
         LINE,
         move || readout.with(|readout| readout.reach.clone()),
         move || readout.with(|readout| readout.change.clone()),
-        move || {
-            readout
-                .with(|readout| readout.sign)
-                .color(theme::TEXT_MUTED)
-        },
+        move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
     view()

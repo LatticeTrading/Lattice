@@ -31,7 +31,7 @@ use nsh_core::{
 
 use super::{
     gauge::{self, tint},
-    session::{self, FearGreedSession, Moved, Shown, Sign, Standing},
+    session::{self, FearGreedSession, Moved, Shown, Standing},
     settings::{FearGreedSettings, Range},
 };
 use crate::{
@@ -42,6 +42,7 @@ use crate::{
         TabContext,
         common::{
             accounts::menu_badge,
+            figures::NONE,
             plot::{self, PlotLook, Times, plot_view},
             source_credit,
         },
@@ -316,7 +317,7 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
                 read.with(|(shown, _)| {
                     shown
                         .as_ref()
-                        .map_or_else(|| session::NONE.to_owned(), |shown| shown.text.clone())
+                        .map_or_else(|| NONE.to_owned(), |shown| shown.text.clone())
                 })
             })
             .text_color(ink),
@@ -331,13 +332,8 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
         .test_id(&format!("{ID}-change"))
         .child(name(move || range.get().label().to_owned()))
         .child(
-            figure(move || moved.with(|moved| moved.change.clone())).text_color(
-                move || match moved.with(|moved: &Moved| moved.sign) {
-                    Sign::Up => theme::POSITIVE.get(),
-                    Sign::Down => theme::NEGATIVE.get(),
-                    Sign::Flat => theme::TEXT_MUTED.get(),
-                },
-            ),
+            figure(move || moved.with(|moved| moved.change.clone()))
+                .text_color(move || moved.with(|moved: &Moved| moved.sign).color()),
         );
     view()
         .absolute()

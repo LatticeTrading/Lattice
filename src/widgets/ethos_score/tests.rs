@@ -14,10 +14,11 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::{NONE, Sign, Standing},
+            ethos::Standing,
             ethos_bench::{
                 UNPROFILED, asked, score_began, start, start_losing, start_unanswered, workspace_of,
             },
+            figures::{NONE, Sign},
             plot::Mode,
         },
     },

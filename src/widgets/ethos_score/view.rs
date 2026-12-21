@@ -244,11 +244,7 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
         LINE,
         move || saved.with(|settings| span_label(settings.span()).to_owned()),
         move || readout.with(|readout| readout.change.clone()),
-        move || {
-            readout
-                .with(|readout| readout.sign)
-                .color(theme::TEXT_MUTED)
-        },
+        move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
     view()

@@ -15,13 +15,11 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            bitcoin::{
-                NONE,
-                testing::{
-                    Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW, asked,
-                    asked_times, start, start_as, start_manual, tabbed, workspace_of,
-                },
+            bitcoin::testing::{
+                Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW, asked,
+                asked_times, start, start_as, start_manual, tabbed, workspace_of,
             },
+            figures::NONE,
             plot::Times,
         },
     },

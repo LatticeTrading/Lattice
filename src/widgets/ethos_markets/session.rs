@@ -20,7 +20,8 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{NONE, Sign, Standing, Unit, amount_text, level_label, price_text, score_text},
+        ethos::{Standing, Unit, amount_text, level_label, price_text, score_text},
+        figures::{NONE, Sign},
     },
 };
 
@@ -63,13 +64,13 @@ pub(super) fn cell_of(
         Column::Distrust => price(market.distrust_price, Tone::Muted),
         Column::Change => match market.change_24h {
             Some(percent) => {
-                let text = format::signed_percent(percent / 100.0);
-                let tone = match Sign::of(&text) {
+                let fraction = percent / 100.0;
+                let tone = match Sign::of_percent(fraction) {
                     Sign::Up => Tone::Up,
                     Sign::Down => Tone::Down,
                     Sign::Flat => Tone::Muted,
                 };
-                (text, tone)
+                (format::signed_percent(fraction), tone)
             }
             None => none(),
         },

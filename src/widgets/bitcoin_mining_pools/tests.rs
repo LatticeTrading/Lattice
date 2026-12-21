@@ -14,11 +14,11 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::bitcoin::{
-            NONE,
-            testing::{
+        common::{
+            bitcoin::testing::{
                 Mood, asked, asked_times, start, start_as, start_manual, tabbed, workspace_of,
             },
+            figures::NONE,
         },
     },
 };
