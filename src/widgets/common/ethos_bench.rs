@@ -91,8 +91,13 @@ fn people() -> Vec<Value> {
             1230.0,
             "neutral",
         ),
+        person(UNPROFILED, "Ada Okafor", "adaokafor", 1500.0, "known"),
     ]
 }
+
+/// The person whose profile the stubbed Ferris fails to get from Ethos,
+/// though it has their score history.
+pub(crate) const UNPROFILED: &str = "profileId:77";
 
 /// The person under `userkey`, also by the handle it may name them with.
 fn known(userkey: &str) -> Option<Value> {
@@ -350,6 +355,10 @@ fn stub(request: HttpRequest, reply: StubReply) {
                     "message": "search must be 2 to 100 characters" }),
             ),
         },
+        ["users", userkey] if *userkey == UNPROFILED => (
+            502,
+            json!({ "code": "UPSTREAM_ERROR", "message": "Ethos did not answer" }),
+        ),
         ["users", userkey] => match known(userkey) {
             Some(person) => {
                 let page = person["profileUrl"].as_str().unwrap_or_default().to_owned();

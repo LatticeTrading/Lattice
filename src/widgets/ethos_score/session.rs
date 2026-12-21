@@ -327,6 +327,8 @@ struct Fitted {
 pub(crate) struct EthosScoreSession {
     /// The person as they last came, whatever came after.
     pub(super) profile: Memo<Option<Shared<Profile>>>,
+    /// How the request for the person stands.
+    pub(super) person: Memo<Standing>,
     /// How the score's history stands.
     pub(super) standing: Memo<Standing>,
     /// Its plot. Where it looks starts over, on the whole span, when
@@ -371,6 +373,7 @@ impl EthosScoreSession {
                 .and_then(|state| state.with(|state| state.data.clone()))
                 .map(Shared)
         });
+        let person = ethos::standing_of(person, |profile: &Profile| profile.stale);
         let standing = ethos::standing_of(feed, |history: &ScoreHistory| history.stale);
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
@@ -442,6 +445,7 @@ impl EthosScoreSession {
 
         Self {
             profile,
+            person,
             standing,
             plot,
             readout,

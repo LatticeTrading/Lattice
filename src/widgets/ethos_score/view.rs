@@ -76,7 +76,7 @@ pub(super) fn score_view(
     session: &Rc<EthosScoreSession>,
     tab: &TabContext<EthosScoreSettings>,
 ) -> View {
-    let standing = session.standing;
+    let (standing, person) = (session.standing, session.person);
     // A tab that is not shown has no picker open.
     let (shown, open) = (tab.shown, session.search.open);
     effect(move || {
@@ -93,8 +93,11 @@ pub(super) fn score_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
+        // The score's trouble first; the person's only while it has none.
         .child(ethos::warning(ID, move || {
-            standing.with(|standing| standing.warning("the score"))
+            standing
+                .with(|standing| standing.warning("the score"))
+                .or_else(|| person.with(|person| person.warning("the person")))
         }))
         .child(plot(session, tab))
         .child(strip(session))

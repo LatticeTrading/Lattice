@@ -13,7 +13,7 @@ use crate::{
         WidgetKind,
         common::{
             ethos::{NONE, Sign, Standing},
-            ethos_bench::{asked, score_began, start, workspace_of},
+            ethos_bench::{UNPROFILED, asked, score_began, start, workspace_of},
             plot::Mode,
         },
     },
@@ -291,6 +291,12 @@ fn Unknown() -> impl IntoElement {
     )
 }
 
+/// One charting a person whose profile Ferris fails to get.
+#[component]
+fn Unprofiled() -> impl IntoElement {
+    workspace_of(WidgetKind::EthosScore, Some(json!({ "user": UNPROFILED })))
+}
+
 /// Whether the part `id` of the widget reads `read`.
 fn reads(app: &Headless, id: &str, read: &str) -> bool {
     app.screen()
@@ -490,4 +496,15 @@ fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
     assert!(reads(&app, "person", "profileId:999"));
     assert!(reads(&app, "value", NONE));
     assert!(!app.shows("Could not load"));
+}
+
+#[test]
+fn a_person_who_failed_to_load_is_warned_of_while_their_score_plots() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Unprofiled>());
+    app.wait_for("id:ethos-score-value >> text:1,500 Known")
+        .unwrap();
+    app.wait_for("id:ethos-score-warning >> text:Could not load the person: Ethos did not answer")
+        .unwrap();
+    // Until Ethos names them, they go by their userkey.
+    assert!(reads(&app, "person", UNPROFILED));
 }
