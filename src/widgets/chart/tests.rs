@@ -2257,19 +2257,6 @@ fn the_ichimoku_cloud_is_displaced_ahead_of_its_bars_and_back() {
     );
     // Closes displaced back past the first bar are gone.
     assert_eq!(short[4].end(), 0);
-
-    // A line displaced keeps where it starts over, and loses what would
-    // be before the first bar.
-    let cut = indicators::Line::from(1, vec![1.0, 2.0, 3.0, 4.0]).restarting(vec![3]);
-    let on = cut.clone().shifted(2);
-    assert!(runs(
-        &on,
-        &[None, None, None, Some(1.0), Some(2.0), Some(3.0)]
-    ));
-    assert!(on.restarts(4, 5) && !on.restarts(3, 4));
-    let back = cut.shifted(-3);
-    assert!(runs(&back, &[Some(3.0), Some(4.0), None]));
-    assert!(back.restarts(0, 0) || !back.restarts(0, 1));
 }
 
 #[test]

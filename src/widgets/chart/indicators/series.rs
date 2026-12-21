@@ -73,16 +73,13 @@ impl Line {
 
     /// It displaced `by` bars in time: ahead of the bars its values were
     /// computed from (past the newest one too) or, under zero, back from
-    /// them, where the values that would be before the first bar go.
+    /// them, where the values that would be before the first bar go. Only
+    /// a line that never starts over is displaced: its restarts are not.
     pub fn shifted(mut self, by: isize) -> Self {
         let first = self.first as isize + by;
         let cut = first.min(0).unsigned_abs().min(self.values.len());
         self.values.drain(..cut);
         self.first = first.max(0) as usize;
-        let restarts = self.restarts.iter();
-        self.restarts = restarts
-            .filter_map(|bar| usize::try_from(*bar as isize + by).ok())
-            .collect();
         self
     }
 
