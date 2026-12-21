@@ -1,18 +1,23 @@
 //! The chart's view: the drawing toolbar down its left side while it is
 //! open ([`drawings::toolbar`]), and beside it its plot, which is the
-//! shared one ([`plot_view`]: the tiles, the price and time axes, the
+//! shared one with panes ([`paned_view`]: the tiles, the price and time axes, the
 //! newest price's tag, the status, the crosshair and the pointer's
 //! handling), with what is the chart's own over it: its indicators' lines
 //! ([`indicators::layer`]), its drawings ([`drawings::layer`]), whose
-//! editor hears the plot's pointer first ([`Editor`]), the header (the
+//! editor hears the plot's pointer first ([`Editor`]) but for the click
+//! that picks an anchored indicator's bar ([`indicators::Picker`]), the
+//! header (the
 //! market charted and its exchange) and the note that a page of older
 //! candles is on its way. Over the plot's view, where a press is their
 //! own, float the badges beside the header ([`badges`]: the one that says
 //! the interval charted and opens the menu of them, [`timeframe::badge`],
-//! the one that opens the indicators' menu, [`indicators::badge`], and the
-//! one that turns fast mode on and off, [`fast::badge`]),
+//! the one that opens the indicators' menu, [`indicators::badge`], the
+//! one that turns fast mode on and off, [`fast::badge`], and the one that
+//! says how the candles are drawn and opens the menu of the styles,
+//! [`style::badge`]),
 //! the indicators' legend under the header
-//! ([`indicators::legend`]) and, while the toolbar is closed and the plot
+//! ([`indicators::legend`]) and in their panes
+//! ([`indicators::pane_legends`]) and, while the toolbar is closed and the plot
 //! is all of the chart, the badge that opens it
 //! ([`drawings::toolbar_badge`]).
 
@@ -25,13 +30,14 @@ use super::{
     drawings::{self, Editor},
     fast, indicators,
     session::ChartSession,
-    timeframe,
+    settings::Interval,
+    style, timeframe,
 };
 use crate::{
     exchanges, theme,
     widgets::{
         TabContext,
-        common::plot::{self, PlotLook, Times, plot_view},
+        common::plot::{self, PlotLook, Times, paned_view},
     },
 };
 
@@ -40,18 +46,30 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let saved = tab.settings;
     let status = session.status;
     let editor = Editor::new(session, tab);
+    // The pick of an anchored indicator's bar hears the pointer before
+    // the drawing tools do.
+    let picker = indicators::Picker::new(session, tab, editor.clone());
+    let pick = picker.pick();
     let title = computed(move || saved.with(heading));
     // How far under the header the indicators' rows reach.
     let legend =
-        computed(move || indicators::legend_height(saved.with(|chart| chart.indicators().len())));
+        computed(move || saved.with(|chart| indicators::legend_height(chart.indicators())));
+    // A candle is named by its day and time however it is drawn (as a
+    // line too); a tick by its time of day, as the plot names a line's
+    // point.
+    let interval = computed(move || saved.with(ChartSettings::interval));
+    let times = computed(move || match interval.get() {
+        Interval::Tick => Times::ByMode,
+        Interval::Candles(_) => Times::DayTime,
+    });
     let look = PlotLook {
         id: "chart",
         grid: computed(move || saved.with(ChartSettings::grid)),
         bar_prices: computed(move || saved.with(ChartSettings::ohlc)),
         status: computed(move || status.get().text()),
-        pointer: Some(editor.clone()),
+        pointer: Some(picker.clone()),
         legend,
-        times: computed(Times::default),
+        times,
         values: crate::format::price_text,
     };
     let over = view()
@@ -62,13 +80,15 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(plot::header(move || title.get()).test_id("chart-header"))
         .child(loading_older(session.loading_older, legend));
     // Where the badges beside the header start: the timeframe's, as wide
-    // as the interval it says, then the indicators', then fast mode's.
-    let interval = computed(move || saved.with(ChartSettings::interval));
+    // as the interval it says, then the indicators', then fast mode's,
+    // then the style's, as wide as the style it says.
+    let drawn = computed(move || saved.with(ChartSettings::style));
     let lefts = badges::lefts(&session.plot, title, move || {
         [
             timeframe::badge_width(interval.get()),
             indicators::BADGE_WIDTH,
             fast::BADGE_WIDTH,
+            style::badge_width(drawn.get()),
         ]
     });
     // The plot, and laid over its view (after it, so over its surfaces)
@@ -80,11 +100,16 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(plot_view(&session.plot, look, over))
-        .child(indicators::legend(session, tab))
+        .child(paned_view(&session.plot, look, over, {
+            let tab = tab.clone();
+            move |pane, share| indicators::resize(&tab, pane, share)
+        }))
+        .child(indicators::legend(session, tab, pick))
+        .child(indicators::pane_legends(session, tab, pick))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
-        .child(indicators::badge(tab, move || lefts.get()[1]))
+        .child(indicators::badge(tab, pick, move || lefts.get()[1]))
         .child(fast::badge(tab, move || lefts.get()[2]))
+        .child(style::badge(tab, move || lefts.get()[3]))
         .child(drawings::toolbar_badge(tab, &session.plot));
     view()
         .flex_1()

@@ -6,14 +6,16 @@
 //! A press opens the menu below it: a row a kind of indicator
 //! ([`Kind::ALL`]), its whole name and its short one. Pressing a row adds
 //! one of that kind to the chart as it starts ([`Indicator::new`]) and
-//! closes the menu, as Escape and a press outside it do.
+//! closes the menu, as Escape and a press outside it do. One of an
+//! anchored kind starts without its anchor: adding it arms the pick of
+//! the bar it starts at ([`Pick`]), which the next click on the plot is.
 
 use nsh_core::{
     overlay::{Align, Placement},
     prelude::*,
 };
 
-use super::{Indicator, Kind, icon};
+use super::{Indicator, Kind, Pick, icon};
 use crate::{
     theme,
     widgets::{
@@ -37,12 +39,17 @@ const ROW_HEIGHT: f32 = 30.0;
 const NAME: &str = "Indicators";
 
 /// The badge that opens the menu of indicators for the chart in `tab`,
-/// `left` points from the plot's view's left edge.
-pub(crate) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 'static) -> View {
+/// `left` points from the plot's view's left edge. Adding an anchored kind
+/// arms `pick`.
+pub(crate) fn badge(
+    tab: &TabContext<ChartSettings>,
+    pick: Pick,
+    left: impl Fn() -> f32 + 'static,
+) -> View {
     let tab = tab.clone();
     let open = signal(false);
     let anchor = element_ref();
-    let menu = dynamic(move || open.get().then(|| menu(&tab, &anchor, open)));
+    let menu = dynamic(move || open.get().then(|| menu(&tab, &anchor, open, pick)));
     // The icon and the word in a row of their own: the menu is the
     // badge's child too, and is not spaced from them.
     let said = view()
@@ -64,8 +71,13 @@ pub(crate) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 's
 
 /// The menu below `anchor` (the badge), which `open` says is open: in an
 /// overlay, so it takes its presses wherever it hangs.
-fn menu(tab: &TabContext<ChartSettings>, anchor: &ElementRef, open: Signal<bool>) -> Overlay {
-    let rows = Kind::ALL.map(|kind| row(tab.clone(), kind, open));
+fn menu(
+    tab: &TabContext<ChartSettings>,
+    anchor: &ElementRef,
+    open: Signal<bool>,
+    pick: Pick,
+) -> Overlay {
+    let rows = Kind::ALL.map(|kind| row(tab.clone(), kind, open, pick));
     overlay()
         .anchor(anchor)
         .placement(Placement::Bottom)
@@ -91,8 +103,9 @@ fn menu(tab: &TabContext<ChartSettings>, anchor: &ElementRef, open: Signal<bool>
 }
 
 /// One kind of the menu: its whole name, and its short one at the row's
-/// far edge. A press adds one to the chart and closes the menu.
-fn row(tab: TabContext<ChartSettings>, kind: Kind, open: Signal<bool>) -> View {
+/// far edge. A press adds one to the chart and closes the menu, and for an
+/// anchored kind arms `pick` for it.
+fn row(tab: TabContext<ChartSettings>, kind: Kind, open: Signal<bool>, pick: Pick) -> View {
     view()
         .h(px(ROW_HEIGHT))
         .w_full()
@@ -110,7 +123,11 @@ fn row(tab: TabContext<ChartSettings>, kind: Kind, open: Signal<bool>) -> View {
             let settings = tab.settings.get_untracked();
             let mut indicators = settings.indicators().to_vec();
             indicators.push(Indicator::new(kind, &indicators));
+            let added = indicators.len() - 1;
             tab.save(&settings.with_indicators(indicators));
+            if kind.anchored() {
+                pick.arm(added);
+            }
         })
         .child(text(kind.name()).flex_1().min_w(px(0.0)).number_of_lines(1))
         .child(

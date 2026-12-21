@@ -1,6 +1,8 @@
 //! The plot's GPU program: one WGSL fragment shader that draws a tile of
-//! the plot ([`super::scene::Tile`]): the grid, then candles or a line
-//! (one color, or two about a baseline, with its area filled or not).
+//! the plot ([`super::scene::Tile`]): the grid, then candles (whole, a
+//! rising one's body an outline, or as bars with a tick at the open and
+//! one at the close) or a line (one color, with the area under it filled
+//! or not, or two about a baseline, with its area filled or not).
 //! The old `WebGLGeometryRenderer`, and the grid of its
 //! `ChartOverlayRenderer`.
 //!
@@ -48,7 +50,9 @@ pub(super) const GRID_ROWS: f32 = 6.0;
 /// tile's left edge and the plot's width in points, the grid's columns and
 /// rows, none for no grid); `d[2]` to `d[5]` the colors of rising and
 /// falling candles, the line and the grid; `d[6].x` the baseline a signed
-/// line is colored about, as a fraction down the plot.
+/// line is colored about, as a fraction down the plot, and `d[6].y` how
+/// else the candles or the line are drawn (candles: 1 hollow, 2 as bars;
+/// a line: 1 with the area under it filled).
 const SOURCE: &str = r"
 struct Uniforms { d: array<vec4f, 256> }
 
@@ -133,7 +137,34 @@ fn shade(uv: vec2f) -> vec4f {
             let high = round(c.y);
             let low = max(round(c.z), high + 1.0);
             let wick = step(abs(dx), 0.25) * step(high, p.y) * step(p.y, low);
-            color = over(color, tint.rgb, tint.a * max(body, wick));
+            var cover = max(body, wick);
+            let look = uniforms.d[6].y;
+            if (look > 1.5) {
+                // Bars: the wick, a tick left of it on the body's row
+                // at the open and one right of it on its row at the
+                // close, as far as the body reaches.
+                var opened = top;
+                var closed = top;
+                if (c.x > c.w) {
+                    opened = bottom - 1.0;
+                } else if (c.w > c.x) {
+                    closed = bottom - 1.0;
+                }
+                let left = step(-before - 0.25, dx) * step(dx, 0.25)
+                    * step(opened, p.y) * step(p.y, opened + 1.0);
+                let right = step(-0.25, dx) * step(dx, wide - 1.0 - before + 0.25)
+                    * step(closed, p.y) * step(p.y, closed + 1.0);
+                cover = max(wick, max(left, right));
+            } else if (look > 0.5 && c.w <= c.x) {
+                // Hollow: a rising body is its outline, a pixel thick,
+                // and the wick stops at it.
+                let inside = step(-before + 0.75, dx)
+                    * step(dx, wide - 2.0 - before + 0.25)
+                    * step(top + 1.0, p.y)
+                    * step(p.y, bottom - 1.0);
+                cover = cover * (1.0 - inside);
+            }
+            color = over(color, tint.rgb, tint.a * cover);
         }
     } else {
         var stroke = uniforms.d[4];
@@ -162,6 +193,19 @@ fn shade(uv: vec2f) -> vec4f {
             if (base >= 0.0 && base <= size.y) {
                 let grid = uniforms.d[5];
                 color = over(color, grid.rgb, min(grid.a * 2.0, 1.0) * hairline(p.y, base, size.y));
+            }
+        } else if (uniforms.d[6].y > 0.5) {
+            // The area under the line, down to the plot's bottom, fainter
+            // the lower on the plot (by the row alone, so that a dip in
+            // the line leaves no streak under it).
+            let k = i32(floor(slot - 0.5));
+            if (k >= 0 && k + 1 < count) {
+                let t = slot - 0.5 - f32(k);
+                let y = mix(close_at(k), close_at(k + 1), t) * size.y;
+                if (p.y >= y) {
+                    let near = 1.0 - clamp(p.y / size.y, 0.0, 1.0);
+                    color = over(color, stroke.rgb, stroke.a * (0.04 + 0.26 * near));
+                }
             }
         }
         let j = i32(floor(slot - 0.5));
@@ -228,11 +272,15 @@ impl Palette {
 /// The program's uniform `d` for tile `tile` of `scene` in `palette`'s
 /// colors, with the grid drawn or not.
 pub(super) fn uniforms(scene: &Scene, tile: &Tile, grid: bool, palette: &Palette) -> UniformValue {
-    let mode = match scene.mode {
-        Mode::Candles => 0.0,
-        Mode::Line => 1.0,
-        Mode::Signed => 2.0,
-        Mode::SignedArea => 3.0,
+    // How it is drawn, and how else within that (`d[6].y`).
+    let (mode, look) = match scene.mode {
+        Mode::Candles => (0.0, 0.0),
+        Mode::Hollow => (0.0, 1.0),
+        Mode::Bars => (0.0, 2.0),
+        Mode::Line => (1.0, 0.0),
+        Mode::Area => (1.0, 1.0),
+        Mode::Signed => (2.0, 0.0),
+        Mode::SignedArea => (3.0, 0.0),
     };
     // As far off the plot as the scene draws a price at most.
     let baseline = scene.prices.fraction(scene.baseline).clamp(-64.0, 64.0) as f32;
@@ -249,7 +297,7 @@ pub(super) fn uniforms(scene: &Scene, tile: &Tile, grid: bool, palette: &Palette
         palette.falling.clone(),
         palette.line.clone(),
         palette.grid.clone(),
-        [baseline, 0.0, 0.0, 0.0].into(),
+        [baseline, look, 0.0, 0.0].into(),
     ]);
     debug_assert_eq!(slots.len(), HEAD);
     slots.extend(tile.values.chunks(4).map(|chunk| {

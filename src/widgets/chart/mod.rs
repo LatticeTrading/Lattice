@@ -27,8 +27,9 @@
 //!
 //! Settings ([`ChartSettings`]: the market, the timeframe, the grid, the
 //! hovered bar's prices, the link color, its drawings, whether their
-//! toolbar is open, its indicators, and fast mode) are saved in its tab
-//! record; the pane's gear opens its settings panel ([`panel`]).
+//! toolbar is open, its indicators, fast mode, and the style its candles
+//! are drawn in) are saved in its tab record; the pane's gear opens its
+//! settings panel ([`panel`]).
 //!
 //! Drawings ([`drawings`]): a toolbar down the plot's left side has the
 //! tools (a trend line, a horizontal line, a parallel channel, a
@@ -48,14 +49,23 @@
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
 //! says `INDICATORS`, opens the menu of them (a simple moving average,
 //! an exponential one, a triple exponential one, Bollinger Bands,
-//! Donchian Channels, a volume-weighted average price, Supertrend). Each
-//! one added is computed from the bars charted, whatever the market, and
-//! drawn over them in its color (a trend's line in the bars' colors, by
-//! the side of them it is on); the prices fitted to the bars make room for its
-//! lines. A legend under the header lists them, each with its values at
-//! the bar under the pointer and, with the pointer over its row, its
-//! controls: hiding it, its settings (its inputs and its color), removing
-//! it. The session computes them with the scene, again only when a bar or
+//! Donchian Channels, a volume-weighted average price, Supertrend,
+//! Keltner Channels, a Hull moving average, the Ichimoku Cloud, a
+//! volume-weighted average price anchored to a moment, Volume, the
+//! relative strength index). Each one added is computed from the bars
+//! charted, whatever the market, and drawn over them in its color (a
+//! trend's line in the bars' colors, by the side of them it is on) or in a
+//! pane of its own under them, as its settings say; the prices fitted to
+//! the bars make room for the lines that are on them. A line may be
+//! displaced in time, past the newest bar too, and the area between two
+//! lines filled (the cloud). An anchored one starts at the bar the next
+//! click on the plot picks, and says in its row why it draws nothing
+//! where it cannot. A legend lists them, under the header or in their
+//! panes, each with its values at the bar under the pointer and, with the
+//! pointer over its row, its controls: hiding it, its settings (its
+//! inputs, its anchor, its color and where it is drawn), removing it.
+//! Volume is not on a chart until it is added, and says so in its row
+//! where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says
@@ -65,6 +75,16 @@
 //! candle does: its high, low and close follow each print, and a candle
 //! the venue has not opened yet is made of its prints alone. Older candles
 //! stay the venue's.
+//!
+//! The style ([`style`]): the badge right of fast mode's says how a
+//! candle chart draws its candles and opens the menu of the ways: plain
+//! candles, Heikin-Ashi, hollow candles, bars, or their closes as a line
+//! or an area. It changes only what the bars look like: the indicators
+//! are computed from the venue's candles, the drawings stay on their
+//! times and prices, and the newest price's line and the hovered bar's
+//! prices are the venue's, which the hovered bar's box says under
+//! Heikin-Ashi. Fast mode's newest candle is drawn in the style as any
+//! other.
 //!
 //! The chart can be linked ([`crate::link`]): its pane header's link button
 //! picks a color (blue at first), and a market picked in the Everything
@@ -84,6 +104,7 @@ mod indicators;
 mod panel;
 mod session;
 mod settings;
+mod style;
 #[cfg(test)]
 mod tests;
 mod timeframe;
