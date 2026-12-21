@@ -2114,6 +2114,15 @@ fn a_hull_average_keeps_up_with_the_closes() {
     let hull = Indicator::new(Kind::Hull, &[]).lines(&long);
     assert!(hull[0].at(9).is_none() && close(hull[0].at(10).unwrap(), 10.0));
     assert!(close(hull[0].at(19).unwrap(), 19.0));
+    // Over seven bars it smooths over two, the square root rounded down:
+    // on a steady rise twice the average over three less the one over
+    // seven is two thirds ahead, and its average over two a third ahead.
+    // It starts on the eighth bar, where the one over seven has two values.
+    let steady = closing(&(0..10).map(f64::from).collect::<Vec<_>>());
+    let hull = indicator(Kind::Hull, &[7.0]).lines(&steady);
+    assert!(hull[0].at(6).is_none(), "{hull:?}");
+    assert!(close(hull[0].at(7).unwrap(), 7.0 + 1.0 / 3.0));
+    assert!(close(hull[0].at(9).unwrap(), 9.0 + 1.0 / 3.0));
     let one = indicator(Kind::Hull, &[1.0]).lines(&faster);
     assert!(runs(&one[0], &[Some(1.0), Some(2.0), Some(4.0)]));
     assert!(
