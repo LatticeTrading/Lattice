@@ -2344,6 +2344,40 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
 }
 
 #[test]
+fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
+    use indicators::{Kind, Placement};
+    // A hundred bars at 150 but for bars 40 to 49 at 550, and bars 36 to
+    // 39 and the newest four at 100. A cloud whose every line is its bars'
+    // close sixty bars ahead is at 550 in the ten slots past the newest
+    // bar, and at 100 under the newest four.
+    let mut closes = [150.0; 100];
+    closes[36..40].fill(100.0);
+    closes[40..50].fill(550.0);
+    closes[96..].fill(100.0);
+    let bars = closing(&closes);
+    let ahead = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 61.0]);
+
+    // In a pane of its own, on fifty slots of which those ten are the
+    // last, its scale fits it there too, not only the 100 to 150 it is
+    // at over the bars.
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(50.0)
+    };
+    let moved = ahead.with_placement(Placement::Below);
+    let computed = Computed::of(std::slice::from_ref(&moved), &bars);
+    let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
+    assert_eq!((scene.right, scene.bars_shown()), (110.0, Some((60, 100))));
+    let scales = indicators::scales(&computed, &scene);
+    let values = scales[0].as_ref().expect("its scale").values;
+    // 100 to 550 and 8% of that either side.
+    assert!(
+        close(values.low, 64.0) && close(values.high, 586.0),
+        "{values:?}"
+    );
+}
+
+#[test]
 fn an_anchored_average_starts_at_its_anchors_bar_and_says_where() {
     use indicators::{Kind, Note};
     let anchored = |anchor: f64| Indicator::new(Kind::Avwap, &[]).with_anchor(anchor);

@@ -809,8 +809,10 @@ impl Serialize for Indicator {
 
 /// The values `indicator` shows on a scale of its own on `scene`'s plot
 /// (`lines` being its): its kind's bounds, else what fits what shows of
-/// it, columns from nothing up; none while nothing of it shows (`ticks`
-/// says the series is a tick chart's, of which some show nothing).
+/// it, columns from nothing up, and lines with what they reach displaced
+/// into the empty slots the plot shows past the newest bar; none while
+/// nothing of it shows (`ticks` says the series is a tick chart's, of
+/// which some show nothing).
 fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> Option<Prices> {
     if indicator.hidden() {
         return None;
@@ -831,6 +833,7 @@ fn range(indicator: &Indicator, lines: &[Line], scene: &Scene, ticks: bool) -> O
         return Some(Prices { low: 0.0, high });
     }
     let (from, to) = scene.bars_shown()?;
+    let to = to.max(scene.right.ceil() as usize);
     let reaches = lines.iter().filter_map(|line| line.reach(from, to));
     let (low, high) =
         reaches.reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))?;
