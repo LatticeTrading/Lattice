@@ -12,14 +12,10 @@
 
 use nsh_core::prelude::*;
 
-use super::settings::{BitcoinHashrateSettings, Measure};
+use super::settings::{BitcoinHashrateSettings, MEASURE, PERIOD};
 use crate::{
-    data::ferris::bitcoin::Period,
     ui::{self, Side},
-    widgets::{
-        TabContext,
-        common::bitcoin::{Choice, choice_setting},
-    },
+    widgets::{TabContext, common::choice::choice_row},
 };
 
 /// The widgets' settings panels' width.
@@ -28,32 +24,6 @@ const PANEL_WIDTH: Points = px(340.0);
 /// The settings panel of the widget's tab, below the pane's gear.
 pub(super) fn panel(tab: &TabContext<BitcoinHashrateSettings>) -> Overlay {
     let saved = tab.settings;
-    let period = {
-        let tab = tab.clone();
-        choice_setting(
-            "Period",
-            Choice::periods(&Period::HASHRATE),
-            move || saved.with(|settings| settings.period().id()),
-            move |id| {
-                if let Some(period) = Period::from_id(id) {
-                    tab.save(&saved.get_untracked().with_period(period));
-                }
-            },
-        )
-    };
-    let measure = {
-        let tab = tab.clone();
-        choice_setting(
-            "Measure",
-            Measure::choices(),
-            move || saved.with(|settings| settings.measure().id()),
-            move |id| {
-                if let Some(measure) = Measure::from_id(id) {
-                    tab.save(&saved.get_untracked().with_measure(measure));
-                }
-            },
-        )
-    };
     let epoch = {
         let tab = tab.clone();
         ui::check_box(
@@ -82,8 +52,8 @@ pub(super) fn panel(tab: &TabContext<BitcoinHashrateSettings>) -> Overlay {
         .test_id("bitcoin-hashrate-settings")
         .flex_col()
         .py(px(4.0))
-        .child(period)
-        .child(measure)
+        .child(choice_row(tab, &PERIOD))
+        .child(choice_row(tab, &MEASURE))
         .child(ui::label_edge_row("Difficulty Epoch").child(epoch))
         .child(ui::label_edge_row("Show Grid").child(grid));
     let close = {

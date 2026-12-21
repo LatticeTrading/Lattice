@@ -12,12 +12,15 @@
 //! leniently: a choice it does not know is the default, a switch that is
 //! not a boolean is on.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
     data::ferris::bitcoin::Period,
-    widgets::common::bitcoin::{Choice, hashrate, save_period, saved_period, short},
+    widgets::common::{
+        bitcoin::{hashrate, short},
+        choice::{self, Choice, Offer, save},
+    },
 };
 
 /// The period plotted until told otherwise.
@@ -33,41 +36,8 @@ pub(crate) enum Measure {
 }
 
 impl Measure {
-    /// Both, in the order the controls list them.
-    pub const ALL: [Self; 2] = [Self::Hashrate, Self::Difficulty];
     /// The one plotted until told otherwise.
     pub const DEFAULT: Self = Self::Hashrate;
-
-    /// What settings save for it.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Hashrate => "hashrate",
-            Self::Difficulty => "difficulty",
-        }
-    }
-
-    /// What the controls call it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hashrate => "Hashrate",
-            Self::Difficulty => "Difficulty",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|measure| measure.id() == id)
-    }
-
-    /// Both as choices of the controls.
-    pub fn choices() -> Vec<Choice> {
-        Self::ALL
-            .into_iter()
-            .map(|measure| Choice {
-                id: measure.id(),
-                label: measure.label(),
-            })
-            .collect()
-    }
 
     /// A figure of it: a hashrate with its unit (`921.8 EH/s`), a
     /// difficulty in short (`134.7T`).
@@ -79,13 +49,21 @@ impl Measure {
     }
 }
 
-fn save_measure<S: Serializer>(
-    measure: &Option<Measure>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match measure {
-        Some(measure) => serializer.serialize_str(measure.id()),
-        None => serializer.serialize_none(),
+impl Choice for Measure {
+    const ALL: &'static [Self] = &[Self::Hashrate, Self::Difficulty];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Hashrate => "hashrate",
+            Self::Difficulty => "difficulty",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hashrate => "Hashrate",
+            Self::Difficulty => "Difficulty",
+        }
     }
 }
 
@@ -93,16 +71,10 @@ fn save_measure<S: Serializer>(
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct BitcoinHashrateSettings {
     /// `None` is a year.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_period"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     period: Option<Period>,
     /// `None` is the hashrate.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_measure"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     measure: Option<Measure>,
     /// `Some(false)` hides the epoch's figures; `None` shows them.
     #[serde(rename = "showEpoch", skip_serializing_if = "Option::is_none")]
@@ -116,18 +88,27 @@ impl From<Value> for BitcoinHashrateSettings {
     fn from(value: Value) -> Self {
         let switch = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(true);
         Self::default()
-            .with_period(saved_period(&value, &Period::HASHRATE).unwrap_or(DEFAULT_PERIOD))
-            .with_measure(
-                value
-                    .get("measure")
-                    .and_then(Value::as_str)
-                    .and_then(Measure::from_id)
-                    .unwrap_or(Measure::DEFAULT),
-            )
+            .with_period(choice::read(&value, "period", DEFAULT_PERIOD))
+            .with_measure(choice::read(&value, "measure", Measure::DEFAULT))
             .with_epoch(switch("showEpoch"))
             .with_grid(switch("showGrid"))
     }
 }
+
+/// The settings' choices as the controls pick them: of the periods, the
+/// ones the hashrate takes.
+pub(super) const PERIOD: Offer<BitcoinHashrateSettings, Period> = Offer {
+    name: "Period",
+    choices: &Period::HASHRATE,
+    read: BitcoinHashrateSettings::period,
+    write: BitcoinHashrateSettings::with_period,
+};
+pub(super) const MEASURE: Offer<BitcoinHashrateSettings, Measure> = Offer {
+    name: "Measure",
+    choices: Measure::ALL,
+    read: BitcoinHashrateSettings::measure,
+    write: BitcoinHashrateSettings::with_measure,
+};
 
 impl BitcoinHashrateSettings {
     /// The stretch of time plotted.
@@ -139,8 +120,8 @@ impl BitcoinHashrateSettings {
     /// the default.
     #[must_use]
     pub fn with_period(mut self, period: Period) -> Self {
-        let offered = Period::HASHRATE.contains(&period);
-        self.period = (offered && period != DEFAULT_PERIOD).then_some(period);
+        self.period =
+            choice::kept(period, DEFAULT_PERIOD).filter(|period| PERIOD.choices.contains(period));
         self
     }
 
@@ -151,7 +132,7 @@ impl BitcoinHashrateSettings {
 
     #[must_use]
     pub fn with_measure(mut self, measure: Measure) -> Self {
-        self.measure = (measure != Measure::DEFAULT).then_some(measure);
+        self.measure = choice::kept(measure, Measure::DEFAULT);
         self
     }
 

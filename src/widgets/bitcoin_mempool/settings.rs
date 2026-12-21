@@ -10,12 +10,15 @@
 //! leniently: a choice it does not know is the default, a switch that is
 //! not a boolean is on.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
     data::ferris::bitcoin::{MempoolPoint, Period},
-    widgets::common::bitcoin::{Choice, count, fee_rate_unit, save_period, saved_period, vsize},
+    widgets::common::{
+        bitcoin::{count, fee_rate_unit, vsize},
+        choice::{self, Choice, Offer, save},
+    },
 };
 
 /// The period plotted until told otherwise.
@@ -35,45 +38,8 @@ pub(crate) enum Measure {
 }
 
 impl Measure {
-    /// Every measure, in the order the controls list them.
-    pub const ALL: [Self; 4] = [Self::Backlog, Self::Count, Self::Inflow, Self::MinFee];
     /// The one plotted until told otherwise.
     pub const DEFAULT: Self = Self::Backlog;
-
-    /// What settings save for it.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Backlog => "vsize",
-            Self::Count => "count",
-            Self::Inflow => "inflow",
-            Self::MinFee => "minFee",
-        }
-    }
-
-    /// What the controls call it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Backlog => "Backlog",
-            Self::Count => "Transactions",
-            Self::Inflow => "Inflow",
-            Self::MinFee => "Min Fee",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|measure| measure.id() == id)
-    }
-
-    /// Every measure as a choice of the controls.
-    pub fn choices() -> Vec<Choice> {
-        Self::ALL
-            .into_iter()
-            .map(|measure| Choice {
-                id: measure.id(),
-                label: measure.label(),
-            })
-            .collect()
-    }
 
     /// What `point` says of it.
     pub fn of(self, point: &MempoolPoint) -> Option<f64> {
@@ -96,13 +62,25 @@ impl Measure {
     }
 }
 
-fn save_measure<S: Serializer>(
-    measure: &Option<Measure>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match measure {
-        Some(measure) => serializer.serialize_str(measure.id()),
-        None => serializer.serialize_none(),
+impl Choice for Measure {
+    const ALL: &'static [Self] = &[Self::Backlog, Self::Count, Self::Inflow, Self::MinFee];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Backlog => "vsize",
+            Self::Count => "count",
+            Self::Inflow => "inflow",
+            Self::MinFee => "minFee",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Backlog => "Backlog",
+            Self::Count => "Transactions",
+            Self::Inflow => "Inflow",
+            Self::MinFee => "Min Fee",
+        }
     }
 }
 
@@ -110,16 +88,10 @@ fn save_measure<S: Serializer>(
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct BitcoinMempoolSettings {
     /// `None` is a day.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_period"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     period: Option<Period>,
     /// `None` is the backlog.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_measure"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     measure: Option<Measure>,
     /// `Some(false)` hides the grid; `None` shows it.
     #[serde(rename = "showGrid", skip_serializing_if = "Option::is_none")]
@@ -129,14 +101,8 @@ pub(crate) struct BitcoinMempoolSettings {
 impl From<Value> for BitcoinMempoolSettings {
     fn from(value: Value) -> Self {
         Self::default()
-            .with_period(saved_period(&value, &Period::MEMPOOL).unwrap_or(DEFAULT_PERIOD))
-            .with_measure(
-                value
-                    .get("measure")
-                    .and_then(Value::as_str)
-                    .and_then(Measure::from_id)
-                    .unwrap_or(Measure::DEFAULT),
-            )
+            .with_period(choice::read(&value, "period", DEFAULT_PERIOD))
+            .with_measure(choice::read(&value, "measure", Measure::DEFAULT))
             .with_grid(
                 value
                     .get("showGrid")
@@ -145,6 +111,21 @@ impl From<Value> for BitcoinMempoolSettings {
             )
     }
 }
+
+/// The settings' choices as the controls pick them: of the periods, the
+/// ones the mempool's history takes.
+pub(super) const PERIOD: Offer<BitcoinMempoolSettings, Period> = Offer {
+    name: "Period",
+    choices: &Period::MEMPOOL,
+    read: BitcoinMempoolSettings::period,
+    write: BitcoinMempoolSettings::with_period,
+};
+pub(super) const MEASURE: Offer<BitcoinMempoolSettings, Measure> = Offer {
+    name: "Measure",
+    choices: Measure::ALL,
+    read: BitcoinMempoolSettings::measure,
+    write: BitcoinMempoolSettings::with_measure,
+};
 
 impl BitcoinMempoolSettings {
     /// The stretch of time plotted.
@@ -156,8 +137,8 @@ impl BitcoinMempoolSettings {
     /// not take is the default.
     #[must_use]
     pub fn with_period(mut self, period: Period) -> Self {
-        let offered = Period::MEMPOOL.contains(&period);
-        self.period = (offered && period != DEFAULT_PERIOD).then_some(period);
+        self.period =
+            choice::kept(period, DEFAULT_PERIOD).filter(|period| PERIOD.choices.contains(period));
         self
     }
 
@@ -168,7 +149,7 @@ impl BitcoinMempoolSettings {
 
     #[must_use]
     pub fn with_measure(mut self, measure: Measure) -> Self {
-        self.measure = (measure != Measure::DEFAULT).then_some(measure);
+        self.measure = choice::kept(measure, Measure::DEFAULT);
         self
     }
 

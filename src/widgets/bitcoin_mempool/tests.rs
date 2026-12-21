@@ -19,6 +19,7 @@ use crate::{
                 Mood, VSIZE_DAY_AGO, VSIZE_HOURS_AGO, VSIZE_LONG_AGO, VSIZE_NOW, asked,
                 asked_times, start, start_as, start_manual, tabbed, workspace_of,
             },
+            choice::Choice,
             figures::NONE,
             plot::Times,
         },

@@ -20,6 +20,7 @@ use crate::{
                 HASHRATE_STEP, LATEST_HASHRATE, Mood, asked, asked_times, hashrate_days, start,
                 start_as, start_manual, tabbed, workspace_of,
             },
+            choice::Choice,
             figures::{NONE, Sign},
         },
     },

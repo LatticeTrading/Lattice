@@ -8,28 +8,22 @@
 //! - how its figures are written: a fee rate with its fractions
 //!   ([`fee_rate`]), satoshis ([`sats`]), virtual bytes ([`vsize`]), a
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
-//! - the blocks their views are made of: a badge that opens a menu of
-//!   choices, a settings row of the same choices, and the strip with when
-//!   the data is from and the credit, which opens mempool.space.
+//! - a period as a choice of their settings ([`Choice`]), of which each
+//!   offers the ones its route takes;
+//! - the strip under their views, with when the data is from and the
+//!   credit, which opens mempool.space ([`strip`]).
 //!
 //! Their tests share a stubbed Ferris ([`testing`]).
 
 #[cfg(test)]
 pub(crate) mod testing;
 
-use std::rc::Rc;
-
-use nsh_base::SelectItem;
-use nsh_core::{
-    Checked,
-    overlay::{Align, Placement},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 
 use crate::{
     data::ferris::bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
-    format, theme, ui,
-    widgets::common::{accounts::menu_badge, figures::NONE, request::Words, source_credit},
+    format, theme,
+    widgets::common::{choice::Choice, figures::NONE, request::Words, source_credit},
 };
 
 /// The words the Bitcoin widgets warn of a request in.
@@ -38,9 +32,6 @@ pub(crate) const WORDS: Words = Words {
     last: "showing the last",
     kept: "showing what last came",
 };
-/// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
-const MENU_WIDTH: f32 = 96.0;
-const MENU_ROW: f32 = 26.0;
 /// The strip under a widget: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
 
@@ -222,25 +213,15 @@ pub(crate) fn span(ms: f64) -> String {
     }
 }
 
-/// One of the things a badge's menu or a settings row offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Choice {
-    /// What settings save for it, and what its test id ends in.
-    pub id: &'static str,
-    /// What the controls call it.
-    pub label: &'static str,
-}
+impl Choice for Period {
+    const ALL: &'static [Self] = &Period::EVERY;
 
-impl Choice {
-    /// The choices `periods` are, in their order.
-    pub fn periods(periods: &[Period]) -> Vec<Self> {
-        periods
-            .iter()
-            .map(|period| Self {
-                id: period.id(),
-                label: period.label(),
-            })
-            .collect()
+    fn id(self) -> &'static str {
+        Period::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        Period::label(self)
     }
 }
 
@@ -263,163 +244,6 @@ pub(crate) fn saved_period(record: &serde_json::Value, offered: &[Period]) -> Op
         .and_then(serde_json::Value::as_str)
         .and_then(Period::from_id)
         .filter(|period| offered.contains(period))
-}
-
-/// What `choices` call the one whose id is `id`.
-fn label_of(choices: &[Choice], id: &str) -> &'static str {
-    choices
-        .iter()
-        .find(|choice| choice.id == id)
-        .map_or("", |choice| choice.label)
-}
-
-/// A badge in a plot's header that says which of `choices` is `chosen`
-/// (by its id) and opens the menu of them; a press on one calls `pick`
-/// with its id. `name` is what the badge and its menu are named
-/// (`Period`); its test id is `id`, the menu's `<id>-menu` and a row's
-/// `<id>-<choice id>`.
-pub(crate) fn choice_badge(
-    id: String,
-    name: &'static str,
-    choices: Vec<Choice>,
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    pick: impl Fn(&'static str) + 'static,
-) -> View {
-    let open = signal(false);
-    let anchor = element_ref();
-    let pick: Rc<dyn Fn(&'static str)> = Rc::new(pick);
-    let menu = {
-        let (id, choices) = (id.clone(), choices.clone());
-        dynamic(move || {
-            open.get()
-                .then(|| choice_menu(&id, name, &choices, chosen, pick.clone(), &anchor, open))
-        })
-    };
-    let shown = {
-        let choices = choices.clone();
-        move || label_of(&choices, chosen())
-    };
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label({
-            let shown = shown.clone();
-            move || format!("{name} {}", shown())
-        })
-        .test_id(&id)
-        .tooltip(ui::hint(move || name.to_owned()))
-        .child(
-            text(move || shown().to_owned())
-                .number_of_lines(1)
-                .tabular_nums(),
-        )
-        .child(menu)
-}
-
-/// The menu of `choices` below `anchor` (its badge), which `open` says is
-/// open: in an overlay, so it takes its presses wherever it hangs.
-fn choice_menu(
-    id: &str,
-    name: &'static str,
-    choices: &[Choice],
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    pick: Rc<dyn Fn(&'static str)>,
-    anchor: &ElementRef,
-    open: Signal<bool>,
-) -> Overlay {
-    let rows: Vec<View> = choices
-        .iter()
-        .map(|choice| choice_row(id, *choice, chosen, pick.clone(), open))
-        .collect();
-    overlay()
-        .anchor(anchor)
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(2.0))
-        .on_press_outside(move |_: &Point<Points>| open.set(false))
-        .on_cancel(move || open.set(false))
-        .child(
-            view()
-                .test_id(&format!("{id}-menu"))
-                .min_w(px(MENU_WIDTH))
-                .flex_col()
-                .py(px(4.0))
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .text_size(px(11.0))
-                .text_color(theme::TEXT)
-                .role(AccessibilityRole::Menu)
-                .label(name)
-                .children(rows),
-        )
-}
-
-/// One choice of a menu, in the accent while it is the chosen one. A
-/// press picks it and closes the menu.
-fn choice_row(
-    id: &str,
-    choice: Choice,
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    pick: Rc<dyn Fn(&'static str)>,
-    open: Signal<bool>,
-) -> View {
-    let is_chosen = move || chosen() == choice.id;
-    view()
-        .h(px(MENU_ROW))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .px(px(10.0))
-        .role(AccessibilityRole::Menuitem)
-        .label(choice.label)
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if is_chosen() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .test_id(&format!("{id}-{}", choice.id))
-        .hover(|s| s.bg(theme::SURFACE))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(is_chosen, |s| s.text_color(theme::ACCENT))
-        .on_press(move || {
-            open.set(false);
-            if untracked(chosen) != choice.id {
-                pick(choice.id);
-            }
-        })
-        .child(text(choice.label).number_of_lines(1).tabular_nums())
-}
-
-/// A settings panel's row of `choices`: `name` at its left edge, and a
-/// compact select of them at its right, which calls `pick` with the id of
-/// the one picked.
-pub(crate) fn choice_setting(
-    name: &'static str,
-    choices: Vec<Choice>,
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    pick: impl Fn(&'static str) + 'static,
-) -> View {
-    let (listed, named, known) = (choices.clone(), choices.clone(), choices);
-    let select = ui::compact_dropdown(
-        move || {
-            listed
-                .iter()
-                .map(|choice| SelectItem::new(choice.id, choice.label))
-                .collect()
-        },
-        move || SharedString::from(chosen()),
-        move || label_of(&named, chosen()).to_owned(),
-        move |id| {
-            if let Some(choice) = known.iter().find(|choice| choice.id == id) {
-                pick(choice.id);
-            }
-        },
-        name,
-    );
-    ui::label_edge_row(name).child(select)
 }
 
 /// The strip under a widget: what `says`, which takes what room there is

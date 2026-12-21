@@ -4,8 +4,8 @@
 //!   last good copy;
 //! - the shared plot, which draws the measure over the period as a line.
 //!   Over it, a badge each for the period and the measure, which open
-//!   their menus; under them, the latest figure and how far it moved over
-//!   the period;
+//!   their menus ([`choice_badge`]); under them, the latest figure and how
+//!   far it moved over the period;
 //! - a strip: how many points show and when they are from, then the
 //!   credit mempool.space is given, which opens its own chart.
 
@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use super::{
     session::BitcoinMempoolSession,
-    settings::{BitcoinMempoolSettings, Measure},
+    settings::{BitcoinMempoolSettings, MEASURE, PERIOD},
 };
 use crate::{
     data::ferris::bitcoin::Period,
@@ -25,7 +25,8 @@ use crate::{
         TabContext,
         common::{
             access,
-            bitcoin::{self as common, Choice, count, short},
+            bitcoin::{self as common, count, short},
+            choice::{Choice, choice_badge},
             plot::{self, LINE, PlotLook, Times},
             request,
         },
@@ -90,34 +91,8 @@ fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSett
         // Whatever the measure: its unit is in the figure under the header.
         values: short,
     };
-    let period_badge = {
-        let tab = tab.clone();
-        common::choice_badge(
-            format!("{ID}-period"),
-            "Period",
-            Choice::periods(&Period::MEMPOOL),
-            move || period.get().id(),
-            move |id| {
-                if let Some(period) = Period::from_id(id) {
-                    tab.save(&saved.get_untracked().with_period(period));
-                }
-            },
-        )
-    };
-    let measure_badge = {
-        let tab = tab.clone();
-        common::choice_badge(
-            format!("{ID}-measure"),
-            "Measure",
-            Measure::choices(),
-            move || measure.get().id(),
-            move |id| {
-                if let Some(measure) = Measure::from_id(id) {
-                    tab.save(&saved.get_untracked().with_measure(measure));
-                }
-            },
-        )
-    };
+    let period_badge = choice_badge(tab, &format!("{ID}-period"), &PERIOD, signal(false));
+    let measure_badge = choice_badge(tab, &format!("{ID}-measure"), &MEASURE, signal(false));
     let latest = plot::figure(
         move || measure.get().label().to_owned(),
         move || readout.with(|readout| readout.value.clone()),
