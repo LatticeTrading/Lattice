@@ -65,7 +65,7 @@ pub(super) fn panel(
         Found::Waiting => Some("Loading…".to_owned()),
         Found::Short => Some("Type two characters or more.".to_owned()),
         Found::Searching => Some("Searching…".to_owned()),
-        Found::Failed(error) => Some(format!("Could not search: {error}")),
+        Found::Failed(said) => Some(said),
         Found::Listed(choices) if choices.is_empty() => Some("Nobody found.".to_owned()),
         Found::Markets(_) | Found::Listed(_) => None,
     });

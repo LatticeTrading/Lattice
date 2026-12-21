@@ -229,6 +229,7 @@ pub(super) enum Found {
     /// Asked, not answered yet.
     Searching,
     Listed(Vec<Choice>),
+    /// What was asked failed: what the picker says of it.
     Failed(String),
 }
 
@@ -275,7 +276,10 @@ impl Search {
                     }
                     found.try_set(match answer {
                         Ok(list) => Found::Markets(market_choices(&list)),
-                        Err(error) => Found::Failed(error.message),
+                        Err(error) => Found::Failed(format!(
+                            "Could not load the people with a market: {}",
+                            error.message
+                        )),
                     });
                 });
                 return;
@@ -302,7 +306,7 @@ impl Search {
                 }
                 found.try_set(match answer {
                     Ok(people) => Found::Listed(choices_of(&people)),
-                    Err(error) => Found::Failed(error.message),
+                    Err(error) => Found::Failed(format!("Could not search: {}", error.message)),
                 });
             });
         });

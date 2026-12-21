@@ -13,7 +13,7 @@ use crate::{
         WidgetKind,
         common::{
             ethos::{NONE, Sign, Standing},
-            ethos_bench::{UNPROFILED, asked, score_began, start, workspace_of},
+            ethos_bench::{UNPROFILED, asked, score_began, start, start_unanswered, workspace_of},
             plot::Mode,
         },
     },
@@ -507,4 +507,20 @@ fn a_person_who_failed_to_load_is_warned_of_while_their_score_plots() {
         .unwrap();
     // Until Ethos names them, they go by their userkey.
     assert!(reads(&app, "person", UNPROFILED));
+}
+
+#[test]
+fn a_failed_list_of_the_people_with_a_market_says_so_not_that_a_search_failed() {
+    let mut app = start_unanswered(nsh_testing::windowed_root::<Charting>());
+    app.wait_for("id:ethos-score-person").unwrap();
+    app.press("id:ethos-score-person").unwrap();
+    app.wait_for("id:ethos-score-picker").unwrap();
+    // Nothing was typed, so nothing was searched.
+    app.wait_until("the list's failure", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|said| said.starts_with("Could not load the people with a market: "))
+    })
+    .unwrap();
 }

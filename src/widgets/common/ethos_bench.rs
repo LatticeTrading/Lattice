@@ -435,6 +435,18 @@ pub(crate) fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
     (app, network)
 }
 
+/// The app rooted at `root` over a Ferris that answers nothing: every
+/// request fails.
+pub(crate) fn start_unanswered(root: Root) -> Headless {
+    let mut config = EngineConfig::new(root);
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(Arc::new(StubNetwork::new::<StubRoute>([])));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    Headless::start(config).expect("the app starts")
+}
+
 /// What was asked of the stubbed Ferris's Ethos routes so far: each
 /// request's path and query, in order.
 pub(crate) fn asked(network: &StubNetwork) -> Vec<String> {
