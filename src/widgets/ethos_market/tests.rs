@@ -79,7 +79,8 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|style| Style::from_id(style.id()) == Some(*style))
     );
-    // Every interval and side the menus list is one the route knows.
+    // Every interval has a label of its own in the menus, not the route's
+    // id.
     assert!(
         Interval::ALL
             .iter()
