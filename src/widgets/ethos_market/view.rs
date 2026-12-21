@@ -3,7 +3,7 @@
 //! - what is wrong with its data, as a warning strip, hidden while nothing
 //!   is: Ethos not answering the backend, a refresh that failed (the last
 //!   bars stay plotted), or nothing to plot at all;
-//! - the plot, which is the shared one ([`plot_view`]: the series on
+//! - the plot, which is the shared one ([`plot_block`]: the series on
 //!   shader tiles, the axes, the newest price's tag, the status, the
 //!   crosshair and the pointer's handling, all as the Chart's), with in
 //!   its top left corner its header: the person's badge, which opens the
@@ -36,7 +36,7 @@ use crate::{
             accounts::menu_badge,
             choice::choice_badge,
             ethos::{self, CREDIT, price_text},
-            plot::{self, LINE, PlotLook, Times, figure, plot_view},
+            plot::{LINE, PlotLook, Times, figure, plot_block},
             request::Standing,
             source_credit,
         },
@@ -45,10 +45,7 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "ethos-market";
-/// How far apart the header's badges are.
-const GAP: f32 = 6.0;
-/// The figures' text size under the header, and how many there are.
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
@@ -88,8 +85,7 @@ pub(super) fn market_view(
         .child(strip(session, tab))
 }
 
-/// The plot, with the figures over it and, laid over its view (after it,
-/// so over its surfaces: a press on a badge is its own), the header.
+/// The plot, with its badges and the figures under them.
 fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>) -> View {
     let saved = tab.settings;
     let status = session.plotted.status;
@@ -113,46 +109,23 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
         }),
         values: price_text,
     };
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(figures(session.plotted.readout));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plotted.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .child(market_badge(session, tab))
-        .child(choice_badge(
-            tab,
-            "ethos-market-interval",
-            &INTERVAL,
-            signal(false),
-        ))
-        .child(choice_badge(tab, "ethos-market-side", &SIDE, signal(false)));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plotted.plot, look, over))
-        .child(header)
+    let badges = vec![
+        market_badge(session, tab),
+        choice_badge(tab, &format!("{ID}-interval"), &INTERVAL, signal(false)),
+        choice_badge(tab, &format!("{ID}-side"), &SIDE, signal(false)),
+    ];
+    plot_block(
+        &session.plotted.plot,
+        look,
+        Vec::new(),
+        badges,
+        figures(session.plotted.readout),
+    )
 }
 
 /// The latest price and how far it moved over the series, a line each
 /// under the header.
-fn figures(readout: Signal<Readout>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(readout: Signal<Readout>) -> Vec<View> {
     let latest = figure(
         "WHUF",
         move || readout.with(|readout| readout.price.clone()),
@@ -165,14 +138,7 @@ fn figures(readout: Signal<Readout>) -> View {
         move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(latest)
-        .child(moved)
+    vec![latest, moved]
 }
 
 /// The badge that names the person whose market is charted and opens the

@@ -26,8 +26,9 @@
 //!   ([`SeriesPlot`]), which draws what the widget states of the series
 //!   ([`Series`]) each time that changes, for the widgets that plot one
 //!   series a reply at a time;
-//! - [`block`]: a widget's plot as a block of its view, with its badges
-//!   and its figures ([`plot_block`], [`figure`]);
+//! - [`block`]: a widget's plot as a block of its view, with its badges,
+//!   its figures and what it draws across the plot ([`plot_block`],
+//!   [`figure`]);
 //! - [`Plot`]: a plot's state, which its widget's session keeps, and when
 //!   it is drawn.
 //!

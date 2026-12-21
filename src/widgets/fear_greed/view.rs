@@ -8,7 +8,7 @@
 //!   as the settings say. With both, the gauge is at the plot's left in a
 //!   pane wide enough for it ([`SIDE_FROM`]) and a band over the plot
 //!   otherwise;
-//! - the history is the shared plot ([`plot_view`]: the line on shader
+//! - the history is the shared plot ([`plot_block`]: the line on shader
 //!   tiles, green over the middle of the scale and red under it, the axes,
 //!   the newest value's tag, the status, the crosshair and the pointer's
 //!   handling, all as the Chart's), over the index's five classes as bands
@@ -39,7 +39,7 @@ use crate::{
         common::{
             choice::{Choice, choice_badge},
             figures::NONE,
-            plot::{self, LINE, PlotLook, Range, Times, figure, plot_view},
+            plot::{self, LINE, PlotLook, Range, Times, figure, plot_block},
             request::Standing,
             source_credit,
         },
@@ -54,8 +54,7 @@ pub(super) const SIDE_FROM: f32 = 560.0;
 const SIDE_WIDTH: f32 = 236.0;
 /// The gauge's height over the plot.
 const BAND_HEIGHT: f32 = 112.0;
-/// The figures' text size under the header, and how many there are.
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
 /// The strip under the body: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
@@ -180,9 +179,8 @@ fn body(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) -> 
         .child(chart)
 }
 
-/// The plot, with the bands and the figures over it and, laid over its
-/// view (after it, so over its surfaces: a press on the badge is its own),
-/// the header.
+/// The plot, with the bands across it, its badge and the figures under
+/// it.
 fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) -> View {
     let saved = tab.settings;
     let status = session.plotted.status;
@@ -199,33 +197,13 @@ fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) ->
         values: session::axis_text,
     };
     let range = computed(move || saved.with(FearGreedSettings::range));
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(bands(session))
-        .child(figures(session, range));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plotted.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
-        .child(range_badge(tab));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plotted.plot, look, over))
-        .child(header)
+    plot_block(
+        &session.plotted.plot,
+        look,
+        vec![bands(session)],
+        vec![range_badge(tab)],
+        figures(session, range),
+    )
 }
 
 /// The index's five classes across the plot's area, each a band tinted in
@@ -279,8 +257,7 @@ fn bands(session: &Rc<FearGreedSession>) -> View {
 /// Under the header, a line each: the latest reading (the one under the
 /// pointer, with its day, while it is over the plot), and how far the
 /// index moved over the range.
-fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> Vec<View> {
     let (index, plotted) = (session.index, session.plotted.readout);
     let plot = &session.plotted.plot;
     let (pointer, scene) = (plot.pointer, plot.scene);
@@ -328,14 +305,7 @@ fn figures(session: &Rc<FearGreedSession>, range: Memo<Range>) -> View {
         move || plotted.with(|plotted| plotted.moved.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(reading)
-        .child(change)
+    vec![reading, change]
 }
 
 /// The badge that says the range plotted and opens the menu of them.

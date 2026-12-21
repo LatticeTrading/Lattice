@@ -139,6 +139,7 @@ fn plot(session: &Rc<BitcoinHashrateSession>, tab: &TabContext<BitcoinHashrateSe
     plot::plot_block(
         &session.plotted.plot,
         look,
+        Vec::new(),
         vec![period_badge, measure_badge],
         vec![latest, moved],
     )

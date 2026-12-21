@@ -1,6 +1,7 @@
 //! A widget's plot as a block of its view ([`plot_block`]): the shared
-//! plot with the widget's badges in its top left corner and its figures a
-//! line each under them ([`figure`], [`LINE`]).
+//! plot with the widget's badges in its top left corner, its figures a
+//! line each under them ([`figure`], [`LINE`]), and under those what it
+//! draws of its own across the plot's area.
 
 use std::rc::Rc;
 
@@ -45,18 +46,20 @@ pub(crate) fn figure(
 }
 
 /// A widget's plot: the shared one ([`plot_view`]) as `look` says, with
-/// `figures` a line each under its header and, laid over its view (after
-/// it, so over its surfaces: a press on a badge is its own), `badges` in
-/// its top left corner. The header's test id is `<id>-header`.
+/// `layers` over it (what the widget draws across the plot's area: bands,
+/// level lines), `figures` a line each under its header and, laid over its
+/// view (after it, so over its surfaces: a press on a badge is its own),
+/// `badges` in its top left corner. The header's test id is `<id>-header`.
 pub(crate) fn plot_block(
     plot: &Rc<Plot>,
     look: PlotLook,
+    layers: Vec<View>,
     badges: Vec<View>,
     figures: Vec<View>,
 ) -> View {
     let id = look.id;
     let (under_left, under_top) = UNDER_HEADER;
-    let over = view().absolute().size_full().child(
+    let over = view().absolute().size_full().children(layers).child(
         view()
             .absolute()
             .left(px(under_left))

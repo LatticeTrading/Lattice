@@ -109,6 +109,7 @@ fn plot(session: &Rc<BitcoinMempoolSession>, tab: &TabContext<BitcoinMempoolSett
     plot::plot_block(
         &session.plotted.plot,
         look,
+        Vec::new(),
         vec![period_badge, measure_badge],
         vec![latest, moved],
     )

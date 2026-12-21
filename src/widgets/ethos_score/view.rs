@@ -3,7 +3,7 @@
 //! - what is wrong with its data, as a warning strip, hidden while nothing
 //!   is: Ethos not answering the backend, a refresh that failed (the last
 //!   data stays plotted), or nothing to plot at all;
-//! - the plot, which is the shared one ([`plot_view`]: the line on shader
+//! - the plot, which is the shared one ([`plot_block`]: the line on shader
 //!   tiles, the axes, the newest score's tag, the status, the crosshair
 //!   and the pointer's handling, all as the Chart's), with across it a
 //!   dashed line at each score where a level begins, named at its right
@@ -35,7 +35,7 @@ use crate::{
             accounts::menu_badge,
             choice::{Choice, choice_badge},
             ethos::{self, CREDIT, level_label, score_text},
-            plot::{self, LINE, PlotLook, Scene, Times, figure, plot_view},
+            plot::{self, LINE, PlotLook, Scene, Times, figure, plot_block},
             source_credit,
         },
     },
@@ -43,10 +43,7 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "ethos-score";
-/// How far apart the header's badges are.
-const GAP: f32 = 6.0;
-/// The figures' text size under the header, and how many there are.
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
@@ -94,9 +91,8 @@ pub(super) fn score_view(
         .child(strip(session))
 }
 
-/// The plot, with the levels and the figures over it and, laid over its
-/// view (after it, so over its surfaces: a press on a badge is its own),
-/// the header.
+/// The plot, with the levels across it, its badges and the figures under
+/// them.
 fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -> View {
     let saved = tab.settings;
     let status = session.plotted.status;
@@ -114,35 +110,14 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
         values: axis_text,
     };
     let marked = computed(move || saved.with(EthosScoreSettings::levels));
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(levels(session.plotted.plot.scene, marked))
-        .child(figures(session.plotted.readout, saved));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plotted.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .child(person_badge(session, tab))
-        .child(choice_badge(tab, "ethos-score-span", &SPAN, signal(false)));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plotted.plot, look, over))
-        .child(header)
+    let span_badge = choice_badge(tab, &format!("{ID}-span"), &SPAN, signal(false));
+    plot_block(
+        &session.plotted.plot,
+        look,
+        vec![levels(session.plotted.plot.scene, marked)],
+        vec![person_badge(session, tab), span_badge],
+        figures(session.plotted.readout, saved),
+    )
 }
 
 /// The levels across the plot's area: at each score where one begins, a
@@ -203,8 +178,7 @@ fn levels(scene: Signal<Shared<Scene>>, marked: Memo<bool>) -> View {
 
 /// The score now with its level, and how many points it moved over the
 /// span, a line each under the header.
-fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> Vec<View> {
     let now = figure(
         "Score",
         move || {
@@ -222,14 +196,7 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> View {
         move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(now)
-        .child(moved)
+    vec![now, moved]
 }
 
 /// The badge that names the person charted and opens the picker of them:

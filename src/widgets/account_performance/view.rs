@@ -1,7 +1,7 @@
 //! The Account Performance's view: the frame every account widget has
 //! (what could not be read, the form while no account is set), without the
 //! account's strip ([`bare_account_frame`]), around the plot, which is all
-//! of it. The plot is the shared one ([`plot_view`]: the line on shader
+//! of it. The plot is the shared one ([`plot_block`]: the line on shader
 //! tiles, the axes, the newest value's tag, the status, the crosshair and
 //! the pointer's handling, all as the Chart's), with in its top left corner:
 //!
@@ -33,17 +33,14 @@ use crate::{
         common::{
             accounts::{Tone, account_badge, bare_account_frame},
             choice::choice_badge,
-            plot::{self, LINE, PlotLook, Times, figure, plot_view},
+            plot::{LINE, PlotLook, Times, figure, plot_block},
         },
     },
 };
 
 /// What its test ids start with.
 const ID: &str = "account-performance";
-/// How far apart the header's badges are.
-const GAP: f32 = 6.0;
-/// The figures' text size under the header, and how many there are.
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
 
 /// The Account Performance of `session`, as its tab's settings say.
@@ -60,8 +57,7 @@ pub(super) fn performance_view(
     )
 }
 
-/// The plot, with the figures over it and, laid over its view (after it,
-/// so over its surfaces: a press on a badge is its own), the header.
+/// The plot, with its badges and the figures under them.
 fn plot(
     session: &Rc<AccountPerformanceSession>,
     tab: &TabContext<AccountPerformanceSettings>,
@@ -87,44 +83,18 @@ fn plot(
         ),
         values: crate::format::price_text,
     };
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(figures(session.plotted.readout));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plotted.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .child(account_badge(tab, &session.portfolio))
-        .child(choice_badge(
-            tab,
-            &format!("{ID}-period"),
-            &PERIOD,
-            signal(false),
-        ));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plotted.plot, look, over))
-        .child(header)
+    let period_badge = choice_badge(tab, &format!("{ID}-period"), &PERIOD, signal(false));
+    plot_block(
+        &session.plotted.plot,
+        look,
+        Vec::new(),
+        vec![account_badge(tab, &session.portfolio), period_badge],
+        figures(session.plotted.readout),
+    )
 }
 
 /// What the window plotted made and traded, a line each under the header.
-fn figures(readout: Signal<Readout>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(readout: Signal<Readout>) -> Vec<View> {
     let made = figure(
         "PnL",
         move || readout.with(|readout| readout.pnl.clone()),
@@ -137,12 +107,5 @@ fn figures(readout: Signal<Readout>) -> View {
         || theme::TEXT.get(),
     )
     .test_id(&format!("{ID}-volume"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(made)
-        .child(traded)
+    vec![made, traded]
 }

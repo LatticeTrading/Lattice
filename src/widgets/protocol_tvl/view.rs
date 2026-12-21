@@ -3,7 +3,7 @@
 //! - what is wrong with its data, as a warning strip, hidden while nothing
 //!   is: DefiLlama not answering the backend, a refresh that failed (the
 //!   last data stays plotted), or nothing to plot at all;
-//! - the plot, which is the shared one ([`plot_view`]: the line on shader
+//! - the plot, which is the shared one ([`plot_block`]: the line on shader
 //!   tiles, the axes in short dollar figures, the newest value's tag, the
 //!   status, the crosshair and the pointer's handling, all as the Chart's),
 //!   with in its top left corner its header: the protocol's badge, which
@@ -33,7 +33,7 @@ use crate::{
             access,
             accounts::menu_badge,
             choice::{Choice, choice_badge},
-            plot::{self, LINE, PlotLook, Range, Times, figure, plot_view},
+            plot::{LINE, PlotLook, Range, Times, figure, plot_block},
             source_credit,
         },
     },
@@ -41,10 +41,7 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "protocol-tvl";
-/// How far apart the header's badges are.
-const GAP: f32 = 6.0;
-/// The figures' text size under the header, and how many there are.
-const FIGURE_SIZE: f32 = 11.0;
+/// How many figures' lines are under the header.
 const FIGURES: usize = 2;
 /// The strip under the plot: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
@@ -81,8 +78,7 @@ pub(super) fn tvl_view(
         .child(strip(session))
 }
 
-/// The plot, with the figures over it and, laid over its view (after it,
-/// so over its surfaces: a press on a badge is its own), the header.
+/// The plot, with its badges and the figures under them.
 fn plot(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvlSettings>) -> View {
     let saved = tab.settings;
     let status = session.plotted.status;
@@ -100,45 +96,19 @@ fn plot(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvlSettings>)
         values: format::compact_usd,
     };
     let range = computed(move || saved.with(ProtocolTvlSettings::range));
-    let over = view()
-        .absolute()
-        .size_full()
-        .child(figures(session.plotted.readout, range));
-    // The header stays inside the plot's area in a pane too narrow for it.
-    let size = session.plotted.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
-    let (left, top) = plot::HEADER_ORIGIN;
-    let header = view()
-        .test_id(&format!("{ID}-header"))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .overflow_hidden()
-        .child(protocol_badge(session, tab))
-        .child(choice_badge(
-            tab,
-            &format!("{ID}-range"),
-            &RANGE,
-            signal(false),
-        ));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plotted.plot, look, over))
-        .child(header)
+    let range_badge = choice_badge(tab, &format!("{ID}-range"), &RANGE, signal(false));
+    plot_block(
+        &session.plotted.plot,
+        look,
+        Vec::new(),
+        vec![protocol_badge(session, tab), range_badge],
+        figures(session.plotted.readout, range),
+    )
 }
 
 /// The latest figure and how far it moved over the range, a line each
 /// under the header.
-fn figures(readout: Signal<Readout>, range: Memo<Range>) -> View {
-    let (left, top) = plot::UNDER_HEADER;
+fn figures(readout: Signal<Readout>, range: Memo<Range>) -> Vec<View> {
     let latest = figure(
         move || readout.with(|readout| readout.measure.to_owned()),
         move || readout.with(|readout| readout.value.clone()),
@@ -151,14 +121,7 @@ fn figures(readout: Signal<Readout>, range: Memo<Range>) -> View {
         move || readout.with(|readout| readout.sign).color(),
     )
     .test_id(&format!("{ID}-change"));
-    view()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .flex_col()
-        .text_size(px(FIGURE_SIZE))
-        .child(latest)
-        .child(moved)
+    vec![latest, moved]
 }
 
 /// The badge that names the protocol charted and opens the picker of them:
