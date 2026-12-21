@@ -304,30 +304,29 @@ impl Computed {
     }
 
     /// The lowest and highest price the plot's fitted range makes room
-    /// for beside `bars` (the series they were computed over, as the plot
-    /// draws them, which is what it fits) where it shows slots `from..to`:
-    /// what their lines reach over the bars there and, where the plot
-    /// shows the empty slots past the newest bar, what the lines displaced
-    /// ahead reach in those, no further than half the span of what shows
-    /// over the bars either side of it. So a cloud ahead of the bars shows
-    /// where it is near them, and never takes more than half the plot
-    /// from them.
-    pub fn room(&self, bars: &[Candle], from: usize, to: usize) -> Option<(f64, f64)> {
-        let over = self.reach(from, to.min(bars.len()));
-        let ahead = (to > bars.len())
-            .then(|| self.reach(from.max(bars.len()), to))
+    /// for where it shows slots `from..to` of the `bars` bars they were
+    /// computed over, the bars there going from `shown`'s low to its high
+    /// as the plot draws them (which is what it fits): what their lines
+    /// reach over the bars there and, where the plot shows the empty slots
+    /// past the newest bar, what the lines displaced ahead reach in those,
+    /// no further than half the span of what shows over the bars either
+    /// side of it. So a cloud ahead of the bars shows where it is near
+    /// them, and never takes more than half the plot from them.
+    pub fn room(
+        &self,
+        bars: usize,
+        from: usize,
+        to: usize,
+        shown: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let over = self.reach(from, to.min(bars));
+        let ahead = (to > bars)
+            .then(|| self.reach(from.max(bars), to))
             .flatten();
         let Some((lowest, highest)) = ahead else {
             return over;
         };
-        let shown = bars.get(from.min(bars.len())..).unwrap_or_default().iter();
-        let shown = shown.fold(over, |reach, bar| {
-            let (low, high) = reach.unwrap_or((bar.low, bar.high));
-            Some((low.min(bar.low), high.max(bar.high)))
-        });
-        let Some((low, high)) = shown else {
-            return ahead;
-        };
+        let (low, high) = over.map_or(shown, |(low, high)| (low.min(shown.0), high.max(shown.1)));
         let most = (high - low) / 2.0;
         Some((
             low.min(lowest.max(low - most)),

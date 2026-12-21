@@ -142,7 +142,7 @@ impl Scene {
     /// What a plot of `width` by `height` points shows of `bars` through
     /// `view`.
     pub fn build(bars: &[Candle], view: &Viewport, mode: Mode, width: f32, height: f32) -> Self {
-        Self::build_with(bars, None, view, mode, width, height, |_, _| None)
+        Self::build_with(bars, None, view, mode, width, height, |_, _, _| None)
     }
 
     /// [`Self::build`] for a widget that draws more than the bars over
@@ -153,10 +153,12 @@ impl Scene {
     ///   those, merged into the same buckets; the buckets the scene keeps
     ///   ([`Self::buckets`], which the crosshair reads) and the newest
     ///   close it marks stay `bars`' own.
-    /// - `also` gets the bars under the plot (the first's number and the
-    ///   one past the last's) and gives the lowest and highest price of
-    ///   what else is drawn on them (the Chart's indicators), if anything,
-    ///   which the fitted range makes room for too.
+    /// - `also` gets the slots under the plot (the first bar's number and
+    ///   the one past the last slot's, which is past the newest bar where
+    ///   the plot shows the empty slots after it) and the lowest and
+    ///   highest price of the bars drawn there, and gives the lowest and
+    ///   highest of what else is drawn on them (the Chart's indicators),
+    ///   if anything, which the fitted range makes room for too.
     pub fn build_with(
         bars: &[Candle],
         drawn: Option<&[Candle]>,
@@ -164,7 +166,7 @@ impl Scene {
         mode: Mode,
         width: f32,
         height: f32,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+        also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> Self {
         let (left, right) = view.window(bars.len());
         let (width, height) = (width.max(1.0), height.max(1.0));
@@ -201,9 +203,11 @@ impl Scene {
         let fit = if low <= high {
             let under = (
                 index(from.floor()) * bucket,
-                (index(to.ceil()) * bucket).min(bars.len()),
+                (index(to.ceil()) * bucket)
+                    .min(bars.len())
+                    .max(index(right.ceil())),
             );
-            match also(under.0, under.1) {
+            match also(under.0, under.1, (low, high)) {
                 Some((lowest, highest)) if lowest <= highest => {
                     Prices::fitting(low.min(lowest), high.max(highest))
                 }
@@ -314,8 +318,8 @@ impl Scene {
     }
 
     /// The bars under the plot, by number: the first, and the one past the
-    /// last (what [`Self::build_with`] asks a widget about); none without
-    /// a bar there.
+    /// last (what [`Self::build_with`] asks a widget about, but for the
+    /// empty slots past the newest bar); none without a bar there.
     pub fn bars_shown(&self) -> Option<(usize, usize)> {
         let (first, last) = self.shown()?;
         Some((

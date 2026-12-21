@@ -156,13 +156,13 @@ impl Plot {
     /// newest since it last drew: the viewport kept on the bars it looked
     /// at, and their scene in `mode`. [`Self::show`] shows them.
     pub fn frame(&self, bars: &[Candle], added: u64, mode: Mode) -> (Viewport, Scene) {
-        self.frame_with(bars, None, added, mode, |_, _| None)
+        self.frame_with(bars, None, added, mode, |_, _, _| None)
     }
 
     /// [`Self::frame`] for a widget that draws more than the bars over
     /// them, or draws its bars another way than they are: `drawn`, when
     /// given, is a bar for each of `bars` as it is drawn, and `also` says
-    /// how low and high what else is drawn goes on the bars under the
+    /// how low and high what else is drawn goes on the slots under the
     /// plot, as [`Scene::build_with`] takes them.
     pub fn frame_with(
         &self,
@@ -170,7 +170,7 @@ impl Plot {
         drawn: Option<&[Candle]>,
         added: u64,
         mode: Mode,
-        also: impl FnOnce(usize, usize) -> Option<(f64, f64)>,
+        also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> (Viewport, Scene) {
         let held = self.viewport.get_untracked().held(added, bars.len());
         let (width, height) = self.size.get_untracked();

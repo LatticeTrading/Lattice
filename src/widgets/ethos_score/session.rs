@@ -447,7 +447,7 @@ impl EthosScoreSession {
                     // With its levels marked, the plot makes room for the
                     // ones the scores that show are in.
                     let (held, scene) =
-                        plot.frame_with(&bars, None, 0, mode_of(style), |first, end| {
+                        plot.frame_with(&bars, None, 0, mode_of(style), |first, end, _| {
                             let shown = bars.get(first..end.min(bars.len()))?;
                             let low = shown.iter().map(|bar| bar.close).reduce(f64::min)?;
                             let high = shown.iter().map(|bar| bar.close).reduce(f64::max)?;

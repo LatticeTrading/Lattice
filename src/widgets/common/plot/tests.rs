@@ -289,18 +289,18 @@ fn a_widgets_own_series_is_read_at_its_bars_and_fitted_with_them() {
         Mode::Candles,
         500.0,
         300.0,
-        |from, to| {
+        |from, to, _| {
             assert_eq!((from, to), (1_000, 2_000));
             Some((500.0, 2_500.0))
         },
     );
     assert_eq!(wider.fit, Prices::fitting(500.0, 2_500.0));
     assert_eq!(wider.prices, wider.fit);
-    let within = |_, _| Some((1_200.0, 1_300.0));
+    let within = |_, _, _| Some((1_200.0, 1_300.0));
     let within = Scene::build_with(&bars, None, &view, Mode::Candles, 500.0, 300.0, within);
     assert_eq!(within.fit, scene.fit);
     // Nothing is asked about a plot without a bar.
-    let none = |_, _| -> Option<(f64, f64)> { panic!("no bar is under the plot") };
+    let none = |_, _, _| -> Option<(f64, f64)> { panic!("no bar is under the plot") };
     Scene::build_with(&[], None, &view, Mode::Candles, 500.0, 300.0, none);
 }
 
@@ -661,7 +661,9 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
     let view = Viewport::showing(4.0);
     let plain = Scene::build(&bars, &view, Mode::Candles, 96.0, 64.0);
     let build = |drawn: Option<&[Candle]>| {
-        Scene::build_with(&bars, drawn, &view, Mode::Candles, 96.0, 64.0, |_, _| None)
+        Scene::build_with(&bars, drawn, &view, Mode::Candles, 96.0, 64.0, |_, _, _| {
+            None
+        })
     };
     let scene = build(Some(&drawn));
     // The prices fit what is drawn, so none of it is cut off...
@@ -689,7 +691,7 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
         Mode::Candles,
         96.0,
         64.0,
-        |from, to| {
+        |from, to, _| {
             assert_eq!((from, to), (0, 4));
             Some((0.0, 30.0))
         },
@@ -717,7 +719,7 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
             Mode::Candles,
             500.0,
             300.0,
-            |_, _| None,
+            |_, _, _| None,
         )
     };
     let (newest, back) = (scene_at(0.0), scene_at(2.0));

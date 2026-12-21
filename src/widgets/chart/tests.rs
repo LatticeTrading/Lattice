@@ -293,7 +293,7 @@ fn a_style_changes_what_is_drawn_and_nothing_that_is_said() {
             style.mode(),
             480.0,
             200.0,
-            |_, _| None,
+            |_, _, _| None,
         )
     };
     let plain = scene(Style::Candles);
@@ -2265,24 +2265,25 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     // A cloud whose every line is its bars' close, four bars ahead (or
     // back): past the newest of ten bars are the closes of bars 6 to 9.
     let cloud = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 5.0]);
-    let room = |closes: &[f64], from: usize, to: usize| {
+    // The bars from `from` on go from `shown`'s low to its high.
+    let room = |closes: &[f64], from: usize, to: usize, shown: (f64, f64)| {
         let bars = closing(closes);
-        Computed::of(std::slice::from_ref(&cloud), &bars).room(&bars, from, to)
+        Computed::of(std::slice::from_ref(&cloud), &bars).room(bars.len(), from, to, shown)
     };
     let spiked = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 30.0, 50.0, 10.0, 14.0];
     // Over the bars alone it is what the lines reach there, as before.
-    assert_eq!(room(&spiked, 5, 10), Some((10.0, 50.0)));
-    assert_eq!(room(&spiked, 8, 10), Some((10.0, 14.0)));
+    assert_eq!(room(&spiked, 5, 10, (10.0, 50.0)), Some((10.0, 50.0)));
+    assert_eq!(room(&spiked, 8, 10, (10.0, 14.0)), Some((10.0, 14.0)));
     let computed = Computed::of(std::slice::from_ref(&cloud), &closing(&spiked));
     assert_eq!(computed.reach(8, 10), Some((10.0, 14.0)));
     assert_eq!(computed.end(), 14);
     // With the slots past the newest bar under the plot, the cloud there
     // (10 to 50) is made room for no further than half the span of what
     // shows over the bars (10 to 14) beyond it.
-    assert_eq!(room(&spiked, 8, 14), Some((10.0, 16.0)));
+    assert_eq!(room(&spiked, 8, 14, (10.0, 14.0)), Some((10.0, 16.0)));
     // One that is near the bars shows whole.
     let near = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 9.0, 15.0, 10.0, 14.0];
-    assert_eq!(room(&near, 8, 14), Some((9.0, 15.0)));
+    assert_eq!(room(&near, 8, 14, (10.0, 14.0)), Some((9.0, 15.0)));
     // The bars that show count with the lines over them: bars 8 and 9
     // reaching from 2 to 22 give the cloud ten more.
     let mut wide = closing(&spiked);
@@ -2290,9 +2291,12 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         (bar.low, bar.high) = (2.0, 22.0);
     }
     let computed = Computed::of(std::slice::from_ref(&cloud), &wide);
-    assert_eq!(computed.room(&wide, 8, 14), Some((2.0, 32.0)));
+    assert_eq!(
+        computed.room(wide.len(), 8, 14, (2.0, 22.0)),
+        Some((2.0, 32.0))
+    );
     // No slot past the lines' end adds anything.
-    assert_eq!(room(&spiked, 8, 40), Some((10.0, 16.0)));
+    assert_eq!(room(&spiked, 8, 40, (10.0, 14.0)), Some((10.0, 16.0)));
 
     // On the scene: fifty slots of which ten are past the newest bar.
     // The bars that show are 100 to 200, and so are the lines over them.
@@ -2312,6 +2316,7 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     assert_eq!(computed.reach(100, 110), Some((550.0, 550.0)));
     let alone = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((alone.left, alone.right), (60.0, 110.0));
+    // It is asked about the bars under the plot and the slots after them.
     let fitted = Scene::build_with(
         &bars,
         None,
@@ -2319,9 +2324,9 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         Mode::Candles,
         500.0,
         116.0,
-        |from, to| {
-            assert_eq!((from, to), (60, 100));
-            computed.room(&bars, from, 110)
+        |from, to, shown| {
+            assert_eq!((from, to), (60, 110));
+            computed.room(bars.len(), from, to, shown)
         },
     );
     // Under them it asks for nothing: only the margin grows with the span.
@@ -2376,13 +2381,27 @@ fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
     // all at 100, which gives none; the Heikin-Ashi bar of the first of
     // them opens at the 150 before it, which gives 25.
     let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
-    assert_eq!(computed.room(&bars, 96, 110), Some((100.0, 100.0)));
+    let view = Viewport {
+        pan: -10.0,
+        ..Viewport::showing(14.0)
+    };
+    let room = |drawn: Option<&[Candle]>| {
+        let mut room = None;
+        let also = |from, to, shown| {
+            assert_eq!((from, to), (96, 110));
+            room = computed.room(bars.len(), from, to, shown);
+            room
+        };
+        Scene::build_with(&bars, drawn, &view, Mode::Candles, 500.0, 116.0, also);
+        room
+    };
+    assert_eq!(room(None), Some((100.0, 100.0)));
     let redrawn = Redrawn::default();
     let drawn = redrawn
         .of(Some(Style::HeikinAshi), &bars)
         .expect("Heikin-Ashi bars");
     assert!(close(drawn[96].high, 150.0) && drawn[96].low == 100.0);
-    let (low, high) = computed.room(&drawn, 96, 110).expect("room");
+    let (low, high) = room(Some(&drawn)).expect("room");
     assert!(low == 100.0 && close(high, 175.0), "{high}");
 }
 
