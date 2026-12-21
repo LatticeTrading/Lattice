@@ -4,84 +4,46 @@
 //! - what is to be said of the list, as strips hidden while there is
 //!   nothing to say: that it is loading or searching, in muted text; that
 //!   DefiLlama is not answering, or that a request failed, as a warning;
-//! - the table: titles that order the rows by their column (the ordered
-//!   one in the accent color, with which way it runs), then a virtualized
-//!   list of rows. The name's column takes the room the others leave; a
-//!   pane narrower than the columns scrolls sideways, and the rows scroll
-//!   down as the table tells them to ([`RowScroll`]), with its scrollbar
-//!   at the pane's right edge;
+//! - the table ([`table`], the widgets' shared one): titles that order the
+//!   rows on a press, over a virtualized list of rows. A name has its
+//!   token's symbol after it;
 //! - its strip: how many protocols show of how many match and when the
 //!   data is from, then the credit DefiLlama asks for.
-//!
-//! Only the rows near the viewport exist, and a row is cheap to bind: each
-//! cell is one text sized by its column, typeset when its row changes and
-//! never measured.
 
-use std::{cell::Cell, rc::Rc};
+use std::{borrow::Cow, rc::Rc};
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{self, DefiProtocolsSession, Table, Tone},
+    session::{self, DefiProtocolsSession},
     settings::{Column, DefiProtocolsSettings},
 };
 use crate::{
     data::ferris::defillama::{Protocols, SOURCE_URL},
     format,
     shell::clock::{Clock, ClockPrefs},
-    theme,
-    ui::{self, RowScroll},
+    theme, ui,
     widgets::{
         TabContext,
         common::{
-            Shared,
             access::{Voice, strip_when, warning},
             books::quick_select,
-            request::{self, Standing},
-            source_credit,
+            request, source_credit,
+            table::{self, Extra, Shown},
         },
     },
 };
 
 /// What its test ids start with.
 const ID: &str = "defi-protocols";
-/// A row's height, with the line under it.
-const ROW_HEIGHT: f32 = 30.0;
-/// The titles' height, and the strip's under the table: 28 and its line.
-const TITLE_HEIGHT: f32 = 29.0;
+/// The strip under the table: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
-/// Cells' side padding.
-const CELL_PADDING: f32 = 8.0;
-/// The name's column at its narrowest.
-const NAME_MIN: f32 = 170.0;
 /// The category select's width in the bar.
 const SELECT_WIDTH: f32 = 180.0;
 /// The category select's choice of every category (no category is named
 /// so).
 const EVERY: &str = "*";
-
-/// A column's width; `name` is the name's, which takes what the others
-/// leave. The others fit their widest figure in the table's 11pt text.
-fn width_of(column: Column, name: f32) -> f32 {
-    match column {
-        Column::Rank => 40.0,
-        Column::Name => name,
-        Column::Tvl | Column::Mcap | Column::McapTvl => 80.0,
-        Column::Change1h | Column::Change1d | Column::Change7d => 72.0,
-        Column::Category => 140.0,
-        Column::Chains => 130.0,
-    }
-}
-
-/// What every column but the name's takes together.
-fn fixed_width() -> f32 {
-    Column::ALL
-        .into_iter()
-        .filter(|column| *column != Column::Name)
-        .map(|column| width_of(column, 0.0))
-        .sum()
-}
 
 /// What the strip under the table says of `list`: how many protocols show
 /// (of how many match, when more do), and when Ferris got them, on the
@@ -108,80 +70,42 @@ pub(super) fn protocols_view(
     session: &Rc<DefiProtocolsSession>,
     tab: &TabContext<DefiProtocolsSettings>,
 ) -> View {
-    let list = element_ref();
-    let (table, standing, saved) = (session.table, session.standing, tab.settings);
+    let (standing, saved, typed) = (session.standing, tab.settings, session.search);
     let waiting = session.note;
-    let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
-
-    // Another category or order starts at the top, as a new search does.
-    let first = Cell::new(true);
-    effect(move || {
-        saved.with(|_| ());
-        if !first.replace(false) {
-            vertical.to(0.0);
-        }
-    });
-
-    let search = ui::text_field(session.search)
+    let search = ui::text_field(typed)
         .placeholder("Search protocols…")
         .label("Search protocols")
         .test_id(&format!("{ID}-search"))
-        .flex_1()
-        .on_change(move |_: &str| vertical.to(0.0));
-    let bar = view()
-        .h(ui::ROW_HEIGHT + px(1.0))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .child(search)
-        .child(category_select(session, tab));
+        .flex_1();
+    let rows = Shown {
+        id: ID,
+        label: "Protocols",
+        scrollbar: "Scroll protocols",
+        table: session.table,
+        standing,
+        says: ["", "", "No protocols match."],
+    }
+    .view(
+        tab,
+        // Another category starts at the top, as a new search does.
+        move || {
+            saved.with(|_| ());
+            typed.with(|_| ());
+        },
+        |listed, column| session::cell_of(listed.rank, listed.row, column),
+        |column, _| match column {
+            // The token's symbol; a protocol with no token has none.
+            Column::Name => Extra::After(|row| row.symbol.as_deref().map(Cow::Borrowed)),
+            _ => Extra::None,
+        },
+    );
 
-    // The pane's size, which the table fills (and scrolls past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    let name_width = computed(move || (viewport.get().width.0 - fixed_width()).max(NAME_MIN));
-    let body = view()
-        .test_id(&format!("{ID}-table"))
-        .w(move || px(fixed_width() + name_width.get()))
-        .h(move || px(viewport.get().height.0))
-        .flex_col()
-        .child(titles(tab, name_width))
-        .child(rows(table, standing, name_width, list, vertical));
-    // The scroll keys are the table's while the pointer is over it, as the
-    // platform's keyboard scrolling follows the pointer.
-    let hovered = signal(false);
-    vertical.bind_keys(move || hovered.get());
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .child(scroll().horizontal().absolute().inset_0().child(body))
-        // Beside the rows, at the pane's edge whatever the sideways scroll.
+    table::frame(ID)
         .child(
-            vertical
-                .scrollbar("Scroll protocols")
-                .absolute()
-                .top(px(TITLE_HEIGHT))
-                .bottom(px(0.0))
-                .right(px(0.0)),
-        );
-
-    view()
-        .test_id(ID)
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .flex_col()
-        .overflow_hidden()
-        .bg(theme::BACKGROUND)
-        .text_color(theme::TEXT)
-        .text_size(px(11.0))
-        .child(bar)
+            table::bar()
+                .child(search)
+                .child(category_select(session, tab)),
+        )
         .child(strip_when(
             move || waiting.get().map(str::to_owned),
             Voice::Plain,
@@ -190,7 +114,7 @@ pub(super) fn protocols_view(
             warning(move || standing.with(|standing| standing.warning(&session::WORDS, "list")))
                 .test_id(&format!("{ID}-warning")),
         )
-        .child(area)
+        .child(rows)
         .child(strip(session))
 }
 
@@ -230,198 +154,6 @@ fn category_select(
             tab.save(&saved.get_untracked().with_category(category));
         },
     )
-}
-
-/// The titles, over the rows: a cell a column, as wide as its cells.
-fn titles(tab: &TabContext<DefiProtocolsSettings>, name_width: Memo<f32>) -> View {
-    let last = Column::ALL.len() - 1;
-    let cells = Column::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(at, column)| title(tab.clone(), column, name_width, at == last));
-    view()
-        .h(px(TITLE_HEIGHT))
-        .w_full()
-        .flex_none()
-        .flex_row()
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .children(cells)
-}
-
-/// A column's title. A press orders the rows by it, and again the other
-/// way round; while they are, it is in the accent color and says which
-/// way they run.
-fn title(
-    tab: TabContext<DefiProtocolsSettings>,
-    column: Column,
-    name_width: Memo<f32>,
-    last: bool,
-) -> View {
-    let saved = tab.settings;
-    let ordered = move || saved.with(|settings| settings.sort() == column);
-    let says = move || {
-        saved.with(
-            |settings| match (settings.sort() == column, settings.descending()) {
-                (false, _) => column.title().to_owned(),
-                (true, true) => format!("{} ▾", column.title()),
-                (true, false) => format!("{} ▴", column.title()),
-            },
-        )
-    };
-    let cell = view()
-        .h_full()
-        .w(move || px(width_of(column, name_width.get())))
-        .flex_none()
-        .flex()
-        .items_center()
-        .px(px(CELL_PADDING))
-        .border_color(theme::BORDER)
-        .text_size(px(10.0))
-        .text_color(theme::TEXT_FAINT)
-        .tooltip(ui::hint(move || column.hint().to_owned()))
-        .test_id(&format!("{ID}-title-{}", column.id()))
-        .child(
-            text(says)
-                .number_of_lines(1)
-                .font_weight(FontWeight::SEMIBOLD)
-                .letter_spacing(px(0.4)),
-        );
-    let cell = if column.numeric() {
-        cell.justify_end()
-    } else {
-        cell
-    };
-    let cell = if last { cell } else { cell.border_r_1() };
-    if !column.sorts() {
-        return cell;
-    }
-    cell.role(AccessibilityRole::Button)
-        .label(format!("Sort by {}", column.title()))
-        .accessibility_state(move || AccessibilityState {
-            selected: ordered(),
-            ..Default::default()
-        })
-        .hover(|s| s.bg(theme::PANEL))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(ordered, |s| s.text_color(theme::ACCENT))
-        .on_press(move || tab.save(&saved.get_untracked().sorted_by(column)))
-}
-
-/// The rows, virtualized. They scroll vertically only as `vertical` says
-/// (the wheel over them sets it); sideways, with the table.
-fn rows(
-    table: Signal<Shared<Table>>,
-    standing: Memo<Standing>,
-    name_width: Memo<f32>,
-    list: ElementRef,
-    vertical: RowScroll,
-) -> List {
-    // The strips say what is loading or wrong; this, that nothing matched.
-    let empty = move || {
-        if standing.with(Standing::has_data) {
-            "No protocols match."
-        } else {
-            ""
-        }
-    };
-    vertical
-        .drive(nsh_core::element::list(
-            move || table.with(|table| table.0.len()),
-            move |at: Position| row(table, name_width, at),
-        ))
-        .estimated_item_size(px(ROW_HEIGHT))
-        .element_ref(&list)
-        .flex_1()
-        .min_h(px(0.0))
-        .label("Protocols")
-        .empty(
-            view()
-                .p(px(CELL_PADDING))
-                .text_color(theme::TEXT_FAINT)
-                .role(AccessibilityRole::Text)
-                .child(text(move || empty().to_owned())),
-        )
-}
-
-/// One row: its cells, bound to the protocol at its position.
-fn row(table: Signal<Shared<Table>>, name_width: Memo<f32>, at: Position) -> View {
-    let last = Column::ALL.len() - 1;
-    let cells = Column::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(index, column)| cell(table, name_width, column, at, index == last));
-    view()
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .flex_row()
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
-        .children(cells)
-}
-
-/// A row's cell as one text: its column's width and the row's height, with
-/// a line at its right unless it is the last. Sized by its style, it is
-/// never measured: binding it to another row only typesets it. The name's
-/// has the token's symbol after it, in small faint text.
-fn cell(
-    table: Signal<Shared<Table>>,
-    name_width: Memo<f32>,
-    column: Column,
-    at: Position,
-    last: bool,
-) -> Text {
-    let shown = computed(move || {
-        table.with(|table| {
-            table.0.row(at.index()).map_or_else(
-                || (String::new(), Tone::Plain),
-                |(rank, row)| session::cell_of(rank, row, column),
-            )
-        })
-    });
-    let tone = move || match shown.with(|(_, tone)| *tone) {
-        Tone::Plain => theme::TEXT.get(),
-        Tone::Muted => theme::TEXT_MUTED.get(),
-        Tone::Faint => theme::TEXT_FAINT.get(),
-        Tone::Up => theme::POSITIVE.get(),
-        Tone::Down => theme::NEGATIVE.get(),
-    };
-    let cell = text(move || shown.with(|(text, _)| text.clone()))
-        .w(move || px(width_of(column, name_width.get())))
-        .h_full()
-        .flex_none()
-        .px(px(CELL_PADDING))
-        .number_of_lines(1)
-        // A cell is as tall as its row.
-        .inline_style(ui::middle())
-        .border_color(theme::BORDER)
-        .text_color(tone);
-    let cell = if last { cell } else { cell.border_r_1() };
-    let cell = if column.numeric() {
-        cell.text_right().tabular_nums()
-    } else {
-        cell
-    };
-    if column != Column::Name {
-        return cell;
-    }
-    // A span of the one text, laid out with it: empty for a protocol with
-    // no token, so it takes no room. Its gap is an en space at its size.
-    let symbol = text(move || {
-        table.with(|table| {
-            table
-                .0
-                .row(at.index())
-                .and_then(|(_, row)| row.symbol.as_ref())
-                .map(|symbol| format!("\u{2002}{symbol}"))
-                .unwrap_or_default()
-        })
-    })
-    .text_size(px(10.0))
-    .text_color(theme::TEXT_FAINT);
-    cell.font_weight(FontWeight::MEDIUM).child(symbol)
 }
 
 /// The strip under the table: what shows of what matches and when it is

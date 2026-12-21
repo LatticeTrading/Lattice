@@ -1,0 +1,391 @@
+//! A table's view ([`Shown`]), in the view of a widget that is its table
+//! ([`frame`], with its [`bar`]):
+//!
+//! - titles that order the rows by their column on a press, and again the
+//!   other way round (the ordered one in the accent color, with which way
+//!   it runs);
+//! - a virtualized list of rows. The name's column takes the room the
+//!   others leave; a pane narrower than the columns scrolls sideways, and
+//!   the rows scroll down as the table tells them to ([`RowScroll`]), with
+//!   its scrollbar at the pane's right edge.
+//!
+//! Only the rows near the viewport exist, and a row is cheap to bind: each
+//! cell is one text sized by its column, typeset when its row changes and
+//! never measured.
+
+use std::{borrow::Cow, cell::Cell, rc::Rc};
+
+use nsh_core::prelude::*;
+
+use super::{Column, Listed, Rows, Table, TableSettings, Tone};
+use crate::{
+    theme,
+    ui::{self, RowScroll},
+    widgets::{
+        TabContext,
+        common::{Shared, request::Standing},
+    },
+};
+
+/// A row's height, with the line under it.
+const ROW_HEIGHT: f32 = 30.0;
+/// The titles' height: 28 and its line.
+const TITLE_HEIGHT: f32 = 29.0;
+/// Cells' side padding.
+const CELL_PADDING: f32 = 8.0;
+
+/// The view of a widget that is its table, for its blocks from the top:
+/// a column in the table's 11pt text. Its test id is `id`.
+pub(crate) fn frame(id: &str) -> View {
+    view()
+        .test_id(id)
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .flex_col()
+        .overflow_hidden()
+        .bg(theme::BACKGROUND)
+        .text_color(theme::TEXT)
+        .text_size(px(11.0))
+}
+
+/// The bar over a table, for its widget's controls side by side: as tall
+/// as a field, with its line under it.
+pub(crate) fn bar() -> View {
+    view()
+        .h(ui::ROW_HEIGHT + px(1.0))
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .bg(theme::SURFACE)
+}
+
+/// What a column's cell has besides its text.
+pub(crate) enum Extra<R> {
+    None,
+    /// What its row has to say after its text, in small faint text (a
+    /// token's symbol, a handle).
+    After(fn(&R) -> Option<Cow<'_, str>>),
+}
+
+/// What a cell reads and how it is toned, for the row and the column it is
+/// in.
+type Read<L, C> = Rc<dyn Fn(Listed<'_, L>, C) -> (String, Tone)>;
+
+/// What the cells of a table are made from.
+struct Cells<L: Rows, C> {
+    table: Signal<Shared<Table<L>>>,
+    /// The name's column's width.
+    name_width: Memo<f32>,
+    read: Read<L, C>,
+    extra: Box<dyn Fn(C, Position) -> Extra<L::Row>>,
+}
+
+/// A widget's table as its view shows it: what names it, and what it
+/// lists.
+pub(crate) struct Shown<L: Rows> {
+    /// What its test ids start with (`defi-protocols`): the table is
+    /// `{id}-table` and a column's title `{id}-title-{column}`.
+    pub id: &'static str,
+    /// What its rows are called (`Protocols`), and its scrollbar (`Scroll
+    /// protocols`).
+    pub label: &'static str,
+    pub scrollbar: &'static str,
+    /// The rows, in order.
+    pub table: Signal<Shared<Table<L>>>,
+    /// How the list stands, and what the rows' place says of it with no
+    /// row to show, one of `[loading, unavailable, empty]`
+    /// ([`Standing::said`]); the widget's strips say the rest.
+    pub standing: Memo<Standing>,
+    pub says: [&'static str; 3],
+}
+
+impl<L: Rows> Shown<L> {
+    /// The table, which fills the room its widget's view leaves, ordered
+    /// as `tab`'s settings say. Another order starts the rows at the top,
+    /// as does a change of whatever else `anew` reads (another category,
+    /// another search). A cell reads what `read` gives for its row and
+    /// its column (tracked), and has what `extra` gives besides.
+    pub fn view<S>(
+        self,
+        tab: &TabContext<S>,
+        anew: impl Fn() + 'static,
+        read: impl Fn(Listed<'_, L>, S::Column) -> (String, Tone) + 'static,
+        extra: impl Fn(S::Column, Position) -> Extra<L::Row> + 'static,
+    ) -> View
+    where
+        S: TableSettings,
+        S::Column: Column<Row = L::Row>,
+    {
+        let Self {
+            id,
+            label,
+            scrollbar,
+            table,
+            standing,
+            says,
+        } = self;
+        let saved = tab.settings;
+        let list = element_ref();
+        let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
+
+        let sorting =
+            computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
+        let first = Cell::new(true);
+        effect(move || {
+            sorting.get();
+            anew();
+            if !first.replace(false) {
+                vertical.to(0.0);
+            }
+        });
+
+        // The pane's size, which the table fills (and scrolls past
+        // sideways).
+        let viewport = signal(Size::new(px(0.0), px(0.0)));
+        let name = S::Column::NAME;
+        let fixed: f32 = S::Column::ALL
+            .iter()
+            .filter(|column| **column != name)
+            .map(|column| column.width())
+            .sum();
+        let name_width = computed(move || (viewport.get().width.0 - fixed).max(name.width()));
+        let cells = Cells {
+            table,
+            name_width,
+            read: Rc::new(read),
+            extra: Box::new(extra),
+        };
+        // The strips say what is wrong; this, what is on its way or that
+        // there is no row.
+        let empty = move || standing.with(|standing| standing.said(false, says));
+        let body = view()
+            .test_id(&format!("{id}-table"))
+            .w(move || px(fixed + name_width.get()))
+            .h(move || px(viewport.get().height.0))
+            .flex_col()
+            .child(titles(id, tab, name_width))
+            .child(rows(cells, label, empty, list, vertical));
+        // The scroll keys are the table's while the pointer is over it, as
+        // the platform's keyboard scrolling follows the pointer.
+        let hovered = signal(false);
+        vertical.bind_keys(move || hovered.get());
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            .child(scroll().horizontal().absolute().inset_0().child(body))
+            // Beside the rows, at the pane's edge whatever the sideways
+            // scroll.
+            .child(
+                vertical
+                    .scrollbar(scrollbar)
+                    .absolute()
+                    .top(px(TITLE_HEIGHT))
+                    .bottom(px(0.0))
+                    .right(px(0.0)),
+            )
+    }
+}
+
+/// `cell` as a cell of `column`, in the titles or in a row: the column's
+/// width and its row's height, with a line at its right unless it is the
+/// `last`. Sized by its style, it is never measured.
+fn placed<E: Styled, C: Column>(cell: E, column: C, name_width: Memo<f32>, last: bool) -> E {
+    let cell = if column == C::NAME {
+        cell.w(move || px(name_width.get()))
+    } else {
+        cell.w(px(column.width()))
+    };
+    let cell = cell.h_full().flex_none().border_color(theme::BORDER);
+    if last { cell } else { cell.border_r_1() }
+}
+
+/// The titles, over the rows: a cell a column, as wide as its cells.
+fn titles<S: TableSettings>(id: &'static str, tab: &TabContext<S>, name_width: Memo<f32>) -> View {
+    let last = S::Column::ALL.len() - 1;
+    let cells = S::Column::ALL
+        .iter()
+        .enumerate()
+        .map(|(at, column)| title(id, tab.clone(), *column, name_width, at == last));
+    view()
+        .h(px(TITLE_HEIGHT))
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .bg(theme::SURFACE)
+        .children(cells)
+}
+
+/// A column's title, its test id `{id}-title-{column}`. A press orders
+/// the rows by it, and again the other way round; while they are, it is
+/// in the accent color and says which way they run.
+fn title<S: TableSettings>(
+    id: &'static str,
+    tab: TabContext<S>,
+    column: S::Column,
+    name_width: Memo<f32>,
+    last: bool,
+) -> View {
+    let saved = tab.settings;
+    let ordered = move || saved.with(|settings| settings.sort() == column);
+    let says = move || {
+        saved.with(
+            |settings| match (settings.sort() == column, settings.descending()) {
+                (false, _) => column.title().to_owned(),
+                (true, true) => format!("{} ▾", column.title()),
+                (true, false) => format!("{} ▴", column.title()),
+            },
+        )
+    };
+    let cell = view()
+        .flex()
+        .items_center()
+        .px(px(CELL_PADDING))
+        .text_size(px(10.0))
+        .text_color(theme::TEXT_FAINT)
+        .tooltip(ui::hint(move || column.hint().to_owned()))
+        .test_id(&format!("{id}-title-{}", column.id()))
+        .child(
+            text(says)
+                .number_of_lines(1)
+                .font_weight(FontWeight::SEMIBOLD)
+                .letter_spacing(px(0.4)),
+        );
+    let cell = placed(cell, column, name_width, last);
+    let cell = if column.numeric() {
+        cell.justify_end()
+    } else {
+        cell
+    };
+    if !column.sorts() {
+        return cell;
+    }
+    cell.role(AccessibilityRole::Button)
+        .label(format!("Sort by {}", column.title()))
+        .accessibility_state(move || AccessibilityState {
+            selected: ordered(),
+            ..Default::default()
+        })
+        .hover(|s| s.bg(theme::PANEL))
+        .active(|s| s.bg(theme::BORDER))
+        .style_when(ordered, |s| s.text_color(theme::ACCENT))
+        .on_press(move || tab.save(&saved.get_untracked().sorted_by(column)))
+}
+
+/// The rows, named `label`, virtualized. They scroll vertically only as
+/// `vertical` says (the wheel over them sets it); sideways, with the
+/// table. With no row to show, their place says `empty`.
+fn rows<L, C>(
+    cells: Cells<L, C>,
+    label: &'static str,
+    empty: impl Fn() -> &'static str + 'static,
+    list: ElementRef,
+    vertical: RowScroll,
+) -> List
+where
+    L: Rows,
+    C: Column<Row = L::Row>,
+{
+    let table = cells.table;
+    vertical
+        .drive(nsh_core::element::list(
+            move || table.with(|table| table.0.len()),
+            move |at: Position| row(&cells, at),
+        ))
+        .estimated_item_size(px(ROW_HEIGHT))
+        .element_ref(&list)
+        .flex_1()
+        .min_h(px(0.0))
+        .label(label)
+        .empty(
+            view()
+                .p(px(CELL_PADDING))
+                .text_color(theme::TEXT_FAINT)
+                .role(AccessibilityRole::Text)
+                .child(text(move || empty().to_owned())),
+        )
+}
+
+/// One row: its cells, bound to the row of the list at its position.
+fn row<L, C>(cells: &Cells<L, C>, at: Position) -> View
+where
+    L: Rows,
+    C: Column<Row = L::Row>,
+{
+    let last = C::ALL.len() - 1;
+    let cells = C::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, column)| cell(cells, *column, at, index == last));
+    view()
+        .h(px(ROW_HEIGHT))
+        .w_full()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
+        .children(cells)
+}
+
+/// A row's cell as one text: binding it to another row only typesets it.
+/// What comes after it is a span of the same text.
+fn cell<L, C>(cells: &Cells<L, C>, column: C, at: Position, last: bool) -> AnyElement
+where
+    L: Rows,
+    C: Column<Row = L::Row>,
+{
+    let (table, name_width, read) = (cells.table, cells.name_width, cells.read.clone());
+    let shown = computed(move || {
+        table.with(|table| {
+            table.0.row(at.index()).map_or_else(
+                || (String::new(), Tone::Plain),
+                |listed| read(listed, column),
+            )
+        })
+    });
+    let figure = text(move || shown.with(|(text, _)| text.clone()))
+        .px(px(CELL_PADDING))
+        .number_of_lines(1)
+        // A cell is as tall as its row.
+        .inline_style(ui::middle())
+        .text_color(move || shown.with(|(_, tone)| tone.color()));
+    let figure = if column.numeric() {
+        figure.text_right().tabular_nums()
+    } else {
+        figure
+    };
+    let figure = if column == C::NAME {
+        figure.font_weight(FontWeight::MEDIUM)
+    } else {
+        figure
+    };
+    match (cells.extra)(column, at) {
+        Extra::None => placed(figure, column, name_width, last).into_element(),
+        Extra::After(after) => {
+            // Laid out with the text it is a span of: empty for a row with
+            // nothing to say, so it takes no room. Its gap is an en space
+            // at its size.
+            let after = text(move || {
+                table.with(|table| {
+                    table
+                        .0
+                        .row(at.index())
+                        .and_then(|listed| after(listed.row))
+                        .map(|after| format!("\u{2002}{after}"))
+                        .unwrap_or_default()
+                })
+            })
+            .text_size(px(10.0))
+            .text_color(theme::TEXT_FAINT);
+            placed(figure.child(after), column, name_width, last).into_element()
+        }
+    }
+}

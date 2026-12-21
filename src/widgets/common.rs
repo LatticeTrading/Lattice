@@ -11,12 +11,13 @@
 //! source's data: how a request watched through Ferris is followed and
 //! stands ([`request`]), how a figure there is none of reads and how one
 //! that says a change is colored ([`figures`]), a grid of figures' cells
-//! ([`stats`]), and what only the ones on Bitcoin's network ([`bitcoin`])
-//! or on Ethos Network ([`ethos`]) share. Then the rows that connect a
-//! wallet and enable an exchange for it, with the strips a widget says
-//! something in ([`access`], the Everything Bar's wallet panel's too), and
-//! how an order is typed and said wherever one is sent from ([`orders`];
-//! the tests of the widgets that send one share [`trade_bench`]).
+//! ([`stats`]), a sortable table of a list's rows ([`table`]), and what
+//! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
+//! ([`ethos`]) share. Then the rows that connect a wallet and enable an
+//! exchange for it, with the strips a widget says something in
+//! ([`access`], the Everything Bar's wallet panel's too), and how an order
+//! is typed and said wherever one is sent from ([`orders`]; the tests of
+//! the widgets that send one share [`trade_bench`]).
 //! [`Shared`] (signals of big values) and [`Keyed`] (watches and leases kept
 //! in step with what is wanted) are the data layer's, named here too for
 //! the widgets that use them. What every widget needs (app-wide controls,
@@ -46,6 +47,7 @@ pub(crate) mod request;
 pub(crate) mod search_picker;
 mod source_credit;
 pub(crate) mod stats;
+pub(crate) mod table;
 #[cfg(test)]
 pub(crate) mod trade_bench;
 mod wheel;

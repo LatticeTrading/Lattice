@@ -3,7 +3,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Table, Tone},
+    session,
     settings::{Column, DefiProtocolsSettings},
     view,
 };
@@ -15,6 +15,7 @@ use crate::{
         common::{
             defillama::{LATEST_MS, asked, start, workspace_of},
             figures::NONE,
+            table::{self, Column as _, TableSettings as _, Tone},
         },
     },
 };
@@ -109,7 +110,7 @@ fn list() -> Protocols {
 fn rows_are_ordered_by_a_column_with_what_it_lacks_last() {
     let list = list();
     let slugs = |column: Column, descending: bool| -> Vec<&str> {
-        session::order_of(&list, column, descending)
+        table::order_of(&list, column, descending, |_| true)
             .into_iter()
             .map(|place| list.protocols[place].slug.as_str())
             .collect()
@@ -143,14 +144,6 @@ fn rows_are_ordered_by_a_column_with_what_it_lacks_last() {
         ["binance-cex", "hyperliquid-perps", "lido", "aave-v3"]
     );
     assert_eq!(slugs(Column::Chains, true)[..2], ["binance-cex", "lido"]);
-
-    // A table's row keeps its rank by TVL whatever the order shown.
-    let table = Table::of(Some(std::rc::Rc::new(list.clone())), Column::Name, false);
-    assert_eq!(table.len(), 4);
-    let (rank, row) = table.row(0).unwrap();
-    assert_eq!((rank, row.slug.as_str()), (3, "aave-v3"));
-    assert!(table.row(4).is_none());
-    assert_eq!(Table::default().len(), 0);
 }
 
 #[test]
