@@ -2428,6 +2428,17 @@ fn an_anchored_average_starts_at_its_anchors_bar_and_says_where() {
         late.note(&bars),
         Some(Note::Says("Anchor is after the newest bar"))
     );
+    // So it is with a single bar, or prints all at one time, of which how
+    // long a bar lasts is not known: only an anchor at their time is in
+    // them.
+    for alone in [&bars[..1], &[bars[0]; 3][..]] {
+        assert!(anchored(30.0).lines(alone).is_empty());
+        assert_eq!(
+            anchored(30.0).note(alone),
+            Some(Note::Says("Anchor is after the newest bar"))
+        );
+        assert_eq!(anchored(0.0).note(alone), Some(Note::From(0.0)));
+    }
     // Once the history reaches back to it, it shows.
     let mut older = traded(&[5.0], Some(1.0));
     older[0].time = -60.0;

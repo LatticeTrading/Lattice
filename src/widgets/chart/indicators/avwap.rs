@@ -8,10 +8,10 @@
 //! at another interval. The line starts ([`Start`]) at the bar the anchor
 //! is in: the last that opened by then, while the anchor is within how
 //! long the series' bars last (the shortest time between two of them: a
-//! candle's length, and next to nothing for ticks), and otherwise the
-//! first bar after it. So at a longer interval it takes in the whole
-//! candle the anchor falls in, and what its row of the legend says is the
-//! time it starts from ([`Note::From`]).
+//! candle's length, next to nothing for ticks, and nothing without two
+//! apart), and otherwise the first bar after it. So at a longer interval
+//! it takes in the whole candle the anchor falls in, and what its row of
+//! the legend says is the time it starts from ([`Note::From`]).
 //!
 //! It draws nothing, and its row says why ([`Note::Says`]), while it has
 //! no anchor yet, while the anchor is before the oldest bar loaded (the
@@ -50,9 +50,13 @@ fn start(bars: &[Candle], anchor: f64) -> Option<Start> {
     if anchor < first.time {
         return Some(Start::Before);
     }
-    // How long a bar lasts: the shortest time between two of them.
+    // How long a bar lasts: the shortest time between two of them, and no
+    // time where none are apart (one bar, or prints all at one time).
     let gaps = bars.windows(2).map(|pair| pair[1].time - pair[0].time);
-    let lasts = gaps.filter(|gap| *gap > 0.0).fold(f64::INFINITY, f64::min);
+    let lasts = gaps
+        .filter(|gap| *gap > 0.0)
+        .reduce(f64::min)
+        .unwrap_or(0.0);
     // The first bar of its time, where one opened then (prints may share
     // a time), else the last that opened before.
     let opened = bars.partition_point(|bar| bar.time < anchor);
