@@ -26,7 +26,7 @@ use crate::{
         TabContext,
         common::{
             Shared, access,
-            bitcoin::{self as common, count, hashrate},
+            bitcoin::{self as common, counted, hashrate},
             choice::choice_select,
             request,
             table::{self, Extra, Shown, Table},
@@ -44,10 +44,9 @@ const BAR: f32 = 2.0;
 /// the hashrate estimated from them.
 pub(super) fn totals(ranking: &Pools) -> String {
     [
-        ranking.block_count.map(|blocks| match count(blocks) {
-            one if one == "1" => "1 block".to_owned(),
-            many => format!("{many} blocks"),
-        }),
+        ranking
+            .block_count
+            .map(|blocks| counted(blocks, "block", "blocks")),
         ranking
             .estimated_hashrate
             .map(|hashes| format!("est. {}", hashrate(hashes))),
@@ -61,10 +60,7 @@ pub(super) fn totals(ranking: &Pools) -> String {
 /// What the strip under the table says of `ranking`: how many pools show,
 /// and when Ferris got them, on the clock `prefs` set.
 pub(super) fn summary(ranking: &Pools, prefs: ClockPrefs) -> String {
-    let pools = match ranking.pools.len() {
-        1 => "1 pool".to_owned(),
-        pools => format!("{} pools", count(pools as f64)),
-    };
+    let pools = counted(ranking.pools.len() as f64, "pool", "pools");
     match request::as_of(&ranking.credit, prefs) {
         Some(at) => format!("{pools} · {at}"),
         None => pools,

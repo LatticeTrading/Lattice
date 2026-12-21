@@ -18,7 +18,6 @@ use crate::{
     widgets::common::{
         Shared,
         ethos::{Unit, amount_text, level_label, price_text, score_text},
-        figures::NONE,
         request::Standing,
         table::{self, Rows, Table, TableSettings, Tone, none},
     },
@@ -42,9 +41,8 @@ pub(super) fn cell_of(
     unit: Unit,
     rate: Option<f64>,
 ) -> (String, Tone) {
-    let amount = |amount: Option<f64>| match amount_text(amount, unit, rate) {
-        text if text == NONE => none(),
-        text => (text, Tone::Plain),
+    let amount = |amount: Option<f64>| {
+        amount_text(amount, unit, rate).map_or_else(none, |text| (text, Tone::Plain))
     };
     let price = |price: Option<f64>, tone: Tone| match price {
         Some(price) => (price_text(price), tone),

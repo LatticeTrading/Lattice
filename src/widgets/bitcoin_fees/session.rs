@@ -21,7 +21,7 @@ use crate::{
     },
     format,
     widgets::common::{
-        bitcoin::{count, fee_rate, fee_rate_unit, reaches, vsize},
+        bitcoin::{count, counted, fee_rate, fee_rate_unit, reaches, vsize},
         figures::NONE,
         request::Standing,
     },
@@ -100,28 +100,35 @@ impl Tier {
     }
 }
 
-/// A figure's cell: what it reads, the note beside its title, and its
-/// tooltip.
+/// A figure's cell: what it reads, the note beside its title, its
+/// tooltip, and whether there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Figure {
     pub text: String,
     pub note: String,
     pub hint: String,
+    pub known: bool,
 }
 
 impl Figure {
+    /// A figure of `text`.
+    fn of(text: String, note: String, hint: &str) -> Self {
+        Self {
+            text,
+            note,
+            hint: hint.to_owned(),
+            known: true,
+        }
+    }
+
     /// A figure there is none of.
     fn none(hint: &str) -> Self {
         Self {
             text: NONE.to_owned(),
             note: String::new(),
             hint: hint.to_owned(),
+            known: false,
         }
-    }
-
-    /// Whether there is one.
-    pub fn is_some(&self) -> bool {
-        self.text != NONE
     }
 }
 
@@ -196,10 +203,7 @@ pub(super) fn sats(amount: f64) -> String {
         return NONE.to_owned();
     }
     if !reaches(amount.abs(), 1_000_000.0, 0) {
-        return match count(amount) {
-            one if one == "1" => "1 sat".to_owned(),
-            many => format!("{many} sats"),
-        };
+        return counted(amount, "sat", "sats");
     }
     let btc = amount / SATS_PER_BTC;
     let places = match btc.abs() {
@@ -213,10 +217,7 @@ pub(super) fn sats(amount: f64) -> String {
 /// How many blocks `vbytes` of transactions fill, the last one counted
 /// whole: `40 blocks`, `1 block`.
 pub(super) fn blocks_deep(vbytes: f64) -> String {
-    match (vbytes / BLOCK_VSIZE).ceil().max(0.0) {
-        1.0 => "1 block".to_owned(),
-        many => format!("{} blocks", count(many)),
-    }
+    counted((vbytes / BLOCK_VSIZE).ceil().max(0.0), "block", "blocks")
 }
 
 impl BlockRow {
@@ -322,11 +323,11 @@ fn rate_of(tier: Tier, fees: Option<&Fees>, mempool: Option<&Mempool>) -> Figure
             )
         })
         .unwrap_or_default();
-    Figure {
-        text: fee_rate(rate),
-        note: "sat/vB".to_owned(),
-        hint: format!("{}{ahead}", tier.meaning()),
-    }
+    Figure::of(
+        fee_rate(rate),
+        "sat/vB".to_owned(),
+        &format!("{}{ahead}", tier.meaning()),
+    )
 }
 
 /// The cell of what waits.
@@ -362,11 +363,7 @@ fn waiting_of(figure: Waiting, fees: Option<&Fees>, mempool: Option<&Mempool>) -
         ),
     };
     match value {
-        Some(text) => Figure {
-            text,
-            note,
-            hint: hint.to_owned(),
-        },
+        Some(text) => Figure::of(text, note, hint),
         None => Figure::none(hint),
     }
 }

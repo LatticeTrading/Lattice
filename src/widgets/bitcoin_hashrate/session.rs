@@ -32,7 +32,7 @@ use crate::{
     shell::clock::{self, ClockPrefs},
     widgets::common::{
         bitcoin::{
-            count, hashrate,
+            count, counted, hashrate,
             period_plot::{PeriodMeasure, PeriodPlot},
             short,
         },
@@ -226,10 +226,7 @@ impl EpochBoard {
             (None, None) => NONE.to_owned(),
             (progress, left) => [
                 progress.map(|percent| format!("{:.1}%", (percent * 10.0).floor() / 10.0)),
-                left.map(|left| match count(left) {
-                    one if one == "1" => "1 block left".to_owned(),
-                    many => format!("{many} blocks left"),
-                }),
+                left.map(|left| format!("{} left", counted(left, "block", "blocks"))),
             ]
             .into_iter()
             .flatten()

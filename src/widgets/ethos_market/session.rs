@@ -104,13 +104,13 @@ pub(super) fn market_line(market: &Market) -> String {
 /// Everything the strip's tooltip says of `market`, a line each, amounts
 /// in WHUF and, at `rate` dollars a WHUF, in dollars.
 pub(super) fn market_detail(market: &Market, rate: Option<f64>) -> String {
-    let amount = |name: &str, amount: Option<f64>| {
-        let whuf = amount_text(amount, ethos::Unit::Whuf, rate);
-        match amount_text(amount, ethos::Unit::Usd, rate) {
-            _ if whuf == NONE => format!("{name} {NONE}"),
-            usd if usd == NONE => format!("{name} {whuf} WHUF"),
-            usd => format!("{name} {whuf} WHUF ({usd})"),
-        }
+    let amount = |name: &str, amount: Option<f64>| match (
+        amount_text(amount, ethos::Unit::Whuf, rate),
+        amount_text(amount, ethos::Unit::Usd, rate),
+    ) {
+        (None, _) => format!("{name} {NONE}"),
+        (Some(whuf), None) => format!("{name} {whuf} WHUF"),
+        (Some(whuf), Some(usd)) => format!("{name} {whuf} WHUF ({usd})"),
     };
     let price = |name: &str, price: Option<f64>| {
         format!(

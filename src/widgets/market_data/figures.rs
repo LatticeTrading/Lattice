@@ -29,7 +29,7 @@ use crate::{
         universe::{DayStat, DayStats, FeedSnap},
     },
     exchanges, format,
-    widgets::common::figures::NONE,
+    widgets::common::figures::{NONE, Sign},
 };
 
 /// An hourly candle's length, and the window's, in seconds.
@@ -45,15 +45,13 @@ pub(super) enum Tone {
 }
 
 impl Tone {
-    /// The tone of a signed figure as it is written: one that rounds to
-    /// zero has none.
-    fn of(written: &str) -> Self {
-        if written.starts_with('+') {
-            Self::Up
-        } else if written.starts_with('-') {
-            Self::Down
-        } else {
-            Self::Plain
+    /// The tone of a change of `fraction` as [`format::signed_percent`]
+    /// writes it: one that rounds to zero has none.
+    fn of_percent(fraction: f64) -> Self {
+        match Sign::of_percent(fraction) {
+            Sign::Up => Self::Up,
+            Sign::Down => Self::Down,
+            Sign::Flat => Self::Plain,
         }
     }
 }
@@ -322,7 +320,7 @@ impl Quote {
 
         if let Some(change) = change.filter(|change| change.is_finite()) {
             self.change = format::signed_percent(change);
-            self.tone = Tone::of(&self.change);
+            self.tone = Tone::of_percent(change);
             // What the price moved by, from where the change puts the
             // day's start (the candles' open, where it is read from them).
             if let Some(price) = price.filter(|_| change > -1.0) {
@@ -873,11 +871,15 @@ fn funding(funding: &Funding) -> Option<Read> {
         .find(|(hours, _, percent)| paid == Some(*hours) && percent.is_some())
         .or_else(|| periods.iter().find(|(_, _, percent)| percent.is_some()))?;
     let percent = percent.as_ref()?;
+    // The rate is a decimal rounded as one, digit by digit: what is left
+    // of it is all there is to sign.
     let rate = format::funding_rate(percent.as_str());
-    let text = if rate.starts_with('-') || rate == "0" {
-        format!("{rate}%")
+    let (text, tone) = if rate.starts_with('-') {
+        (format!("{rate}%"), Tone::Down)
+    } else if rate == "0" {
+        ("0%".to_owned(), Tone::Plain)
     } else {
-        format!("+{rate}%")
+        (format!("+{rate}%"), Tone::Up)
     };
     let mut hint = format!("What longs pay shorts per {period} while it is above zero");
     if let Some(hours) = paid.filter(|hours| hours.is_finite() && *hours > 0.0) {
@@ -890,7 +892,6 @@ fn funding(funding: &Funding) -> Option<Read> {
         ));
     }
     hint.push('.');
-    let tone = Tone::of(&text);
     Some((text, format!("per {period}"), tone, hint))
 }
 

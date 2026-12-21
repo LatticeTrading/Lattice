@@ -72,16 +72,15 @@ pub(crate) fn whuf_text(amount: f64) -> String {
 
 /// `amount` WHUF as `unit` writes it, `rate` being what one WHUF is worth
 /// in US dollars: to the cent under a thousand dollars, short from there.
-/// A dash for an amount there is none of, or dollars with no rate.
-pub(crate) fn amount_text(amount: Option<f64>, unit: Unit, rate: Option<f64>) -> String {
-    match (amount, unit) {
-        (None, _) => NONE.to_owned(),
-        (Some(amount), Unit::Whuf) => whuf_text(amount),
-        (Some(amount), Unit::Usd) => match rate.map(|rate| amount * rate) {
-            Some(usd) if usd.abs() >= 1_000.0 => format::compact_usd(usd),
-            Some(usd) => format::usd(usd),
-            None => NONE.to_owned(),
-        },
+/// None for an amount there is none of, or dollars with no rate.
+pub(crate) fn amount_text(amount: Option<f64>, unit: Unit, rate: Option<f64>) -> Option<String> {
+    let amount = amount?;
+    match unit {
+        Unit::Whuf => Some(whuf_text(amount)),
+        Unit::Usd => rate.map(|rate| match amount * rate {
+            usd if usd.abs() >= 1_000.0 => format::compact_usd(usd),
+            usd => format::usd(usd),
+        }),
     }
 }
 
@@ -112,12 +111,13 @@ mod tests {
         assert_eq!(whuf_text(7081.040208629957), "7,081");
         assert_eq!(whuf_text(1_250_000.0), "1.25M");
         assert_eq!(whuf_text(0.0), "0.00");
-        assert_eq!(amount_text(Some(48.56), Unit::Whuf, None), "48.56");
-        assert_eq!(amount_text(Some(48.56), Unit::Usd, Some(0.5)), "$24.28");
-        assert_eq!(amount_text(Some(20_000.0), Unit::Usd, Some(0.5)), "$10.00K");
-        // Dollars with no rate, or no amount, is a dash.
-        assert_eq!(amount_text(Some(48.56), Unit::Usd, None), NONE);
-        assert_eq!(amount_text(None, Unit::Whuf, Some(0.5)), NONE);
+        let amount = |amount, unit, rate| amount_text(amount, unit, rate).unwrap();
+        assert_eq!(amount(Some(48.56), Unit::Whuf, None), "48.56");
+        assert_eq!(amount(Some(48.56), Unit::Usd, Some(0.5)), "$24.28");
+        assert_eq!(amount(Some(20_000.0), Unit::Usd, Some(0.5)), "$10.00K");
+        // Dollars with no rate, or no amount, is none.
+        assert_eq!(amount_text(Some(48.56), Unit::Usd, None), None);
+        assert_eq!(amount_text(None, Unit::Whuf, Some(0.5)), None);
         assert_eq!(score_text(1406.0), "1,406");
         assert_eq!(level_label("known"), "Known");
         assert_eq!(level_label(""), "");

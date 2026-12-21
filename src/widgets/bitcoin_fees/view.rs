@@ -188,7 +188,7 @@ fn rates(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                     move || board.with(|board| board.rate(tier).map(read).unwrap_or_default())
                 };
                 let known =
-                    move || board.with(|board| board.rate(tier).is_some_and(|rate| rate.is_some()));
+                    move || board.with(|board| board.rate(tier).is_some_and(|rate| rate.known));
                 stats::stat(
                     &format!("{ID}-rate-{}", tier.id()),
                     tier.title(),
@@ -220,7 +220,7 @@ fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
                     move || board.with(|board| board.waits(figure).map(read).unwrap_or_default())
                 };
                 let known = move || {
-                    board.with(|board| board.waits(figure).is_some_and(|figure| figure.is_some()))
+                    board.with(|board| board.waits(figure).is_some_and(|figure| figure.known))
                 };
                 stats::stat(
                     &format!("{ID}-waiting-{}", figure.id()),

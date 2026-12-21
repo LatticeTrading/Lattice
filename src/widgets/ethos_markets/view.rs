@@ -29,7 +29,6 @@ use crate::{
             choice::choice_select,
             credit_strip,
             ethos::{self, CREDIT, Unit, amount_text},
-            figures::NONE,
             request::{self, Standing},
             source_credit, strip_cell,
             table::{self, Extra, Shown},
@@ -54,10 +53,11 @@ pub(super) fn summary(list: &Markets, shown: usize, unit: Unit, prefs: ClockPref
         (_, all) => format!("{all} markets"),
     }];
     // WHUF is named with its figure; a dollar figure names itself.
-    let amount = |amount: Option<f64>| match (amount_text(amount, unit, list.whuf_usd), unit) {
-        (text, _) if text == NONE => None,
-        (text, Unit::Whuf) => Some(format!("{text} WHUF")),
-        (text, Unit::Usd) => Some(text),
+    let amount = |amount: Option<f64>| {
+        amount_text(amount, unit, list.whuf_usd).map(|text| match unit {
+            Unit::Whuf => format!("{text} WHUF"),
+            Unit::Usd => text,
+        })
     };
     if let Some(backing) = amount(list.backing) {
         parts.push(format!("{backing} backing"));

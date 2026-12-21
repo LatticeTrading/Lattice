@@ -80,6 +80,19 @@ pub(crate) fn count(value: f64) -> String {
     format::grouped(value, 0)
 }
 
+/// [`count`] with what it counts, `one` while it is written `1`, else
+/// `many`: `1 block`, `40 blocks`, and `1 block` of `0.6`.
+pub(crate) fn counted(value: f64, one: &str, many: &str) -> String {
+    // Written whole, a half rounds to even as `format!` rounds it: `0.5`
+    // is written `0`.
+    let noun = if value.round_ties_even() == 1.0 {
+        one
+    } else {
+        many
+    };
+    format!("{} {noun}", count(value))
+}
+
 /// Whether `size` reaches `step` once rounded to `places` decimals, as it
 /// is written: `9.9996` reaches 10 at three.
 pub(crate) fn reaches(size: f64, step: f64, places: i32) -> bool {
@@ -249,6 +262,14 @@ mod tests {
         assert_eq!(hashrate(9.9996e20), "1.000 ZH/s");
         // Past the largest unit, a figure grows whole.
         assert_eq!(hashrate(9.9996e23), "1000 ZH/s");
+    }
+
+    #[test]
+    fn a_count_is_one_as_it_is_written() {
+        assert_eq!(counted(0.6, "block", "blocks"), "1 block");
+        assert_eq!(counted(0.5, "block", "blocks"), "0 blocks");
+        assert_eq!(counted(1.0, "block", "blocks"), "1 block");
+        assert_eq!(counted(1_500.0, "block", "blocks"), "1,500 blocks");
     }
 
     #[test]
