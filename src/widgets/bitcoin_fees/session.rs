@@ -15,12 +15,13 @@ use crate::{
         SessionScope,
         ferris::{
             Ferris,
-            bitcoin::{Fees, Mempool, ProjectedBlock, Recommended},
+            bitcoin::{BLOCK_VSIZE, Fees, Mempool, ProjectedBlock, Recommended, SATS_PER_BTC},
         },
         net::{QueryState, Watch},
     },
+    format,
     widgets::common::{
-        bitcoin::{blocks_deep, count, fee_rate, fee_rate_unit, sats, vsize},
+        bitcoin::{count, fee_rate, fee_rate_unit, reaches, vsize},
         figures::NONE,
         request::Standing,
     },
@@ -183,6 +184,38 @@ fn due_in(place: usize) -> String {
         (0, minutes) => format!("~{minutes}m"),
         (hours, 0) => format!("~{hours}h"),
         (hours, minutes) => format!("~{hours}h {minutes}m"),
+    }
+}
+
+/// An amount of satoshis: as they are while they round to below a million
+/// (`791,090 sats`), in bitcoin from there (`0.0593 BTC`, `3.144 BTC`,
+/// `452.39 BTC`), to the places of what it rounds to (`0.99996 BTC` reads
+/// `1.000 BTC`).
+pub(super) fn sats(amount: f64) -> String {
+    if !amount.is_finite() {
+        return NONE.to_owned();
+    }
+    if !reaches(amount.abs(), 1_000_000.0, 0) {
+        return match count(amount) {
+            one if one == "1" => "1 sat".to_owned(),
+            many => format!("{many} sats"),
+        };
+    }
+    let btc = amount / SATS_PER_BTC;
+    let places = match btc.abs() {
+        size if reaches(size, 100.0, 3) => 2,
+        size if reaches(size, 1.0, 4) => 3,
+        _ => 4,
+    };
+    format!("{} BTC", format::grouped(btc, places))
+}
+
+/// How many blocks `vbytes` of transactions fill, the last one counted
+/// whole: `40 blocks`, `1 block`.
+pub(super) fn blocks_deep(vbytes: f64) -> String {
+    match (vbytes / BLOCK_VSIZE).ceil().max(0.0) {
+        1.0 => "1 block".to_owned(),
+        many => format!("{} blocks", count(many)),
     }
 }
 

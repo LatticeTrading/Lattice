@@ -5,7 +5,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{EMPTY, EpochBoard, EpochFigure, LOADING, UNAVAILABLE},
+    session::{EMPTY, EpochBoard, EpochFigure, LOADING, UNAVAILABLE, span},
     settings::{BitcoinHashrateSettings, Measure},
     view,
 };
@@ -189,6 +189,15 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         ),
         ""
     );
+}
+
+#[test]
+fn a_stretch_of_time_reads_in_its_two_largest_units() {
+    assert_eq!(span(618_326.0), "10m 18s");
+    assert_eq!(span(547_218_510.0), "6d 8h");
+    assert_eq!(span(11_520_000.0), "3h 12m");
+    assert_eq!(span(42_000.0), "42s");
+    assert_eq!(span(-1.0), NONE);
 }
 
 #[test]

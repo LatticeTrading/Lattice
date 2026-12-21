@@ -34,7 +34,7 @@ use crate::{
         bitcoin::{
             count, hashrate,
             period_plot::{PeriodMeasure, PeriodPlot},
-            short, span,
+            short,
         },
         figures::{NONE, Sign},
         plot,
@@ -180,6 +180,24 @@ impl Cell {
             note: note.unwrap_or_default(),
             sign: fraction.map_or(Sign::Flat, Sign::of_percent),
         }
+    }
+}
+
+/// A stretch of time in its two largest units: `6d 8h`, `3h 12m`,
+/// `10m 18s`, `42s`; a smaller unit of nothing is still written
+/// (`3h 0m`), where a chart measurement's time leaves it out.
+pub(super) fn span(ms: f64) -> String {
+    if !ms.is_finite() || ms < 0.0 {
+        return NONE.to_owned();
+    }
+    let secs = (ms / 1000.0).round() as u64;
+    let (days, hours, minutes, seconds) =
+        (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m {seconds}s"),
+        (0, _, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{days}d {hours}h"),
     }
 }
 

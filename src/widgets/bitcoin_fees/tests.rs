@@ -5,7 +5,7 @@ use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{Board, LOADING, NO_BLOCKS, Tier, Waiting},
+    session::{Board, LOADING, NO_BLOCKS, Tier, Waiting, blocks_deep, sats},
     settings::BitcoinFeesSettings,
 };
 use crate::{
@@ -58,6 +58,24 @@ fn fees() -> Fees {
 /// What the stubbed mempool holds.
 fn mempool() -> Mempool {
     Mempool::read(&testing::answered("mempool", "").unwrap()).unwrap()
+}
+
+#[test]
+fn amounts_read_in_their_units() {
+    assert_eq!(sats(1.0), "1 sat");
+    assert_eq!(sats(791_090.0), "791,090 sats");
+    assert_eq!(sats(5_929_574.0), "0.0593 BTC");
+    assert_eq!(sats(314_358_286.0), "3.144 BTC");
+    assert_eq!(sats(45_238_579_687.0), "452.39 BTC");
+    // Each takes the unit and places of what it rounds to.
+    assert_eq!(sats(999_999.4), "999,999 sats");
+    assert_eq!(sats(999_999.6), "0.0100 BTC");
+    assert_eq!(sats(99_999_600.0), "1.000 BTC");
+    assert_eq!(sats(9_999_999_960.0), "100.00 BTC");
+
+    assert_eq!(blocks_deep(39_103_561.0), "40 blocks");
+    assert_eq!(blocks_deep(997_877.75), "1 block");
+    assert_eq!(blocks_deep(0.0), "0 blocks");
 }
 
 #[test]

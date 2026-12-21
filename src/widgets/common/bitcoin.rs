@@ -6,7 +6,7 @@
 //! - the words they warn of a request in ([`WORDS`]; how one is watched
 //!   and stands is [`super::request`]'s);
 //! - how its figures are written: a fee rate with its fractions
-//!   ([`fee_rate`]), satoshis ([`sats`]), virtual bytes ([`vsize`]), a
+//!   ([`fee_rate`]), a count ([`count`]), virtual bytes ([`vsize`]), a
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
 //! - a period as a choice of their settings ([`Choice`]), of which each
 //!   offers the ones its route takes;
@@ -24,7 +24,7 @@ pub(crate) mod testing;
 use nsh_core::prelude::*;
 
 use crate::{
-    data::ferris::bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
+    data::ferris::bitcoin::{Period, SOURCE, SOURCE_URL},
     format,
     widgets::common::{
         choice::Choice, credit_strip, figures::NONE, request::Words, source_credit, strip_cell,
@@ -82,32 +82,9 @@ pub(crate) fn count(value: f64) -> String {
 
 /// Whether `size` reaches `step` once rounded to `places` decimals, as it
 /// is written: `9.9996` reaches 10 at three.
-fn reaches(size: f64, step: f64, places: i32) -> bool {
+pub(crate) fn reaches(size: f64, step: f64, places: i32) -> bool {
     let scale = 10f64.powi(places);
     (size * scale).round() >= step * scale
-}
-
-/// An amount of satoshis: as they are while they round to below a million
-/// (`791,090 sats`), in bitcoin from there (`0.0593 BTC`, `3.144 BTC`,
-/// `452.39 BTC`), to the places of what it rounds to (`0.99996 BTC` reads
-/// `1.000 BTC`).
-pub(crate) fn sats(amount: f64) -> String {
-    if !amount.is_finite() {
-        return NONE.to_owned();
-    }
-    if !reaches(amount.abs(), 1_000_000.0, 0) {
-        return match count(amount) {
-            one if one == "1" => "1 sat".to_owned(),
-            many => format!("{many} sats"),
-        };
-    }
-    let btc = amount / SATS_PER_BTC;
-    let places = match btc.abs() {
-        size if reaches(size, 100.0, 3) => 2,
-        size if reaches(size, 1.0, 4) => 3,
-        _ => 4,
-    };
-    format!("{} BTC", format::grouped(btc, places))
 }
 
 /// Four figures of `scaled`, to the places of what it rounds to: `921.8`,
@@ -153,15 +130,6 @@ pub(crate) fn vsize(vbytes: f64) -> String {
     in_units(vbytes, &[(1e6, " MvB"), (1e3, " kvB")], (count, 0, " vB"))
 }
 
-/// How many blocks `vbytes` of transactions fill, the last one counted
-/// whole: `40 blocks`, `1 block`.
-pub(crate) fn blocks_deep(vbytes: f64) -> String {
-    match (vbytes / BLOCK_VSIZE).ceil().max(0.0) {
-        1.0 => "1 block".to_owned(),
-        many => format!("{} blocks", count(many)),
-    }
-}
-
 /// A hashrate, from hashes a second: `921.8 EH/s`.
 pub(crate) fn hashrate(hashes: f64) -> String {
     if !hashes.is_finite() {
@@ -197,23 +165,6 @@ pub(crate) fn short(value: f64) -> String {
         (1e3, "K"),
     ];
     in_units(value, &UNITS, (four, 1, ""))
-}
-
-/// A stretch of time in its two largest units: `6d 8h`, `3h 12m`,
-/// `10m 18s`, `42s`.
-pub(crate) fn span(ms: f64) -> String {
-    if !ms.is_finite() || ms < 0.0 {
-        return NONE.to_owned();
-    }
-    let secs = (ms / 1000.0).round() as u64;
-    let (days, hours, minutes, seconds) =
-        (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => format!("{seconds}s"),
-        (0, 0, _) => format!("{minutes}m {seconds}s"),
-        (0, _, _) => format!("{hours}h {minutes}m"),
-        _ => format!("{days}d {hours}h"),
-    }
 }
 
 impl Choice for Period {
@@ -298,27 +249,13 @@ mod tests {
         assert_eq!(hashrate(9.9996e20), "1.000 ZH/s");
         // Past the largest unit, a figure grows whole.
         assert_eq!(hashrate(9.9996e23), "1000 ZH/s");
-
-        assert_eq!(sats(999_999.4), "999,999 sats");
-        assert_eq!(sats(999_999.6), "0.0100 BTC");
-        assert_eq!(sats(99_999_600.0), "1.000 BTC");
-        assert_eq!(sats(9_999_999_960.0), "100.00 BTC");
     }
 
     #[test]
     fn amounts_read_in_their_units() {
-        assert_eq!(sats(1.0), "1 sat");
-        assert_eq!(sats(791_090.0), "791,090 sats");
-        assert_eq!(sats(5_929_574.0), "0.0593 BTC");
-        assert_eq!(sats(314_358_286.0), "3.144 BTC");
-        assert_eq!(sats(45_238_579_687.0), "452.39 BTC");
-
         assert_eq!(vsize(141.0), "141 vB");
         assert_eq!(vsize(997_877.75), "997.9 kvB");
         assert_eq!(vsize(39_103_561.0), "39.10 MvB");
-        assert_eq!(blocks_deep(39_103_561.0), "40 blocks");
-        assert_eq!(blocks_deep(997_877.75), "1 block");
-        assert_eq!(blocks_deep(0.0), "0 blocks");
 
         assert_eq!(hashrate(9.218_451_765_141_103e20), "921.8 EH/s");
         assert_eq!(hashrate(1.2e21), "1.200 ZH/s");
@@ -332,12 +269,6 @@ mod tests {
         assert_eq!(short(567.0), "567.0");
         assert_eq!(short(0.0), "0.000");
         assert_eq!(short(f64::INFINITY), NONE);
-
-        assert_eq!(span(618_326.0), "10m 18s");
-        assert_eq!(span(547_218_510.0), "6d 8h");
-        assert_eq!(span(11_520_000.0), "3h 12m");
-        assert_eq!(span(42_000.0), "42s");
-        assert_eq!(span(-1.0), NONE);
     }
 
     #[test]
