@@ -1,10 +1,11 @@
 //! Building blocks several widgets use: the market picker, exchange logos,
 //! market tags, a settings panel's market box, the compact number field,
-//! double clicks, wheel steps, a canvas pen, the credit of an outside
-//! source of data ([`source_credit`]), what the widgets that draw
-//! order books share ([`books`]), what the ones that plot a series over
-//! time do ([`plot`]), what the ones that show an account do
-//! ([`accounts`]), what the ones that show Bitcoin's network do
+//! the picker a badge opens to pick what a widget shows
+//! ([`search_picker`]), double clicks, wheel steps, a canvas pen, the
+//! credit of an outside source of data ([`source_credit`]), what the
+//! widgets that draw order books share ([`books`]), what the ones that
+//! plot a series over time do ([`plot`]), what the ones that show an
+//! account do ([`accounts`]), what the ones that show Bitcoin's network do
 //! ([`bitcoin`]), the rows that connect a wallet and enable an exchange
 //! for it ([`access`], the Everything Bar's wallet panel's too), and how
 //! an order is typed and said wherever one is sent from ([`orders`]; the
@@ -32,6 +33,7 @@ mod number_field;
 pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
+pub(crate) mod search_picker;
 mod source_credit;
 #[cfg(test)]
 pub(crate) mod trade_bench;

@@ -2,8 +2,8 @@
 //! Markets, the Ethos Market and the Ethos Score): how a request of theirs
 //! stands and what is said of it ([`Standing`]), how they write a price, an
 //! amount, a score and a level, and the blocks their views are made of: the
-//! warning strip, a badge that opens a menu of choices ([`choice_badge`])
-//! and a picker's strip ([`said`]).
+//! warning strip and a badge that opens a menu of choices
+//! ([`choice_badge`]).
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -280,26 +280,6 @@ pub(crate) fn warning(id: &str, content: impl Fn() -> Option<String> + 'static) 
         .child(
             text(move || content.get().unwrap_or_default()).line_height(LineHeight::Multiple(1.5)),
         )
-}
-
-/// A strip under a picker's field saying `content` in small muted text,
-/// with the stack's line over it; hidden while there is nothing to say.
-/// Its test id is `id`'s `-said`.
-pub(crate) fn said(id: &str, content: impl Fn() -> Option<String> + 'static) -> View {
-    let content = computed(content);
-    view()
-        .flex_none()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Text)
-        .test_id(&format!("{id}-said"))
-        .style_when(move || content.with(Option::is_none), |s| s.hidden())
-        .child(text(move || content.get().unwrap_or_default()))
 }
 
 /// One figure under a plot's header: its name in faint text, then what it
