@@ -238,7 +238,7 @@ fn the_epoch_reads_how_far_it_is_and_what_the_next_retarget_brings() {
     }))
     .unwrap();
     let board = EpochBoard::of(Some(&ending));
-    assert_eq!(board.progress_text, "100.0% · 1 block left");
+    assert_eq!(board.progress_text, "99.9% · 1 block left");
     let estimate = board.cell(EpochFigure::Estimate).unwrap();
     assert_eq!(
         (estimate.text.as_str(), estimate.sign),

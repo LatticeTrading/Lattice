@@ -187,7 +187,9 @@ pub(super) struct EpochBoard {
     /// How much of the epoch is mined, from 0 to 1; none until it is
     /// known.
     pub progress: Option<f64>,
-    /// What is said beside the track (`56.1% · 885 blocks left`).
+    /// What is said beside the track (`56.1% · 885 blocks left`). The
+    /// share is cut to a tenth, not rounded: an epoch with a block left is
+    /// not 100.0% mined.
     pub progress_text: String,
     /// The cells, one an [`EpochFigure`], in their order.
     pub cells: Vec<Cell>,
@@ -203,7 +205,7 @@ impl EpochBoard {
         let progress_text = match (progress, left) {
             (None, None) => NONE.to_owned(),
             (progress, left) => [
-                progress.map(|percent| format!("{percent:.1}%")),
+                progress.map(|percent| format!("{:.1}%", (percent * 10.0).floor() / 10.0)),
                 left.map(|left| match count(left) {
                     one if one == "1" => "1 block left".to_owned(),
                     many => format!("{many} blocks left"),
