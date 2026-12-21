@@ -24,8 +24,9 @@ use crate::{
     },
     format,
     widgets::common::{
-        bitcoin::{self as common, Standing, State, count},
+        bitcoin::count,
         figures::NONE,
+        request::{self, Standing, State},
     },
 };
 
@@ -195,15 +196,16 @@ impl BitcoinMiningPoolsSession {
     ) -> Self {
         let period = computed(move || settings.with(BitcoinMiningPoolsSettings::period));
         let sorting = computed(move || settings.with(|s| (s.sort(), s.descending())));
-        let ranking = common::following(scope, period, move |period: &Period| {
+        let ranking = request::follow(scope, period, move |period: &Period| {
             ferris.watch_bitcoin_pools(*period)
         });
-        let standing = computed(move || Standing::read(ranking.get(), |ranking| &ranking.credit));
+        let standing =
+            computed(move || Standing::read(ranking.get(), |ranking| ranking.credit.stale));
 
         let table = signal(Shared::new(Table::default()));
         scope.while_visible(move || {
             effect(move || {
-                let data = common::data_of(ranking.get());
+                let data = request::data_of(ranking.get());
                 let (column, descending) = sorting.get();
                 table.set(Shared::new(Table::of(data, column, descending)));
             });

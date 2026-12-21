@@ -3,12 +3,12 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Standing, Table, Tone},
+    session::{self, Table, Tone},
     settings::{Column, DefiProtocolsSettings},
     view,
 };
 use crate::{
-    data::{ferris::defillama::Protocols, net::ApiError},
+    data::ferris::defillama::Protocols,
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
@@ -195,26 +195,6 @@ fn cells_read_short_figures_and_tone_what_moved() {
     let one = Protocols::read(&json!({ "protocols": [{ "slug": "a", "name": "A" }] })).unwrap();
     assert_eq!(view::summary(&one, utc), "1 protocol");
     assert_eq!(view::summary(&Protocols::default(), utc), "0 protocols");
-
-    // How a list stands, and what is said of it.
-    let failure = ApiError::network("offline");
-    let mut stale = list.clone();
-    stale.credit.stale = true;
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&list), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert!(Standing::Loading.note().is_some() && Standing::Searching.note().is_some());
-    assert!(Standing::Ready.note().is_none() && Standing::Ready.warning().is_none());
-    assert!(Standing::Stale.warning().is_some());
-    assert!(
-        Standing::of(Some(&list), Some(&failure))
-            .warning()
-            .is_some_and(|warning| warning.contains("offline"))
-    );
 }
 
 /// One listing every category.

@@ -30,9 +30,10 @@ use crate::{
     format,
     shell::clock::{self, ClockPrefs},
     widgets::common::{
-        bitcoin::{self as common, Refit, Standing, State, count, span},
+        bitcoin::{self as common, Refit, count, span},
         figures::{NONE, Sign},
         plot::{Mode, Plot},
+        request::{self, Standing, State},
     },
 };
 
@@ -301,7 +302,7 @@ impl BitcoinHashrateSession {
         let measure = computed(move || settings.with(BitcoinHashrateSettings::measure));
         let hashrate = {
             let ferris = ferris.clone();
-            common::following(scope, period, move |period: &Period| {
+            request::follow(scope, period, move |period: &Period| {
                 ferris.watch_bitcoin_hashrate(*period)
             })
         };
@@ -320,8 +321,9 @@ impl BitcoinHashrateSession {
             });
         }
         let standing =
-            computed(move || Standing::read(hashrate.get(), |hashrate| &hashrate.credit));
-        let epoch_standing = computed(move || Standing::read(epoch.get(), |epoch| &epoch.credit));
+            computed(move || Standing::read(hashrate.get(), |hashrate| hashrate.credit.stale));
+        let epoch_standing =
+            computed(move || Standing::read(epoch.get(), |epoch| epoch.credit.stale));
 
         let plot = Plot::new(Mode::Line, UNFITTED);
         let readout = signal(Readout::of(Measure::DEFAULT, &[]));
@@ -332,7 +334,7 @@ impl BitcoinHashrateSession {
             let plot = plot.clone();
             scope.while_visible(move || {
                 effect(move || {
-                    let next = EpochBoard::of(common::data_of(epoch.get()).as_deref());
+                    let next = EpochBoard::of(request::data_of(epoch.get()).as_deref());
                     if board.with_untracked(|board| *board != next) {
                         board.set(next);
                     }
@@ -355,7 +357,7 @@ impl BitcoinHashrateSession {
                     let plot = &drawn;
                     let (period, measure) = (period.get_untracked(), measure.get_untracked());
                     let (data, standing) =
-                        untracked(|| (common::data_of(hashrate.get()), standing.get()));
+                        untracked(|| (request::data_of(hashrate.get()), standing.get()));
                     let bars = data
                         .as_deref()
                         .map_or_else(Vec::new, |hashrate| bars_of(hashrate, measure));

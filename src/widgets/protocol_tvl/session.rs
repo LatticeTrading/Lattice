@@ -15,13 +15,13 @@ use crate::{
             Candle, Ferris,
             defillama::{self, ProtocolFilter, ProtocolTvl, Protocols, TvlPoint},
         },
-        net::{ApiError, QueryState, Watch},
     },
     format,
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
+        request::{self, Standing, Words},
         search_picker::Search,
     },
 };
@@ -40,62 +40,15 @@ pub(super) const LOADING: &str = "Loading TVL history...";
 pub(super) const UNAVAILABLE: &str = "TVL history is unavailable.";
 pub(super) const UNLISTED: &str = "DefiLlama does not list this protocol.";
 pub(super) const EMPTY: &str = "DefiLlama reports no TVL for this protocol.";
+/// The words the strip over the plot warns of the TVL in.
+pub(super) const WORDS: Words = Words::about("DefiLlama");
 
-/// How the protocol's TVL stands: what the widget says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Standing {
-    /// Asked for, not answered yet.
-    Loading,
-    /// As Ferris last got it from DefiLlama.
-    Ready,
-    /// Ferris's last good copy: DefiLlama did not answer it.
-    Stale,
-    /// Shown as it last came: the latest request failed, with this.
-    Behind(String),
-    /// Nothing to show: the request failed, with this.
-    Failed(String),
-    /// DefiLlama lists no protocol under the slug.
-    Unlisted,
-}
-
-impl Standing {
-    /// How a request with `data` and its latest `error` stands.
-    pub fn of(data: Option<&ProtocolTvl>, error: Option<&ApiError>) -> Self {
-        match (data, error) {
-            (None, None) => Self::Loading,
-            (None, Some(error)) if error.code == defillama::NOT_FOUND => Self::Unlisted,
-            (None, Some(error)) => Self::Failed(error.message.clone()),
-            (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(tvl), None) if tvl.stale => Self::Stale,
-            (Some(_), None) => Self::Ready,
-        }
-    }
-
-    /// What the plot says in its middle with no point to plot; nothing
-    /// once it has one.
-    pub fn said(&self, plotted: bool) -> &'static str {
-        match self {
-            _ if plotted => "",
-            Self::Loading => LOADING,
-            Self::Failed(_) => UNAVAILABLE,
-            Self::Unlisted => UNLISTED,
-            Self::Ready | Self::Stale | Self::Behind(_) => EMPTY,
-        }
-    }
-
-    /// What the strip over the plot warns of; nothing while all is well.
-    pub fn warning(&self) -> Option<String> {
-        match self {
-            Self::Loading | Self::Ready | Self::Unlisted => None,
-            Self::Stale => Some(
-                "DefiLlama is not answering: this is the last TVL Lattice's backend has."
-                    .to_owned(),
-            ),
-            Self::Behind(error) => Some(format!(
-                "Could not refresh the TVL ({error}): showing it as it last came."
-            )),
-            Self::Failed(error) => Some(format!("Could not load the TVL: {error}")),
-        }
+/// What the plot says in its middle of a TVL that stands as `standing`,
+/// with no point to plot; nothing once it has one.
+pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
+    match standing {
+        Standing::Missing if !plotted => UNLISTED,
+        _ => standing.said(plotted, [LOADING, UNAVAILABLE, EMPTY]),
     }
 }
 
@@ -362,32 +315,21 @@ impl ProtocolTvlSession {
         settings: Signal<ProtocolTvlSettings>,
     ) -> Self {
         let slug = computed(move || settings.with(|settings| settings.protocol().to_owned()));
-        // The watch follows the settings: another protocol is watched
-        // before the last one is let go, under the session, so it lives as
-        // long as the widget is in the workspace.
-        let feed = signal(None::<ReadSignal<QueryState<ProtocolTvl>>>);
-        {
+        let feed = {
             let ferris = ferris.clone();
-            let held: RefCell<Option<Watch<ProtocolTvl>>> = RefCell::new(None);
-            effect(move || {
-                let slug = slug.get();
-                untracked(|| {
-                    let watch = scope.run(|| ferris.watch_defillama_protocol(&slug));
-                    feed.set(Some(watch.state()));
-                    *held.borrow_mut() = Some(watch);
-                });
-            });
-        }
-        let tvl = computed(move || {
-            feed.get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
-        });
-        let standing = computed(move || match feed.get() {
-            Some(state) => {
-                state.with(|state| Standing::of(state.data.as_deref(), state.error.as_ref()))
-            }
-            None => Standing::Loading,
+            request::follow(scope, slug, move |slug: &String| {
+                ferris.watch_defillama_protocol(slug)
+            })
+        };
+        let tvl = computed(move || request::data_of(feed.get()).map(Shared));
+        // Ferris answers `404 PROTOCOL_NOT_FOUND` for a slug DefiLlama does
+        // not list.
+        let standing = computed(move || {
+            Standing::read_or_missing(
+                feed.get(),
+                |tvl: &ProtocolTvl| tvl.stale,
+                |error| (error.code == defillama::NOT_FOUND).then_some(Standing::Missing),
+            )
         });
         let picked =
             computed(move || settings.with(|settings| (settings.range(), settings.style())));
@@ -444,7 +386,7 @@ impl ProtocolTvlSession {
                     batch(|| {
                         plot.show(held, scene);
                         readout.try_set(Readout::of(tvl, &bars));
-                        status.try_set(standing.said(!bars.is_empty()));
+                        status.try_set(said(&standing, !bars.is_empty()));
                     });
                 });
             });

@@ -3,14 +3,11 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Choice, EMPTY, LOADING, Readout, Standing, UNAVAILABLE, UNLISTED},
+    session::{self, Choice, EMPTY, LOADING, Readout, UNAVAILABLE, UNLISTED},
     settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Range, Style},
 };
 use crate::{
-    data::{
-        ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
-        net::ApiError,
-    },
+    data::ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
     format,
     widgets::{
         WidgetKind,
@@ -18,6 +15,7 @@ use crate::{
             defillama::{DAYS, LATEST_TVL, asked, day_tvl, start, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
+            request::Standing,
         },
     },
 };
@@ -184,39 +182,16 @@ fn the_widget_says_how_its_data_stands_and_where_its_value_is() {
     assert_eq!(session::chains_line(&bare), "");
     assert_eq!(session::chains_detail(&bare), "");
 
-    // How a request stands, and what is said of it.
-    let failure = ApiError::network("offline");
-    let unlisted = ApiError::api(Some(404), "PROTOCOL_NOT_FOUND", "not listed");
-    let stale = ProtocolTvl {
-        stale: true,
-        ..tvl.clone()
-    };
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&tvl), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
+    // What is said of how the request stands: a slug DefiLlama does not
+    // list is said in the plot's middle.
+    assert_eq!(session::said(&Standing::Loading, false), LOADING);
     assert_eq!(
-        Standing::of(Some(&tvl), Some(&failure)),
-        Standing::Behind("offline".to_owned())
+        session::said(&Standing::Failed(String::new()), false),
+        UNAVAILABLE
     );
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert_eq!(Standing::of(None, Some(&unlisted)), Standing::Unlisted);
-    assert_eq!(Standing::Loading.said(false), LOADING);
-    assert_eq!(Standing::Failed(String::new()).said(false), UNAVAILABLE);
-    assert_eq!(Standing::Unlisted.said(false), UNLISTED);
-    assert_eq!(Standing::Ready.said(false), EMPTY);
-    assert_eq!(Standing::Ready.said(true), "");
-    // Only what is wrong warns; a slug DefiLlama does not list is said in
-    // the plot's middle.
-    assert!(Standing::Ready.warning().is_none() && Standing::Unlisted.warning().is_none());
-    assert!(Standing::Stale.warning().is_some());
-    assert!(
-        Standing::Behind("offline".to_owned())
-            .warning()
-            .is_some_and(|warning| warning.contains("offline"))
-    );
+    assert_eq!(session::said(&Standing::Missing, false), UNLISTED);
+    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
+    assert_eq!(session::said(&Standing::Ready, true), "");
 
     assert_eq!(session::titled("apex-protocol"), "Apex Protocol");
     assert_eq!(session::titled("hyperliquid"), "Hyperliquid");

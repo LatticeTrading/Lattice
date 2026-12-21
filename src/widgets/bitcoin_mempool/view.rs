@@ -26,6 +26,7 @@ use crate::{
         common::{
             bitcoin::{self as common, Choice, LINE, count, short},
             plot::{PlotLook, Times},
+            request,
         },
     },
 };
@@ -60,7 +61,7 @@ pub(super) fn mempool_view(
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         .child(common::warning(ID, move || {
-            standing.with(|standing| standing.warning("mempool history"))
+            standing.with(|standing| standing.warning(&common::WORDS, "mempool history"))
         }))
         .child(plot(session, tab))
         .child(strip(session))
@@ -141,7 +142,7 @@ fn strip(session: &Rc<BitcoinMempoolSession>) -> View {
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        let Some(history) = common::data_of(history.get()) else {
+        let Some(history) = request::data_of(history.get()) else {
             return String::new();
         };
         let points = match readout.with(|readout| readout.points) {
@@ -154,7 +155,7 @@ fn strip(session: &Rc<BitcoinMempoolSession>) -> View {
         }
     };
     let page = move || {
-        untracked(|| common::data_of(history.get()))
+        untracked(|| request::data_of(history.get()))
             .map(|history| history.credit.source_url.clone())
     };
     common::strip(ID, says, page)

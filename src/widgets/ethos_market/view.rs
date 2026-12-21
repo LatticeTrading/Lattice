@@ -35,6 +35,7 @@ use crate::{
             accounts::menu_badge,
             ethos::{self, CREDIT, choice_badge, figure, price_text},
             plot::{self, PlotLook, Times, plot_view},
+            request::Standing,
             source_credit,
         },
     },
@@ -95,8 +96,8 @@ pub(super) fn market_view(
         // The history's trouble first; the markets' only while it has none.
         .child(ethos::warning(ID, move || {
             standing
-                .with(|standing| standing.warning("the price history"))
-                .or_else(|| listing.with(|listing| listing.warning("the markets")))
+                .with(|standing| standing.warning(&ethos::WORDS, "price history"))
+                .or_else(|| listing.with(|listing| listing.warning(&ethos::WORDS, "markets")))
         }))
         .child(plot(session, tab))
         .child(strip(session, tab))
@@ -251,9 +252,7 @@ fn strip(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>
                 Some(market) => session::market_line(market),
                 None => "Ethos lists no such market".to_owned(),
             },
-            None if listing.with(|listing| matches!(listing, ethos::Standing::Loading)) => {
-                String::new()
-            }
+            None if listing.with(|listing| matches!(listing, Standing::Loading)) => String::new(),
             None => "Market details are unavailable".to_owned(),
         })
     };

@@ -30,8 +30,9 @@ use crate::{
         TabContext,
         common::{
             Shared,
-            bitcoin::{self as common, Standing, as_of, count, hashrate},
+            bitcoin::{self as common, as_of, count, hashrate},
             books::quick_select,
+            request::{self, Standing},
         },
     },
 };
@@ -188,7 +189,7 @@ pub(super) fn pools_view(
         .text_size(px(11.0))
         .child(bar)
         .child(common::warning(ID, move || {
-            standing.with(|standing| standing.warning("mining pools"))
+            standing.with(|standing| standing.warning(&common::WORDS, "mining pools"))
         }))
         .child(area)
         .child(strip(session))
@@ -312,11 +313,7 @@ fn rows(
 ) -> List {
     // The strip over the table says what is wrong; this, what is on its
     // way or that nothing was found.
-    let empty = move || match standing.get() {
-        Standing::Loading => LOADING,
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => EMPTY,
-        Standing::Failed(_) => "",
-    };
+    let empty = move || standing.with(|standing| standing.said(false, [LOADING, "", EMPTY]));
     vertical
         .drive(nsh_core::element::list(
             move || table.with(|table| table.0.len()),
@@ -422,12 +419,12 @@ fn strip(session: &Rc<BitcoinMiningPoolsSession>) -> View {
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        common::data_of(ranking.get())
+        request::data_of(ranking.get())
             .map(|ranking| summary(&ranking, prefs))
             .unwrap_or_default()
     };
     let page = move || {
-        untracked(|| common::data_of(ranking.get()))
+        untracked(|| request::data_of(ranking.get()))
             .map(|ranking| ranking.credit.source_url.clone())
     };
     common::strip(ID, says, page)

@@ -7,7 +7,8 @@
 //! plot a series over time do ([`plot`]), what the ones that show an
 //! account do ([`accounts`]), what the ones that show Bitcoin's network do
 //! ([`bitcoin`]) and the ones that show Ethos Network's ([`ethos`]), how
-//! a figure there is none of reads and how one that says a change is
+//! a request watched through Ferris is followed and stands ([`request`]),
+//! how a figure there is none of reads and how one that says a change is
 //! colored ([`figures`]), the rows that connect a wallet and enable an exchange
 //! for it ([`access`], the Everything Bar's wallet panel's too), and how
 //! an order is typed and said wherever one is sent from ([`orders`]; the
@@ -36,6 +37,7 @@ mod number_field;
 pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
+pub(crate) mod request;
 pub(crate) mod search_picker;
 mod source_credit;
 #[cfg(test)]

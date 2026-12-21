@@ -36,8 +36,9 @@ use crate::{
         common::{
             Shared,
             books::quick_select,
-            ethos::{self, CREDIT, Standing, Unit, amount_text},
+            ethos::{self, CREDIT, Unit, amount_text},
             figures::NONE,
+            request::Standing,
             source_credit,
         },
     },
@@ -193,7 +194,7 @@ pub(super) fn markets_view(
             (standing.get() == Standing::Loading).then(|| "Loading markets…".to_owned())
         }))
         .child(ethos::warning(ID, move || {
-            standing.with(|standing| standing.warning("the markets"))
+            standing.with(|standing| standing.warning(&ethos::WORDS, "markets"))
         }))
         .child(area)
         .child(strip(session, unit))

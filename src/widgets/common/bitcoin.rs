@@ -3,8 +3,8 @@
 //! Pools, all on mempool.space's data through Ferris,
 //! [`crate::data::ferris::bitcoin`]):
 //!
-//! - how a watched request stands and what is said of it ([`Standing`]),
-//!   and a watch that follows a widget's settings ([`following`]);
+//! - the words they warn of a request in ([`WORDS`]; how one is watched
+//!   and stands is [`super::request`]'s);
 //! - how its figures are written: a fee rate with its fractions
 //!   ([`fee_rate`]), satoshis ([`sats`]), virtual bytes ([`vsize`]), a
 //!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
@@ -30,13 +30,9 @@ use nsh_core::{
 };
 
 use crate::{
-    data::{
-        SessionScope,
-        ferris::{
-            Candle, Credit,
-            bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
-        },
-        net::{ApiError, QueryState, Watch},
+    data::ferris::{
+        Candle, Credit,
+        bitcoin::{BLOCK_VSIZE, Period, SATS_PER_BTC, SOURCE, SOURCE_URL},
     },
     format,
     shell::clock::{self, ClockPrefs},
@@ -45,10 +41,17 @@ use crate::{
         accounts::menu_badge,
         figures::NONE,
         plot::{self, Plot, PlotLook, Viewport, plot_view},
+        request::Words,
         source_credit,
     },
 };
 
+/// The words the Bitcoin widgets warn of a request in.
+pub(crate) const WORDS: Words = Words {
+    source: SOURCE,
+    last: "showing the last",
+    kept: "showing what last came",
+};
 /// How far apart a plot's badges are.
 const GAP: f32 = 6.0;
 /// A figure's line under a plot's header, and its text's size.
@@ -61,130 +64,6 @@ const MENU_ROW: f32 = 26.0;
 const STRIP_HEIGHT: f32 = 29.0;
 /// A figure's cell in a grid of them: 44 and its line.
 pub(crate) const CELL_HEIGHT: f32 = 45.0;
-
-/// The state of a watched request, once there is a watch.
-pub(crate) type State<T> = Option<ReadSignal<QueryState<T>>>;
-
-/// Watches what `wanted` names, under the session: another is watched
-/// before the last one is let go, so what they share stays cached, and the
-/// watch lives as long as the widget is in the workspace. Gives the state
-/// of the one watched now.
-pub(crate) fn following<K, T>(
-    scope: SessionScope,
-    wanted: Memo<K>,
-    watch: impl Fn(&K) -> Watch<T> + 'static,
-) -> Signal<State<T>>
-where
-    K: Clone + PartialEq + 'static,
-    T: 'static,
-{
-    let feed = signal(None::<ReadSignal<QueryState<T>>>);
-    let held: RefCell<Option<Watch<T>>> = RefCell::new(None);
-    effect(move || {
-        let wanted = wanted.get();
-        untracked(|| {
-            let next = scope.run(|| watch(&wanted));
-            feed.set(Some(next.state()));
-            *held.borrow_mut() = Some(next);
-        });
-    });
-    feed
-}
-
-/// What `state` last got, whatever came after (tracked).
-pub(crate) fn data_of<T: 'static>(state: State<T>) -> Option<Rc<T>> {
-    state.and_then(|state| state.with(|state| state.data.clone()))
-}
-
-/// How a watched request stands: what a widget says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Standing {
-    /// Asked for, not answered yet.
-    Loading,
-    /// As Ferris last got it from mempool.space.
-    Ready,
-    /// Ferris's last good copy: mempool.space did not answer it.
-    Stale,
-    /// Shown as it last came: the latest request failed, with this.
-    Behind(String),
-    /// Nothing to show: the request failed, with this.
-    Failed(String),
-}
-
-impl Standing {
-    /// How a request that got `data` (what it says of itself) and whose
-    /// latest try failed with `error` stands.
-    pub fn of(data: Option<&Credit>, error: Option<&ApiError>) -> Self {
-        match (data, error) {
-            (None, None) => Self::Loading,
-            (None, Some(error)) => Self::Failed(error.message.clone()),
-            (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(credit), None) if credit.stale => Self::Stale,
-            (Some(_), None) => Self::Ready,
-        }
-    }
-
-    /// How `state` stands (tracked); `credit` reads what its data says of
-    /// itself.
-    pub fn read<T: 'static>(state: State<T>, credit: fn(&T) -> &Credit) -> Self {
-        match state {
-            Some(state) => state
-                .with(|state| Self::of(state.data.as_deref().map(credit), state.error.as_ref())),
-            None => Self::Loading,
-        }
-    }
-
-    /// What a widget says in its middle with nothing to show, one of
-    /// `[loading, unavailable, empty]`; nothing once it shows something.
-    pub fn said(&self, shown: bool, says: [&'static str; 3]) -> &'static str {
-        let [loading, unavailable, empty] = says;
-        match self {
-            _ if shown => "",
-            Self::Loading => loading,
-            Self::Failed(_) => unavailable,
-            Self::Ready | Self::Stale | Self::Behind(_) => empty,
-        }
-    }
-
-    /// What the strip over a widget warns of about `what` (`fee rates`);
-    /// nothing while all is well.
-    pub fn warning(&self, what: &str) -> Option<String> {
-        match self {
-            Self::Loading | Self::Ready => None,
-            Self::Stale => Some(format!(
-                "{SOURCE} is not answering: showing the last {what} Lattice's backend has."
-            )),
-            Self::Behind(error) => Some(format!(
-                "Could not refresh the {what} ({error}): showing what last came."
-            )),
-            Self::Failed(error) => Some(format!("Could not load the {what}: {error}")),
-        }
-    }
-}
-
-/// The warnings of several requests in one; nothing while all are well.
-/// The ones Ferris serves its last copy of are said together (`the last
-/// fee rates and mempool`), the rest each on its own.
-pub(crate) fn warnings(parts: &[(&Standing, &str)]) -> Option<String> {
-    let stale: Vec<&str> = parts
-        .iter()
-        .filter(|(standing, _)| **standing == Standing::Stale)
-        .map(|(_, what)| *what)
-        .collect();
-    let together = (!stale.is_empty())
-        .then(|| Standing::Stale.warning(&stale.join(" and ")))
-        .flatten();
-    let said: Vec<String> = together
-        .into_iter()
-        .chain(
-            parts
-                .iter()
-                .filter(|(standing, _)| **standing != Standing::Stale)
-                .filter_map(|(standing, what)| standing.warning(what)),
-        )
-        .collect();
-    (!said.is_empty()).then(|| said.join(" "))
-}
 
 /// A figure without the zeros its decimals end in (`0.500` reads `0.5`).
 fn trimmed(figure: String) -> String {
@@ -885,6 +764,7 @@ pub(crate) fn strip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::common::request::Standing;
 
     #[test]
     fn fee_rates_keep_their_fractions() {
@@ -977,73 +857,28 @@ mod tests {
     }
 
     #[test]
-    fn a_request_stands_as_its_data_and_its_error_say() {
-        let failure = ApiError::network("offline");
-        let fresh = Credit::default();
-        let stale = Credit {
-            stale: true,
-            ..Credit::default()
-        };
-        assert_eq!(Standing::of(None, None), Standing::Loading);
-        assert_eq!(Standing::of(Some(&fresh), None), Standing::Ready);
-        assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
+    fn a_warning_reads_in_the_bitcoin_widgets_words() {
         assert_eq!(
-            Standing::of(Some(&fresh), Some(&failure)),
-            Standing::Behind("offline".to_owned())
-        );
-        assert_eq!(
-            Standing::of(None, Some(&failure)),
-            Standing::Failed("offline".to_owned())
-        );
-
-        let says = ["loading", "unavailable", "empty"];
-        assert_eq!(Standing::Loading.said(false, says), "loading");
-        assert_eq!(
-            Standing::Failed(String::new()).said(false, says),
-            "unavailable"
-        );
-        assert_eq!(Standing::Ready.said(false, says), "empty");
-        assert_eq!(Standing::Stale.said(true, says), "");
-
-        // Only what is wrong warns, and a stale copy names the source.
-        assert!(Standing::Ready.warning("fee rates").is_none());
-        assert!(Standing::Loading.warning("fee rates").is_none());
-        assert_eq!(
-            Standing::Stale.warning("fee rates").unwrap(),
+            Standing::Stale.warning(&WORDS, "fee rates").unwrap(),
             "mempool.space is not answering: showing the last fee rates Lattice's backend has."
         );
-        let behind = Standing::Behind("offline".to_owned());
-        assert!(
-            behind
-                .warning("mempool")
-                .is_some_and(|warning| warning.contains("offline"))
-        );
         assert_eq!(
-            warnings(&[
-                (&Standing::Ready, "fee rates"),
-                (&Standing::Loading, "mempool")
-            ]),
-            None
+            Standing::Behind("offline".to_owned())
+                .warning(&WORDS, "mempool")
+                .unwrap(),
+            "Could not refresh the mempool (offline): showing what last came."
         );
-        let both = warnings(&[(&Standing::Stale, "fee rates"), (&behind, "mempool")]).unwrap();
-        assert!(both.contains("fee rates") && both.contains("refresh the mempool"));
-        assert_eq!(
-            warnings(&[
-                (&Standing::Stale, "fee rates"),
-                (&Standing::Stale, "mempool")
-            ])
-            .unwrap(),
-            "mempool.space is not answering: showing the last fee rates and mempool Lattice's \
-             backend has."
-        );
+    }
 
+    #[test]
+    fn a_reply_says_when_ferris_got_it() {
         let utc = ClockPrefs::default();
         let dated = Credit {
             fetched_at_ms: Some(1_797_759_126_700.0),
             ..Credit::default()
         };
         assert_eq!(as_of(&dated, utc).unwrap(), "as of Dec 20 09:32");
-        assert_eq!(as_of(&fresh, utc), None);
+        assert_eq!(as_of(&Credit::default(), utc), None);
     }
 
     #[test]

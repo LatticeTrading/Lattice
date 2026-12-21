@@ -13,15 +13,16 @@ use crate::{
         SessionScope,
         ferris::{
             Candle, Ferris,
-            fear_greed::{Band, FearGreed, HIGHEST, LOWEST, Reading},
+            fear_greed::{Band, FearGreed, HIGHEST, LOWEST, Reading, SOURCE},
         },
-        net::{ApiError, Watch},
+        net::Watch,
     },
     shell::clock::{self, ClockPrefs},
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
+        request::{Standing, Words},
     },
 };
 
@@ -45,76 +46,11 @@ const FIT_ROOM: f64 = 0.08;
 pub(super) const LOADING: &str = "Loading the index...";
 pub(super) const UNAVAILABLE: &str = "The index is unavailable.";
 pub(super) const EMPTY: &str = "The index has no history to plot.";
-
-/// How the index stands: what the widget says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Standing {
-    /// Asked for, not answered yet.
-    Loading,
-    /// As Ferris last got it from alternative.me.
-    Ready,
-    /// Ferris's last good copy: alternative.me did not answer it.
-    Stale,
-    /// Shown as it last came: the latest request failed, with this.
-    Behind(String),
-    /// Nothing to show: the request failed, with this.
-    Failed(String),
-}
-
-impl Standing {
-    /// How a request with `data` and its latest `error` stands.
-    pub fn of(data: Option<&FearGreed>, error: Option<&ApiError>) -> Self {
-        match (data, error) {
-            (None, None) => Self::Loading,
-            (None, Some(error)) => Self::Failed(error.message.clone()),
-            (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(index), None) if index.stale => Self::Stale,
-            (Some(_), None) => Self::Ready,
-        }
-    }
-
-    /// What the plot says in its middle with no point to plot; nothing
-    /// once it has one.
-    pub fn said(&self, plotted: bool) -> &'static str {
-        match self {
-            _ if plotted => "",
-            Self::Loading => LOADING,
-            Self::Failed(_) => UNAVAILABLE,
-            Self::Ready | Self::Stale | Self::Behind(_) => EMPTY,
-        }
-    }
-
-    /// What the gauge says under a reading it does not have.
-    pub fn missing(&self) -> &'static str {
-        match self {
-            Self::Loading => "Loading...",
-            Self::Failed(_) => "Unavailable",
-            Self::Ready | Self::Stale | Self::Behind(_) => "No reading",
-        }
-    }
-
-    /// What the strip over the widget says; nothing while all is well.
-    /// Only a request that failed with nothing to show is an error
-    /// ([`Self::is_failure`]): the rest is a hint about data that shows.
-    pub fn notice(&self) -> Option<String> {
-        match self {
-            Self::Loading | Self::Ready => None,
-            Self::Stale => Some(
-                "alternative.me is not answering: this is the last index Lattice's backend has."
-                    .to_owned(),
-            ),
-            Self::Behind(error) => Some(format!(
-                "Could not refresh the index ({error}): showing it as it last came."
-            )),
-            Self::Failed(error) => Some(format!("Could not load the index: {error}")),
-        }
-    }
-
-    /// Whether there is nothing to show because the request failed.
-    pub fn is_failure(&self) -> bool {
-        matches!(self, Self::Failed(_))
-    }
-}
+/// What the gauge says under a reading it does not have: while the index
+/// loads, when it is unavailable, and when it came without one.
+pub(super) const NO_READING: [&str; 3] = ["Loading...", "Unavailable", "No reading"];
+/// The words the strip over the widget says how the index stands in.
+pub(super) const WORDS: Words = Words::about(SOURCE);
 
 /// A value of the index as it is written: a whole number, never `-0` (the
 /// crosshair's tag reads values just under the scale's bottom).
@@ -379,9 +315,8 @@ impl FearGreedSession {
         let watch = scope.run(|| ferris.watch_fear_greed());
         let feed = watch.state();
         let index = computed(move || feed.with(|state| state.data.clone()).map(Shared));
-        let standing = computed(move || {
-            feed.with(|state| Standing::of(state.data.as_deref(), state.error.as_ref()))
-        });
+        let standing =
+            computed(move || Standing::read(Some(feed), |index: &FearGreed| index.stale));
         let range = computed(move || settings.with(FearGreedSettings::range));
         let charted = computed(move || settings.with(|settings| settings.show().chart()));
 
@@ -453,7 +388,9 @@ impl FearGreedSession {
                     batch(|| {
                         plot.show(held, scene);
                         moved.try_set(Moved::of(&series));
-                        status.try_set(standing.said(!series.is_empty()));
+                        status.try_set(
+                            standing.said(!series.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
+                        );
                         let same = bars.with_untracked(|shown| *shown.0 == series);
                         if !same {
                             bars.try_set(Shared::new(series));

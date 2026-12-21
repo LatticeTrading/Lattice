@@ -25,9 +25,10 @@ use crate::{
     },
     format,
     widgets::common::{
-        bitcoin::{self as common, Refit, Standing, State},
+        bitcoin::{self as common, Refit},
         figures::NONE,
         plot::{Mode, Plot},
+        request::{self, Standing, State},
     },
 };
 
@@ -101,10 +102,11 @@ impl BitcoinMempoolSession {
     ) -> Self {
         let period = computed(move || settings.with(BitcoinMempoolSettings::period));
         let measure = computed(move || settings.with(BitcoinMempoolSettings::measure));
-        let history = common::following(scope, period, move |period: &Period| {
+        let history = request::follow(scope, period, move |period: &Period| {
             ferris.watch_bitcoin_mempool_history(*period)
         });
-        let standing = computed(move || Standing::read(history.get(), |history| &history.credit));
+        let standing =
+            computed(move || Standing::read(history.get(), |history| history.credit.stale));
 
         let plot = Plot::new(Mode::Line, UNFITTED);
         let readout = signal(Readout::of(Measure::DEFAULT, &[]));
@@ -131,7 +133,7 @@ impl BitcoinMempoolSession {
                     let plot = &drawn;
                     let (period, measure) = (period.get_untracked(), measure.get_untracked());
                     let (data, standing) =
-                        untracked(|| (common::data_of(history.get()), standing.get()));
+                        untracked(|| (request::data_of(history.get()), standing.get()));
                     let bars = data
                         .as_deref()
                         .map_or_else(Vec::new, |history| bars_of(history, measure));

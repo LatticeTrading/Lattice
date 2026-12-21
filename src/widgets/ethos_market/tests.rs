@@ -18,7 +18,6 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::Standing,
             ethos_bench::{asked, start, start_losing, trust_range, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
@@ -146,15 +145,6 @@ fn the_readout_says_the_latest_price_and_how_far_it_moved_over_the_series() {
     assert_eq!(session::mode_of(Style::Line), Mode::Signed);
     assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
     assert_eq!(session::mode_of(Style::Candles), Mode::Candles);
-
-    // What the plot says with nothing to plot.
-    assert_eq!(session::said(&Standing::Loading, false), LOADING);
-    assert_eq!(
-        session::said(&Standing::Failed(String::new()), false),
-        UNAVAILABLE
-    );
-    assert_eq!(session::said(&Standing::Ready, false), EMPTY);
-    assert_eq!(session::said(&Standing::Stale, true), "");
 }
 
 fn list() -> Markets {

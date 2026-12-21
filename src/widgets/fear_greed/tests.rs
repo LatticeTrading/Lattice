@@ -18,17 +18,12 @@ use serde_json::{Value, json};
 
 use super::{
     gauge::{self, Fit},
-    session::{
-        self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Standing, Summary, UNAVAILABLE,
-    },
+    session::{self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, Summary, UNAVAILABLE},
     settings::{FearGreedSettings, Range, Show},
     view::SIDE_FROM,
 };
 use crate::{
-    data::{
-        ferris::fear_greed::{Band, FearGreed, REFRESH, Reading, SOURCE_URL},
-        net::ApiError,
-    },
+    data::ferris::fear_greed::{Band, FearGreed, REFRESH, Reading, SOURCE_URL},
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
@@ -244,45 +239,6 @@ fn the_summary_names_each_reading_and_says_when_the_next_is_due() {
         Earlier::ALL.map(Earlier::label),
         ["Yesterday", "Last Week", "Last Month"]
     );
-}
-
-#[test]
-fn the_standing_says_what_is_wrong_and_only_a_failure_warns() {
-    let index = index_of(13.0, [None; 3]);
-    let failure = ApiError::network("offline");
-    let stale = FearGreed {
-        stale: true,
-        ..index.clone()
-    };
-    assert_eq!(Standing::of(None, None), Standing::Loading);
-    assert_eq!(Standing::of(Some(&index), None), Standing::Ready);
-    assert_eq!(Standing::of(Some(&stale), None), Standing::Stale);
-    assert_eq!(
-        Standing::of(Some(&index), Some(&failure)),
-        Standing::Behind("offline".to_owned())
-    );
-    assert_eq!(
-        Standing::of(None, Some(&failure)),
-        Standing::Failed("offline".to_owned())
-    );
-    assert_eq!(Standing::Loading.said(false), LOADING);
-    assert_eq!(Standing::Failed(String::new()).said(false), UNAVAILABLE);
-    assert_eq!(Standing::Ready.said(false), EMPTY);
-    assert_eq!(Standing::Ready.said(true), "");
-    // An index that shows gets a hint; only one that does not is an error.
-    assert!(Standing::Ready.notice().is_none() && Standing::Loading.notice().is_none());
-    assert!(
-        Standing::Stale
-            .notice()
-            .is_some_and(|hint| hint.contains("alternative.me is not answering"))
-    );
-    assert!(
-        Standing::Behind("offline".to_owned())
-            .notice()
-            .is_some_and(|hint| hint.contains("offline"))
-    );
-    assert!(!Standing::Stale.is_failure() && !Standing::Behind(String::new()).is_failure());
-    assert!(Standing::Failed(String::new()).is_failure());
 }
 
 #[test]

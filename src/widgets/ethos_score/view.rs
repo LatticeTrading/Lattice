@@ -96,8 +96,8 @@ pub(super) fn score_view(
         // The score's trouble first; the person's only while it has none.
         .child(ethos::warning(ID, move || {
             standing
-                .with(|standing| standing.warning("the score"))
-                .or_else(|| person.with(|person| person.warning("the person")))
+                .with(|standing| standing.warning(&ethos::WORDS, "score"))
+                .or_else(|| person.with(|person| person.warning(&ethos::WORDS, "person")))
         }))
         .child(plot(session, tab))
         .child(strip(session))

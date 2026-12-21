@@ -18,11 +18,11 @@ use std::f32::consts::PI;
 
 use nsh_core::{LineHeight, canvas::LineCap, element::color, prelude::*};
 
-use super::session::{Earlier, Shown, Standing, Summary};
+use super::session::{Earlier, NO_READING, Shown, Summary};
 use crate::{
     data::ferris::fear_greed::{Band, HIGHEST, LOWEST},
     theme, ui,
-    widgets::common::figures::NONE,
+    widgets::common::{figures::NONE, request::Standing},
 };
 
 /// What its test ids start with.
@@ -229,7 +229,10 @@ fn dial(summary: Signal<Summary>, standing: Memo<Standing>, fit: Memo<Fit>) -> V
             current.text,
             current.label()
         ),
-        None => format!("Fear & Greed Index: {}", standing.get().missing()),
+        None => format!(
+            "Fear & Greed Index: {}",
+            standing.get().said(false, NO_READING)
+        ),
     };
     let ring = canvas(move || {
         let inks = Inks {
@@ -266,7 +269,7 @@ fn dial(summary: Signal<Summary>, standing: Memo<Standing>, fit: Memo<Fit>) -> V
             view().test_id(&format!("{ID}-class")).child(
                 text(move || match band.get() {
                     Some(band) => band.label().to_owned(),
-                    None => standing.get().missing().to_owned(),
+                    None => standing.get().said(false, NO_READING).to_owned(),
                 })
                 .number_of_lines(1)
                 .select_text()

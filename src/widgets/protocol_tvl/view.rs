@@ -25,7 +25,7 @@ use nsh_core::{
 
 use super::{
     picker,
-    session::{self, ProtocolTvlSession, Readout, Standing},
+    session::{self, ProtocolTvlSession, Readout},
     settings::{ProtocolTvlSettings, Range},
 };
 use crate::{
@@ -81,7 +81,9 @@ pub(super) fn tvl_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        .child(warning(move || standing.with(Standing::warning)))
+        .child(warning(move || {
+            standing.with(|standing| standing.warning(&session::WORDS, "TVL"))
+        }))
         .child(plot(session, tab))
         .child(strip(session))
 }

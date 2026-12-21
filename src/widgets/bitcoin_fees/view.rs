@@ -27,7 +27,10 @@ use crate::{
     theme, ui,
     widgets::{
         TabContext,
-        common::bitcoin::{self as common, Standing},
+        common::{
+            bitcoin as common,
+            request::{self, Standing},
+        },
     },
 };
 
@@ -161,7 +164,10 @@ pub(super) fn fees_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .child(common::warning(ID, move || {
-            common::warnings(&[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")])
+            request::warnings(
+                &common::WORDS,
+                &[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")],
+            )
         }))
         .child(area)
         .child(strip(session))
@@ -251,9 +257,12 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
             .collect::<Vec<_>>()
     });
     // The strips say what is loading or wrong; this, that nothing waits.
-    let empty = move || match standing.get() {
-        Standing::Ready | Standing::Stale | Standing::Behind(_) if count.get() == 0 => NO_BLOCKS,
-        _ => "",
+    let empty = move || {
+        if standing.with(Standing::has_data) && count.get() == 0 {
+            NO_BLOCKS
+        } else {
+            ""
+        }
     };
     let nothing = view()
         .h(px(ROW_HEIGHT))
@@ -360,7 +369,7 @@ fn strip(session: &Rc<BitcoinFeesSession>) -> View {
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        match common::data_of(fees.get()) {
+        match fees.with(|state| state.data.clone()) {
             Some(fees) => common::as_of(&fees.credit, prefs)
                 .map(|at| format!("Fee rates in sat/vB · {at}"))
                 .unwrap_or_else(|| "Fee rates in sat/vB".to_owned()),
@@ -369,7 +378,8 @@ fn strip(session: &Rc<BitcoinFeesSession>) -> View {
         }
     };
     let page = move || {
-        untracked(|| common::data_of(fees.get())).map(|fees| fees.credit.source_url.clone())
+        untracked(|| fees.with(|state| state.data.clone()))
+            .map(|fees| fees.credit.source_url.clone())
     };
     common::strip(ID, says, page)
 }

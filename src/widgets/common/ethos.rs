@@ -1,11 +1,12 @@
 //! What the widgets that show Ethos Network's data share (the Ethos
-//! Markets, the Ethos Market and the Ethos Score): how a request of theirs
-//! stands and what is said of it ([`Standing`]), how they write a price, an
+//! Markets, the Ethos Market and the Ethos Score): the words they warn of
+//! a request in ([`WORDS`]; how one is watched and stands is
+//! [`super::request`]'s), how they write a price, an
 //! amount, a score and a level, and the blocks their views are made of: the
 //! warning strip and a badge that opens a menu of choices
 //! ([`choice_badge`]).
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use nsh_core::{
     Checked, LineHeight,
@@ -13,132 +14,20 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{accounts::menu_badge, figures::NONE};
-use crate::{
-    data::{
-        SessionScope,
-        ferris::ethos,
-        net::{ApiError, QueryState, Watch},
-    },
-    format, theme, ui,
-};
+use super::{accounts::menu_badge, figures::NONE, request::Words};
+use crate::{format, theme, ui};
 
 /// What the credit calls the source.
 pub(crate) const CREDIT: &str = "Ethos";
+/// The words the Ethos widgets warn of a request in.
+pub(crate) const WORDS: Words = Words {
+    source: CREDIT,
+    last: "this is the last copy of the",
+    kept: "showing the last copy",
+};
 /// A menu's narrowest, and a row's height (the Chart's timeframe menu's).
 const MENU_WIDTH: f32 = 96.0;
 const MENU_ROW: f32 = 26.0;
-
-/// How a request stands: what a widget says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Standing {
-    /// Asked for, not answered yet.
-    Loading,
-    /// As Ferris last got it from Ethos.
-    Ready,
-    /// Ferris's last good copy: Ethos did not answer it.
-    Stale,
-    /// Shown as it last came: the latest request failed, with this.
-    Behind(String),
-    /// Nothing to show: the request failed, with this.
-    Failed(String),
-    /// Ethos has nobody under the userkey asked for. Only a person's
-    /// request says so ([`standing_or_missing`]).
-    Unknown,
-}
-
-impl Standing {
-    /// How a request stands whose data, when it has any, says whether it
-    /// is `stale`, and whose latest fetch gave `error`. Ferris's `404
-    /// NOT_FOUND` is a failure like any other: it passes Ethos's on for the
-    /// markets and a market's bars, which Ethos has.
-    pub fn of(stale: Option<bool>, error: Option<&ApiError>) -> Self {
-        match (stale, error) {
-            (None, None) => Self::Loading,
-            (None, Some(error)) => Self::Failed(error.message.clone()),
-            (Some(_), Some(error)) => Self::Behind(error.message.clone()),
-            (Some(true), None) => Self::Stale,
-            (Some(false), None) => Self::Ready,
-        }
-    }
-
-    /// Whether there is data to show.
-    pub fn has_data(&self) -> bool {
-        matches!(self, Self::Ready | Self::Stale | Self::Behind(_))
-    }
-
-    /// What a strip warns of `what` (`the markets`, `the score`); nothing
-    /// while all is well. Ethos not answering is a hint that what shows is
-    /// Ferris's last copy; a failure says why.
-    pub fn warning(&self, what: &str) -> Option<String> {
-        match self {
-            Self::Loading | Self::Ready | Self::Unknown => None,
-            Self::Stale => Some(format!(
-                "Ethos is not answering: this is the last copy of {what} Lattice's backend has."
-            )),
-            Self::Behind(error) => Some(format!(
-                "Could not refresh {what} ({error}): showing the last copy."
-            )),
-            Self::Failed(error) => Some(format!("Could not load {what}: {error}")),
-        }
-    }
-}
-
-/// The state of the request `watch` makes for what `key` names, which
-/// follows it: another key's is watched before the last one is let go,
-/// under `scope`'s session, so it lives as long as the widget is in the
-/// workspace. Nothing until the first is watched.
-pub(crate) fn follow<K, T>(
-    scope: SessionScope,
-    key: Memo<K>,
-    watch: impl Fn(&K) -> Watch<T> + 'static,
-) -> Signal<Option<ReadSignal<QueryState<T>>>>
-where
-    K: Clone + PartialEq + 'static,
-    T: 'static,
-{
-    let feed = signal(None::<ReadSignal<QueryState<T>>>);
-    let held: RefCell<Option<Watch<T>>> = RefCell::new(None);
-    effect(move || {
-        let key = key.get();
-        untracked(|| {
-            let watch = scope.run(|| watch(&key));
-            feed.set(Some(watch.state()));
-            *held.borrow_mut() = Some(watch);
-        });
-    });
-    feed
-}
-
-/// How the request `feed` follows stands, its data saying whether it is
-/// stale through `stale`.
-pub(crate) fn standing_of<T: 'static>(
-    feed: Signal<Option<ReadSignal<QueryState<T>>>>,
-    stale: fn(&T) -> bool,
-) -> Memo<Standing> {
-    standing_or_missing(feed, stale, || None)
-}
-
-/// [`standing_of`], for a request Ferris answers `404 NOT_FOUND` when what
-/// it names does not exist: answered so before any data came, it stands as
-/// `missing` says, and as a failure when that says nothing.
-pub(crate) fn standing_or_missing<T: 'static>(
-    feed: Signal<Option<ReadSignal<QueryState<T>>>>,
-    stale: fn(&T) -> bool,
-    missing: impl Fn() -> Option<Standing> + 'static,
-) -> Memo<Standing> {
-    computed(move || match feed.get() {
-        Some(state) => state.with(|state| {
-            let (stale, error) = (state.data.as_deref().map(stale), state.error.as_ref());
-            match (stale, error) {
-                (None, Some(error)) if error.code == ethos::NOT_FOUND => missing(),
-                _ => None,
-            }
-            .unwrap_or_else(|| Standing::of(stale, error))
-        }),
-        None => Standing::Loading,
-    })
-}
 
 /// What amounts are counted in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +276,7 @@ fn choice_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::common::request::Standing;
 
     #[test]
     fn figures_read_as_the_widgets_write_them() {
@@ -413,39 +303,16 @@ mod tests {
     }
 
     #[test]
-    fn a_request_says_how_it_stands() {
-        let failure = ApiError::network("offline");
-        let missing = ApiError::api(Some(404), "NOT_FOUND", "not found on Ethos");
-        assert_eq!(Standing::of(None, None), Standing::Loading);
-        assert_eq!(Standing::of(Some(false), None), Standing::Ready);
-        assert_eq!(Standing::of(Some(true), None), Standing::Stale);
+    fn a_warning_reads_in_the_ethos_widgets_words() {
         assert_eq!(
-            Standing::of(Some(false), Some(&failure)),
+            Standing::Stale.warning(&WORDS, "markets").unwrap(),
+            "Ethos is not answering: this is the last copy of the markets Lattice's backend has."
+        );
+        assert_eq!(
             Standing::Behind("offline".to_owned())
+                .warning(&WORDS, "score")
+                .unwrap(),
+            "Could not refresh the score (offline): showing the last copy."
         );
-        assert_eq!(
-            Standing::of(None, Some(&failure)),
-            Standing::Failed("offline".to_owned())
-        );
-        // Ethos losing what it has is a failure, not someone unknown.
-        assert_eq!(
-            Standing::of(None, Some(&missing)),
-            Standing::Failed("not found on Ethos".to_owned())
-        );
-        // Only what is wrong warns; a stale copy is named as one.
-        for quiet in [Standing::Loading, Standing::Ready, Standing::Unknown] {
-            assert!(quiet.warning("the markets").is_none());
-        }
-        assert!(
-            Standing::Stale
-                .warning("the markets")
-                .is_some_and(|hint| hint.contains("last copy of the markets"))
-        );
-        assert!(
-            Standing::Behind("offline".to_owned())
-                .warning("the score")
-                .is_some_and(|warning| warning.contains("offline"))
-        );
-        assert!(Standing::Stale.has_data() && !Standing::Unknown.has_data());
     }
 }

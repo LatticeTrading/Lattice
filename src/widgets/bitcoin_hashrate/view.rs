@@ -32,6 +32,7 @@ use crate::{
             bitcoin::{self as common, Choice, LINE, as_of, hashrate, short},
             figures::Sign,
             plot::{PlotLook, Times},
+            request,
         },
     },
 };
@@ -83,10 +84,13 @@ pub(super) fn hashrate_view(
         .text_size(px(11.0))
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .child(common::warning(ID, move || {
-            common::warnings(&[
-                (&standing.get(), "hashrate"),
-                (&epoch_standing.get(), "difficulty epoch"),
-            ])
+            request::warnings(
+                &common::WORDS,
+                &[
+                    (&standing.get(), "hashrate"),
+                    (&epoch_standing.get(), "difficulty epoch"),
+                ],
+            )
         }))
         .child(plot(session, tab))
         .child(dynamic(move || shown.get().then(|| epoch(board, width))))
@@ -261,12 +265,12 @@ fn strip(session: &Rc<BitcoinHashrateSession>) -> View {
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        common::data_of(hashrate.get())
+        request::data_of(hashrate.get())
             .map(|hashrate| summary(&hashrate, prefs))
             .unwrap_or_default()
     };
     let page = move || {
-        untracked(|| common::data_of(hashrate.get()))
+        untracked(|| request::data_of(hashrate.get()))
             .map(|hashrate| hashrate.credit.source_url.clone())
     };
     common::strip(ID, says, page)

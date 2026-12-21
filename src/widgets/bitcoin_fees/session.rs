@@ -17,13 +17,12 @@ use crate::{
             Ferris,
             bitcoin::{Fees, Mempool, ProjectedBlock, Recommended},
         },
+        net::{QueryState, Watch},
     },
     widgets::common::{
-        bitcoin::{
-            self as common, Standing, State, blocks_deep, count, fee_rate, fee_rate_unit, sats,
-            vsize,
-        },
+        bitcoin::{blocks_deep, count, fee_rate, fee_rate_unit, sats, vsize},
         figures::NONE,
+        request::Standing,
     },
 };
 
@@ -342,32 +341,33 @@ fn waiting_of(figure: Waiting, fees: Option<&Fees>, mempool: Option<&Mempool>) -
 /// A Bitcoin Fees' session state: its watches, and what its view reads.
 pub(crate) struct BitcoinFeesSession {
     /// The fee rates and projected blocks, as watched.
-    pub(super) fees: Signal<State<Fees>>,
+    pub(super) fees: ReadSignal<QueryState<Fees>>,
     /// How each stands.
     pub(super) fees_standing: Memo<Standing>,
     pub(super) mempool_standing: Memo<Standing>,
     /// What the view reads, made again while the widget shows.
     pub(super) board: Signal<Board>,
+    /// The watches, held while the widget is in the workspace.
+    _watches: (Watch<Fees>, Watch<Mempool>),
 }
 
 impl BitcoinFeesSession {
     pub(super) fn new(scope: SessionScope, ferris: Ferris) -> Self {
         // Both are the same request whatever the settings: watched once,
         // under the session.
-        let always = computed(|| ());
-        let fees = {
-            let ferris = ferris.clone();
-            common::following(scope, always, move |()| ferris.watch_bitcoin_fees())
-        };
-        let mempool = common::following(scope, always, move |()| ferris.watch_bitcoin_mempool());
-        let fees_standing = computed(move || Standing::read(fees.get(), |fees| &fees.credit));
-        let mempool_standing =
-            computed(move || Standing::read(mempool.get(), |mempool| &mempool.credit));
+        let watches = scope.run(|| (ferris.watch_bitcoin_fees(), ferris.watch_bitcoin_mempool()));
+        let (fees, mempool) = (watches.0.state(), watches.1.state());
+        let fees_standing =
+            computed(move || Standing::read(Some(fees), |fees: &Fees| fees.credit.stale));
+        let mempool_standing = computed(move || {
+            Standing::read(Some(mempool), |mempool: &Mempool| mempool.credit.stale)
+        });
 
         let board = signal(Board::of(None, None));
         scope.while_visible(move || {
             effect(move || {
-                let (fees, mempool) = (common::data_of(fees.get()), common::data_of(mempool.get()));
+                let fees = fees.with(|state| state.data.clone());
+                let mempool = mempool.with(|state| state.data.clone());
                 let next = Board::of(fees.as_deref(), mempool.as_deref());
                 if board.with_untracked(|board| *board != next) {
                     board.set(next);
@@ -380,6 +380,7 @@ impl BitcoinFeesSession {
             fees_standing,
             mempool_standing,
             board,
+            _watches: watches,
         }
     }
 }

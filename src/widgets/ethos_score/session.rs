@@ -14,17 +14,18 @@ use crate::{
         ferris::{
             Candle, Ferris,
             ethos::{
-                LEVELS, MAX_SCORE, Markets, People, Person, Profile, SEARCH_MIN, ScoreHistory,
-                ScorePoint, Span, level_of,
+                LEVELS, MAX_SCORE, Markets, NOT_FOUND, People, Person, Profile, SEARCH_MIN,
+                ScoreHistory, ScorePoint, Span, level_of,
             },
         },
     },
     format,
     widgets::common::{
         Shared,
-        ethos::{self, Standing, level_label, score_text},
+        ethos::{level_label, score_text},
         figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
+        request::{self, Standing},
         search_picker::Search,
     },
 };
@@ -42,11 +43,8 @@ pub(super) const EMPTY: &str = "Ethos has no score history for this person.";
 /// `standing`, with no point to plot; nothing once it has one.
 pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
     match standing {
-        _ if plotted => "",
-        Standing::Loading => LOADING,
-        Standing::Failed(_) => UNAVAILABLE,
-        Standing::Unknown => UNKNOWN,
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => EMPTY,
+        Standing::Missing if !plotted => UNKNOWN,
+        _ => standing.said(plotted, [LOADING, UNAVAILABLE, EMPTY]),
     }
 }
 
@@ -290,41 +288,39 @@ impl EthosScoreSession {
         let series = computed(move || settings.with(|s| (s.user().to_owned(), s.span())));
         let person = {
             let ferris = ferris.clone();
-            ethos::follow(scope, user, move |user| ferris.watch_ethos_user(user))
+            request::follow(scope, user, move |user| ferris.watch_ethos_user(user))
         };
         let feed = {
             let ferris = ferris.clone();
-            ethos::follow(scope, series, move |(user, span)| {
+            request::follow(scope, series, move |(user, span)| {
                 ferris.watch_ethos_score(user, *span)
             })
         };
-        let profile = computed(move || {
-            person
-                .get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
+        let profile = computed(move || request::data_of(person.get()).map(Shared));
+        let history = computed(move || request::data_of(feed.get()).map(Shared));
+        // Ferris answers `404 NOT_FOUND` when Ethos has nobody under the
+        // userkey.
+        let person = computed(move || {
+            Standing::read_or_missing(
+                person.get(),
+                |profile: &Profile| profile.stale,
+                |error| (error.code == NOT_FOUND).then_some(Standing::Missing),
+            )
         });
-        let history = computed(move || {
-            feed.get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
-        });
-        let person = ethos::standing_or_missing(
-            person,
-            |profile: &Profile| profile.stale,
-            || Some(Standing::Unknown),
-        );
         // The history's `404` is the person's when there is nobody under
         // the userkey, and Ethos's own when it lost a history it has: which
         // one is not known until the person's request answers.
-        let standing = ethos::standing_or_missing(
-            feed,
-            |history: &ScoreHistory| history.stale,
-            move || match person.get() {
-                missing @ (Standing::Loading | Standing::Unknown) => Some(missing),
-                _ => None,
-            },
-        );
+        let standing = computed(move || {
+            Standing::read_or_missing(
+                feed.get(),
+                |history: &ScoreHistory| history.stale,
+                |error| {
+                    (error.code == NOT_FOUND)
+                        .then(|| person.get())
+                        .filter(|person| matches!(person, Standing::Loading | Standing::Missing))
+                },
+            )
+        });
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
 

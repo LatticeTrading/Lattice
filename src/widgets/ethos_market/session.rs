@@ -20,9 +20,10 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{self, Standing, amount_text, level_label, price_text, score_text, whuf_text},
+        ethos::{self, amount_text, level_label, price_text, score_text, whuf_text},
         figures::{NONE, Sign},
         plot::{Mode, Plot, Viewport},
+        request::{self, Standing},
     },
 };
 
@@ -33,17 +34,6 @@ const UNFITTED: f64 = 100.0;
 pub(super) const LOADING: &str = "Loading price history...";
 pub(super) const UNAVAILABLE: &str = "Price history is unavailable.";
 pub(super) const EMPTY: &str = "Ethos has no price history for this market.";
-
-/// What the plot says in its middle of a history that stands as
-/// `standing`, with no bar to plot; nothing once it has one.
-pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
-    match standing {
-        _ if plotted => "",
-        Standing::Loading => LOADING,
-        Standing::Failed(_) | Standing::Unknown => UNAVAILABLE,
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => EMPTY,
-    }
-}
 
 /// How `style` draws the series: bars, or a line green above its baseline
 /// and red below.
@@ -252,27 +242,18 @@ impl EthosMarketSession {
         let watch = scope.run(|| ferris.watch_ethos_markets());
         let listed = watch.state();
         let markets = computed(move || listed.with(|state| state.data.clone()).map(Shared));
-        let listing = computed(move || {
-            listed.with(|state| {
-                Standing::of(
-                    state.data.as_deref().map(|list| list.credit.stale),
-                    state.error.as_ref(),
-                )
-            })
-        });
+        let listing =
+            computed(move || Standing::read(Some(listed), |list: &Markets| list.credit.stale));
 
         let series = computed(move || {
             settings.with(|settings| (settings.market(), settings.interval(), settings.side()))
         });
-        let feed = ethos::follow(scope, series, move |(market, interval, side)| {
+        let feed = request::follow(scope, series, move |(market, interval, side)| {
             ferris.watch_ethos_candles(*market, *interval, *side)
         });
-        let candles = computed(move || {
-            feed.get()
-                .and_then(|state| state.with(|state| state.data.clone()))
-                .map(Shared)
-        });
-        let standing = ethos::standing_of(feed, |candles: &MarketCandles| candles.stale);
+        let candles = computed(move || request::data_of(feed.get()).map(Shared));
+        let standing =
+            computed(move || Standing::read(feed.get(), |candles: &MarketCandles| candles.stale));
         let style = computed(move || settings.with(EthosMarketSettings::style));
 
         let plot = Plot::new(Mode::Signed, UNFITTED);
@@ -328,7 +309,9 @@ impl EthosMarketSession {
                     batch(|| {
                         plot.show(held, scene);
                         readout.try_set(Readout::of(bars));
-                        status.try_set(said(&standing, !bars.is_empty()));
+                        status.try_set(
+                            standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY]),
+                        );
                     });
                 });
             });

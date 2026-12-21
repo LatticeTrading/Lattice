@@ -19,7 +19,8 @@ use super::{
 use crate::widgets::{
     TabContext,
     common::{
-        ethos::{Standing, price_text},
+        ethos::price_text,
+        request::Standing,
         search_picker::{Line, Picker},
     },
 };

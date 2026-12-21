@@ -20,8 +20,9 @@ use crate::{
     format,
     widgets::common::{
         Shared,
-        ethos::{Standing, Unit, amount_text, level_label, price_text, score_text},
+        ethos::{Unit, amount_text, level_label, price_text, score_text},
         figures::{NONE, Sign},
+        request::Standing,
     },
 };
 
@@ -207,14 +208,8 @@ impl EthosMarketsSession {
         // Every market: one watch, shared by every widget showing them.
         let watch = scope.run(|| ferris.watch_ethos_markets());
         let feed = watch.state();
-        let standing = computed(move || {
-            feed.with(|state| {
-                Standing::of(
-                    state.data.as_deref().map(|list| list.credit.stale),
-                    state.error.as_ref(),
-                )
-            })
-        });
+        let standing =
+            computed(move || Standing::read(Some(feed), |list: &Markets| list.credit.stale));
 
         let table = signal(Shared::new(Table::default()));
         scope.while_visible(move || {

@@ -14,12 +14,12 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
-            ethos::Standing,
             ethos_bench::{
                 UNPROFILED, asked, score_began, start, start_losing, start_unanswered, workspace_of,
             },
             figures::{NONE, Sign},
             plot::Mode,
+            request::Standing,
         },
     },
 };
@@ -176,7 +176,7 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
         session::said(&Standing::Failed(String::new()), false),
         UNAVAILABLE
     );
-    assert_eq!(session::said(&Standing::Unknown, false), UNKNOWN);
+    assert_eq!(session::said(&Standing::Missing, false), UNKNOWN);
     assert_eq!(session::said(&Standing::Ready, false), EMPTY);
     assert_eq!(session::said(&Standing::Behind(String::new()), true), "");
 }

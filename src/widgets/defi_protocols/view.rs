@@ -23,7 +23,7 @@ use nsh_base::SelectItem;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    session::{self, DefiProtocolsSession, Standing, Table, Tone},
+    session::{self, DefiProtocolsSession, Table, Tone},
     settings::{Column, DefiProtocolsSettings},
 };
 use crate::{
@@ -34,7 +34,7 @@ use crate::{
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{Shared, books::quick_select, source_credit},
+        common::{Shared, books::quick_select, request::Standing, source_credit},
     },
 };
 
@@ -104,6 +104,7 @@ pub(super) fn protocols_view(
 ) -> View {
     let list = element_ref();
     let (table, standing, saved) = (session.table, session.standing, tab.settings);
+    let waiting = session.note;
     let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
 
     // Another category or order starts at the top, as a new search does.
@@ -175,10 +176,10 @@ pub(super) fn protocols_view(
         .text_color(theme::TEXT)
         .text_size(px(11.0))
         .child(bar)
-        .child(note(move || {
-            standing.with(|standing| standing.note().map(str::to_owned))
+        .child(note(move || waiting.get().map(str::to_owned)))
+        .child(warning(move || {
+            standing.with(|standing| standing.warning(&session::WORDS, "list"))
         }))
-        .child(warning(move || standing.with(Standing::warning)))
         .child(area)
         .child(strip(session))
 }
@@ -339,9 +340,12 @@ fn rows(
     vertical: RowScroll,
 ) -> List {
     // The strips say what is loading or wrong; this, that nothing matched.
-    let empty = move || match standing.get() {
-        Standing::Ready | Standing::Stale | Standing::Behind(_) => "No protocols match.",
-        Standing::Loading | Standing::Searching | Standing::Failed(_) => "",
+    let empty = move || {
+        if standing.with(Standing::has_data) {
+            "No protocols match."
+        } else {
+            ""
+        }
     };
     vertical
         .drive(nsh_core::element::list(

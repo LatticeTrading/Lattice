@@ -31,7 +31,7 @@ use nsh_core::{
 
 use super::{
     gauge::{self, tint},
-    session::{self, FearGreedSession, Moved, Shown, Standing},
+    session::{self, FearGreedSession, Moved, Shown},
     settings::{FearGreedSettings, Range},
 };
 use crate::{
@@ -44,6 +44,7 @@ use crate::{
             accounts::menu_badge,
             figures::NONE,
             plot::{self, PlotLook, Times, plot_view},
+            request::Standing,
             source_credit,
         },
     },
@@ -101,8 +102,12 @@ pub(super) fn index_view(
 /// shows, the warning color on a tint of it when there is none to show.
 /// Hidden while there is nothing to say.
 fn notice(standing: Memo<Standing>) -> View {
-    let content = computed(move || standing.with(Standing::notice));
-    let failed = computed(move || standing.with(Standing::is_failure));
+    // Only a request that failed with nothing to show is an error: the
+    // rest is a hint about an index that shows.
+    let content =
+        computed(move || standing.with(|standing| standing.warning(&session::WORDS, "index")));
+    let failed =
+        computed(move || standing.with(|standing| matches!(standing, Standing::Failed(_))));
     view()
         .flex_none()
         .w_full()
