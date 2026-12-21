@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::{FearGreedSettings, Range};
+use super::settings::FearGreedSettings;
 use crate::{
     data::{
         SessionScope,
@@ -21,7 +21,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, FIT_ROOM, Mode, Plot, Viewport},
+        plot::{self, FIT_ROOM, Mode, Plot, Range, Viewport},
         request::{Standing, Words},
     },
 };

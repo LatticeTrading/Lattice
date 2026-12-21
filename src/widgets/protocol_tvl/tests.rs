@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, ProtocolChoice, Readout, UNAVAILABLE, UNLISTED},
-    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Range, Style},
+    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Style},
 };
 use crate::{
     data::ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
@@ -12,9 +12,10 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice,
             defillama::{DAYS, LATEST_TVL, asked, day_tvl, start, workspace_of},
             figures::{NONE, Sign},
-            plot::Mode,
+            plot::{Mode, Range},
             request::Standing,
         },
     },

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{
     gauge::{self, Fit},
     session::{self, EMPTY, Earlier, LOADING, Moved, PLOT_HIGH, PLOT_LOW, UNAVAILABLE},
-    settings::{FearGreedSettings, Range, Show},
+    settings::{FearGreedSettings, Show},
     view::SIDE_FROM,
 };
 use crate::{
@@ -28,9 +28,10 @@ use crate::{
     widgets::{
         WidgetKind,
         common::{
+            choice::Choice,
             defillama::workspace_of,
             figures::{NONE, Sign},
-            plot::{GRID_ROWS, Prices},
+            plot::{GRID_ROWS, Prices, Range},
         },
     },
 };

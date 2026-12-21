@@ -8,25 +8,21 @@
 //!   status, the crosshair and the pointer's handling, all as the Chart's),
 //!   with in its top left corner its header: the protocol's badge, which
 //!   opens the picker ([`super::picker`]), then the range's badge, which
-//!   says the range plotted (`1Y`) and opens the menu of them, as the
-//!   Chart's timeframe badge does; and under it, a line each: the latest
-//!   figure and how far it moved over the range (green up, red down);
+//!   says the range plotted (`1Y`) and opens the menu of them
+//!   ([`choice_badge`]); and under it, a line each: the latest figure and
+//!   how far it moved over the range (green up, red down);
 //! - a strip: the chains the value is on, each with its share (all of
 //!   them, in dollars, in its tooltip), then the credit DefiLlama asks for,
 //!   which opens the protocol's page there.
 
 use std::rc::Rc;
 
-use nsh_core::{
-    Checked,
-    overlay::{Align, Placement},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 
 use super::{
     picker,
     session::{self, ProtocolTvlSession, Readout},
-    settings::{ProtocolTvlSettings, Range},
+    settings::{ProtocolTvlSettings, RANGE},
 };
 use crate::{
     data::ferris::defillama::SOURCE_URL,
@@ -36,7 +32,8 @@ use crate::{
         common::{
             access,
             accounts::menu_badge,
-            plot::{self, LINE, PlotLook, Times, figure, plot_view},
+            choice::{Choice, choice_badge},
+            plot::{self, LINE, PlotLook, Range, Times, figure, plot_view},
             source_credit,
         },
     },
@@ -49,14 +46,8 @@ const GAP: f32 = 6.0;
 /// The figures' text size under the header, and how many there are.
 const FIGURE_SIZE: f32 = 11.0;
 const FIGURES: usize = 2;
-/// The range menu's narrowest, and a row's height (the Chart's timeframe
-/// menu's).
-const MENU_WIDTH: f32 = 96.0;
-const ROW_HEIGHT: f32 = 26.0;
 /// The strip under the plot: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
-/// What the range's badge and menu are named.
-const RANGE: &str = "Range";
 
 /// The Protocol TVL of `session`, as its tab's settings say.
 pub(super) fn tvl_view(
@@ -128,7 +119,12 @@ fn plot(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvlSettings>)
         .gap(px(GAP))
         .overflow_hidden()
         .child(protocol_badge(session, tab))
-        .child(range_badge(tab));
+        .child(choice_badge(
+            tab,
+            &format!("{ID}-range"),
+            &RANGE,
+            signal(false),
+        ));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -187,93 +183,6 @@ fn protocol_badge(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvl
         .tooltip(ui::hint(|| "Protocol".to_owned()))
         .child(text(move || name.get()).number_of_lines(1))
         .child(panel)
-}
-
-/// The badge that says the range plotted and opens the menu of them.
-fn range_badge(tab: &TabContext<ProtocolTvlSettings>) -> View {
-    let (saved, tab) = (tab.settings, tab.clone());
-    let range = computed(move || saved.with(ProtocolTvlSettings::range));
-    let open = signal(false);
-    let anchor = element_ref();
-    let menu = dynamic(move || open.get().then(|| range_menu(&tab, &anchor, open)));
-    menu_badge(open)
-        .element_ref(&anchor)
-        .label(move || format!("{RANGE} {}", range.get().label()))
-        .test_id(&format!("{ID}-range"))
-        .tooltip(ui::hint(|| RANGE.to_owned()))
-        .child(
-            text(move || range.get().label().to_owned())
-                .number_of_lines(1)
-                .tabular_nums(),
-        )
-        .child(menu)
-}
-
-/// The range menu below `anchor` (its badge), which `open` says is open:
-/// in an overlay, so it takes its presses wherever it hangs.
-fn range_menu(
-    tab: &TabContext<ProtocolTvlSettings>,
-    anchor: &ElementRef,
-    open: Signal<bool>,
-) -> Overlay {
-    let rows = Range::ALL.map(|range| range_row(tab.clone(), range, open));
-    overlay()
-        .anchor(anchor)
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(2.0))
-        .on_press_outside(move |_: &Point<Points>| open.set(false))
-        .on_cancel(move || open.set(false))
-        .child(
-            view()
-                .test_id(&format!("{ID}-range-menu"))
-                .min_w(px(MENU_WIDTH))
-                .flex_col()
-                .py(px(4.0))
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .text_size(px(11.0))
-                .text_color(theme::TEXT)
-                .role(AccessibilityRole::Menu)
-                .label(RANGE)
-                .children(rows),
-        )
-}
-
-/// One range of the menu, in the accent while it is the one plotted. A
-/// press plots it and closes the menu.
-fn range_row(tab: TabContext<ProtocolTvlSettings>, range: Range, open: Signal<bool>) -> View {
-    let saved = tab.settings;
-    let plotted = move || saved.with(|settings| settings.range() == range);
-    view()
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .px(px(10.0))
-        .role(AccessibilityRole::Menuitem)
-        .label(range.label())
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if plotted() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .test_id(&format!("{ID}-range-{}", range.id()))
-        .hover(|s| s.bg(theme::SURFACE))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(plotted, |s| s.text_color(theme::ACCENT))
-        .on_press(move || {
-            open.set(false);
-            let settings = saved.get_untracked();
-            if settings.range() != range {
-                tab.save(&settings.with_range(range));
-            }
-        })
-        .child(text(range.label()).number_of_lines(1).tabular_nums())
 }
 
 /// The strip under the plot: the chains the value is on, which take what

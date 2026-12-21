@@ -7,7 +7,7 @@ use std::{cell::RefCell, future, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::{ProtocolTvlSettings, Range, Style};
+use super::settings::{ProtocolTvlSettings, Style};
 use crate::{
     data::{
         SessionScope,
@@ -20,7 +20,7 @@ use crate::{
     widgets::common::{
         Shared,
         figures::{NONE, Sign},
-        plot::{self, Mode, Plot, Viewport},
+        plot::{self, Mode, Plot, Range, Viewport},
         request::{self, Standing, Words},
         search_picker::Search,
     },

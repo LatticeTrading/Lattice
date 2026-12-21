@@ -1,11 +1,58 @@
-//! The series a widget plots of one value over time: the bars a plot draws
-//! of its points ([`bars_of`]), how far they moved ([`moved`]), and when
-//! the plot starts over on the whole of them ([`Refit`]).
+//! The series a widget plots of one value over time: the stretch of a
+//! history it plots ([`Range`]), the bars a plot draws of its points
+//! ([`bars_of`]), how far they moved ([`moved`]), and when the plot starts
+//! over on the whole of them ([`Refit`]).
 
 use std::cell::RefCell;
 
 use super::{Plot, Viewport};
-use crate::data::ferris::Candle;
+use crate::{data::ferris::Candle, widgets::common::choice::Choice};
+
+/// The stretch of a history plotted, counted back from its latest point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Range {
+    Month,
+    Quarter,
+    Year,
+    All,
+}
+
+impl Range {
+    /// The one plotted until told otherwise.
+    pub const DEFAULT: Self = Self::Year;
+
+    /// The days it reaches back; `None` for all of the history.
+    pub fn days(self) -> Option<f64> {
+        match self {
+            Self::Month => Some(30.0),
+            Self::Quarter => Some(90.0),
+            Self::Year => Some(365.0),
+            Self::All => None,
+        }
+    }
+}
+
+impl Choice for Range {
+    const ALL: &'static [Self] = &[Self::Month, Self::Quarter, Self::Year, Self::All];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Month => "30d",
+            Self::Quarter => "90d",
+            Self::Year => "1y",
+            Self::All => "all",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Month => "30D",
+            Self::Quarter => "90D",
+            Self::Year => "1Y",
+            Self::All => "All",
+        }
+    }
+}
 
 /// The series a plot draws of `points` (a time in Unix milliseconds and a
 /// value, oldest first): a bar of one value a point, whole seconds apart

@@ -9,13 +9,12 @@
 //! the tab record at once. The range's badge over the plot picks the range
 //! too, and the protocol's badge the protocol.
 
-use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::settings::{ProtocolTvlSettings, Range, Style};
+use super::settings::{ProtocolTvlSettings, RANGE, STYLE};
 use crate::{
     ui::{self, Side},
-    widgets::TabContext,
+    widgets::{TabContext, common::choice::choice_row},
 };
 
 /// The widgets' settings panels' width.
@@ -24,44 +23,6 @@ const PANEL_WIDTH: Points = px(340.0);
 /// The settings panel of the widget's tab, below the pane's gear.
 pub(super) fn panel(tab: &TabContext<ProtocolTvlSettings>) -> Overlay {
     let saved = tab.settings;
-    let range = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Range::ALL
-                    .iter()
-                    .map(|range| SelectItem::new(range.id(), range.label()))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.range().id())),
-            move || saved.with(|settings| settings.range().label().to_owned()),
-            move |id| {
-                if let Some(range) = Range::from_id(id) {
-                    tab.save(&saved.get_untracked().with_range(range));
-                }
-            },
-            "Range",
-        )
-    };
-    let style = {
-        let tab = tab.clone();
-        ui::compact_dropdown(
-            || {
-                Style::ALL
-                    .iter()
-                    .map(|style| SelectItem::new(style.id(), style.label()))
-                    .collect()
-            },
-            move || SharedString::from(saved.with(|settings| settings.style().id())),
-            move || saved.with(|settings| settings.style().label().to_owned()),
-            move |id| {
-                if let Some(style) = Style::from_id(id) {
-                    tab.save(&saved.get_untracked().with_style(style));
-                }
-            },
-            "Style",
-        )
-    };
     let grid = {
         let tab = tab.clone();
         ui::check_box(
@@ -78,8 +39,8 @@ pub(super) fn panel(tab: &TabContext<ProtocolTvlSettings>) -> Overlay {
         .test_id("protocol-tvl-settings")
         .flex_col()
         .py(px(4.0))
-        .child(ui::label_edge_row("Range").child(range))
-        .child(ui::label_edge_row("Style").child(style))
+        .child(choice_row(tab, &RANGE))
+        .child(choice_row(tab, &STYLE))
         .child(ui::label_edge_row("Show Grid").child(grid));
     let close = {
         let tab = tab.clone();

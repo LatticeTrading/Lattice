@@ -20,7 +20,8 @@
 //!   own on the plot's slots ([`Pane`]), for what a widget draws beside
 //!   its series on another scale (the Chart's indicators);
 //! - [`series`]: the series of one value over time a widget plots
-//!   ([`bars_of`]), and when its plot starts over on it ([`Refit`]);
+//!   ([`bars_of`]), the stretch of a history it plots ([`Range`]), and
+//!   when its plot starts over on it ([`Refit`]);
 //! - [`block`]: a widget's plot as a block of its view, with its badges
 //!   and its figures ([`plot_block`], [`figure`]);
 //! - [`Plot`]: a plot's state, which its widget's session keeps, and when
@@ -67,7 +68,7 @@ pub(crate) use self::{
     block::{LINE, figure, plot_block},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     scene::{Mode, Scene},
-    series::{Refit, bars_of, moved},
+    series::{Range, Refit, bars_of, moved},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
