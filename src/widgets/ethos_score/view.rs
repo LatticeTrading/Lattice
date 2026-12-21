@@ -10,9 +10,9 @@
 //!   end ([`levels`]); in its top left corner its header: the person's
 //!   badge, which opens the picker ([`super::picker`]), then the span's
 //!   badge, which says the span plotted (`1Y`) and opens the menu of
-//!   them, as the Chart's timeframe badge does; and under it, a line
-//!   each: the score now with its level, and how many points it moved
-//!   over the span (green up, red down);
+//!   them ([`choice_badge`]); and under it, a line each: the score now
+//!   with its level, and how many points it moved over the span (green
+//!   up, red down);
 //! - a strip: the person's handle and the reviews they received, then
 //!   Ethos's credit, which opens their page there.
 
