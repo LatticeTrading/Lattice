@@ -15,6 +15,11 @@
 //! Which ones are offered and which one is held until told otherwise are
 //! the widget's, not the choice's: two widgets may offer different ones of
 //! the same choice (the Bitcoin widgets' periods).
+//!
+//! A widget's settings hold an `Option` of a choice, `None` for its
+//! default, saved with [`save`] and read with [`read`], and state an
+//! [`Offer`] of it, which the widget's panel and its plot's header both
+//! take.
 
 use nsh_base::SelectItem;
 use nsh_core::{
@@ -53,7 +58,8 @@ pub(crate) trait Choice: Copy + PartialEq + 'static {
     }
 }
 
-/// Saves a choice as its id (a choice left out is not saved at all).
+/// Saves a choice as its id (a choice left out is not saved at all): what
+/// a settings' member of one names in `serialize_with`.
 pub(crate) fn save<C: Choice, S: Serializer>(
     choice: &Option<C>,
     serializer: S,
@@ -254,4 +260,83 @@ fn menu_row<S: KindSettings, C: Choice>(
             }
         })
         .child(text(choice.label()).number_of_lines(1).tabular_nums())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    use nsh_core::prelude::*;
+
+    use crate::{
+        data::{DataServices, ferris::FerrisConfig},
+        layout,
+        shell::clock::Clock,
+        storage::StoredWorkspace,
+        widgets::{WidgetKind, common::defillama::start, picker::Picker},
+    };
+
+    /// The window's width under which [`Tabbed`] shows its second tab.
+    const NARROW: f32 = 1000.0;
+
+    /// A Protocol TVL with a Bitcoin Fees behind it in its pane, which
+    /// shows instead while the window is narrower than [`NARROW`]. That
+    /// hides a tab without a press: any press that hides one in the app is
+    /// outside an open menu, which closes it first.
+    #[component]
+    fn Tabbed() -> impl IntoElement {
+        let services = DataServices::provide_with(FerrisConfig {
+            http_base: "https://ferris.test".to_owned(),
+            ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+            ..FerrisConfig::production()
+        });
+        provide_context(Clock::restore());
+        let mut workspace = StoredWorkspace::default();
+        layout::normalize(&mut workspace);
+        layout::spawn(&mut workspace, WidgetKind::ProtocolTvl);
+        layout::add_tab(&mut workspace, 1, WidgetKind::BitcoinFees);
+        layout::activate_tab(&mut workspace, 1, 1);
+        let workspace = signal(workspace);
+        let picker = Picker::new();
+        services
+            .sessions
+            .follow(move || layout::widget_ids(&workspace.get()));
+        let narrow = Rc::new(Cell::new(false));
+        view()
+            .size_full()
+            .flex_col()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let is = bounds.size.width.0 < NARROW;
+                if narrow.replace(is) != is {
+                    let shown = if is { 2 } else { 1 };
+                    workspace.update(|workspace| layout::activate_tab(workspace, 1, shown));
+                }
+            })
+            .child(layout::workspace(workspace, picker))
+            .child(picker.view(workspace))
+    }
+
+    #[test]
+    fn a_menu_is_closed_when_its_tab_is_hidden() {
+        let (mut app, _network) = start(nsh_testing::windowed_root::<Tabbed>());
+        let open = |app: &nsh_testing::Headless| {
+            app.screen().matches("id:protocol-tvl-range-menu").unwrap()
+        };
+        app.wait_for("id:protocol-tvl-range").unwrap();
+        app.press("id:protocol-tvl-range").unwrap();
+        app.wait_for("id:protocol-tvl-range-menu").unwrap();
+        // A resize alone leaves it open.
+        app.set_viewport(Size::new(px(1100.0), px(800.0))).unwrap();
+        app.wait(Duration::from_millis(200)).unwrap();
+        assert!(open(&app));
+
+        // Behind the other tab it is closed, and stays so when its own
+        // shows again.
+        app.set_viewport(Size::new(px(900.0), px(800.0))).unwrap();
+        app.wait_for("id:bitcoin-fees").unwrap();
+        app.set_viewport(Size::new(px(1280.0), px(800.0))).unwrap();
+        app.wait_for("id:protocol-tvl-range").unwrap();
+        app.wait(Duration::from_millis(200)).unwrap();
+        assert!(!open(&app));
+    }
 }
