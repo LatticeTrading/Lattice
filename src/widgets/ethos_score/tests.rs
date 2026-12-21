@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, PersonChoice, Readout, UNAVAILABLE, UNKNOWN},
-    settings::{DEFAULT_USER, EthosScoreSettings, Style},
+    settings::{DEFAULT_USER, EthosScoreSettings},
 };
 use crate::{
     data::ferris::ethos::{Markets, People, Person, Reviews, ScoreHistory, ScorePoint, Span},
@@ -17,7 +17,7 @@ use crate::{
             ethos_bench::{self, UNPROFILED, score_began},
             ferris_bench::{asked, reads, start, workspace_of},
             figures::{NONE, Sign},
-            plot::Mode,
+            plot::Style,
         },
     },
 };
@@ -159,9 +159,6 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
     );
     assert_eq!(session::signed_points(1186.0), "+1,186");
     assert_eq!(session::signed_points(-0.2), "0");
-
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
 }
 
 #[test]

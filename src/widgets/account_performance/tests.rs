@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
-    settings::{AccountPerformanceSettings, Metric, Style},
+    settings::{AccountPerformanceSettings, Metric},
 };
 use crate::{
     data::portfolio::{Period, Point, Scope, Unavailable, Window},
@@ -19,7 +19,7 @@ use crate::{
                 },
             },
             choice::Choice,
-            plot::{Mode, Scene, Viewport},
+            plot::{Mode, Scene, Style, Viewport},
         },
     },
 };
@@ -157,20 +157,12 @@ fn the_line_is_green_above_its_baseline_and_red_below_it() {
     assert_eq!(session::baseline_of(Some(&window), Metric::Pnl), 0.0);
     assert_eq!(session::baseline_of(Some(&window), Metric::Value), 100.0);
     assert_eq!(session::baseline_of(None, Metric::Value), 0.0);
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
 
     // The newest value's mark takes the color of its side.
     let scene = |metric: Metric, style: Style| {
         let bars = session::bars_of(&window, metric);
-        Scene::build(
-            &bars,
-            &Viewport::showing(2.0),
-            session::mode_of(style),
-            200.0,
-            100.0,
-        )
-        .with_baseline(session::baseline_of(Some(&window), metric))
+        Scene::build(&bars, &Viewport::showing(2.0), style.mode(), 200.0, 100.0)
+            .with_baseline(session::baseline_of(Some(&window), metric))
     };
     assert!(!scene(Metric::Pnl, Style::Line).last.unwrap().rising);
     assert!(!scene(Metric::Value, Style::Area).last.unwrap().rising);

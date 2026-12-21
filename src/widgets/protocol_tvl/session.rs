@@ -7,7 +7,7 @@ use std::{future, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::{ProtocolTvlSettings, Style};
+use super::settings::ProtocolTvlSettings;
 use crate::{
     data::{
         SessionScope,
@@ -68,14 +68,6 @@ pub(super) fn bars_of(history: &[TvlPoint], range: Range) -> Vec<Candle> {
             .filter(|point| point.time_ms >= from)
             .map(|point| (point.time_ms, point.usd)),
     )
-}
-
-/// How `style` draws the series: green above its baseline, red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-    }
 }
 
 /// What the widget says of the range plotted, under its header.
@@ -330,7 +322,7 @@ impl ProtocolTvlSession {
                     let tvl = tvl.as_ref().map(|tvl| &*tvl.0);
                     let bars = tvl.map_or_else(Vec::new, |tvl| bars_of(&tvl.history, range));
                     refit.fit(plot, (slug.get_untracked(), range), bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, mode_of(style));
+                    let (held, scene) = plot.frame(&bars, 0, style.mode());
                     // Green above what the range began at, red below.
                     let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
                     batch(|| {

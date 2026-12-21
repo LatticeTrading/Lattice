@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::settings::{EthosMarketSettings, Style};
+use super::settings::EthosMarketSettings;
 use crate::{
     data::{
         SessionScope,
@@ -34,16 +34,6 @@ const UNFITTED: f64 = 100.0;
 pub(super) const LOADING: &str = "Loading price history...";
 pub(super) const UNAVAILABLE: &str = "Price history is unavailable.";
 pub(super) const EMPTY: &str = "Ethos has no price history for this market.";
-
-/// How `style` draws the series: bars, or a line green above its baseline
-/// and red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-        Style::Candles => Mode::Candles,
-    }
-}
 
 /// How far back `bars` reach, in short: hours under two days (`36H`),
 /// days from there (`14D`). Nothing for fewer than two bars.
@@ -268,7 +258,7 @@ impl EthosMarketSession {
                         .as_ref()
                         .map_or(&[], |candles| candles.0.candles.as_slice());
                     refit.fit(plot, series.get_untracked(), bars.len());
-                    let (held, scene) = plot.frame(bars, 0, mode_of(style));
+                    let (held, scene) = plot.frame(bars, 0, style.mode());
                     // Green above what the series began at, red below.
                     let scene = scene.with_baseline(bars.first().map_or(0.0, |first| first.close));
                     batch(|| {

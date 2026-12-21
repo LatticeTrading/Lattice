@@ -136,9 +136,9 @@ fn the_readout_says_the_latest_price_and_how_far_it_moved_over_the_series() {
         (NONE, NONE)
     );
 
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
-    assert_eq!(session::mode_of(Style::Candles), Mode::Candles);
+    assert_eq!(Style::Line.mode(), Mode::Signed);
+    assert_eq!(Style::Area.mode(), Mode::SignedArea);
+    assert_eq!(Style::Candles.mode(), Mode::Candles);
 }
 
 /// The stubbed list's market 20 beside two of its own that know less: one

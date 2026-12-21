@@ -26,6 +26,7 @@ use crate::{
     widgets::common::{
         accounts::{AccountSettings, Watched},
         choice::{self, Choice, Offer, save},
+        plot::Style,
     },
 };
 
@@ -101,37 +102,6 @@ impl Choice for Metric {
         match self {
             Self::Value => "Account Value",
             Self::Pnl => "PnL",
-        }
-    }
-}
-
-/// How the series is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Style {
-    /// A line, green above its baseline and red below it.
-    Line,
-    /// That line with the area between it and the baseline filled.
-    Area,
-}
-
-impl Style {
-    pub const DEFAULT: Self = Self::Line;
-}
-
-impl Choice for Style {
-    const ALL: &'static [Self] = &[Self::Line, Self::Area];
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Line => "line",
-            Self::Area => "area",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Line => "Line",
-            Self::Area => "Area",
         }
     }
 }

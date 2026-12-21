@@ -7,7 +7,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::{EthosScoreSettings, Style};
+use super::settings::EthosScoreSettings;
 use crate::{
     data::{
         SessionScope,
@@ -52,14 +52,6 @@ pub(super) fn said(standing: &Standing, plotted: bool) -> &'static str {
 /// whole seconds apart at least.
 pub(super) fn bars_of(points: &[ScorePoint]) -> Vec<Candle> {
     plot::bars_of(points.iter().map(|point| (point.time_ms, point.score)))
-}
-
-/// How `style` draws the series: green above its baseline, red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-    }
 }
 
 /// The scores a plot of scores from `low` to `high` makes room for, so
@@ -323,7 +315,7 @@ impl EthosScoreSession {
                     // With its levels marked, the plot makes room for the
                     // ones the scores that show are in.
                     let (held, scene) =
-                        plot.frame_with(&bars, None, 0, mode_of(style), |first, end, _| {
+                        plot.frame_with(&bars, None, 0, style.mode(), |first, end, _| {
                             let shown = bars.get(first..end.min(bars.len()))?;
                             let low = shown.iter().map(|bar| bar.close).reduce(f64::min)?;
                             let high = shown.iter().map(|bar| bar.close).reduce(f64::max)?;

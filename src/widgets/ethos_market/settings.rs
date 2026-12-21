@@ -21,7 +21,10 @@ use serde_json::Value;
 
 use crate::{
     data::ferris::ethos::{Interval, Side},
-    widgets::common::choice::{self, Choice, Offer, save},
+    widgets::common::{
+        choice::{self, Choice, Offer, save},
+        plot::Mode,
+    },
 };
 
 /// The market charted until another is picked: the one on Ethos itself.
@@ -74,6 +77,15 @@ pub(crate) enum Style {
 
 impl Style {
     pub const DEFAULT: Self = Self::Line;
+
+    /// How the plot draws it.
+    pub fn mode(self) -> Mode {
+        match self {
+            Self::Line => Mode::Signed,
+            Self::Area => Mode::SignedArea,
+            Self::Candles => Mode::Candles,
+        }
+    }
 }
 
 impl Choice for Style {

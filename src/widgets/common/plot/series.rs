@@ -1,11 +1,12 @@
 //! The series a widget plots of one value over time: the stretch of a
-//! history it plots ([`Range`]), the bars a plot draws of its points
-//! ([`bars_of`]), how far they moved ([`moved`]), and when the plot starts
-//! over on the whole of them ([`Refit`]).
+//! history it plots ([`Range`]), how its line is drawn about a baseline
+//! ([`Style`]), the bars a plot draws of its points ([`bars_of`]), how far
+//! they moved ([`moved`]), and when the plot starts over on the whole of
+//! them ([`Refit`]).
 
 use std::cell::RefCell;
 
-use super::{Plot, Viewport};
+use super::{Mode, Plot, Viewport};
 use crate::{data::ferris::Candle, widgets::common::choice::Choice};
 
 /// The stretch of a history plotted, counted back from its latest point.
@@ -50,6 +51,47 @@ impl Choice for Range {
             Self::Quarter => "90D",
             Self::Year => "1Y",
             Self::All => "All",
+        }
+    }
+}
+
+/// How a series' line is drawn about its baseline, which is its widget's
+/// to say (what the series began at, no profit, the middle of a scale).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Style {
+    /// A line, green above its baseline and red below it.
+    Line,
+    /// That line with the area between it and the baseline filled.
+    Area,
+}
+
+impl Style {
+    /// The one drawn until told otherwise.
+    pub const DEFAULT: Self = Self::Line;
+
+    /// How the plot draws it.
+    pub fn mode(self) -> Mode {
+        match self {
+            Self::Line => Mode::Signed,
+            Self::Area => Mode::SignedArea,
+        }
+    }
+}
+
+impl Choice for Style {
+    const ALL: &'static [Self] = &[Self::Line, Self::Area];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Area => "area",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Line => "Line",
+            Self::Area => "Area",
         }
     }
 }
@@ -128,7 +170,6 @@ mod tests {
     use nsh_core::element::{Runtime, create_root};
 
     use super::*;
-    use crate::widgets::common::plot::Mode;
 
     #[test]
     fn a_plot_follows_its_series_as_it_grows_until_the_user_moves_it() {
@@ -163,6 +204,12 @@ mod tests {
             assert_eq!(looks(), Viewport::showing(2.0));
         });
         root.dispose();
+    }
+
+    #[test]
+    fn a_style_is_a_signed_line_with_its_area_filled_or_not() {
+        assert_eq!(Style::Line.mode(), Mode::Signed);
+        assert_eq!(Style::Area.mode(), Mode::SignedArea);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::settings::{AccountPerformanceSettings, Metric, Style};
+use super::settings::{AccountPerformanceSettings, Metric};
 use crate::{
     data::{
         Portfolio, SessionScope,
@@ -38,14 +38,6 @@ pub(super) fn bars_of(window: &Window, metric: Metric) -> Vec<Candle> {
         Metric::Pnl => &window.pnl,
     };
     plot::bars_of(points.iter().map(|point| (point.time_ms, point.value)))
-}
-
-/// How `style` draws the series: green above its baseline, red below.
-pub(super) fn mode_of(style: Style) -> Mode {
-    match style {
-        Style::Line => Mode::Signed,
-        Style::Area => Mode::SignedArea,
-    }
 }
 
 /// What `metric`'s line of `window` is green above and red below: no
@@ -187,7 +179,7 @@ impl AccountPerformanceSession {
                     let bars = window.map_or_else(Vec::new, |window| bars_of(window, metric));
                     let series = (accounts.get_untracked(), period, part, metric);
                     refit.fit(plot, series, bars.len());
-                    let (held, scene) = plot.frame(&bars, 0, mode_of(style));
+                    let (held, scene) = plot.frame(&bars, 0, style.mode());
                     let scene = scene.with_baseline(baseline_of(window, metric));
                     batch(|| {
                         plot.show(held, scene);

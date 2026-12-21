@@ -20,7 +20,7 @@ use crate::{
     data::ferris::defillama::normalized,
     widgets::common::{
         choice::{self, Choice, Offer, save},
-        plot::Range,
+        plot::{Range, Style},
     },
 };
 
@@ -28,37 +28,6 @@ use crate::{
 pub(crate) const DEFAULT_PROTOCOL: &str = "hyperliquid";
 /// The longest slug kept: DefiLlama's run to about forty characters.
 const MAX_SLUG: usize = 96;
-
-/// How the series is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Style {
-    /// A line, green above what the range began at and red below it.
-    Line,
-    /// That line with the area between it and where it began filled.
-    Area,
-}
-
-impl Style {
-    pub const DEFAULT: Self = Self::Line;
-}
-
-impl Choice for Style {
-    const ALL: &'static [Self] = &[Self::Line, Self::Area];
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Line => "line",
-            Self::Area => "area",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Line => "Line",
-            Self::Area => "Area",
-        }
-    }
-}
 
 /// One Protocol TVL's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -134,7 +103,7 @@ impl ProtocolTvlSettings {
         self
     }
 
-    /// How the series is drawn.
+    /// How the series is drawn, about what the range began at.
     pub fn style(&self) -> Style {
         self.style.unwrap_or(Style::DEFAULT)
     }

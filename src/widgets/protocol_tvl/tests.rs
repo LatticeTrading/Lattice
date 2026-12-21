@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, ProtocolChoice, Readout, UNAVAILABLE, UNLISTED},
-    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings, Style},
+    settings::{DEFAULT_PROTOCOL, ProtocolTvlSettings},
 };
 use crate::{
     data::ferris::defillama::{ProtocolTvl, Protocols, TvlPoint},
@@ -16,7 +16,7 @@ use crate::{
             defillama::{self, DAYS, LATEST_TVL, day_tvl},
             ferris_bench::{asked, reads, start, workspace_of},
             figures::{NONE, Sign},
-            plot::{Mode, Range},
+            plot::{Range, Style},
             request::Standing,
         },
     },
@@ -159,9 +159,6 @@ fn a_range_plots_back_from_the_latest_point_and_reads_how_far_it_moved() {
         (nothing.value.as_str(), nothing.change.as_str()),
         (NONE, NONE)
     );
-
-    assert_eq!(session::mode_of(Style::Line), Mode::Signed);
-    assert_eq!(session::mode_of(Style::Area), Mode::SignedArea);
 }
 
 #[test]
