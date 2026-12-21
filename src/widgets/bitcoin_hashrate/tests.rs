@@ -441,6 +441,49 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
 }
 
 #[test]
+fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
+    const EPOCH: &str = "difficulty-adjustment";
+    let warned = |app: &Headless, what: &str| {
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains(&format!("Could not load the {what}")))
+    };
+    let (mut app, network) = start_as(nsh_testing::windowed_root::<Plain>(), Mood::Limited);
+    app.wait_for(UNAVAILABLE).unwrap();
+    assert!(warned(&app, "hashrate"));
+    assert!(!warned(&app, "difficulty epoch"));
+    assert_eq!(asked_times(&network, EPOCH), 0);
+
+    // Shown from the settings panel, it is asked for, and its failure
+    // said.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:bitcoin-hashrate-settings").unwrap();
+    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+        .unwrap();
+    app.wait_until("the epoch's failure to be said", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("Could not load the difficulty epoch"))
+    })
+    .unwrap();
+    assert_eq!(asked_times(&network, EPOCH), 1);
+
+    // Hidden again, it is let go and no longer warned of.
+    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+        .unwrap();
+    app.wait_until("the epoch's warning to go", WAIT, |screen| {
+        !screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("difficulty epoch"))
+    })
+    .unwrap();
+    assert!(warned(&app, "hashrate"));
+}
+
+#[test]
 fn the_epoch_is_asked_again_every_minute_and_the_hashrate_every_ten() {
     let (mut app, network) = start_manual(nsh_testing::windowed_root::<Charting>());
     app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")

@@ -5,13 +5,15 @@
 //!   watched request, shared with every widget plotting the same period
 //!   and asked again every ten minutes. The watch follows the settings:
 //!   another period is watched before the last one is let go.
-//! - The difficulty epoch is another, asked again every minute.
+//! - The difficulty epoch is another, asked again every minute. It is
+//!   watched only while the settings show it: hidden, it is neither asked
+//!   for nor warned of.
 //! - The difficulty is plotted from the retargets: a point a day of the
 //!   hashrate's, at the difficulty in force that day ([`difficulty_bars`]).
 //! - The plot and the epoch's figures are made again while the widget
 //!   shows; a hidden one keeps its watches and makes nothing.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -23,6 +25,7 @@ use crate::{
             Candle, Ferris,
             bitcoin::{Epoch, Hashrate, Period},
         },
+        net::Watch,
     },
     format,
     shell::clock::{self, ClockPrefs},
@@ -304,9 +307,20 @@ impl BitcoinHashrateSession {
                 ferris.watch_bitcoin_hashrate(*period)
             })
         };
-        // The epoch is the same request whatever the settings.
-        let always = computed(|| ());
-        let epoch = common::following(scope, always, move |()| ferris.watch_bitcoin_epoch());
+        let shown = computed(move || settings.with(BitcoinHashrateSettings::epoch));
+        let epoch: Signal<State<Epoch>> = signal(None);
+        {
+            let held: RefCell<Option<Watch<Epoch>>> = RefCell::new(None);
+            effect(move || {
+                let shown = shown.get();
+                untracked(|| {
+                    // Under the session, not this run of the effect.
+                    let watch = shown.then(|| scope.run(|| ferris.watch_bitcoin_epoch()));
+                    epoch.set(watch.as_ref().map(Watch::state));
+                    *held.borrow_mut() = watch;
+                });
+            });
+        }
         let standing =
             computed(move || Standing::read(hashrate.get(), |hashrate| &hashrate.credit));
         let epoch_standing = computed(move || Standing::read(epoch.get(), |epoch| &epoch.credit));
