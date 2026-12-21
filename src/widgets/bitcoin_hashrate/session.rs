@@ -48,7 +48,8 @@ const UNFITTED: f64 = 100.0;
 /// The difficulty over the days `hashrate` has a point for: each day at
 /// the difficulty of the last retarget before it. The days before the
 /// period's first retarget are at what that retarget moved it from; a
-/// period with no retarget is at the difficulty now.
+/// period with no retarget is at the difficulty now. The days and the
+/// retargets both run oldest first, so each retarget is passed once.
 pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
     let before = match hashrate.retargets.first() {
         Some(first) => first
@@ -57,15 +58,13 @@ pub(super) fn difficulty_bars(hashrate: &Hashrate) -> Vec<Candle> {
             .filter(|difficulty| difficulty.is_finite() && *difficulty > 0.0),
         None => hashrate.current_difficulty,
     };
+    let mut retargets = hashrate.retargets.iter().peekable();
+    let mut in_force = before;
     plot::bars_of(hashrate.hashrates.iter().filter_map(|(time_ms, _)| {
-        let in_force = hashrate
-            .retargets
-            .iter()
-            .rev()
-            .find(|retarget| retarget.time_ms <= *time_ms)
-            .map(|retarget| retarget.difficulty)
-            .or(before)?;
-        Some((*time_ms, in_force))
+        while let Some(retarget) = retargets.next_if(|retarget| retarget.time_ms <= *time_ms) {
+            in_force = Some(retarget.difficulty);
+        }
+        Some((*time_ms, in_force?))
     }))
 }
 
