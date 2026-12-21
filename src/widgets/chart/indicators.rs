@@ -54,11 +54,18 @@
 //! - [`pick`]: picking the bar an anchored indicator starts at, on the
 //!   plot.
 //!
-//! A new kind is its module with what it computes and its line in [`Kind`]
-//! (its id, its names, its inputs, its lines, what it has filled or
-//! says, if anything, and where its values are not prices its scale and
-//! where it starts). The menu, the legend, the
-//! settings, the layer and the chart's settings take it from there.
+//! A new kind is its module with what it computes, its variant in [`Kind`]
+//! and its place in [`Kind::ALL`] (which the menu lists and a saved id is
+//! looked up in), and an arm in each of the per-kind functions. The
+//! compiler asks for one in [`Kind::id`], [`Kind::label`], [`Kind::name`],
+//! [`Kind::inputs`] and [`Indicator::over`] (its lines and what it says).
+//! The rest answer for most kinds with a default arm or a `matches!`, so a
+//! kind left out of them still compiles: [`Kind::fills`],
+//! [`Kind::anchored`], [`Kind::colored`], [`Kind::placement`],
+//! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`],
+//! [`Kind::columns`] and [`Kind::text`]. Nothing checks [`Kind::ALL`]
+//! either. The menu, the legend, the settings, the layer and the chart's
+//! settings take it from there.
 
 mod avwap;
 mod bands;
