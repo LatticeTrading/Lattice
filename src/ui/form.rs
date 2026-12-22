@@ -8,10 +8,16 @@ use super::ROW_HEIGHT;
 use crate::theme;
 
 /// A settings row with its name in a fixed 78pt column, muted, and the
-/// controls the caller adds right after it, filling the rest (the app's
-/// settings and the screener's panel). Compare [`label_edge_row`], whose
+/// controls the caller adds right after it, filling the rest (the trade
+/// panel and the screener's panel). Compare [`label_edge_row`], whose
 /// control sits at the far edge.
 pub fn label_column_row(name: &'static str) -> View {
+    sized_label_column_row(name, px(78.0))
+}
+
+/// A [`label_column_row`] whose name column is `column` wide (the app's
+/// settings, whose names are longer).
+pub fn sized_label_column_row(name: &'static str, column: Points) -> View {
     view()
         .h(ROW_HEIGHT)
         .w_full()
@@ -20,7 +26,7 @@ pub fn label_column_row(name: &'static str) -> View {
         .text_size(px(11.0))
         .child(
             view()
-                .w(px(78.0))
+                .w(column)
                 .flex_none()
                 .px(px(10.0))
                 .text_color(theme::TEXT_MUTED)

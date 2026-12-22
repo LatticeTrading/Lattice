@@ -12,7 +12,10 @@ use crate::{
     ui::{self, Side, Tone},
 };
 
-const PANEL_WIDTH: Points = px(300.0);
+/// How wide the panel is, where the window has room.
+const PANEL_WIDTH: f32 = 450.0;
+/// The width of the rows' name column.
+const NAME_WIDTH: Points = px(120.0);
 
 /// The Settings panel, below the right end of `anchor`. The popups' rows
 /// show where there are `notifications` to pop up (under the shell).
@@ -35,7 +38,22 @@ pub(super) fn panel(
         .flex_col()
         .child(theme_row(active))
         .children(rows.map(|row| row.border_t_1().border_color(theme::BORDER)));
-    ui::floating_panel(anchor, Side::Right, PANEL_WIDTH, "Settings", on_close, body)
+    // Computed, so a resize makes the panel again (back at its anchor) only
+    // where the window is too narrow for all of it.
+    let width = computed(|| (window().width.0 - 16.0).clamp(0.0, PANEL_WIDTH));
+    ui::floating_panel(
+        anchor,
+        Side::Right,
+        px(width.get()),
+        "Settings",
+        on_close,
+        body,
+    )
+}
+
+/// A row of the panel: its name, then the controls the caller adds.
+fn row(name: &'static str) -> View {
+    ui::sized_label_column_row(name, NAME_WIDTH)
 }
 
 /// "Theme", then the previous theme button, a dropdown of every theme
@@ -53,7 +71,7 @@ fn theme_row(active: ActiveTheme) -> View {
         move |id| active.select(id),
         "Theme",
     );
-    ui::label_column_row("Theme")
+    row("Theme")
         .child(step(active, -1, "‹", "Previous theme"))
         .child(picker)
         .child(step(active, 1, "›", "Next theme"))
@@ -97,7 +115,7 @@ fn hour_cycle_row(clock: Clock) -> View {
             move || clock.update(|prefs| prefs.hour12 = hour12),
         )
     };
-    ui::label_column_row("Clock")
+    row("Clock")
         .child(choice("24h", "24-hour clock", false))
         .child(choice("12h", "12-hour clock", true))
 }
@@ -116,7 +134,7 @@ fn popups_row(center: Notifications) -> View {
             },
         )
     };
-    ui::label_column_row("Popups")
+    row("Popups")
         .child(choice("On", "Notification popups on", true))
         .child(choice("Off", "Notification popups off", false))
 }
@@ -140,7 +158,7 @@ fn corner_row(center: Notifications) -> View {
         },
         "Popup corner",
     );
-    ui::label_column_row("Popups at").child(picker)
+    row("Popups at").child(picker)
 }
 
 /// "Time zone", then a dropdown of the clock's UTC offsets.
@@ -160,7 +178,7 @@ fn time_zone_row(clock: Clock) -> View {
         },
         "Clock time zone",
     );
-    ui::label_column_row("Time zone").child(picker)
+    row("Time zone").child(picker)
 }
 
 /// A square button that switches `by` themes along the list.

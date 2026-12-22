@@ -239,6 +239,28 @@ fn settings_switch_the_theme_in_place_and_remember_it() {
     assert_eq!(muted(&app), nord);
 }
 
+#[test]
+fn settings_fit_a_window_narrower_than_the_panel() {
+    for (window, panel) in [(1280.0, 450.0), (360.0, 344.0)] {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(window), px(800.0)),
+            storage: Some(MemoryStorage::new([])),
+            ..EngineConfig::new(nsh_testing::windowed_root::<Harness>())
+        })
+        .unwrap();
+        app.wait_for("Pages 2 active 2").unwrap();
+        app.press("Application settings").unwrap();
+        app.wait_for("id:settings").unwrap();
+        // The body, inside the panel's 1pt border.
+        let body = placed(&app, "settings");
+        assert_eq!(body.size.width.0, panel - 2.0, "in {window}");
+        assert!(body.origin.x.0 >= 0.0, "in {window}");
+        assert!(body.origin.x.0 + body.size.width.0 <= window, "in {window}");
+        app.press("Close Settings").unwrap();
+        app.wait_for_gone("id:settings", WAIT).unwrap();
+    }
+}
+
 /// A Ferris no test reaches: its HTTP is the test's stub network, and
 /// nothing listens where its socket would connect.
 const FERRIS: &str = "https://ferris.test";
