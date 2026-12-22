@@ -4,6 +4,7 @@ pub(crate) mod clock;
 pub(crate) mod everything_bar;
 mod notifications;
 mod settings;
+mod update_prompt;
 
 use nsh_core::prelude::*;
 
@@ -12,11 +13,12 @@ use crate::{
     layout,
     notify::Notifications,
     storage, theme,
+    updates::Updates,
     widgets::{common::accounts::AddressGroups, picker::Picker},
 };
 
 /// The root shell: Everything Bar above the persistent workspace grid, and
-/// the notifications that pop up over both.
+/// over both the notifications that pop up and the prompt of a new version.
 pub fn shell() -> impl IntoElement {
     // Before anything that renders: every widget below finds the data
     // services in its context. Nothing connects until one asks for data.
@@ -34,6 +36,9 @@ pub fn shell() -> impl IntoElement {
     // The address groups the account widgets share, whichever one changes
     // them.
     AddressGroups::provide();
+    // The bar's button, Settings and the prompt below all show it.
+    let updates = Updates::provide();
+    updates.start();
     let mut saved = storage::load();
     layout::normalize(&mut saved);
     if let Err(error) = storage::save(&saved) {
@@ -60,4 +65,5 @@ pub fn shell() -> impl IntoElement {
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
         .child(notifications::popups(center, clock))
+        .child(update_prompt::prompt(updates))
 }

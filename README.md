@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | Web | A current browser | [latticeterminal.com](https://www.latticeterminal.com/), nothing to install |
 | Windows | 10 1809+, x86_64 | Installer `.exe` or portable `.zip` from [Releases](https://github.com/LatticeTrading/Lattice/releases/latest) |
-| Linux | x86_64, GTK 4.14+ | `.deb`, `.rpm` or `.tar.gz` from [Releases](https://github.com/LatticeTrading/Lattice/releases/latest) |
+| Linux | x86_64, GTK 4.14+ | One-line script, `.deb`, `.rpm` or `.tar.xz`, see [Install](#install) |
 
 ## Why Lattice
 
@@ -46,6 +46,38 @@
   your funds to anyone else.
 - **It is native -** Rust on [Native Shell](https://nsh.dev) (NSH), with the
   same app on the desktop and in the browser.
+
+## Install
+
+Every release has its builds on
+[its page](https://github.com/LatticeTrading/Lattice/releases/latest).
+
+### Windows (10 1809+, 64-bit)
+
+- **`Lattice-setup.exe`** installs for your user, with no admin needed.
+- **`Lattice-<version>-windows-x86_64.zip`** is portable: unzip it and run
+  `Lattice.exe`.
+
+The app is not code-signed yet, so SmartScreen may warn you: choose
+**More info**, then **Run anyway**.
+
+### Linux (x86_64, GTK 4.14+)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LatticeTrading/Lattice/main/scripts/install-linux.sh | sh
+```
+
+That installs the app for your user in `~/.local/opt/Lattice` and adds a
+launcher entry. Run the script with `--uninstall` to remove it; your layouts
+and settings stay. There are also a `.deb`, an `.rpm` and a portable
+`.tar.xz`.
+
+### Updates
+
+Lattice looks for a new version when it starts and shows what changed.
+Install it right away, when you quit, or ignore it; Settings has how often it
+looks. A `.deb` or `.rpm` install opens the download instead. The web app
+offers a refresh when a newer version is up.
 
 ## Development
 

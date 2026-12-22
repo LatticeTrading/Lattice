@@ -80,6 +80,24 @@ pub(crate) struct StoredSettings {
     pub link_color: Option<String>,
     /// How notifications pop up.
     pub notifications: StoredNotifications,
+    /// How the app updates itself.
+    pub updates: StoredUpdates,
+}
+
+/// The updates' saved choices (`crate::updates`), each absent until the
+/// user made it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct StoredUpdates {
+    /// The hours between two checks; 0 never checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every_hours: Option<u32>,
+    /// Whether a version found installs as the app quits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_quit: Option<bool>,
+    /// The version the user ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
 }
 
 /// The notifications' saved preferences (`crate::notify::Prefs`): popups

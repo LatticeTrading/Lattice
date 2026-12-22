@@ -9,9 +9,10 @@
 //! Manager's button (its panel also leads to the default layouts,
 //! [`layouts`]) and the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
-//! Widget; then the clock, the connection status ([`connections`]), the
-//! notifications' bell ([`bell`]), Settings and, on Windows, minimize,
-//! maximize/restore and close.
+//! Widget; then a newer version's button while there is one ([`update`]),
+//! the clock, the connection status ([`connections`]), the notifications'
+//! bell ([`bell`]), Settings and, on Windows, minimize, maximize/restore
+//! and close.
 
 use nsh_base::tooltip;
 use nsh_core::{
@@ -34,6 +35,7 @@ use crate::{
     storage::StoredWorkspace,
     theme::{self, ActiveTheme},
     ui::{self, Side, Tone},
+    updates::Updates,
     widgets::picker::{Picker, Target},
 };
 
@@ -43,6 +45,7 @@ mod layouts;
 mod search;
 #[cfg(test)]
 mod tests;
+mod update;
 mod wallet;
 
 pub const BAR_HEIGHT: Points = px(40.0);
@@ -183,6 +186,9 @@ pub fn bar(
     // so no bell, and Settings has no popups to place.
     let notifications = Notifications::try_get();
     let bell = notifications.map(bell::Bell::new);
+    // None for a bar rendered on its own: Settings then says nothing of
+    // updates either.
+    let updates = Updates::try_get();
     let bar_ref = element_ref();
     // On Windows the bar is the title bar: the window drops the system's
     // frame (it keeps its resize borders, shadow and snapping) and the bar
@@ -421,6 +427,8 @@ pub fn bar(
             .child(settings)
     });
 
+    let update_button = updates.map(|updates| update::button(updates, compact));
+
     // Apart from `right`, which maximizing must not rebuild.
     let window_buttons = dynamic(move || {
         own_chrome.then(|| {
@@ -491,6 +499,7 @@ pub fn bar(
                 .items_center()
                 .flex_shrink_0()
                 .on_layout(move |bounds: &Bounds<Points>| fit(right_width, bounds))
+                .children(update_button)
                 .child(right)
                 .child(window_buttons),
         );
@@ -540,9 +549,14 @@ pub fn bar(
         }))
         .child(dynamic(move || {
             settings_open.get().then(|| {
-                settings::panel(active_theme, clock, notifications, &bar_ref, move || {
-                    settings_open.set(false)
-                })
+                settings::panel(
+                    active_theme,
+                    clock,
+                    notifications,
+                    updates,
+                    &bar_ref,
+                    move || settings_open.set(false),
+                )
             })
         }))
         // Made when it opens and gone when it closes: nothing is read for

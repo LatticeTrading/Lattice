@@ -7,12 +7,29 @@
   "rust": ".",
   "root": "App",
   "appearance": "dark",
+  "updater": {
+    "github": "LatticeTrading/Lattice",
+    "publicKey": "qoYOg2HxIkZ3mMp2OZI8I0SiFVI1Nn2vh2YPDbCRr1A="
+  },
   "window": {
     "restoreBounds": true
   },
   "store": {
+    "locales": {
+      "en-US": {
+        "name": "Lattice",
+        "subtitle": "A pretty good trading terminal",
+        "shortDescription": "Charts, order books and trading across crypto exchanges.",
+        "description": "Lattice is a native trading terminal: charts, order books, screeners and nearly 40 widgets in all, tiled however you like, with live data from 14 exchanges and trading on Hyperliquid and Lighter.",
+        "keywords": "trading,crypto,charts,orderbook,perpetuals,hyperliquid",
+        "supportUrl": "https://github.com/LatticeTrading/Lattice/issues",
+        "marketingUrl": "https://www.latticeterminal.com/"
+      }
+    },
     "linux": {
-      "license": "GPL-3.0-only"
+      "license": "GPL-3.0-only",
+      "developer": "LatticeTrading",
+      "categories": ["Office", "Finance"]
     }
   }
 }

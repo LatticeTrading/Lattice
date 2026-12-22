@@ -1,5 +1,6 @@
 //! Shared Lattice controls: text fields, flat buttons, tooltips, settings
-//! rows ([`form`]), movable floating panels ([`panel`]), the link button
+//! rows ([`form`]), movable floating panels ([`panel`]), the panel
+//! that asks one thing ([`modal`]), the link button
 //! ([`link`]) and engine-driven list scrolling ([`RowScroll`]).
 //!
 //! NSH's `input` is a complete text field on every host (on Windows the
@@ -12,6 +13,7 @@
 
 mod form;
 mod link;
+mod modal;
 mod panel;
 mod row_scroll;
 
@@ -20,6 +22,7 @@ pub use form::{
     label_edge_list_row, label_edge_row, select_from, sized_label_column_row,
 };
 pub use link::link_button;
+pub use modal::modal;
 pub use panel::{Side, centered_panel, floating_panel, modal_panel, settings_panel};
 pub use row_scroll::RowScroll;
 
@@ -85,11 +88,26 @@ pub fn hint(content: impl Fn() -> String + 'static) -> View {
         .child(text(content))
 }
 
+/// The fill of a block that shows progress, under what the block says: a
+/// tint of the accent up to `fraction` of its width, none while that is not
+/// known. The block is `relative`, and this its first child.
+pub fn progress_fill(fraction: impl Fn() -> Option<f32> + 'static) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .w(move || relative(fraction().unwrap_or(0.0).clamp(0.0, 1.0)))
+        .bg(theme::ACCENT.opacity(0.10))
+}
+
 /// How a [`button`] reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     /// Primary text: ordinary actions.
     Normal,
+    /// Accent text: the action a row is there for.
+    Accent,
     /// Muted text that turns red on hover: a destructive row action.
     Quiet,
     /// Red text: confirming something destructive.
@@ -101,6 +119,7 @@ pub enum Tone {
 pub fn button(label: impl Into<String>, tone: Tone) -> View {
     let color = match tone {
         Tone::Normal => theme::TEXT,
+        Tone::Accent => theme::ACCENT,
         Tone::Quiet => theme::TEXT_MUTED,
         Tone::Danger => theme::DANGER,
     };

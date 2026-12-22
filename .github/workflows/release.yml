@@ -1,0 +1,318 @@
+# Builds Lattice for Windows and Linux and publishes them as a GitHub Release
+# when a version tag is pushed:
+#
+#   1. set "version" in nsh.json (and Cargo.toml), write RELEASE_NOTES.txt
+#   2. commit, then: git tag v0.2.0 && git push origin main v0.2.0
+#
+# The release holds the Windows installer, the portable zip (also what
+# installed Windows apps update from), the Linux archive (also what installed
+# Linux apps update from) with its .deb and .rpm, latest.json signed with the
+# update key, which the apps check at launch and from Settings (nsh.json
+# "updater"), and SHA256SUMS.txt. Every file gets a build provenance
+# attestation, signed by GitHub for this repository
+# (`gh attestation verify <file> --repo <owner>/<repo>`).
+#
+# Run it by hand (Actions > Release > Run workflow) to try the whole build
+# without releasing: what it would publish is attached to the run instead.
+#
+# Needs the repository secret:
+#   NSH_UPDATE_KEY  the contents of the `update.secret` that `nsh keygen`
+#                   made for nsh.json's "publicKey"
+#
+# Optional repository secrets, for Authenticode (scripts/sign-windows.ps1).
+# Without them the Windows build is not code-signed, and SmartScreen warns:
+#   WINDOWS_CERTIFICATE           the code signing certificate (`.pfx`), base64
+#   WINDOWS_CERTIFICATE_PASSWORD  its password
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The nsh CLI that packages the app, the version of the nsh crates in
+  # Cargo.toml; raise both together.
+  NSH_VERSION: v0.10.1
+  CARGO_TERM_COLOR: always
+  # The release profile. The workspace nsh builds the app in (.nsh/rust) sets
+  # none and a [profile.release] in Cargo.toml is not seen from it, so cargo
+  # is told here: the whole program optimized as one unit, and no symbols,
+  # for a smaller exe.
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  # The version every other job names its files by, checked against the tag.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: read
+        shell: pwsh
+        env:
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          # Said now, not once everything is built.
+          if (-not $env:NSH_UPDATE_KEY) { throw "The NSH_UPDATE_KEY secret is not set" }
+          $version = (Get-Content nsh.json -Raw | ConvertFrom-Json).version
+          if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"$([regex]::Escape($version))`"$" -Quiet)) {
+            throw "Cargo.toml's version is not nsh.json's $version"
+          }
+          if ("${{ github.event_name }}" -eq "push" -and "v$version" -ne "${{ github.ref_name }}") {
+            throw "The tag ${{ github.ref_name }} does not match nsh.json's version $version"
+          }
+          if (-not (Test-Path RELEASE_NOTES.txt)) { throw "RELEASE_NOTES.txt is missing" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version rust-toolchain.toml names.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install nsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" >> $env:GITHUB_PATH
+
+      - name: Install Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      # The folder, the same as a zip, and (with Inno Setup) the installer.
+      - name: Package
+        run: |
+          nsh package --target windows
+          if ($LASTEXITCODE -ne 0) { throw "nsh package failed" }
+
+      # Signs the exe, then writes the zip and the installer again from it.
+      - name: Sign
+        id: sign
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: scripts\sign-windows.ps1 -Out .nsh\out -Name Lattice
+
+      - name: Gather
+        run: |
+          $version = "${{ needs.version.outputs.version }}"
+          $out = ".nsh\out"
+          $archive = "$out\Lattice-$version-windows-x86_64.zip"
+          if (-not (Test-Path $archive)) { Get-ChildItem $out; throw "nsh package wrote no $archive" }
+          # Inno Setup's output, wherever nsh had it written.
+          $setup = Get-ChildItem $out -Recurse -Filter "Lattice-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Get-ChildItem $out; throw "nsh package wrote no installer: is Inno Setup installed?" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $archive, $setup.FullName dist
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist
+          if-no-files-found: error
+
+  # Built on the oldest Ubuntu with GTK 4.14: a newer glibc than the user's
+  # stops the app from starting, and Arch, Fedora and the rest are newer.
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # GTK 4 is all the app links (Gather prints it).
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev clang pkg-config
+
+      # The version rust-toolchain.toml names.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="$NSH_VERSION" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # The archive, then the .deb and .rpm, which reuse the build.
+      - name: Package
+        run: |
+          nsh package --target linux --format deb
+          nsh package --target linux --format rpm
+
+      - name: Gather
+        run: |
+          version="${{ needs.version.outputs.version }}"
+          out=.nsh/out
+          archive="$out/Lattice-$version-linux-x86_64.tar.gz"
+          [ -f "$archive" ] || { echo "nsh package wrote no $archive"; ls -R "$out"; exit 1; }
+          deb=$(find "$out" -maxdepth 1 -name '*.deb' | head -n1)
+          rpm=$(find "$out" -maxdepth 1 -name '*.rpm' | head -n1)
+          [ -n "$deb" ] || { echo "nsh package wrote no .deb"; ls -R "$out"; exit 1; }
+          [ -n "$rpm" ] || { echo "nsh package wrote no .rpm"; ls -R "$out"; exit 1; }
+          mkdir -p dist
+          cp "$archive" dist/
+          # The same archive over a quarter smaller, to download by hand; the
+          # app updates itself from the .tar.gz, all nsh's updater reads.
+          gzip -dc "$archive" | xz -9 > "dist/Lattice-$version-linux-x86_64.tar.xz"
+          cp "$deb" "dist/Lattice-$version-linux-amd64.deb"
+          cp "$rpm" "dist/Lattice-$version-linux-x86_64.rpm"
+          ls -l dist
+          # What the app needs of the system it runs on.
+          ldd "$out/Lattice/Lattice" | grep -E 'gtk|webkit' || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      SIGNED: ${{ needs.windows.outputs.signed }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="$NSH_VERSION" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          merge-multiple: true
+
+      # latest.json and its signature, and a patch from the last release's
+      # archives, which the apps running it download in place of the whole.
+      - name: Write the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          mkdir -p dist previous
+          for pattern in '*-windows-x86_64.zip' '*-linux-x86_64.tar.gz'; do
+            gh release download --repo "$REPO" --pattern "$pattern" --dir previous ||
+              echo "No earlier $pattern: no patch for it this time."
+          done
+          previous=()
+          for archive in previous/*; do
+            if [ -f "$archive" ]; then previous+=(--previous "$archive"); fi
+          done
+          key="$RUNNER_TEMP/update.secret"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s' "$NSH_UPDATE_KEY" | tr -d '[:space:]' > "$key")
+          nsh update-manifest \
+            "built/Lattice-$VERSION-windows-x86_64.zip" \
+            "built/Lattice-$VERSION-linux-x86_64.tar.gz" \
+            --key "$key" --notes RELEASE_NOTES.txt \
+            --base-url "https://github.com/$REPO/releases/download/$TAG/" \
+            "${previous[@]}" -o dist
+          cp built/* dist/
+          ls -l dist
+
+      - name: Write the checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # Signed by GitHub with this workflow's identity: no key of ours to keep.
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Write the release's text
+        run: |
+          if [ "$SIGNED" = true ]; then
+            smartscreen=""
+          else
+            smartscreen='The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.'
+          fi
+          {
+            cat RELEASE_NOTES.txt
+            cat <<EOF
+
+          ## Download
+
+          Nothing to install? The same app runs at [latticeterminal.com](https://www.latticeterminal.com/).
+
+          ### Windows (10 1809+, 64-bit)
+
+          - **Lattice-setup.exe**: installs for your user (no admin needed) and adds a Start menu entry.
+          - **Lattice-$VERSION-windows-x86_64.zip**: portable; unzip anywhere you can write to and run \`Lattice.exe\`.
+
+          $smartscreen
+
+          ### Linux (x86_64; GTK 4.14+)
+
+          - **Any distribution**: \`curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install-linux.sh | sh\` installs for your user (no root needed), adds a launcher entry, and Lattice keeps itself updated.
+          - **Lattice-$VERSION-linux-amd64.deb**: Debian, Ubuntu 24.04+ (\`sudo apt install ./Lattice-*.deb\`).
+          - **Lattice-$VERSION-linux-x86_64.rpm**: Fedora, openSUSE (\`sudo dnf install ./Lattice-*.rpm\`).
+          - **Lattice-$VERSION-linux-x86_64.tar.xz**: portable, for any distribution; \`tar -xf Lattice-*.tar.xz\` and run \`Lattice/Lattice\`. The \`.tar.gz\` holds the same, for a system without \`xz\`.
+
+          ### Updates
+
+          Lattice checks for a newer version when it starts, and from Settings. The Windows installs, the portable archives and the install script's copy update themselves; for a \`.deb\` or an \`.rpm\` it opens the download.
+
+          ### Verify
+
+          \`SHA256SUMS.txt\` lists every file's SHA-256. Each file also has a signed attestation that this repository's Release workflow built it: \`gh attestation verify <file> --repo $REPO\`.
+          EOF
+          } > release-body.md
+          cat release-body.md
+
+      - name: Keep what a release would hold (a run by hand)
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lattice-${{ needs.version.outputs.version }}
+          path: |
+            dist
+            release-body.md
+
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* \
+            --repo "$REPO" \
+            --title "Lattice $VERSION" \
+            --notes-file release-body.md \
+            --verify-tag

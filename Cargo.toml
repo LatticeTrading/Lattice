@@ -33,6 +33,9 @@ env_logger = "0.11"
 # The native WebSocket transport (`src/data/net/socket/native.rs`); the same
 # stack and TLS setup nsh-core already uses for its own native sockets.
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Reads the release's signed manifest, for a check the app tells the outcome
+# of (`src/updates/desktop.rs`); NSH's own updater is built on it.
+nsh-updater = "=0.10.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # `net` and `io-util` are the desktop wallet bridge's loopback server
 # (`src/data/wallet/bridge.rs`); `getrandom` makes its session's secret
@@ -55,31 +58,33 @@ webpki-roots = "1"
 # with `wasm-bindgen-futures`, which alloy's `wasm-bindgen` feature spawns its
 # own tasks with too. alloy's k256 brings getrandom 0.2, which builds for the
 # browser only with its `js` feature; an exchange's agent key is made with it
-# (`crypto.getRandomValues`).
+# (`crypto.getRandomValues`). `Document`, `Element`, `Node` and `Location` are
+# what tells a page that a newer build is served (`src/updates/web.rs`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 alloy = { version = "2.6", default-features = false, features = ["wasm-bindgen"] }
 getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "CustomEvent", "Event", "EventTarget", "MessageEvent", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "CustomEvent", "Document", "Element", "Event", "EventTarget", "Location", "MessageEvent", "Node", "WebSocket", "Window"] }
 
 # `shader` links NSH's wgpu renderer and WGSL compiler, which the chart and the
 # order book draw with (`src/widgets/chart/shader.rs`,
 # `src/widgets/order_book/shader.rs`); `nsh run` and `nsh package` turn it on
 # in their own runners already. The web runtime always has the compiler.
+# `updater` replaces the app with a newer release (`src/updates/desktop.rs`).
 # Since NSH 0.6 the platforms' HTTP (`net`, Windows and Linux; macOS always
 # has it), WebSocket (`websocket`, `src/data/net/socket/native.rs`) and SVG
 # images (`svg`, the icons and exchange logos) are opt-in features too.
-# WebView2, media, the updater and the rest stay off.
+# WebView2, media and the rest stay off.
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["net", "shader", "svg", "websocket"] }
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["net", "shader", "svg", "updater", "websocket"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["shader", "svg", "websocket"] }
+nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["shader", "svg", "updater", "websocket"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["net", "shader", "svg", "websocket"] }
+nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["net", "shader", "svg", "updater", "websocket"] }
 
 # `signer-local` is the key the wallet tests' stand-in wallet signs with.
 [dev-dependencies]

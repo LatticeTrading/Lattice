@@ -12,6 +12,7 @@ mod shell;
 mod storage;
 mod theme;
 mod ui;
+mod updates;
 mod widgets;
 
 use nsh_core::prelude::*;
