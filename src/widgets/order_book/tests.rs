@@ -30,12 +30,12 @@ use crate::{
     storage::StoredWorkspace,
     widgets::{
         WidgetKind,
-        common::books::{
-            BookLayout, BookSettings, Grouping, Layer, Logo, Pair, Side, UNAVAILABLE, WAITING,
-            testing::{
-                CLEAR, FERRIS, GREEN, RED, Record, Ruled, book, colors, drawn, palette, pixel,
-                same, side, stub_book,
+        common::{
+            books::{
+                BookLayout, BookSettings, Grouping, Layer, Logo, Pair, Side, UNAVAILABLE, WAITING,
+                testing::{FERRIS, Record, Ruled, book, colors, palette, same, side, stub_book},
             },
+            gpu_bench::{CLEAR, GREEN, RED, drawn, pixel},
         },
         picker::Picker,
     },

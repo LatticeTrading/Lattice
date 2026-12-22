@@ -1,13 +1,4 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-use nsh_core::{
-    prelude::*,
-    shader::{ShaderLayer, UniformValue},
-};
-use nsh_engine::shader::{Frame, PixelFormat, Renderer, ShaderView};
+use nsh_core::shader::{ShaderLayer, UniformValue};
 
 use super::{
     panes::{self, Pane, Scale, Strip},
@@ -16,7 +7,10 @@ use super::{
     timeline::Timeline,
     viewport::{Prices, Viewport},
 };
-use crate::data::ferris::Candle;
+use crate::{
+    data::ferris::Candle,
+    widgets::common::gpu_bench::{CLEAR, GREEN, RED, drawn, pixel},
+};
 
 fn candle(time: f64, open: f64, high: f64, low: f64, close: f64) -> Candle {
     Candle {
@@ -532,42 +526,12 @@ fn the_shader_compiles_and_takes_a_tile_in_one_array() {
     ));
 }
 
-/// `layer` drawn by NSH's renderer (wgpu) at `width` by `height` pixels;
-/// none on a machine without a GPU.
-fn drawn(layer: ShaderLayer, width: f32, height: f32) -> Option<Frame> {
-    let renderer = Renderer::new(PixelFormat::Rgba)?;
-    let mut view = ShaderView::default();
-    view.set_layer(Some(Arc::new(layer)));
-    view.set_size(Size::new(px(width), px(height)), 1.0);
-    let started = Instant::now();
-    while !view.render(&renderer, Instant::now()) {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "the GPU returned no frame"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    Some(view.frame().clone())
-}
-
-/// The pixel at (`x`, `y`) of `frame`: premultiplied red, green, blue and
-/// alpha.
-fn pixel(frame: &Frame, x: u32, y: u32) -> [u8; 4] {
-    let at = (y * frame.width + x) as usize * 4;
-    frame.tight()[at..at + 4]
-        .try_into()
-        .expect("a pixel is four bytes")
-}
-
-const CLEAR: [u8; 4] = [0, 0, 0, 0];
-const GREEN: [u8; 4] = [0, 255, 0, 255];
-const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 #[test]
 fn the_gpu_draws_candles_where_the_scene_puts_them() {
     let scene = four_candles();
-    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0) else {
+    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -598,7 +562,7 @@ fn the_gpu_draws_candles_where_the_scene_puts_them() {
 
     // The grid: white hairlines at 40% every seventh of the width and
     // sixth of the height, under the candles.
-    let gridded = drawn(layer(&scene, true), 96.0, 64.0).expect("the GPU answered before");
+    let gridded = drawn(layer(&scene, true), 96.0, 64.0, 1.0).expect("the GPU answered before");
     let grid = [102, 102, 102, 102];
     assert_eq!(pixel(&gridded, 13, 2), grid);
     assert_eq!(pixel(&gridded, 2, 10), grid);
@@ -620,7 +584,7 @@ fn the_gpu_draws_a_line_through_the_closes() {
         ..Viewport::showing(3.0)
     };
     let scene = Scene::build(&bars, &view, Mode::Line, 144.0, 64.0);
-    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0) else {
+    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -764,7 +728,7 @@ fn each_mode_tells_the_shader_how_it_is_drawn() {
 fn the_gpu_draws_hollow_candles_and_bars() {
     let mut scene = four_candles();
     scene.mode = Mode::Hollow;
-    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0) else {
+    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -785,7 +749,7 @@ fn the_gpu_draws_hollow_candles_and_bars() {
     assert_eq!(pixel(&frame, 45, 43), CLEAR);
 
     scene.mode = Mode::Bars;
-    let frame = drawn(layer(&scene, false), 96.0, 64.0).expect("the GPU answered before");
+    let frame = drawn(layer(&scene, false), 96.0, 64.0, 1.0).expect("the GPU answered before");
     // The first bar: its line down column 12 from the high to the low, a
     // tick to the left on the row it opened at (the body's last) and one
     // to the right on the row it closed at (its first).
@@ -821,7 +785,7 @@ fn the_gpu_fills_the_area_under_a_line() {
         ..Viewport::showing(3.0)
     };
     let scene = Scene::build(&bars, &view, Mode::Area, 144.0, 64.0);
-    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0) else {
+    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };

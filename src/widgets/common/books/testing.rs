@@ -1,25 +1,16 @@
 //! What the tests of the widgets that draw order books share: books as
 //! the old tests gave them ([`book`]), colors that tell the series apart
 //! ([`colors`], [`palette`]), a canvas's drawing read back ([`Record`]),
-//! a shader layer drawn by NSH's renderer ([`drawn`], [`pixel`]), and a
-//! `fetchOrderBook` a test answers ([`FERRIS`], [`stub_book`]).
+//! and a `fetchOrderBook` a test answers ([`FERRIS`], [`stub_book`]).
 
-use std::{
-    rc::Rc,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::rc::Rc;
 
 use nsh_core::{
     Color,
     canvas::{CanvasOp, Drawing, Num, Paint, PathOp},
     prelude::*,
-    shader::ShaderLayer,
 };
-use nsh_engine::{
-    HttpRequest,
-    shader::{Frame as Picture, PixelFormat, Renderer, ShaderView},
-};
+use nsh_engine::HttpRequest;
 use nsh_testing::{StubReply, StubResponse};
 use serde_json::json;
 
@@ -77,37 +68,6 @@ pub(crate) fn colors() -> Colors {
         amber: shade(0.7),
     }
 }
-
-/// `layer` drawn by NSH's renderer (wgpu) on `width` by `height` points
-/// at `scale` pixels a point; none on a machine without a GPU.
-pub(crate) fn drawn(layer: ShaderLayer, width: f32, height: f32, scale: f32) -> Option<Picture> {
-    let renderer = Renderer::new(PixelFormat::Rgba)?;
-    let mut view = ShaderView::default();
-    view.set_layer(Some(Arc::new(layer)));
-    view.set_size(Size::new(px(width), px(height)), scale);
-    let started = Instant::now();
-    while !view.render(&renderer, Instant::now()) {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "the GPU returned no frame"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    Some(view.frame().clone())
-}
-
-/// The pixel at (`x`, `y`) of `picture`: premultiplied red, green, blue
-/// and alpha.
-pub(crate) fn pixel(picture: &Picture, x: u32, y: u32) -> [u8; 4] {
-    let at = (y * picture.width + x) as usize * 4;
-    picture.tight()[at..at + 4]
-        .try_into()
-        .expect("a pixel is four bytes")
-}
-
-pub(crate) const CLEAR: [u8; 4] = [0, 0, 0, 0];
-pub(crate) const GREEN: [u8; 4] = [0, 255, 0, 255];
-pub(crate) const RED: [u8; 4] = [255, 0, 0, 255];
 
 /// A text of a drawing: where it was written (and from which origin, when
 /// it is turned on its side), and in what color.

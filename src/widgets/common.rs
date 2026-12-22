@@ -41,6 +41,8 @@ mod exchange_logo;
 #[cfg(test)]
 pub(crate) mod ferris_bench;
 pub(crate) mod figures;
+#[cfg(test)]
+pub(crate) mod gpu_bench;
 mod market_chooser;
 mod market_picker;
 mod market_tags;
