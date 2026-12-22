@@ -3,10 +3,16 @@
   "id": "com.latticetrading.lattice",
   "version": "0.1.0",
   "build": 1,
+  "icon": "icon.svg",
   "rust": ".",
   "root": "App",
   "appearance": "dark",
   "window": {
     "restoreBounds": true
+  },
+  "store": {
+    "linux": {
+      "license": "GPL-3.0-only"
+    }
   }
 }

@@ -10,7 +10,9 @@
 //! publishes one implementation, in Go (`github.com/elliottech/lighter-go`
 //! over `github.com/elliottech/poseidon_crypto`), which its other SDKs and
 //! its own site load as a compiled library; none is in Rust, so this is a
-//! port of what that one computes, part for part.
+//! port of what that one computes, part for part. It is Apache-2.0, and the
+//! curve's reference implementation MIT: `assets/LICENSE-LIGHTER` holds
+//! both, and ships with the app.
 //!
 //! What the rest of the integration sees of it:
 //!

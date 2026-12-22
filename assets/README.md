@@ -1,5 +1,9 @@
 # Embedded assets
 
+`LICENSE-LIGHTER` is not an asset's: it holds the licenses of the code
+`src/data/lighter/crypto/` is ported from, kept here because this directory
+ships with the packaged app.
+
 ## IBM Plex Mono
 
 Unmodified Regular (400), Medium (500), SemiBold (600), and Bold (700) TTFs from
