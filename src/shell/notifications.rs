@@ -178,7 +178,11 @@ fn popup(center: Notifications, clock: Clock, posted: &Posted, index: ReadSignal
         .on_mouse_leave(move |_: &MouseEvent| over.set(false))
         .child(block(posted, clock).flex_1().min_w(px(0.0)))
         .child(
+            // As tall as the row by being stretched to it: the row is as
+            // tall as what it says, which a button's full height (100%) is
+            // no part of.
             ui::button("×", Tone::Quiet)
+                .h(auto())
                 .w(ui::ROW_HEIGHT)
                 .flex_none()
                 .justify_center()

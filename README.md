@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Linux-x86_64-fcc624?style=flat-square&logo=linux&logoColor=black&labelColor=17191c" alt="Linux x86_64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d3eb6f?style=flat-square&labelColor=17191c" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/github/downloads/LatticeTrading/Lattice/total?style=flat-square&logo=github&logoColor=white&label=Downloads&labelColor=17191c&color=d3eb6f" alt="Downloads" />
-  <img src="https://img.shields.io/badge/NSH-0.10.1-6366f1?style=flat-square&labelColor=17191c" alt="Native Shell 0.10.1" />
+  <img src="https://img.shields.io/badge/NSH-0.11.0-6366f1?style=flat-square&labelColor=17191c" alt="Native Shell 0.11.0" />
 </p>
 
 <p align="center">
@@ -83,7 +83,7 @@ offers a refresh when a newer version is up.
 
 You need [Rust](https://rustup.rs) (the repository picks its version) and, on
 Linux, **GTK 4**. The web build also needs the **`nsh`** command, version
-0.10.1 ([nsh.dev](https://nsh.dev)), `clang`, `llvm-ar`, and `wasm-bindgen` at
+0.11.0 ([nsh.dev](https://nsh.dev)), `clang`, `llvm-ar`, and `wasm-bindgen` at
 the version in `Cargo.lock`.
 
 ```sh
