@@ -47,9 +47,10 @@ const NO_STATUS: u16 = 1005;
 
 /// How long a socket's messages may keep the thread in one turn.
 const SHARE: Duration = Duration::from_millis(4);
-/// How long the thread is left to others then. Any wait ends the turn; it is
-/// only not so short that it is over before it is waited for.
-const PAUSE: Duration = Duration::from_micros(200);
+/// The wait that ends the turn then: over by the time the turn is, or the
+/// engine would sleep for it, and a sleep is as long as a tick of the
+/// system's clock, which on Windows may be 16 ms.
+const PAUSE: Duration = Duration::from_micros(5);
 
 /// How many messages are read ahead of one that a newer may replace, and for
 /// how long at a time. What is not read waits in the kernel, which slows the
@@ -354,10 +355,21 @@ impl Slice {
 
     /// Ends the turn if the share is used up. To be awaited after each message.
     async fn give_way(&mut self) {
-        if self.used + now().saturating_duration_since(self.since) >= SHARE {
-            timer(PAUSE).await;
-            *self = Self::new();
+        if self.used + now().saturating_duration_since(self.since) < SHARE {
+            return;
         }
+        // A wait that is over before it is waited for ends no turn.
+        let mut ended = false;
+        while !ended {
+            let mut pause = pin!(timer(PAUSE));
+            poll_fn(|cx| {
+                let waited = pause.as_mut().poll(cx);
+                ended |= waited.is_pending();
+                waited
+            })
+            .await;
+        }
+        *self = Self::new();
     }
 }
 

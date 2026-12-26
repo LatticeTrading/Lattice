@@ -3,6 +3,7 @@
 
 use std::{
     cell::RefCell,
+    io::Write,
     net::TcpListener,
     rc::Rc,
     sync::{Mutex, mpsc as std_mpsc},
@@ -168,26 +169,25 @@ fn a_flood_neither_holds_up_what_is_sent_nor_outlives_the_connection() {
     let mut stopped = false;
     let app = start(
         move |mut socket| {
-            let stream = socket.get_ref().try_clone().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_millis(1)))
-                .unwrap();
-            let mut number = 0_u64;
-            loop {
-                for _ in 0..200 {
-                    number += 1;
-                    if socket.send(Message::text(number.to_string())).is_err() {
+            // It floods and listens at once: the frames go out past the
+            // `WebSocket`, which would wait for a message before the next.
+            let mut out = socket.get_ref().try_clone().unwrap();
+            thread::spawn(move || {
+                let frame = |number: u64| {
+                    let text = number.to_string();
+                    [&[0x81, text.len() as u8], text.as_bytes()].concat()
+                };
+                for hundred in 0.. {
+                    let frames = hundred * 100 + 1..=(hundred + 1) * 100;
+                    let frames: Vec<u8> = frames.flat_map(frame).collect();
+                    if out.write_all(&frames).is_err() {
                         return;
                     }
                 }
-                match socket.read() {
-                    Ok(Message::Text(text)) => told.send(text.to_string()).unwrap(),
-                    Err(tungstenite::Error::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    _ => return,
+            });
+            while let Ok(message) = socket.read() {
+                if let Message::Text(text) = message {
+                    told.send(text.to_string()).unwrap();
                 }
             }
         },
@@ -207,7 +207,7 @@ fn a_flood_neither_holds_up_what_is_sent_nor_outlives_the_connection() {
                     .unwrap()
                     .send(WebSocketData::Text("subscribe".to_owned()))
                     .unwrap(),
-                "2000" => {
+                "400" => {
                     stopped = true;
                     drop(connection.take());
                     dropped.send(()).unwrap();
