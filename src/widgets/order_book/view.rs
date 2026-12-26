@@ -180,14 +180,14 @@ fn plot(session: Rc<OrderBookSession>, tab: TabContext<OrderBookSettings>) -> Vi
         .child(tiles(frame))
         .child(canvas(bars).absolute().size_full())
         .child(books::lines(drawn))
-        .child(books::patch(line).test_id("order-book-pointer"))
+        .child(books::following(line).test_id("order-book-pointer"))
         .child(
             canvas(move || drawn.with(|drawn| drawn.0.painter.clone()))
                 .absolute()
                 .size_full()
                 .test_id("order-book-overlay"),
         )
-        .child(books::patch(level).test_id("order-book-level"))
+        .child(books::following(level).test_id("order-book-level"))
         .children(books::logos(LOGOS, drawn))
         .child(surface(session, tab, pointer))
 }

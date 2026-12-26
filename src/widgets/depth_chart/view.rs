@@ -177,15 +177,15 @@ fn plot(session: Rc<DepthChartSession>) -> View {
                 .h(edge(3))
                 .bg(move || overlay::band_color(&Colors::themed())),
         )
-        .child(books::patch(mirror))
-        .child(books::patch(line).test_id("depth-chart-pointer"))
+        .child(books::following(mirror))
+        .child(books::following(line).test_id("depth-chart-pointer"))
         .child(
             canvas(move || drawn.with(|drawn| drawn.0.painter.clone()))
                 .absolute()
                 .size_full()
                 .test_id("depth-chart-overlay"),
         )
-        .child(books::patch(holds).test_id("depth-chart-box"))
+        .child(books::following(holds).test_id("depth-chart-box"))
         .children(books::logos(LOGOS, drawn))
         .child(surface(session, pointer))
 }

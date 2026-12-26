@@ -258,6 +258,22 @@ fn mid_prices(lines: &mut Vec<Patch>, frame: &Frame, colors: &Colors, markers: &
 /// A line one point thick across the plot at `axis` along the ladder, from
 /// the bars' base to `extent` (none: the plot's far edge).
 fn across(frame: &Frame, axis: f64, extent: Option<f64>, color: Hsla, dashed: bool) -> Patch {
+    let (area, line) = crossing(frame, axis, extent);
+    Patch::new(area, |pen| {
+        if dashed {
+            pen.with(|painter| painter.line_dash(&[px(4.0), px(3.0)]));
+        }
+        pen.stroke(color);
+        line(pen);
+    })
+}
+
+/// Where the line of [`across`] is, and what draws it.
+fn crossing(
+    frame: &Frame,
+    axis: f64,
+    extent: Option<f64>,
+) -> ([f64; 4], impl FnOnce(&mut Pen) + use<>) {
     let (from, to) = if frame.config.horizontal() {
         let top = extent.unwrap_or(frame.plot_top);
         ((axis, frame.plot_bottom), (axis, top))
@@ -276,13 +292,7 @@ fn across(frame: &Frame, axis: f64, extent: Option<f64>, color: Hsla, dashed: bo
         from.0.max(to.0) + thick_x,
         from.1.max(to.1) + thick_y,
     ];
-    Patch::new(area, |pen| {
-        if dashed {
-            pen.with(|painter| painter.line_dash(&[px(4.0), px(3.0)]));
-        }
-        pen.stroke(color);
-        pen.line(from.0, from.1, to.0, to.1);
-    })
+    (area, move |pen| pen.line(from.0, from.1, to.0, to.1))
 }
 
 /// The lines' labels, kept inside the plot and off one another: each at
@@ -560,9 +570,13 @@ pub(super) fn pointer_line(frame: &Frame, pointer: (f64, f64), colors: &Colors) 
     } else {
         pointer.1
     };
-    frame
-        .has_prices
-        .then(|| across(frame, along + 0.5, None, colors.accent, false))
+    frame.has_prices.then(|| {
+        let (area, line) = crossing(frame, along + 0.5, None);
+        Patch::following(area, |pen| {
+            pen.stroke(colors.accent);
+            line(pen);
+        })
+    })
 }
 
 /// The level whose row the pointer is in: the nearest one showing within
@@ -684,7 +698,7 @@ pub(super) fn level_box(frame: &Frame, pointer: (f64, f64), colors: &Colors) -> 
         beside(pointer.1, height, frame.height),
     );
 
-    Some(Patch::new([x, y, x + width, y + height], |pen| {
+    Some(Patch::following([x, y, x + width, y + height], |pen| {
         pen.fill(colors.panel);
         pen.rect(x, y, width, height);
         pen.stroke(colors.grid);

@@ -37,7 +37,7 @@ pub(crate) use self::{
         quick_select, shown_text, top_bar,
     },
     colors::{Colors, Palette},
-    drawn::{Drawn, Logo, Patch, lines, logos, overlay_pen, patch, status},
+    drawn::{Drawn, Logo, PLOT_WIDE, Patch, following, lines, logos, overlay_pen, status},
     feeds::BookFeeds,
     levels::{Side, pack, round},
     panel::{depth_row, grouping_row, market_row},

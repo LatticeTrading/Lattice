@@ -33,7 +33,7 @@ use crate::{
     format::price_text,
     widgets::common::{
         FONT, Pen, SMALL_FONT,
-        books::{Colors, Drawn, Layer, Logo, Patch, Side, overlay_pen, status},
+        books::{Colors, Drawn, Layer, Logo, PLOT_WIDE, Patch, Side, overlay_pen, status},
         width_of,
     },
 };
@@ -352,7 +352,9 @@ fn labels(pen: &mut Pen, frame: &Frame, markers: &mut [Marker], logos: &mut Vec<
 /// counts.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Reach {
-    /// The patch the pointer's line is on, with the band's end beside it.
+    /// The patch the pointer's line is on, with the band's end beside it;
+    /// the band and the mirror too where its canvas is as wide as the plot
+    /// ([`PLOT_WIDE`]).
     pub line: Patch,
     /// The mirror's, the same way; none where the pointer's holds both.
     pub mirror: Option<Patch>,
@@ -377,7 +379,7 @@ pub(super) fn pointer_reach(frame: &Frame, pointer: (f64, f64), colors: &Colors)
         } else {
             [left, start, right, start + 1.0]
         };
-        Patch::new(area, |pen| pointer_lines(pen, frame, colors, at, mirror))
+        Patch::following(area, |pen| pointer_lines(pen, frame, colors, at, mirror))
     };
     // Where a patch starts and ends along the prices.
     let ends = |patch: &Patch| {
@@ -388,6 +390,13 @@ pub(super) fn pointer_reach(frame: &Frame, pointer: (f64, f64), colors: &Colors)
         }
     };
     let line = patch(at);
+    if PLOT_WIDE {
+        return Some(Reach {
+            line,
+            mirror: None,
+            band: None,
+        });
+    }
     let mirror = Some(patch(mirror)).filter(|mirror| ends(mirror) != ends(&line));
     let band = mirror.as_ref().and_then(|mirror| {
         let (one, other) = (ends(&line), ends(mirror));
@@ -757,7 +766,7 @@ pub(super) fn pointer_box(frame: &Frame, pointer: (f64, f64), colors: &Colors) -
         beside(pointer.1, height, frame.height),
     );
 
-    Some(Patch::new([x, y, x + width, y + height], |pen| {
+    Some(Patch::following([x, y, x + width, y + height], |pen| {
         pen.fill(colors.panel);
         pen.rect(x, y, width, height);
         pen.stroke(colors.grid);
