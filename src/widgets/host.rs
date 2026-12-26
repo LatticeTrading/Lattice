@@ -146,7 +146,8 @@ pub(crate) struct TabHandle {
     /// (tracked), without copying them: the host's memo of the kind's
     /// settings is the one copy.
     pub read: ReadSettings,
-    /// Whether the tab is its pane's active one (its view shows).
+    /// Whether the tab is its pane's active one, on the page shown (its view
+    /// shows).
     pub shown: Memo<bool>,
     /// Saves settings in the tab record and persists the workspace; does
     /// nothing when they are unchanged or the tab is gone.
@@ -160,7 +161,8 @@ pub(crate) struct TabHandle {
 pub(crate) struct TabContext<S: KindSettings> {
     /// The tab's saved settings.
     pub settings: Memo<S>,
-    /// Whether the tab is its pane's active one (its view shows).
+    /// Whether the tab is its pane's active one, on the page shown (its view
+    /// shows).
     pub shown: Memo<bool>,
     save: Rc<dyn Fn(&S)>,
     panel: SettingsPanel,

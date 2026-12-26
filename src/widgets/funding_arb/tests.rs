@@ -16,7 +16,7 @@ use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse,
 use serde_json::{Value, json};
 
 use super::{
-    calc::{Cost, Leg, Opportunity, gap_bps, opportunities},
+    calc::{Cost, Opportunity, Pair, Quote, gap_bps, opportunities},
     session::{self, MAX_ROWS, Venues},
     settings::FundingArbSettings,
     view::{cost_text, gap_text, net_text, spread_text},
@@ -163,24 +163,36 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!(back, defaults);
 }
 
-/// A leg of `base` on `exchange`, paying `annualized` percent a year.
-fn leg(exchange: &str, base: &str, quote: &str, annualized: &str, mark: Option<f64>) -> Leg {
-    Leg {
-        exchange: exchange.to_owned(),
-        market_id: format!("{exchange}:perp:{base}{quote}"),
-        symbol: format!("{base}/{quote}"),
-        base: base.to_owned(),
-        annualized: Decimal(annualized.to_owned()),
+/// A quote of `base` on `exchange`, paying `annualized` percent a year.
+fn quote(
+    exchange: &'static str,
+    base: &'static str,
+    quote: &str,
+    annualized: &str,
+    mark: Option<f64>,
+) -> Quote<'static> {
+    // The statistics a quote is read from outlive it.
+    let leak = |text: String| -> &'static str { text.leak() };
+    Quote {
+        exchange,
+        market_id: leak(format!("{exchange}:perp:{base}{quote}")),
+        symbol: leak(format!("{base}/{quote}")),
+        base,
+        annualized: Box::leak(Box::new(Decimal(annualized.to_owned()))),
         apr: annualized.parse().expect("a rate"),
         mark,
-        interval: if exchange == "hyperliquid" {
-            "1h"
+        interval_ms: Some(if exchange == "hyperliquid" {
+            HOUR
         } else {
-            "8h"
-        }
-        .to_owned(),
+            8.0 * HOUR
+        }),
         stale: false,
     }
+}
+
+/// The best pairs of `quotes`, as the table keeps them.
+fn pairs(quotes: &[Quote<'_>], cost: Cost) -> Vec<Opportunity> {
+    opportunities(quotes, cost).iter().map(Pair::keep).collect()
 }
 
 const FREE: Cost = Cost {
@@ -220,25 +232,25 @@ fn pairs_are_the_lowest_and_the_highest_funding_on_two_exchanges_net_of_the_fee(
         365.0
     ));
 
-    let legs = [
+    let quotes = [
         // ETH: three exchanges; long where it is lowest, short where highest.
-        leg("bybit", "ETH", "USDT", "10.95", Some(2_010.0)),
-        leg("hyperliquid", "ETH", "USDC", "-21.9", Some(2_000.0)),
-        leg("binance", "ETH", "USDT", "4", Some(2_004.0)),
+        quote("bybit", "ETH", "USDT", "10.95", Some(2_010.0)),
+        quote("hyperliquid", "ETH", "USDC", "-21.9", Some(2_000.0)),
+        quote("binance", "ETH", "USDT", "4", Some(2_004.0)),
         // BTC: two exchanges, 5 points apart.
-        leg("bybit", "BTC", "USDT", "8", Some(64_000.0)),
-        leg("hyperliquid", "btc ", "USDC", "13", None),
+        quote("bybit", "BTC", "USDT", "8", Some(64_000.0)),
+        quote("hyperliquid", "btc ", "USDC", "13", None),
         // SOL: one exchange only, twice: no pair is made on one exchange.
-        leg("bybit", "SOL", "USDT", "1", Some(150.0)),
-        leg("bybit", "SOL", "USDC", "40", Some(150.0)),
+        quote("bybit", "SOL", "USDT", "1", Some(150.0)),
+        quote("bybit", "SOL", "USDC", "40", Some(150.0)),
         // A rate that is no number is left out, and so is its asset.
-        Leg {
+        Quote {
             apr: f64::NAN,
-            ..leg("bybit", "DOGE", "USDT", "0", None)
+            ..quote("bybit", "DOGE", "USDT", "0", None)
         },
-        leg("binance", "DOGE", "USDT", "3", None),
+        quote("binance", "DOGE", "USDT", "3", None),
     ];
-    let found = opportunities(&legs, cost);
+    let found = pairs(&quotes, cost);
     let assets: Vec<&str> = found.iter().map(|row| row.asset.as_str()).collect();
     assert_eq!(assets, ["ETH", "BTC"]);
 
@@ -269,8 +281,8 @@ fn pairs_are_the_lowest_and_the_highest_funding_on_two_exchanges_net_of_the_fee(
 
     // A fee larger than the spread leaves a negative net, and the rows
     // stay ordered by it; ties go by name.
-    let dear = opportunities(
-        &legs,
+    let dear = pairs(
+        &quotes,
         Cost {
             fee_bps: 1_000,
             hold_days: 30,
@@ -278,30 +290,30 @@ fn pairs_are_the_lowest_and_the_highest_funding_on_two_exchanges_net_of_the_fee(
     );
     assert!(dear.iter().all(|row| row.net < 0.0));
     assert_eq!(dear[0].asset, "ETH");
-    let tied = opportunities(
+    let tied = pairs(
         &[
-            leg("bybit", "ZEC", "USDT", "1", None),
-            leg("binance", "ZEC", "USDT", "3", None),
-            leg("bybit", "ADA", "USDT", "1", None),
-            leg("binance", "ADA", "USDT", "3", None),
+            quote("bybit", "ZEC", "USDT", "1", None),
+            quote("binance", "ZEC", "USDT", "3", None),
+            quote("bybit", "ADA", "USDT", "1", None),
+            quote("binance", "ADA", "USDT", "3", None),
         ],
         FREE,
     );
     let assets: Vec<&str> = tied.iter().map(|row| row.asset.as_str()).collect();
     assert_eq!(assets, ["ADA", "ZEC"]);
-    assert!(opportunities(&[], FREE).is_empty());
+    assert!(pairs(&[], FREE).is_empty());
 }
 
 #[test]
 fn an_exchange_with_several_perpetuals_of_an_asset_offers_its_best_for_each_side() {
     // Bybit lists two BTC perpetuals: its lowest is the long against
     // another exchange's highest, never against its own.
-    let legs = [
-        leg("bybit", "BTC", "USDT", "2", None),
-        leg("bybit", "BTC", "USDC", "30", None),
-        leg("binance", "BTC", "USDT", "10", None),
+    let quotes = [
+        quote("bybit", "BTC", "USDT", "2", None),
+        quote("bybit", "BTC", "USDC", "30", None),
+        quote("binance", "BTC", "USDT", "10", None),
     ];
-    let found = opportunities(&legs, FREE);
+    let found = pairs(&quotes, FREE);
     assert_eq!(found.len(), 1);
     let row: &Opportunity = &found[0];
     assert_eq!(row.venues, 2);
@@ -313,10 +325,10 @@ fn an_exchange_with_several_perpetuals_of_an_asset_offers_its_best_for_each_side
     );
     assert!(close(row.spread, 20.0));
     // Equal rates everywhere are a pair with no spread, not a negative one.
-    let flat = opportunities(
+    let flat = pairs(
         &[
-            leg("bybit", "BTC", "USDT", "5", None),
-            leg("binance", "BTC", "USDT", "5", None),
+            quote("bybit", "BTC", "USDT", "5", None),
+            quote("binance", "BTC", "USDT", "5", None),
         ],
         FREE,
     );
@@ -541,11 +553,8 @@ fn the_board_pairs_what_the_statistics_restate_a_year() {
     let fresh = snaps(now - 5_000.0, None);
     // Each perpetual with a yearly rate, each once (Bybit's scopes all
     // list the same stubbed markets); SOL on Bybit restates none.
-    let legs = session::legs_of(&fresh, now, &[]);
-    let mut listed: Vec<(&str, &str)> = legs
-        .iter()
-        .map(|leg| (leg.exchange.as_str(), leg.symbol.as_str()))
-        .collect();
+    let legs = session::quotes_of(&fresh, now, &[]);
+    let mut listed: Vec<(&str, &str)> = legs.iter().map(|leg| (leg.exchange, leg.symbol)).collect();
     listed.sort();
     assert_eq!(
         listed,
@@ -560,10 +569,10 @@ fn the_board_pairs_what_the_statistics_restate_a_year() {
         .iter()
         .find(|leg| leg.exchange == "hyperliquid" && leg.base == "ETH")
         .unwrap();
-    assert_eq!(eth.annualized, Decimal("-21.9".to_owned()));
+    assert_eq!(eth.annualized.as_str(), "-21.9");
     assert!(close(eth.apr, -21.9));
     assert_eq!(eth.mark, Some(2_000.0));
-    assert_eq!((eth.interval.as_str(), eth.stale), ("1h", false));
+    assert_eq!((eth.interval_ms, eth.stale), (Some(HOUR), false));
     assert_eq!(eth.market_id, "hyperliquid:perp:ETHUSDC");
 
     // Only ETH is on two exchanges with a yearly rate on both.
@@ -637,7 +646,8 @@ fn the_board_pairs_what_the_statistics_restate_a_year() {
 
     // Past the exchange's freshness window a rate is stale and still
     // pairs; a failed refresh says so and marks its exchange's legs stale.
-    let old = session::legs_of(&snaps(now - 120_000.0, None), now, &[]);
+    let old = snaps(now - 120_000.0, None);
+    let old = session::quotes_of(&old, now, &[]);
     assert!(old.iter().all(|leg| leg.stale));
     let error = ApiError::invalid_response("statistics unavailable");
     let failing = snaps(now - 5_000.0, Some(error));
@@ -738,6 +748,9 @@ const TITLES: [&str; 8] = [
     "Mark gap (bps)",
 ];
 
+/// The part of ETH's row that is a button.
+const PICK_ETH: &str = "label:Pick ETH: long on Hyperliquid, short on Bybit";
+
 /// Whether a view answers `query` (a test id or a label).
 fn matches(app: &Headless, query: &str) -> bool {
     app.screen().matches(query).unwrap()
@@ -833,7 +846,7 @@ fn the_table_shows_the_best_pair_of_each_asset_and_follows_its_settings() {
 
     // Pressing the row picks it: the strip names both legs' markets.
     assert!(!matches(&app, "id:funding-arb-picked"));
-    app.press("id:funding-arb-row-ETH").unwrap();
+    app.press(PICK_ETH).unwrap();
     app.wait_for("id:funding-arb-picked").unwrap();
     app.wait_for("label:Long Hyperliquid ETH/USDC").unwrap();
     assert!(matches(&app, "label:Short Bybit ETH/USDT"));
@@ -895,10 +908,84 @@ fn a_picked_leg_newer_than_its_catalog_has_the_catalog_asked_again() {
     ];
     let (mut app, _) = ferris_bench::start_manual(nsh_testing::windowed_root::<Harness>(), routes);
     app.wait_for("id:funding-arb-row-ETH").unwrap();
-    app.press("id:funding-arb-row-ETH").unwrap();
+    app.press(PICK_ETH).unwrap();
     app.wait_for("id:funding-arb-picked").unwrap();
     app.run_for(Duration::from_secs(20)).unwrap();
     assert!(app.shows("PERP USDC-M") && !app.shows("PERP USDT-M"));
     app.run_for(Duration::from_secs(100)).unwrap();
     assert!(app.shows("PERP USDC-M") && app.shows("PERP USDT-M"));
+}
+
+/// Answers the stubbed Ferris's statistics with [`MAX_ROWS`] assets on both
+/// exchanges, `C000` the widest apart, and the next less by one each.
+fn stub_many(request: HttpRequest, reply: StubReply) {
+    let body: Value = match &request.body {
+        HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
+        _ => Value::Null,
+    };
+    if !request.url.ends_with("/v1/fetchMarketStats") {
+        return stub_ferris(request, reply);
+    }
+    let exchange = body["exchange"].as_str().unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+    let markets: Vec<Value> = (0..MAX_ROWS)
+        .map(|at| {
+            let (quote, rate) = match exchange {
+                "bybit" => ("USDT", MAX_ROWS - at),
+                _ => ("USDC", 0),
+            };
+            let market = market_row(exchange, &format!("C{at:03}"), quote, "perp");
+            stub_stats(market, json!(rate.to_string()), HOUR, "1", now - 5_000.0)
+        })
+        .collect();
+    let answer = json!({
+        "timestamp": now,
+        "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+        "markets": markets,
+    });
+    ferris_bench::answer(reply, 200, &answer);
+}
+
+#[test]
+fn a_long_table_on_a_desktop_makes_the_rows_near_the_ones_in_view_and_picks_the_one_pressed() {
+    let capabilities = stub_capabilities();
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_many)),
+        ),
+    ];
+    let (mut app, _) = ferris_bench::start(nsh_testing::windowed_root::<Harness>(), routes);
+    app.engine().control().set_content_culling(true);
+    app.wait_for("id:funding-arb-row-C000").unwrap();
+    let rows = |app: &Headless| {
+        let nodes = app.screen().layout_nodes().into_iter();
+        let ids = nodes.filter_map(|node| node.test_id);
+        ids.filter(|id| id.starts_with("funding-arb-row-")).count()
+    };
+    assert!((5..60).contains(&rows(&app)), "{}", rows(&app));
+    assert!(!matches(&app, "id:funding-arb-row-C099"));
+    let titles = TITLES.map(|title| span(&app, &format!("funding-arb-title-{title}")));
+
+    // The last row is there once scrolled to, under columns that stayed.
+    app.wheel("id:funding-arb-table", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("id:funding-arb-row-C099").unwrap();
+    assert!((5..60).contains(&rows(&app)), "{}", rows(&app));
+    assert!(!matches(&app, "id:funding-arb-row-C000"));
+    assert_eq!(
+        TITLES.map(|title| span(&app, &format!("funding-arb-title-{title}"))),
+        titles
+    );
+    app.press("label:Pick C099: long on Hyperliquid, short on Bybit")
+        .unwrap();
+    app.wait_for("label:Short Bybit C099/USDT").unwrap();
 }
