@@ -427,30 +427,67 @@ fn start_root(root: Root) -> Headless {
 
 /// [`start_root`] in a window `width` points wide.
 fn start_root_in(root: Root, width: f32) -> Headless {
+    let clock = nsh_core::time::Clock::system();
+    start_over(root, width, MemoryStorage::new([]), &Arc::default(), clock).0
+}
+
+/// What the stubbed Ferris does with the requests for statistics.
+#[derive(Default)]
+struct Statistics {
+    /// The exchanges whose statistics do not answer, but wait here.
+    withheld: Vec<&'static str>,
+    waiting: Vec<(HttpRequest, StubReply)>,
+}
+
+/// [`start_root_in`] over `storage`, with a Ferris whose `statistics` the
+/// test holds, on `clock`, and what was asked.
+fn start_over(
+    root: Root,
+    width: f32,
+    storage: Arc<MemoryStorage>,
+    statistics: &Arc<Mutex<Statistics>>,
+    clock: nsh_core::time::Clock,
+) -> (Headless, Arc<StubNetwork>) {
+    let statistics = statistics.clone();
+    let answer = move |request: HttpRequest, reply: StubReply| {
+        let mut statistics = statistics.lock().unwrap();
+        let exchange = body_of(&request)["exchange"].clone();
+        if request.url.ends_with("/v1/fetchMarketStats")
+            && statistics.withheld.iter().any(|id| exchange == *id)
+        {
+            statistics.waiting.push((request, reply));
+        } else {
+            stub_ferris(request, reply);
+        }
+    };
     let capabilities =
         json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("hyperliquid")] });
     let mut discovered = StubResponse::default();
     discovered.status = 200;
     discovered.body = serde_json::to_vec(&capabilities).expect("the capabilities are JSON");
-    let network = Arc::new(StubNetwork::new([
-        (
-            format!("GET {FERRIS}/v1/capabilities"),
-            StubRoute::Response(discovered),
-        ),
-        (
-            format!("POST {FERRIS}/v1/*"),
-            StubRoute::Handler(Arc::new(stub_ferris)),
-        ),
-    ]));
+    let network = Arc::new(
+        StubNetwork::new([
+            (
+                format!("GET {FERRIS}/v1/capabilities"),
+                StubRoute::Response(discovered),
+            ),
+            (
+                format!("POST {FERRIS}/v1/*"),
+                StubRoute::Handler(Arc::new(answer)),
+            ),
+        ])
+        .with_clock(clock.clone()),
+    );
     let mut config = EngineConfig::new(root);
     config.viewport = Size::new(px(width), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
-    config.network = Some(network);
+    config.storage = Some(storage);
+    config.network = Some(network.clone());
+    config.clock = clock;
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).unwrap();
     app.wait_for("BTC/USDT  ·  Bybit").unwrap();
-    app
+    (app, network)
 }
 
 /// Checks the first results in order, by walking the keyboard's row down
@@ -605,6 +642,183 @@ fn the_connection_panel_previews_under_the_pointer_and_stays_when_pressed() {
 
 const SEARCH: &str = "id:symbol-search";
 const RESULTS: &str = "id:symbol-results";
+/// Where the volumes markets are ranked by are saved.
+const RANKS: &str = "lattice.market-ranks.v1";
+/// Every market, the most traded of both exchanges first.
+const RANKED: [&str; 5] = [
+    "Hyperliquid BTC/USDC PERP USDC-M",
+    "Hyperliquid ETH/USDC PERP USDC-M",
+    "Bybit BTC/USDT PERP USDT-M",
+    "Bybit ETH/USDT PERP USDT-M",
+    "Bybit BTC/USDC PERP USDC-M",
+];
+
+/// Opens the empty search until every exchange has answered, and closes it:
+/// from then on their markets are ranked from the first.
+fn learn_ranks(app: &mut Headless) {
+    app.type_text(SEARCH, "").unwrap();
+    app.wait_until("every exchange answering", WAIT, |screen| {
+        screen.count("role:option") == Ok(7)
+    })
+    .unwrap();
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone(RESULTS, WAIT).unwrap();
+}
+
+#[test]
+fn the_next_launch_ranks_the_search_before_any_statistics_answer() {
+    let start = |storage: &Arc<MemoryStorage>, statistics: &Arc<Mutex<Statistics>>| {
+        let root = nsh_testing::windowed_root::<Shell>();
+        let clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = start_over(root, 1280.0, storage.clone(), statistics, clock).0;
+        // The catalogs arrive.
+        app.run_for(std::time::Duration::from_secs(1)).unwrap();
+        app
+    };
+    let storage = MemoryStorage::new([(RANKS.to_owned(), r#"{"bybit":["#.to_owned())]);
+
+    // What is saved is damaged: a first run like any other, whose ranks
+    // take its place.
+    let mut app = start(&storage, &Arc::default());
+    learn_ranks(&mut app);
+    drop(app);
+    let saved: Value = serde_json::from_str(&storage.entries()[RANKS]).unwrap();
+    assert_eq!(
+        saved["hyperliquid"]["hyperliquid:perp:BTCUSDC"],
+        3_800_000_000_u64
+    );
+
+    // No statistics answer any more, and the list is whole and in order in
+    // the frame it opens in.
+    let silent = Statistics {
+        withheld: vec!["bybit", "hyperliquid"],
+        ..Statistics::default()
+    };
+    let mut app = start(&storage, &Arc::new(Mutex::new(silent)));
+    app.type_text(SEARCH, "").unwrap();
+    assert_eq!(app.screen().count("role:option").unwrap(), 7);
+    assert_results(&mut app, &RANKED);
+}
+
+/// A first run whose search shows Bybit's four markets while Hyperliquid's
+/// statistics are withheld, on a clock the test moves.
+fn start_waiting() -> (Headless, Arc<Mutex<Statistics>>) {
+    let statistics = Arc::new(Mutex::new(Statistics {
+        withheld: vec!["hyperliquid"],
+        ..Statistics::default()
+    }));
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+    let root = nsh_testing::windowed_root::<Shell>();
+    let (mut app, _) = start_over(root, 1280.0, MemoryStorage::new([]), &statistics, clock);
+    app.run_for(std::time::Duration::from_secs(1)).unwrap();
+    app.type_text(SEARCH, "").unwrap();
+    app.wait_until("the first exchange answering", WAIT, |screen| {
+        screen.count("role:option") == Ok(4)
+    })
+    .unwrap();
+    (app, statistics)
+}
+
+/// Hyperliquid's statistics answer, and its three markets show.
+fn answer_the_rest(app: &mut Headless, statistics: &Mutex<Statistics>) {
+    let waiting = std::mem::take(&mut statistics.lock().unwrap().waiting);
+    for (request, reply) in waiting {
+        stub_ferris(request, reply);
+    }
+    app.wait_until("the other exchange answering", WAIT, |screen| {
+        screen.count("role:option") == Ok(7)
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_exchange_that_answers_late_sorts_in_until_the_pointer_moves_over_the_rows() {
+    let row = |label: &str| format!("role:option[{label}]");
+    let bybits = ["Bybit BTC/USDT PERP USDT-M", "Bybit ETH/USDT PERP USDT-M"];
+    // Resting where the list opened under it is no touch, however often the
+    // app is told; moving to another row is.
+    for (moves, first) in [(false, RANKED[0]), (true, bybits[0])] {
+        let (mut app, statistics) = start_waiting();
+        app.hover(&row(bybits[0])).unwrap();
+        app.hover(&row(bybits[0])).unwrap();
+        if moves {
+            app.hover(&row(bybits[1])).unwrap();
+        }
+        // Moves are told once a frame.
+        app.run_for(std::time::Duration::from_millis(100)).unwrap();
+        answer_the_rest(&mut app, &statistics);
+        let rows = app.screen().match_texts("role:option").unwrap();
+        let expected = app.screen().match_texts(&row(first)).unwrap();
+        assert_eq!(rows[0], expected[0], "moves: {moves}");
+    }
+}
+
+#[test]
+fn a_press_as_the_rows_settle_picks_the_row_that_was_drawn() {
+    let frames = std::time::Duration::from_millis(100);
+    let (mut app, statistics) = start_waiting();
+    app.run_for(frames).unwrap();
+    // The rows have changed places, and no frame has shown them yet: the
+    // second one on the user's screen is still Bybit's ETH/USDT.
+    answer_the_rest(&mut app, &statistics);
+    app.press("Hyperliquid ETH/USDC PERP USDC-M").unwrap();
+    app.wait_for("ETH/USDT  ·  Bybit").unwrap();
+
+    // Once they are drawn, a press means what it says.
+    let (mut app, statistics) = start_waiting();
+    app.run_for(frames).unwrap();
+    answer_the_rest(&mut app, &statistics);
+    app.run_for(frames).unwrap();
+    app.press("Hyperliquid ETH/USDC PERP USDC-M").unwrap();
+    app.wait_for("ETH/USDC  ·  Hyperliquid").unwrap();
+}
+
+#[test]
+fn exchanges_that_answer_late_leave_the_keyboards_row_where_it_is() {
+    let (mut app, statistics) = start_waiting();
+    app.press_key("down").unwrap();
+    assert!(app.screen().selected("Bybit ETH/USDT PERP USDT-M").unwrap());
+    let read = app.screen().match_texts("role:option").unwrap();
+
+    // Hyperliquid trades more, and comes after what is being read.
+    answer_the_rest(&mut app, &statistics);
+    assert!(app.screen().selected("Bybit ETH/USDT PERP USDT-M").unwrap());
+    assert_eq!(app.screen().match_texts("role:option").unwrap()[..4], read);
+
+    // Opened again, it is in order.
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone(RESULTS, WAIT).unwrap();
+    app.type_text(SEARCH, "").unwrap();
+    assert_results(&mut app, &RANKED);
+}
+
+#[test]
+fn a_closed_search_asks_for_no_statistics_and_opens_ranked_however_much_later() {
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+    let statistics = Arc::default();
+    let root = nsh_testing::windowed_root::<Shell>();
+    let (mut app, network) = start_over(root, 1280.0, MemoryStorage::new([]), &statistics, clock);
+    learn_ranks(&mut app);
+    let asked = |network: &StubNetwork| {
+        let requests = network.requests();
+        let asked = requests
+            .iter()
+            .filter(|r| r.url.ends_with("/v1/fetchMarketStats"));
+        asked.count()
+    };
+    let before = asked(&network);
+    assert!(before > 0);
+    for _ in 0..20 {
+        app.run_for(std::time::Duration::from_secs(60)).unwrap();
+    }
+    assert_eq!(asked(&network), before);
+
+    // By now nothing keeps the statistics, and new ones do not come.
+    statistics.lock().unwrap().withheld = vec!["bybit", "hyperliquid"];
+    app.type_text(SEARCH, "").unwrap();
+    assert_results(&mut app, &RANKED);
+    assert!(asked(&network) > before, "new ones are asked for");
+}
 
 #[test]
 fn a_market_listed_since_the_catalogs_came_is_found_by_searching_for_it() {
@@ -666,6 +880,7 @@ fn the_results_are_as_wide_as_the_field_in_a_narrow_window() {
 #[test]
 fn a_pick_in_the_search_charts_it_on_the_widgets_linked_to_the_bars_color() {
     let mut app = start_shell();
+    learn_ranks(&mut app);
 
     // The field opens its results when it is typed in: every BTC/USDC, the
     // most traded first, perpetuals before the spot pairs nobody ranks.
@@ -749,20 +964,14 @@ fn a_market_picker_offers_the_markets_the_bar_keeps() {
 fn the_search_lists_the_most_traded_markets_until_something_is_typed() {
     let mut app = start_shell();
 
-    // Focused with nothing typed: every exchange's most traded markets.
+    // Focused with nothing typed: every exchange's most traded markets,
+    // which settle in order as the exchanges answer.
     app.type_text(SEARCH, "").unwrap();
-    app.wait_for(RESULTS).unwrap();
-    app.wait_for("Hyperliquid BTC/USDC PERP USDC-M").unwrap();
-    assert_results(
-        &mut app,
-        &[
-            "Hyperliquid BTC/USDC PERP USDC-M",
-            "Hyperliquid ETH/USDC PERP USDC-M",
-            "Bybit BTC/USDT PERP USDT-M",
-            "Bybit ETH/USDT PERP USDT-M",
-            "Bybit BTC/USDC PERP USDC-M",
-        ],
-    );
+    app.wait_until("every exchange answering", WAIT, |screen| {
+        screen.count("role:option") == Ok(7)
+    })
+    .unwrap();
+    assert_results(&mut app, &RANKED);
     assert_eq!(app.screen().count("role:option").unwrap(), 7);
 
     // An exchange and a pair, in words.

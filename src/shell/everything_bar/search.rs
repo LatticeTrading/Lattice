@@ -8,14 +8,20 @@
 //!   global symbol; nothing in Lattice follows one.)
 //! - The field opens its dropdown when it takes the focus or is typed in.
 //!   With nothing typed the dropdown lists the most traded markets of every
-//!   exchange, each once its volumes are known; typing searches every
-//!   market at once ([`Directory::search`]).
+//!   exchange, by the volumes known last time until the new ones are in (an
+//!   exchange never ranked before, once it has answered); typing searches
+//!   every market at once ([`Directory::search`]). The rows change places
+//!   only at a keystroke or an opening: what arrives while they show goes
+//!   below them, unless they opened before every exchange could be ranked
+//!   and the user has not taken to them yet: moved the pointer over them,
+//!   moved the keyboard's row, scrolled or typed ([`markets::Search`]).
 //! - A pick (a press, or Enter on the keyboard's row, which Up, Down and
 //!   the pointer move) shows the market on every widget linked to the
 //!   bar's color ([`layout::link_market`]), clears the field and closes
-//!   the dropdown. Escape does the last two; a press outside closes it and
-//!   keeps what is typed. While no widget is linked to the bar's color, the
-//!   dropdown says so.
+//!   the dropdown. It is the market the row showed on screen, should the
+//!   rows change places that very moment. Escape does the last two; a press
+//!   outside closes it and keeps what is typed. While no widget is linked to
+//!   the bar's color, the dropdown says so.
 //!
 //! Data: the app's market directory ([`crate::data::Markets`]). The bar
 //! holds a lease on it for as long as it lives, so the catalogs are there
@@ -32,7 +38,10 @@
 //! its type in cells at the far edge. They are a `list` on
 //! [`RowScroll`], so none shows blank.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use nsh_core::{
     element::ImageSrc,
@@ -42,7 +51,11 @@ use nsh_core::{
 };
 
 use crate::{
-    data::{DataServices, Markets, Shared, ferris::CatalogMarket, markets::Directory},
+    data::{
+        DataServices, Markets, Shared,
+        ferris::CatalogMarket,
+        markets::{self, Directory},
+    },
     exchanges, layout,
     link::ActiveLink,
     storage::StoredWorkspace,
@@ -72,6 +85,8 @@ const LOGO: LogoStyle = LogoStyle {
     boxed: false,
 };
 
+/// What a search lists, in order.
+type Listed = Shared<Vec<Rc<CatalogMarket>>>;
 /// What Enter in the field does, which the dropdown says while it shows.
 type Enter = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
@@ -386,31 +401,45 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
     let lease = markets.lease();
     let volumes = lease.rank().release_on_cleanup();
     let directory = lease.offer().release_on_cleanup();
-    // What the list is ranked by: the volumes as they were when the search
-    // last changed, or since completed. A mere refresh of them never moves
-    // the rows under the pointer.
-    let ranking = signal(volumes.get_untracked());
+    // Typing orders the list; what arrives while it shows only adds to it,
+    // once the user has taken to it.
+    let shown = signal(Shared::new(Vec::new()));
+    let listing = Rc::new(RefCell::new(markets::Search::default()));
+    let touch = {
+        let listing = listing.clone();
+        move || listing.borrow_mut().touch()
+    };
     effect(move || {
-        query.with(|_| ());
-        ranking.set(volumes.get_untracked());
-    });
-    effect(move || {
-        let latest = volumes.get();
-        if ranking.with_untracked(|held| held.0.pending() || held.0.is_empty()) {
-            ranking.set(latest);
+        let (typed, directory, volumes) = (query.get(), directory.get(), volumes.get());
+        let found = listing.borrow_mut().follow(&typed, &directory, &volumes.0);
+        if let Some(found) = found {
+            shown.set(Shared(found));
         }
     });
-    let shown = computed(move || {
-        let typed = query.get();
-        directory.with(|directory| {
-            ranking.with(|volumes| Shared::new(directory.0.search(&volumes.0, &typed)))
-        })
+    // The rows as they are on screen, which a press or Enter means: new ones
+    // are there once the frame after the one that draws them begins.
+    let drawn = Rc::new(RefCell::new(None::<Listed>));
+    {
+        let drawn = drawn.clone();
+        effect(move || {
+            let (now, drawn) = (shown.get(), drawn.clone());
+            spawn(async move {
+                next_frame().await;
+                next_frame().await;
+                *drawn.borrow_mut() = Some(now);
+            });
+        });
+    }
+    let on_screen: Rc<dyn Fn(usize) -> Option<Rc<CatalogMarket>>> = Rc::new(move |index| {
+        let drawn = drawn.borrow().clone();
+        let listed = drawn.unwrap_or_else(|| shown.get_untracked());
+        listed.0.get(index).cloned()
     });
     let count = computed(move || shown.with(|shown| shown.0.len()));
     let empty = move || {
         let typed = query.with(|typed| typed.trim().to_owned());
         let waiting = directory.with(|directory| directory.0.loading())
-            || (typed.is_empty() && ranking.with(|volumes| volumes.0.pending()));
+            || (typed.is_empty() && volumes.with(|volumes| volumes.0.pending()));
         if waiting {
             "Loading symbols...".to_owned()
         } else if typed.is_empty() {
@@ -422,19 +451,23 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
 
     let list = element_ref();
     let scroll = RowScroll::new(list, ROW_HEIGHT, move || count.get());
-    // The keyboard's row: the first after every new search or result count.
+    // The keyboard's row: the first after every new search.
     let highlight = signal(0_usize);
-    let reset = computed(move || (query.get(), count.get()));
     effect(move || {
-        reset.with(|_| ());
+        query.with(|_| ());
         highlight.set(0);
         scroll.to(0.0);
     });
+    {
+        let touch = touch.clone();
+        effect(move || {
+            if scroll.scrolled() {
+                touch();
+            }
+        });
+    }
 
-    let pick: Rc<dyn Fn(usize)> = Rc::new(move |index| {
-        let Some(market) = shown.with_untracked(|shown| shown.0.get(index).cloned()) else {
-            return;
-        };
+    let pick: Rc<dyn Fn(&CatalogMarket)> = Rc::new(move |market| {
         let mut state = search.workspace.get_untracked();
         let color = search.link.get_untracked();
         if layout::link_market(&mut state, color, &market.selection) > 0 {
@@ -443,28 +476,39 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
         }
         search.dismiss();
     });
-    let step = move |by: isize| {
-        let count = count.get_untracked();
-        if count == 0 {
-            return;
+    let step = {
+        let touch = touch.clone();
+        move |by: isize| {
+            touch();
+            let count = count.get_untracked();
+            if count == 0 {
+                return;
+            }
+            let next = highlight
+                .get_untracked()
+                .saturating_add_signed(by)
+                .min(count - 1);
+            highlight.set(next);
+            scroll.reveal(next);
         }
-        let next = highlight
-            .get_untracked()
-            .saturating_add_signed(by)
-            .min(count - 1);
-        highlight.set(next);
-        scroll.reveal(next);
     };
     let keys = KeyOptions {
         when: When::Always,
         repeat: true,
         ..KeyOptions::default()
     };
-    on_key_with("down", keys, move |_| step(1));
+    {
+        let step = step.clone();
+        on_key_with("down", keys, move |_| step(1));
+    }
     on_key_with("up", keys, move |_| step(-1));
     {
-        let pick = pick.clone();
-        *enter.borrow_mut() = Some(Rc::new(move || pick(highlight.get_untracked())));
+        let (pick, on_screen) = (pick.clone(), on_screen.clone());
+        *enter.borrow_mut() = Some(Rc::new(move || {
+            if let Some(market) = on_screen(highlight.get_untracked()) {
+                pick(&market);
+            }
+        }));
         cleanup(move || {
             enter.borrow_mut().take();
         });
@@ -473,7 +517,7 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
     let rows = scroll
         .drive(nsh_core::element::list(
             move || count.get(),
-            move |at: Position| row(at, shown, highlight, pick.clone()),
+            move |at: Position| row(at, shown, highlight, on_screen.clone(), pick.clone()),
         ))
         .estimated_item_size(px(ROW_HEIGHT))
         .element_ref(&list)
@@ -486,8 +530,18 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
         0 => MESSAGE_HEIGHT,
         count => (count as f32 * ROW_HEIGHT).min(LIST_HEIGHT),
     };
+    // Where the pointer was over the rows. They may have opened under it, and
+    // it may be told again where it is as they change: only a move is one.
+    let pointer = Cell::new(None::<Point<Points>>);
+    let follow_pointer = move |event: &MouseEvent| {
+        let before = pointer.replace(Some(event.page_position));
+        if before.is_some_and(|before| before != event.page_position) {
+            touch();
+        }
+    };
     view().flex_col().child(failures(directory, markets)).child(
         view()
+            .on_mouse_move(follow_pointer)
             .h(move || px(height()))
             .flex_none()
             .relative()
@@ -511,10 +565,17 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
 /// row has no divider under it.
 fn row(
     at: Position,
-    shown: Memo<Shared<Vec<Rc<CatalogMarket>>>>,
+    shown: Signal<Listed>,
     highlight: Signal<usize>,
-    pick: Rc<dyn Fn(usize)>,
+    on_screen: Rc<dyn Fn(usize) -> Option<Rc<CatalogMarket>>>,
+    pick: Rc<dyn Fn(&CatalogMarket)>,
 ) -> View {
+    // The market a press went down on, whatever the row shows by its release.
+    let aimed = Rc::new(RefCell::new(None::<Rc<CatalogMarket>>));
+    let aim = {
+        let (aimed, on_screen) = (aimed.clone(), on_screen.clone());
+        move |_: &PressEvent| *aimed.borrow_mut() = on_screen(at.index())
+    };
     let market = computed(move || shown.with(|shown| shown.0.get(at.index()).cloned().map(Shared)));
     let field = move |read: fn(&CatalogMarket) -> String| {
         move || market.with(|m| m.as_ref().map(|m| read(&m.0)).unwrap_or_default())
@@ -568,7 +629,14 @@ fn row(
             ..Default::default()
         })
         .on_mouse_enter(move |_: &MouseEvent| highlight.set(at.index()))
-        .on_press(move || pick(at.index()))
+        .on_press_down(aim)
+        .on_press(move || {
+            // An assistive technology presses without a pointer going down.
+            let market = aimed.borrow_mut().take();
+            if let Some(market) = market.or_else(|| on_screen(at.index())) {
+                pick(&market);
+            }
+        })
         .child(
             view()
                 .absolute()
