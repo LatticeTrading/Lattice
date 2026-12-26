@@ -411,7 +411,7 @@ impl OpenOrdersSession {
     pub(super) fn stand(&self, venue: &str) -> Stand {
         match self.trading.access(venue) {
             Access::Locked | Access::Failed(_) => Stand::Off,
-            Access::Resuming => Stand::Checking,
+            Access::Resuming | Access::Unanswered(_) => Stand::Checking,
             Access::Enabling => Stand::Approving,
             Access::Ready => {
                 let arrived = self.reports.arrived().unwrap_or_default();

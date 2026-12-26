@@ -108,6 +108,8 @@ pub(crate) struct Book {
     /// Whether no price is said: a subscription to a context or a best bid
     /// and offer is acknowledged, and nothing follows.
     pub(crate) hushed: bool,
+    /// Whether the connection is lost before it says which agents it lists.
+    pub(crate) unlisted: bool,
 }
 
 /// How `coin` is traded until the account sets it: ten times for ETH, five
@@ -307,6 +309,7 @@ impl Exchange {
             quoted: HashSet::new(),
             hushed: false,
             mishaps: VecDeque::new(),
+            unlisted: false,
         }));
         let script = book.clone();
         let exchange = Self {
@@ -505,6 +508,11 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
         "allMids" => json!({ "BTC": "61012.7", "ETH": "1891.4", "kPEPE": "0.011111" }),
         "clearinghouseState" => account_state(&book),
         "frontendOpenOrders" => Value::Array(book.resting.clone()),
+        "extraAgents" if book.unlisted => {
+            response.error = Some("the connection was lost".to_owned());
+            reply.send(response);
+            return;
+        }
         "extraAgents" => book
             .agent
             .iter()

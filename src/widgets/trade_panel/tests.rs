@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    rc::Rc,
     time::{Duration, SystemTime},
 };
 
@@ -23,7 +24,9 @@ use super::{
 };
 use crate::{
     data::{
+        DataServices,
         ferris::MarketSelection,
+        net::QuerySpec,
         portfolio::{Direction, Leverage, MarginAccount, MarginMode, Position},
         trading::{
             Exits, Instrument, Instruments, OpenOrder, OrderKind, OrderRequest, Placed, Side,
@@ -1015,6 +1018,216 @@ fn trading_stays_enabled_between_runs_while_hyperliquid_lists_the_agent() {
     assert_eq!(again.len(), 1);
     assert_ne!(again[0]["action"]["agentAddress"], agent);
     assert!(third.storage.entries().contains_key(KEPT));
+}
+
+/// [`Fresh`], with what else may happen while Hyperliquid cannot say
+/// whether trading is still enabled, and what an order comes to.
+#[component]
+fn Returning() -> impl IntoElement {
+    let fresh = workspace(None);
+    let services = DataServices::get();
+    let (wallet, trading) = (services.wallet.clone(), services.trading.clone());
+    let (places, hub) = (trading.clone(), services.hyperliquid.queries().clone());
+    let said = signal(String::new());
+    let order = OrderRequest {
+        instrument: "BTC".to_owned(),
+        side: Side::Buy,
+        size: 0.01,
+        kind: OrderKind::Limit {
+            price: 61_000.0,
+            time_in_force: TimeInForce::GoodTilCancelled,
+        },
+        reduce_only: false,
+        exits: Exits::default(),
+    };
+    let control = |label: &'static str, act: Rc<dyn Fn()>| {
+        view()
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .on_press(move || act())
+            .child(text(label))
+    };
+    view()
+        .size_full()
+        .flex_col()
+        .child(control("disconnect", Rc::new(move || wallet.disconnect())))
+        .child(control(
+            "lock",
+            Rc::new(move || trading.disable("hyperliquid")),
+        ))
+        .child(control(
+            "another answer",
+            Rc::new(move || {
+                let hub = hub.clone();
+                spawn(async move {
+                    let answered = hub.get(QuerySpec::new("test", || async { Ok(()) })).await;
+                    answered.expect("it is answered");
+                });
+            }),
+        ))
+        .child(control(
+            "order",
+            Rc::new(move || {
+                let placing = places.place("hyperliquid", order.clone());
+                spawn(async move {
+                    said.set(match placing.await {
+                        Ok(_) => "placed".to_owned(),
+                        Err(error) => error.message,
+                    });
+                });
+            }),
+        ))
+        .child(text(move || format!("the order: {}", said.get())))
+        .child(view().flex_1().min_h(px(0.0)).child(fresh))
+}
+
+/// The app started again after a run that enabled trading, its wallet
+/// connected, with Hyperliquid unable to say whether it still holds.
+fn started_again(exchange: &Exchange) -> Bench {
+    let run = |saved: BTreeMap<String, String>, clock: Clock| {
+        let root = nsh_testing::windowed_root::<Returning>();
+        start_on(root, 1280.0, exchange, saved, clock)
+    };
+    let mut first = run(BTreeMap::new(), Clock::system());
+    enable(&mut first.app);
+    let saved = first.storage.entries();
+    drop(first.app);
+    exchange.book.lock().unwrap().unlisted = true;
+    let mut bench = run(saved, Clock::manual(SystemTime::now()));
+    bench.app.wait_for("the wallet connects").unwrap();
+    bench.app.press("the wallet connects").unwrap();
+    bench.app.run_for(Duration::from_millis(100)).unwrap();
+    assert_eq!(asked(&bench.network, "extraAgents"), 1);
+    bench
+}
+
+/// Runs `app` for `seconds`.
+fn pass(app: &mut Headless, seconds: u64) {
+    app.run_for(Duration::from_secs(seconds)).unwrap();
+}
+
+#[test]
+fn trading_enabled_earlier_resumes_once_hyperliquid_says_it_still_holds() {
+    let exchange = Exchange::new();
+    let Bench {
+        mut app, network, ..
+    } = started_again(&exchange);
+    // It is asked again, ever less often, and says that it is asking.
+    pass(&mut app, 300);
+    let times = asked(&network, "extraAgents");
+    assert!((12..=16).contains(&times), "{times}");
+    let texts = app.screen().texts().join("\n");
+    assert!(
+        texts.contains("Hyperliquid has not said yet whether trading is still enabled"),
+        "{texts}"
+    );
+    // Nothing trades meanwhile.
+    assert!(!app.screen().matches(SEND).unwrap());
+    app.press("order").unwrap();
+    pass(&mut app, 1);
+    let texts = app.screen().texts().join("\n");
+    assert!(texts.contains("the order: Enable trading on"), "{texts}");
+
+    // Once it says so, trading is on: the wallet was asked nothing, only
+    // that question was, and it is asked no more.
+    exchange.book.lock().unwrap().unlisted = false;
+    pass(&mut app, 31);
+    assert!(app.shows("hyperliquid is Ready"));
+    assert!(sent(&network, "exchange").is_empty());
+    let times = asked(&network, "extraAgents");
+    pass(&mut app, 300);
+    assert_eq!(asked(&network, "extraAgents"), times);
+    app.press("order").unwrap();
+    pass(&mut app, 1);
+    assert!(app.shows("the order: placed"));
+}
+
+#[test]
+fn it_is_asked_at_once_when_hyperliquid_is_heard_from_again() {
+    let exchange = Exchange::new();
+    let Bench {
+        mut app, network, ..
+    } = started_again(&exchange);
+    // Until one has just gone unanswered, a while after the last.
+    pass(&mut app, 100);
+    let times = asked(&network, "extraAgents");
+    while asked(&network, "extraAgents") == times {
+        pass(&mut app, 1);
+    }
+    pass(&mut app, 10);
+    let times = asked(&network, "extraAgents");
+    exchange.book.lock().unwrap().unlisted = false;
+    app.press("another answer").unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    assert_eq!(asked(&network, "extraAgents"), times + 1);
+    assert!(app.shows("hyperliquid is Ready"));
+}
+
+#[test]
+fn it_is_asked_no_more_once_it_is_answered_or_nobody_waits_for_it() {
+    let still = |what: &str, act: &dyn Fn(&mut Headless, &Exchange), stands: &str| {
+        let exchange = Exchange::new();
+        let Bench {
+            mut app, network, ..
+        } = started_again(&exchange);
+        pass(&mut app, 5);
+        act(&mut app, &exchange);
+        pass(&mut app, 31);
+        assert!(app.shows(stands), "{what}: {:?}", app.screen().texts());
+        let times = asked(&network, "extraAgents");
+        exchange.book.lock().unwrap().unlisted = false;
+        pass(&mut app, 120);
+        assert_eq!(asked(&network, "extraAgents"), times, "{what}");
+        assert!(app.shows(stands), "{what}");
+        assert!(sent(&network, "exchange").is_empty(), "{what}");
+    };
+    let locked = "hyperliquid is Locked";
+    still(
+        "the agent is not listed any more",
+        &|_, exchange| {
+            let mut book = exchange.book.lock().unwrap();
+            book.agent = None;
+            book.unlisted = false;
+        },
+        locked,
+    );
+    still(
+        "trading is locked",
+        &|app, _| app.press("lock").unwrap(),
+        locked,
+    );
+    still(
+        "the wallet disconnects",
+        &|app, _| app.press("disconnect").unwrap(),
+        locked,
+    );
+    still(
+        "the wallet changes account",
+        &|app, _| app.press("the wallet changes account").unwrap(),
+        locked,
+    );
+}
+
+#[test]
+fn enabling_it_by_hand_meanwhile_leaves_one_asking() {
+    let exchange = Exchange::new();
+    let Bench {
+        mut app, network, ..
+    } = started_again(&exchange);
+    pass(&mut app, 5);
+    // Unanswered too: that is told, and nothing is asked again by itself.
+    let times = asked(&network, "extraAgents");
+    app.press("the account enables trading").unwrap();
+    pass(&mut app, 120);
+    assert_eq!(asked(&network, "extraAgents"), times + 1);
+    assert!(!app.shows("hyperliquid is Ready"));
+    // Answered, what was kept is taken up with no signature.
+    exchange.book.lock().unwrap().unlisted = false;
+    app.press("the account enables trading").unwrap();
+    pass(&mut app, 1);
+    assert_eq!(asked(&network, "extraAgents"), times + 2);
+    assert!(app.shows("hyperliquid is Ready"));
+    assert!(sent(&network, "exchange").is_empty());
 }
 
 const LEVERAGE: &str = "id:trade-panel-leverage";
