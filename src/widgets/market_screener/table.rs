@@ -1119,7 +1119,7 @@ fn text_cell(
             let table = &table.0;
             table
                 .row(at.index())
-                .map(|row| columns::text_of(&table.universe, row, column))
+                .map(|row| columns::text_of(&table.universe, row, column).to_owned())
                 .unwrap_or_default()
         })
     };

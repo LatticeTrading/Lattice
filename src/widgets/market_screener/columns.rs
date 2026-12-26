@@ -8,7 +8,7 @@
 //! values, units and where they came from are in each cell's tooltip
 //! ([`tooltip`]).
 
-use std::{borrow::Cow, cmp::Ordering, fmt::Write as _};
+use std::{borrow::Cow, cmp::Ordering, collections::HashMap, fmt::Write as _, hash::Hash};
 
 use serde::{Serialize, Serializer};
 
@@ -322,10 +322,10 @@ enum Amount<'a> {
     Number(f64),
 }
 
-impl Amount<'_> {
-    fn text(self) -> Cow<'static, str> {
+impl<'a> Amount<'a> {
+    fn text(self) -> Cow<'a, str> {
         match self {
-            Self::Text(text) => Cow::Owned(text.to_owned()),
+            Self::Text(text) => Cow::Borrowed(text),
             Self::Number(number) => Cow::Owned(number.to_string()),
         }
     }
@@ -334,6 +334,32 @@ impl Amount<'_> {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => a.total_cmp(&b),
             (a, b) => format::compare_decimals(&a.text(), &b.text()),
+        }
+    }
+}
+
+/// An amount with the float nearest to it, which tells most apart without
+/// reading their decimals again.
+#[derive(Clone, Copy)]
+struct Figure<'a> {
+    amount: Amount<'a>,
+    near: f64,
+}
+
+impl<'a> Figure<'a> {
+    fn of(amount: Amount<'a>) -> Self {
+        let near = match amount {
+            Amount::Text(text) => format::nearest(text),
+            Amount::Number(number) => number,
+        };
+        Self { amount, near }
+    }
+
+    /// As [`Amount::compare`].
+    fn compare(self, other: Self) -> Ordering {
+        match self.near.partial_cmp(&other.near) {
+            Some(apart @ (Ordering::Less | Ordering::Greater)) => apart,
+            _ => self.amount.compare(other.amount),
         }
     }
 }
@@ -734,14 +760,14 @@ pub(super) fn number_cell(universe: &Universe, row: &Row, column: Column) -> Num
 }
 
 /// A text column's text for `row`.
-pub(super) fn text_of(universe: &Universe, row: &Row, column: Column) -> String {
+pub(super) fn text_of<'a>(universe: &'a Universe, row: &Row, column: Column) -> &'a str {
     let market = universe.market(row);
     match column.kind() {
-        Kind::Exchange => universe.feed(row).label.clone(),
-        Kind::Symbol => market.symbol.clone(),
-        Kind::Quote => market.quote.clone(),
-        Kind::Family => row.family.label().to_owned(),
-        _ => String::new(),
+        Kind::Exchange => &universe.feed(row).label,
+        Kind::Symbol => &market.symbol,
+        Kind::Quote => &market.quote,
+        Kind::Family => row.family.label(),
+        _ => "",
     }
 }
 
@@ -955,12 +981,37 @@ fn detail(universe: &Universe, row: &Row, value: &Metric<'_>) -> String {
     }
 }
 
+/// Where each of `values` comes among the different ones, in the order of
+/// their `key`s: equal values share a place.
+fn places<V: Copy + Eq + Hash, K: Ord>(values: &[V], key: impl Fn(V) -> K) -> Vec<usize> {
+    let mut known: HashMap<V, usize> = HashMap::new();
+    let mut different: Vec<V> = Vec::new();
+    let found: Vec<usize> = values
+        .iter()
+        .map(|&value| {
+            *known.entry(value).or_insert_with(|| {
+                different.push(value);
+                different.len() - 1
+            })
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..different.len()).collect();
+    order.sort_by_cached_key(|&at| key(different[at]));
+    let mut places = vec![0; different.len()];
+    for (place, at) in order.into_iter().enumerate() {
+        places[at] = place;
+    }
+    found.into_iter().map(|at| places[at]).collect()
+}
+
 /// The rows of `universe` (indices) sorted by `sort`.
 ///
 /// A number column sorts within groups of one unit and basis (the groups
 /// in a fixed order), estimated USD volume available before stale, and
 /// rows without a value last, whichever the direction. A text column
 /// sorts by its text. Ties fall back on the scope and market.
+///
+/// What a row sorts by is worked out once, not at each comparison.
 pub(super) fn sort_rows(universe: &Universe, rows: &mut [usize], sort: Sort) {
     let column = sort.column;
     let direct = |ordering: Ordering| {
@@ -970,46 +1021,213 @@ pub(super) fn sort_rows(universe: &Universe, rows: &mut [usize], sort: Sort) {
             ordering
         }
     };
-    let rows_of = &universe.rows;
+    let row = |at: usize| &universe.rows[at];
+    let tie = |a: usize, b: usize| universe.compare_keys(row(a), row(b));
     if !column.numeric() {
-        let texts: Vec<String> = rows_of
+        let texts: Vec<&str> = rows
             .iter()
-            .map(|row| text_of(universe, row, column))
+            .map(|&at| text_of(universe, row(at), column))
             .collect();
-        rows.sort_by(|&a, &b| {
-            direct(format::compare_text(&texts[a], &texts[b]))
-                .then_with(|| universe.compare_keys(&rows_of[a], &rows_of[b]))
-        });
+        let mut keyed: Vec<(usize, usize)> = places(&texts, format::text_key)
+            .into_iter()
+            .zip(rows.iter().copied())
+            .collect();
+        keyed.sort_by(|a, b| direct(a.0.cmp(&b.0)).then_with(|| tie(a.1, b.1)));
+        write_back(rows, keyed);
         return;
     }
-    let metrics: Vec<Metric<'_>> = rows_of
+    let metrics: Vec<Metric<'_>> = rows
         .iter()
-        .map(|row| metric(universe, row, column))
+        .map(|&at| metric(universe, row(at), column))
         .collect();
-    rows.sort_by(|&a, &b| {
-        let (x, y) = (&metrics[a], &metrics[b]);
-        let tie = || universe.compare_keys(&rows_of[a], &rows_of[b]);
-        let (Some(left), Some(right)) = (x.amount, y.amount) else {
-            return match (x.amount, y.amount) {
-                (None, None) => tie(),
-                (None, _) => Ordering::Greater,
-                _ => Ordering::Less,
+    let units: Vec<(&str, &str)> = metrics.iter().map(|m| (&*m.unit, m.basis)).collect();
+    // Without a value; stale (estimated USD volume alone); its unit's place.
+    type Group = (bool, bool, usize);
+    let mut keyed: Vec<((Group, Option<Figure<'_>>), usize)> = metrics
+        .iter()
+        .zip(places(&units, |unit| unit))
+        .zip(rows.iter().copied())
+        .map(|((metric, unit), at)| {
+            let figure = metric.amount.map(Figure::of);
+            let group = match figure {
+                None => (true, false, 0),
+                Some(_) => {
+                    let stale = column == Column::VolumeUsd
+                        && row(at).usd_volume.status != Derived::Available;
+                    (false, stale, unit)
+                }
             };
+            ((group, figure), at)
+        })
+        .collect();
+    keyed.sort_by(|((a_group, a), a_row), ((b_group, b), b_row)| {
+        a_group
+            .cmp(b_group)
+            .then_with(|| match (a, b) {
+                (Some(a), Some(b)) => direct(a.compare(*b)),
+                _ => Ordering::Equal,
+            })
+            .then_with(|| tie(*a_row, *b_row))
+    });
+    write_back(rows, keyed);
+}
+
+/// Writes the rows of `keyed` over `rows`, in their order.
+fn write_back<K>(rows: &mut [usize], keyed: Vec<(K, usize)>) {
+    for (slot, (_, row)) in rows.iter_mut().zip(keyed) {
+        *slot = row;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::data::ferris::universe::{
+        FeedSnap,
+        testing::{RECEIVED, STALE_AFTER, perp, priced, scope, snapshot, with},
+    };
+
+    /// [`sort_rows`] by its definition: each comparison reads both rows.
+    fn sorted_by_definition(universe: &Universe, sort: Sort) -> Vec<usize> {
+        let direct = |ordering: Ordering| match sort.descending {
+            true => ordering.reverse(),
+            false => ordering,
         };
-        if column == Column::VolumeUsd {
-            let (sa, sb) = (rows_of[a].usd_volume.status, rows_of[b].usd_volume.status);
-            if sa != sb {
-                return if sa == Derived::Available {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                };
+        let mut rows: Vec<usize> = (0..universe.rows.len()).collect();
+        rows.sort_by(|&a, &b| {
+            let (a, b) = (&universe.rows[a], &universe.rows[b]);
+            let tie = || universe.compare_keys(a, b);
+            if !sort.column.numeric() {
+                let texts = [a, b].map(|row| text_of(universe, row, sort.column));
+                return direct(format::compare_text(texts[0], texts[1])).then_with(tie);
+            }
+            let (x, y) = (
+                metric(universe, a, sort.column),
+                metric(universe, b, sort.column),
+            );
+            let (Some(left), Some(right)) = (x.amount, y.amount) else {
+                return x.amount.is_none().cmp(&y.amount.is_none()).then_with(tie);
+            };
+            let stale = |row: &Row| {
+                sort.column == Column::VolumeUsd && row.usd_volume.status != Derived::Available
+            };
+            stale(a)
+                .cmp(&stale(b))
+                .then_with(|| (&*x.unit, x.basis).cmp(&(&*y.unit, y.basis)))
+                .then_with(|| direct(left.compare(right)))
+                .then_with(tie)
+        });
+        rows
+    }
+
+    /// A market whose every figure is made of `at`, so rows share some of
+    /// them, write some differently, and lack or outlive others.
+    fn edge(exchange: &str, at: usize) -> Value {
+        const DECIMALS: [&str; 16] = [
+            "0.01",
+            "0.0100",
+            "1e-2",
+            "0",
+            "0.000",
+            "-0.01",
+            "-0.0100",
+            "-1",
+            "1",
+            "100",
+            "1e2",
+            // Told apart by more digits than a float holds.
+            "0.10000000000000000001",
+            "0.10000000000000000002",
+            "0.1",
+            "9007199254740992",
+            "9007199254740993",
+        ];
+        let decimal = |step: usize| DECIMALS[(at * step + at / 5) % DECIMALS.len()];
+        let base = ["BTC", "btc", "ETH", "0G", "Aave", "AAVE"][at % 6];
+        let quote = ["USDT", "USDC", "BTC", "EUR"][at / 2 % 4];
+        let mut market = perp(exchange, base, quote);
+        // As scopes list them: ids apart, symbols the same.
+        market["marketId"] = format!("{:03}", (at * 37) % 101).into();
+        market["settle"] = match at % 7 {
+            0 => json!(base),
+            1 => json!("USDX"),
+            2 => Value::Null,
+            _ => json!(quote),
+        };
+        // Some are past their freshness window by the time they are read.
+        let received = RECEIVED - if at % 8 == 3 { STALE_AFTER } else { 0.0 };
+        for (step, field) in ["markPrice", "lastPrice", "indexPrice"].iter().enumerate() {
+            if !(at + step).is_multiple_of(6) {
+                market = priced(market, field, decimal(step + 3), received);
             }
         }
-        let group = (x.unit.as_ref(), x.basis).cmp(&(y.unit.as_ref(), y.basis));
-        if group != Ordering::Equal {
-            return group;
+        for (step, field) in ["funding", "lastSettledFunding"].iter().enumerate() {
+            if !(at + step).is_multiple_of(4) {
+                let equivalents = json!({
+                    "oneHourPercent": decimal(step + 5), "eightHourPercent": decimal(step + 7),
+                    "oneDayPercent": decimal(step + 9), "annualizedPercent": decimal(step + 11),
+                });
+                let funding = json!({ "rate": "0.1", "equivalents": equivalents });
+                market = with(market, field, funding, received);
+            }
         }
-        direct(left.compare(right)).then_with(tie)
-    });
+        let figure = |step: usize| match at * step % 5 {
+            0 => Value::Null,
+            of => json!([0.0, 1.0, 1.0, 2.5e9, 0.1 + 0.2][of]),
+        };
+        market = with(
+            market,
+            "volume24h",
+            json!({ "baseVolume": figure(1), "quoteVolume": figure(3) }),
+            received,
+        );
+        let interest = json!({ "openInterestAmount": figure(2), "openInterestValue": figure(4) });
+        market = with(market, "openInterest", interest, received);
+        let change = match at % 3 {
+            0 => json!({ "changePercent": (at % 4) as f64 - 1.5 }),
+            1 => json!({ "openPrice": 0.02 }),
+            _ => json!({}),
+        };
+        let mut market = with(market, "priceChange24h", change, received);
+        if at.is_multiple_of(11) {
+            market["fields"]["markPrice"]["state"] = "unavailable".into();
+        }
+        market
+    }
+
+    #[test]
+    fn rows_sort_as_comparing_them_one_by_one_does_by_every_column_both_ways() {
+        let feeds = ["bybit:linear-perp", "aster:perp", "extended:perp"]
+            .into_iter()
+            .enumerate()
+            .map(|(feed, id)| {
+                let scope = scope(id);
+                let exchange = scope.exchange.clone();
+                let markets = (0..70).map(|at| edge(&exchange, at + feed * 3)).collect();
+                FeedSnap::new(scope, Some(snapshot(markets)), None)
+            })
+            .collect();
+        let universe = Universe::build(feeds, RECEIVED + 1_000.0);
+        assert_eq!(universe.rows.len(), 210);
+        // Of what the volume column tells apart, some of each.
+        for status in [Derived::Available, Derived::Stale, Derived::Unavailable] {
+            let of = |row: &&Row| row.usd_volume.status == status;
+            assert!(universe.rows.iter().filter(of).count() > 5, "{status:?}");
+        }
+        for column in ORDER {
+            for descending in [false, true] {
+                let sort = Sort { column, descending };
+                let mut rows: Vec<usize> = (0..universe.rows.len()).collect();
+                sort_rows(&universe, &mut rows, sort);
+                assert_eq!(rows, sorted_by_definition(&universe, sort), "{sort:?}");
+                // A part of the rows, in any order, sorts the same.
+                let mut part: Vec<usize> = (0..universe.rows.len()).rev().step_by(3).collect();
+                rows.retain(|row| part.contains(row));
+                sort_rows(&universe, &mut part, sort);
+                assert_eq!(part, rows, "{sort:?}");
+            }
+        }
+    }
 }

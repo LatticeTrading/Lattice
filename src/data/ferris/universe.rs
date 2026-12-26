@@ -874,3 +874,6 @@ fn edges(universe: &Universe) -> Vec<Edge> {
     }
     edges
 }
+
+#[cfg(test)]
+pub(crate) mod testing;

@@ -294,43 +294,61 @@ pub fn quantity(value: f64) -> String {
     }
 }
 
-/// A decimal's sign, order of magnitude and significant digits, for
-/// [`compare_decimals`].
-fn magnitude(text: &str) -> (i8, i64, String) {
-    let lower = text.trim().to_ascii_lowercase();
-    let (mantissa, power) = lower.split_once('e').unwrap_or((&lower, "0"));
+/// A decimal's sign, its order of magnitude, and its digits from the first
+/// that is not zero, for [`compare_decimals`]. Read in place: nothing is
+/// built.
+fn magnitude(text: &str) -> (i8, i64, impl Iterator<Item = u8> + '_) {
+    let text = text.trim();
+    let (mantissa, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let power: i64 = power.trim_start_matches('+').parse().unwrap_or(0);
-    let negative = mantissa.starts_with('-');
     let unsigned = mantissa.trim_start_matches(['+', '-']);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-    let joined = format!("{whole}{fraction}");
-    let raw = joined.trim_start_matches('0');
-    let digits = raw.trim_end_matches('0');
-    if digits.is_empty() {
-        return (0, 0, String::new());
-    }
+    let digits = || {
+        whole
+            .bytes()
+            .chain(fraction.bytes())
+            .map(|digit| digit.to_ascii_lowercase())
+    };
+    let zeros = digits().take_while(|digit| *digit == b'0').count();
+    let significant = whole.len() + fraction.len() - zeros;
+    let sign = match (significant, mantissa.starts_with('-')) {
+        (0, _) => 0,
+        (_, true) => -1,
+        (_, false) => 1,
+    };
     let order = power
-        .saturating_add(raw.len() as i64)
+        .saturating_add(significant as i64)
         .saturating_sub(fraction.len() as i64);
-    (if negative { -1 } else { 1 }, order, digits.to_owned())
+    (sign, order, digits().skip(zeros))
 }
 
 /// Compares two decimal strings exactly, exponents included, without
 /// rounding through a float (the old app's `compareScreenerDecimals`).
 pub fn compare_decimals(left: &str, right: &str) -> Ordering {
-    let (a_sign, a_order, a_digits) = magnitude(left);
-    let (b_sign, b_order, b_digits) = magnitude(right);
+    // Most that are equal are written the same.
+    if left == right {
+        return Ordering::Equal;
+    }
+    let (a_sign, a_order, mut a_digits) = magnitude(left);
+    let (b_sign, b_order, mut b_digits) = magnitude(right);
     if a_sign != b_sign {
         return a_sign.cmp(&b_sign);
     }
     if a_sign == 0 {
         return Ordering::Equal;
     }
-    let size = a_digits.len().max(b_digits.len());
-    let pad = |digits: &str| format!("{digits:0<size$}");
-    let unsigned = a_order
-        .cmp(&b_order)
-        .then_with(|| pad(&a_digits).cmp(&pad(&b_digits)));
+    let unsigned = a_order.cmp(&b_order).then_with(|| {
+        // The shorter one goes on in zeros.
+        loop {
+            match (a_digits.next(), b_digits.next()) {
+                (None, None) => return Ordering::Equal,
+                (a, b) => match a.unwrap_or(b'0').cmp(&b.unwrap_or(b'0')) {
+                    Ordering::Equal => {}
+                    apart => return apart,
+                },
+            }
+        }
+    });
     if a_sign < 0 {
         unsigned.reverse()
     } else {
@@ -338,14 +356,37 @@ pub fn compare_decimals(left: &str, right: &str) -> Ordering {
     }
 }
 
+/// The float nearest to a decimal string, to sort many of them by: two
+/// that differ are in the order [`compare_decimals`] gives, and two that do
+/// not may still be apart, which only it can tell. NaN, which compares with
+/// nothing, for text whose float could mislead: no decimal, or one past
+/// what a float holds.
+pub fn nearest(text: &str) -> f64 {
+    let text = text.trim();
+    match text.parse::<f64>() {
+        Ok(near) if near == 0.0 && text.contains(['e', 'E']) => f64::NAN,
+        Ok(near) if near.is_finite() => near,
+        _ => f64::NAN,
+    }
+}
+
 /// Text in a reader's order: letters regardless of case first, then case.
 /// Each character is folded to lower case as the two are read, so nothing
 /// is built to compare them.
 pub fn compare_text(left: &str, right: &str) -> Ordering {
-    fn fold(text: &str) -> impl Iterator<Item = char> {
-        text.chars().flat_map(char::to_lowercase)
-    }
-    fold(left).cmp(fold(right)).then_with(|| left.cmp(right))
+    folded(left)
+        .cmp(folded(right))
+        .then_with(|| left.cmp(right))
+}
+
+fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
+}
+
+/// What sorts texts as [`compare_text`] does, to sort many of them by: each
+/// is folded once.
+pub fn text_key(text: &str) -> (String, &str) {
+    (folded(text).collect(), text)
 }
 
 /// The date of the day `days` after 1970-01-01: its year, month (1 to 12)
@@ -388,6 +429,131 @@ pub fn iso_time(ms: Option<f64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`compare_decimals`] spelled out: each decimal's significant digits,
+    /// written to one length.
+    fn compared_in_full(left: &str, right: &str) -> Ordering {
+        fn magnitude(text: &str) -> (i8, i64, String) {
+            let lower = text.trim().to_ascii_lowercase();
+            let (mantissa, power) = lower.split_once('e').unwrap_or((&lower, "0"));
+            let power: i64 = power.trim_start_matches('+').parse().unwrap_or(0);
+            let unsigned = mantissa.trim_start_matches(['+', '-']);
+            let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+            let joined = format!("{whole}{fraction}");
+            let raw = joined.trim_start_matches('0');
+            let digits = raw.trim_end_matches('0');
+            if digits.is_empty() {
+                return (0, 0, String::new());
+            }
+            let order = power + raw.len() as i64 - fraction.len() as i64;
+            let sign = if mantissa.starts_with('-') { -1 } else { 1 };
+            (sign, order, digits.to_owned())
+        }
+        let ((a, a_order, a_digits), (b, b_order, b_digits)) = (magnitude(left), magnitude(right));
+        let size = a_digits.len().max(b_digits.len());
+        let unsigned = a_order
+            .cmp(&b_order)
+            .then_with(|| format!("{a_digits:0<size$}").cmp(&format!("{b_digits:0<size$}")));
+        a.cmp(&b).then(match a {
+            0 => Ordering::Equal,
+            ..0 => unsigned.reverse(),
+            _ => unsigned,
+        })
+    }
+
+    #[test]
+    fn decimals_compare_exactly_and_their_floats_never_contradict_it() {
+        let decimals = [
+            "0",
+            "0.0",
+            "-0",
+            "0e5",
+            "00.000",
+            "1",
+            "1.0",
+            "+1",
+            "01.00",
+            "1e0",
+            "10e-1",
+            "0.1e1",
+            "100",
+            "1e2",
+            "1E+2",
+            "0.01",
+            "0.01000",
+            "1e-2",
+            ".01",
+            "-0.01",
+            "-0.0100",
+            "-1",
+            "-2",
+            // More digits than a float holds.
+            "0.1",
+            "0.10000000000000000001",
+            "0.10000000000000000002",
+            "9007199254740992",
+            "9007199254740993",
+            "9007199254740993.0",
+            "-9007199254740993",
+            "123456789.123456789123",
+            "123456789.123456789124",
+            // Past what a float reaches, either way.
+            "1e400",
+            "1e401",
+            "-1e400",
+            "1e-400",
+            "1e-401",
+            "-1e-400",
+            "1e-99999999999999999999",
+            "1e99999999999999999999",
+            // No decimals.
+            "",
+            ".",
+            "-",
+            " 1 ",
+            "nan",
+            "NaN",
+            "inf",
+            "-inf",
+            "infinity",
+            "--5",
+            "1.2.3",
+            "abc",
+            "ABC",
+            "1e",
+            "e5",
+        ];
+        for left in decimals {
+            for right in decimals {
+                let exact = compared_in_full(left, right);
+                assert_eq!(compare_decimals(left, right), exact, "{left:?} {right:?}");
+                match nearest(left).partial_cmp(&nearest(right)) {
+                    None | Some(Ordering::Equal) => {}
+                    Some(near) => assert_eq!(near, exact, "the floats of {left:?} {right:?}"),
+                }
+            }
+        }
+        // An ordinary figure is told by its float.
+        assert_eq!(nearest(" -0.0125 "), -0.0125);
+        assert_eq!(nearest("0.0"), 0.0);
+    }
+
+    #[test]
+    fn texts_sort_by_their_keys_as_they_compare() {
+        let texts = [
+            "btc", "BTC", "Btc", "ETH/USDT", "eth/usdc", "", "ß", "SS", "ΑΣ", "ας", "ασ", "İ", "i",
+            "0G", "_",
+        ];
+        for left in texts {
+            for right in texts {
+                assert_eq!(
+                    text_key(left).cmp(&text_key(right)),
+                    compare_text(left, right),
+                    "{left:?} {right:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn large_dollar_amounts_are_written_short_in_four_figures() {
