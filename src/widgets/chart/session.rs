@@ -48,7 +48,10 @@ pub(super) enum Status {
     LoadingHistory,
     NoHistory,
     HistoryUnavailable,
+    RetryingHistory,
     LiveOnly,
+    LiveMeanwhile,
+    CatchingUp,
     WaitingForTicks,
     Unavailable,
 }
@@ -61,7 +64,10 @@ impl Status {
             Self::LoadingHistory => "Loading historical candles...",
             Self::NoHistory => "No historical candles available; waiting for live data...",
             Self::HistoryUnavailable => "Historical fetch unavailable; waiting for candles...",
+            Self::RetryingHistory => "Historical candles did not load; trying again...",
             Self::LiveOnly => "Showing live candles; historical candles unavailable",
+            Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
+            Self::CatchingUp => "Loading the candles missed while disconnected...",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -122,6 +128,8 @@ impl Ticks {
             self.taken.set(Some(newest));
             // The feed keeps its prints in time order, so these are too.
             let mut bars = self.bars.borrow_mut();
+            // What a cut left out comes late, among the ticks kept.
+            let oldest = bars.first().map(|kept| kept.time);
             for row in fresh {
                 // A forced print may have no price: it is no tick.
                 let Some(price) = row
@@ -133,7 +141,7 @@ impl Ticks {
                 };
                 let time = row.trade.timestamp / 1_000.0;
                 let at = bars.partition_point(|kept| kept.time <= time);
-                if at == bars.len() {
+                if at == bars.len() || oldest.is_some_and(|oldest| time > oldest) {
                     self.appended.set(self.appended.get() + 1);
                 }
                 bars.insert(
@@ -245,8 +253,12 @@ impl Source {
             };
         };
         if !empty {
-            return if feed.history_failed() {
+            return if feed.history_denied() {
                 Status::LiveOnly
+            } else if feed.history_failed() {
+                Status::LiveMeanwhile
+            } else if feed.catching_up() {
+                Status::CatchingUp
             } else {
                 Status::Ready
             };
@@ -255,8 +267,10 @@ impl Source {
             Status::LoadingHistory
         } else if feed.failed() {
             Status::Unavailable
-        } else if feed.history_failed() {
+        } else if feed.history_denied() {
             Status::HistoryUnavailable
+        } else if feed.history_failed() {
+            Status::RetryingHistory
         } else {
             Status::NoHistory
         }

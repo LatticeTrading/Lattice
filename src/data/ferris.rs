@@ -69,6 +69,8 @@ pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;
+#[cfg(test)]
+mod comeback;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
@@ -83,7 +85,9 @@ pub mod trades;
 pub mod universe;
 mod venues;
 
-use std::{rc::Rc, time::Duration};
+use std::{fmt, rc::Rc, sync::Arc, time::Duration};
+
+use nsh_core::websocket::WebSocketTransport;
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -107,8 +111,8 @@ pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
-    ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket,
-    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase,
+    ApiError, FeedHubs, HttpClient, HttpOptions, Pace, Queries, QuerySpec, Request, SharedSocket,
+    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, platform_transport,
 };
 
 /// The production API.
@@ -117,7 +121,7 @@ pub const PRODUCTION_HTTP: &str = "https://api.latticeterminal.com";
 pub const PRODUCTION_WS: &str = "wss://api.latticeterminal.com/v1/ws";
 
 /// Where Ferris is and how long to wait for it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FerrisConfig {
     /// The HTTP origin.
     pub http_base: String,
@@ -125,6 +129,25 @@ pub struct FerrisConfig {
     pub ws_url: String,
     /// The default deadline for one request (headers and body).
     pub request_timeout: Duration,
+    /// A stand-in for the platform's WebSocket stack (a test's).
+    pub(crate) transport: Option<Arc<dyn WebSocketTransport>>,
+}
+
+impl fmt::Debug for FerrisConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let transport = if self.transport.is_some() {
+            "a stand-in"
+        } else {
+            "the platform's"
+        };
+        formatter
+            .debug_struct("FerrisConfig")
+            .field("http_base", &self.http_base)
+            .field("ws_url", &self.ws_url)
+            .field("request_timeout", &self.request_timeout)
+            .field("transport", &transport)
+            .finish()
+    }
 }
 
 impl FerrisConfig {
@@ -133,6 +156,7 @@ impl FerrisConfig {
             http_base: PRODUCTION_HTTP.to_owned(),
             ws_url: PRODUCTION_WS.to_owned(),
             request_timeout: Duration::from_secs(15),
+            transport: None,
         }
     }
 
@@ -208,6 +232,8 @@ pub struct Ferris {
     socket: SharedSocket<FerrisProtocol>,
     queries: Queries,
     feeds: FeedHubs,
+    /// What the streams missed while they were cut goes out by.
+    catching_up: Rc<Pace>,
 }
 
 impl Ferris {
@@ -230,9 +256,10 @@ impl Ferris {
                 "the Ferris WebSocket URL must be ws: or wss:",
             ));
         }
-        let socket = SharedSocket::new(
+        let socket = SharedSocket::with_transport(
             FerrisProtocol,
             SocketConfig::new(ws.as_str()),
+            config.transport.clone().unwrap_or_else(platform_transport),
             status,
             "ferris.socket",
             "Ferris realtime",
@@ -244,6 +271,7 @@ impl Ferris {
             socket,
             queries,
             feeds: FeedHubs::default(),
+            catching_up: Rc::default(),
         })
     }
 
@@ -342,15 +370,26 @@ impl Ferris {
         self.socket.subscribe(topic, on_message)
     }
 
-    /// [`Self::subscribe`], also told the topic's phase as it changes.
+    /// [`Self::subscribe`], also told the topic's phase as it changes. A
+    /// topic the server took says Ferris is there, so the requests an
+    /// outage left unanswered are asked again ([`Queries::reachable`]).
     pub fn subscribe_with_phase(
         &self,
         topic: FerrisTopic,
         on_message: impl Fn(&FerrisPush) + 'static,
         on_phase: impl Fn(TopicPhase) + 'static,
     ) -> Subscription {
+        // Weakly: the socket holds this, and the client holds the socket.
+        let queries = self.queries.downgrade();
         self.socket
-            .subscribe_with_phase(topic, on_message, on_phase)
+            .subscribe_with_phase(topic, on_message, move |phase| {
+                if matches!(phase, TopicPhase::Subscribed | TopicPhase::Live)
+                    && let Some(queries) = queries.upgrade()
+                {
+                    queries.reachable();
+                }
+                on_phase(phase);
+            })
     }
 
     /// Its sources in full, as they stand now, in the order the connection

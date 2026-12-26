@@ -366,6 +366,7 @@ fn print(sequence: u64, ago: f64, side: Side, price: f64, amount: f64) -> Rc<Tra
             forced: None,
         },
         sequence,
+        live: true,
     })
 }
 

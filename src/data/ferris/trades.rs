@@ -17,8 +17,16 @@
 //! arrivals over the last five seconds for the trades-per-second rate.
 //! Ids alone cannot drop the prints the snapshot and the stream both carry
 //! around the moment the feed starts: some venues number a print
-//! differently in each. So the two meet at a [`Seam`] in time, and each
+//! differently in each. So the two meet at a [`Seams`] in time, and each
 //! side only adds the prints on its side of it.
+//!
+//! A stream that was cut leaves out what printed meanwhile. Once it is back
+//! the feed asks for the last [`REFILL`] prints (a venue may give fewer) and
+//! adds those that fall in the gap: one request per feed, many feeds one
+//! after another ([`Pace`](crate::data::net::Pace)). What printed in a gap
+//! longer than that reaches back is not to be had. A snapshot that fails is
+//! asked for again a few times, and whenever the stream comes back.
+//!
 //! Each lease's `on_change` hears every change; it runs in the socket's
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
@@ -32,7 +40,7 @@
 //! column.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
     rc::Rc,
     time::Duration,
@@ -45,10 +53,19 @@ use super::{
     Availability, Channel, Ferris, FerrisPush, MarketKey, MarketSelection, Operation, Requirement,
     RestTarget,
 };
-use crate::data::net::{FeedLease, FeedNode, TaskHandle, TopicPhase};
+use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase, backoff};
 
 /// The prints a feed keeps, and the snapshot it asks for.
 pub const MAX_ROWS: usize = 200;
+/// The prints asked for to fill a gap.
+const REFILL: usize = 1_000;
+/// How often a snapshot is asked for at most, until the stream comes back
+/// again, and the longest wait between two tries: the prints it would bring
+/// are soon older than the ones that streamed meanwhile.
+const TRIES: u32 = 5;
+const RETRY: Duration = Duration::from_secs(8);
+/// The gaps remembered while no snapshot fills them.
+const MAX_GAPS: usize = 8;
 /// The ids a feed remembers to drop repeats.
 const MAX_SEEN: usize = 5_000;
 /// The window the trades-per-second rate counts arrivals over.
@@ -189,9 +206,11 @@ fn span(trades: &[Trade]) -> Option<(f64, f64)> {
 pub struct TradeRow {
     pub trade: Trade,
     pub sequence: u64,
+    /// It streamed as it printed; else it was fetched, whenever it printed.
+    pub live: bool,
 }
 
-/// Where the snapshot meets the live stream.
+/// Where a snapshot meets the live stream.
 ///
 /// Both carry the prints of the moment the feed starts (it subscribes,
 /// then fetches), and ids cannot always tell they are the same prints: on
@@ -199,39 +218,100 @@ pub struct TradeRow {
 /// Aster's the reverse, and Phoenix numbers a snapshot print by its
 /// transaction signature and a live one by a sequence number (checked live
 /// 2026-11-13; Bybit, Hyperliquid, Apex, KuCoin and Bitfinex share ids).
-/// So whichever side brings prints first keeps them, and the other only
-/// adds the prints beyond it: a snapshot after the stream adds what is
-/// older than the first live print, a stream after the snapshot adds what
-/// is newer than its newest. Ids still drop repeats within each side.
-#[derive(Clone, Copy, Debug)]
-enum Seam {
-    /// Neither side has brought a print yet.
-    Open,
-    /// Live prints came first; the oldest of the first frame printed then.
-    LiveFrom(f64),
-    /// The snapshot came first; its newest print printed then.
-    SnapshotTo(f64),
+/// So a snapshot only adds what falls in a [`Gap`] of the stream: before
+/// its first print, or between the last one before a cut and the first one
+/// after it. Whichever side brings prints first keeps them: a stream after
+/// the snapshot adds what is newer than its newest. Ids still drop repeats
+/// within each side, and where the two are seen to share ids they decide at
+/// the very edges.
+#[derive(Debug)]
+struct Seams {
+    /// What the stream left out, oldest first; the last is still open while
+    /// it has not spoken since.
+    gaps: Vec<Gap>,
+    /// The newest print of a snapshot that came before the stream spoke.
+    snapshot_to: Option<f64>,
 }
 
-impl Seam {
-    /// Whether a print at `timestamp` from the stream (`live`) or the
-    /// snapshot is beyond what the other side already brought.
-    fn admits(self, timestamp: f64, live: bool) -> bool {
-        match (self, live) {
-            (Self::LiveFrom(from), false) => timestamp < from,
-            (Self::SnapshotTo(to), true) => timestamp > to,
-            _ => true,
+/// A time the stream said nothing of, in Unix milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    /// The last live print before it: minus infinity before the first.
+    after: f64,
+    /// The first one after it: infinity until there is one.
+    before: f64,
+}
+
+impl Gap {
+    const fn from(after: f64) -> Self {
+        Self {
+            after,
+            before: f64::INFINITY,
         }
     }
 
-    /// The seam once a side brought prints printed `oldest` to `newest`:
-    /// set by the first side to bring any, then fixed.
-    fn after(self, live: bool, oldest: f64, newest: f64) -> Self {
-        match self {
-            Self::Open if live => Self::LiveFrom(oldest),
-            Self::Open => Self::SnapshotTo(newest),
-            fixed => fixed,
+    fn is_open(self) -> bool {
+        self.before == f64::INFINITY
+    }
+}
+
+impl Default for Seams {
+    /// Neither side has brought a print yet.
+    fn default() -> Self {
+        Self {
+            gaps: vec![Gap::from(f64::NEG_INFINITY)],
+            snapshot_to: None,
         }
+    }
+}
+
+impl Seams {
+    /// The stream was cut, `newest` its last print kept.
+    fn cut(&mut self, newest: Option<f64>) {
+        self.snapshot_to = None;
+        // Cut again before it spoke: the same gap goes on.
+        if self.gaps.last().is_some_and(|gap| gap.is_open()) {
+            return;
+        }
+        self.gaps
+            .push(Gap::from(newest.unwrap_or(f64::NEG_INFINITY)));
+        let extra = self.gaps.len().saturating_sub(MAX_GAPS);
+        self.gaps.drain(..extra);
+    }
+
+    /// Whether a print the stream brings is beyond the snapshot's.
+    fn admits_live(&self, at: f64) -> bool {
+        self.snapshot_to.is_none_or(|to| at > to)
+    }
+
+    /// The stream brought prints, the oldest of them printed at `oldest`.
+    fn streamed(&mut self, oldest: f64) {
+        if let Some(gap) = self.gaps.last_mut().filter(|gap| gap.is_open()) {
+            gap.before = oldest;
+        }
+    }
+
+    /// Whether a snapshot's print falls in a gap, or, where `edges` are for
+    /// the ids to decide, on the edge of one.
+    fn admits_fetched(&self, at: f64, edges: bool) -> bool {
+        self.gaps.iter().any(|gap| {
+            (at > gap.after && at < gap.before) || (edges && (at == gap.after || at == gap.before))
+        })
+    }
+
+    /// A snapshot came, its newest print printed at `newest`: what it does
+    /// not have of the gaps no later one has.
+    fn filled(&mut self, newest: Option<f64>) {
+        if self.gaps.last().is_some_and(|gap| gap.is_open()) {
+            self.snapshot_to = newest;
+        }
+        self.gaps.clear();
+    }
+
+    /// Whether a gap between live prints is to be filled, not only what was
+    /// before the first.
+    fn refills(&self) -> bool {
+        self.gaps.iter().any(|gap| gap.after.is_finite())
     }
 }
 
@@ -244,7 +324,11 @@ struct State {
     /// When each live print arrived (Unix ms), oldest first.
     arrivals: VecDeque<f64>,
     sequence: u64,
-    seam: Seam,
+    seams: Seams,
+    /// The topic streams: the server took it, on the connection there is.
+    streaming: bool,
+    /// The market's exchange publishes no trade history: never asked.
+    denied: bool,
     /// No snapshot and no print yet, for at most [`LOADING_FOR`].
     loading: bool,
     /// The server refused the topic, or it could not be made.
@@ -265,8 +349,9 @@ impl State {
         }
     }
 
-    /// Keeps `trade` unless it was seen; true when kept.
-    fn keep(&mut self, trade: Trade) -> bool {
+    /// Keeps `trade` unless it was seen; true when kept. The oldest go
+    /// beyond [`MAX_ROWS`] with [`Self::trim`].
+    fn keep(&mut self, trade: Trade, live: bool) -> bool {
         let identity = trade.identity();
         if !self.seen.insert(identity.clone()) {
             return false;
@@ -280,6 +365,7 @@ impl State {
         let row = Rc::new(TradeRow {
             trade,
             sequence: self.sequence,
+            live,
         });
         self.sequence += 1;
         // In time order; a live print almost always goes at the end.
@@ -289,10 +375,13 @@ impl State {
             .rposition(|kept| kept.trade.timestamp <= row.trade.timestamp)
             .map_or(0, |before| before + 1);
         self.rows.insert(at, row);
-        if self.rows.len() > MAX_ROWS {
-            self.rows.pop_front();
-        }
         true
+    }
+
+    /// Lets go of the oldest prints beyond [`MAX_ROWS`].
+    fn trim(&mut self) {
+        let extra = self.rows.len().saturating_sub(MAX_ROWS);
+        self.rows.drain(..extra);
     }
 }
 
@@ -302,16 +391,22 @@ type Feed = FeedNode<MarketKey, Prints>;
 /// What a market's feed keeps: the market, its buffer and status, and what
 /// streams into them.
 struct Prints {
+    ferris: Ferris,
     market: MarketSelection,
     state: RefCell<State>,
     subscription: RefCell<Option<super::Subscription>>,
-    /// The snapshot and the loading deadline.
-    tasks: RefCell<Vec<TaskHandle>>,
+    /// The task that asks for the snapshot until it comes, while it does,
+    /// and whether it only waits to ask again.
+    asking: RefCell<Option<TaskHandle>>,
+    waiting: Cell<bool>,
+    /// The loading deadline.
+    deadline: RefCell<Option<TaskHandle>>,
 }
 
 impl Prints {
-    fn new(market: &MarketSelection) -> Self {
+    fn new(ferris: &Ferris, market: &MarketSelection) -> Self {
         Self {
+            ferris: ferris.clone(),
             market: market.clone(),
             state: RefCell::new(State {
                 rows: VecDeque::new(),
@@ -319,20 +414,24 @@ impl Prints {
                 seen_order: VecDeque::new(),
                 arrivals: VecDeque::new(),
                 sequence: 0,
-                seam: Seam::Open,
+                seams: Seams::default(),
+                streaming: false,
+                denied: false,
                 loading: true,
                 failed: false,
             }),
             subscription: RefCell::new(None),
-            tasks: RefCell::new(Vec::new()),
+            asking: RefCell::new(None),
+            waiting: Cell::new(false),
+            deadline: RefCell::new(None),
         }
     }
 }
 
 /// Starts a new feed: subscribes to its market's topic, asks for the
 /// snapshot, and sets the loading deadline.
-fn start(ferris: &Ferris, feed: &Rc<Feed>) {
-    let market = &feed.state().market;
+fn start(feed: &Rc<Feed>) {
+    let Prints { ferris, market, .. } = feed.state();
     let label = format!("{} {}", market.exchange, market.request_symbol);
     match market.topic(Channel::Trades) {
         Ok(topic) => {
@@ -341,7 +440,7 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
                 topic,
                 move |push: &FerrisPush| {
                     if let Some(feed) = on_data.upgrade() {
-                        receive(&feed, push.data(), true);
+                        receive(&feed, push.data());
                     }
                 },
                 move |phase| {
@@ -359,66 +458,121 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
             state.failed = true;
         }
     }
-    let snapshot = {
-        let (ferris, weak, market) = (ferris.clone(), Rc::downgrade(feed), market.clone());
-        TaskHandle::spawn(async move {
-            let Some(payload) = snapshot(&ferris, &market, &label).await else {
-                if let Some(feed) = weak.upgrade() {
-                    settle(&feed);
-                }
-                return;
-            };
-            if let Some(feed) = weak.upgrade() {
-                receive(&feed, &payload, false);
-            }
-        })
-    };
-    let deadline = {
-        let weak = Rc::downgrade(feed);
-        TaskHandle::spawn(async move {
-            timer(LOADING_FOR).await;
-            if let Some(feed) = weak.upgrade() {
-                settle(&feed);
-            }
-        })
-    };
-    feed.state().tasks.borrow_mut().extend([snapshot, deadline]);
+    ask(feed);
+    let weak = Rc::downgrade(feed);
+    let deadline = TaskHandle::spawn(async move {
+        timer(LOADING_FOR).await;
+        if let Some(feed) = weak.upgrade() {
+            settle(&feed);
+        }
+    });
+    *feed.state().deadline.borrow_mut() = Some(deadline);
 }
 
-/// Takes in a snapshot (`live: false`) or a live frame's prints, the ones
-/// beyond the [`Seam`].
-fn receive(feed: &Feed, payload: &Value, live: bool) {
+/// Asks for the snapshot that fills what the stream left out, up to
+/// [`TRIES`] times, unless a request for it is out or nothing is left out.
+fn ask(feed: &Rc<Feed>) {
+    let prints = feed.state();
+    let first = {
+        let state = prints.state.borrow();
+        let busy = prints.asking.borrow().is_some() && !prints.waiting.get();
+        if busy || state.denied || state.seams.gaps.is_empty() {
+            return;
+        }
+        // A list just opened is not kept waiting.
+        !state.streaming && !state.seams.refills()
+    };
+    prints.waiting.set(false);
+    let (ferris, market) = (prints.ferris.clone(), prints.market.clone());
+    let weak = Rc::downgrade(feed);
+    let task = TaskHandle::spawn(async move {
+        let label = format!("{} {}", market.exchange, market.request_symbol);
+        let mut most = REFILL;
+        for tries in 1..=TRIES {
+            if !first || tries > 1 {
+                ferris.catching_up.turn().await;
+            }
+            let Some(refills) = weak
+                .upgrade()
+                .map(|feed| feed.state().state.borrow().seams.refills())
+            else {
+                return;
+            };
+            let limit = if refills { most } else { MAX_ROWS };
+            let asked = snapshot(&ferris, &market, limit, &label).await;
+            let Some(feed) = weak.upgrade() else {
+                return;
+            };
+            match asked {
+                Ok(payload) => {
+                    done(&feed);
+                    fill(&feed, &payload);
+                    return;
+                }
+                Err(Missing::Denied) => {
+                    feed.state().state.borrow_mut().denied = true;
+                    break;
+                }
+                // A venue may refuse to give so many at once.
+                Err(Missing::Failed { outage: false }) => most = MAX_ROWS,
+                Err(Missing::Failed { outage: true }) => {}
+            }
+            settle(&feed);
+            if tries < TRIES {
+                feed.state().waiting.set(true);
+                drop(feed);
+                timer(backoff(tries, RETRY)).await;
+                if let Some(feed) = weak.upgrade() {
+                    feed.state().waiting.set(false);
+                }
+            }
+        }
+        if let Some(feed) = weak.upgrade() {
+            done(&feed);
+            settle(&feed);
+        }
+    });
+    let ended = prints.asking.borrow_mut().replace(task);
+    drop(ended);
+}
+
+/// Nothing is asked for any more: the task that did ends, or is ended.
+fn done(feed: &Feed) {
+    let prints = feed.state();
+    prints.waiting.set(false);
+    let ended = prints.asking.borrow_mut().take();
+    drop(ended);
+}
+
+/// The prints in `payload`, a print without a time being of `now`.
+fn read(payload: &Value, now: f64) -> Vec<Trade> {
+    trades_in(payload)
+        .iter()
+        .filter_map(|trade| Trade::from_value(trade, now))
+        .collect()
+}
+
+/// Takes in a live frame's prints, those beyond the snapshot's.
+fn receive(feed: &Feed, payload: &Value) {
     let now = unix_ms();
     let changed = {
         let mut state = feed.state().state.borrow_mut();
         // Only live data says the topic streams; a snapshot does not.
-        let mut changed = state.loading || (live && state.failed);
+        let mut changed = state.loading || state.failed;
         state.loading = false;
-        if live {
-            state.failed = false;
+        state.failed = false;
+        let trades = read(payload, now);
+        if let Some((oldest, _)) = span(&trades) {
+            state.seams.streamed(oldest);
         }
-        let trades: Vec<Trade> = trades_in(payload)
-            .iter()
-            .filter_map(|trade| Trade::from_value(trade, now))
-            .collect();
-        let seam = state.seam;
-        if let Some((oldest, newest)) = span(&trades) {
-            state.seam = seam.after(live, oldest, newest);
-        }
-        for trade in trades
-            .into_iter()
-            .filter(|trade| seam.admits(trade.timestamp, live))
-        {
-            if state.keep(trade) {
+        for trade in trades {
+            if state.seams.admits_live(trade.timestamp) && state.keep(trade, true) {
+                state.trim();
                 changed = true;
-                if live {
-                    state.arrivals.push_back(now);
-                }
+                state.arrivals.push_back(now);
             }
         }
-        if live {
-            state.prune_arrivals(now);
-        }
+        state.prune_arrivals(now);
         changed
     };
     if changed {
@@ -426,10 +580,49 @@ fn receive(feed: &Feed, payload: &Value, live: bool) {
     }
 }
 
-fn phase_changed(feed: &Feed, phase: TopicPhase) {
+/// Takes in a snapshot's prints, those the stream left out.
+fn fill(feed: &Feed, payload: &Value) {
     let changed = {
         let mut state = feed.state().state.borrow_mut();
-        match phase {
+        let mut changed = std::mem::replace(&mut state.loading, false);
+        let trades = read(payload, unix_ms());
+        let shared = trades
+            .iter()
+            .any(|trade| state.seen.contains(&trade.identity()));
+        let newest = span(&trades).map(|(_, newest)| newest);
+        for trade in trades {
+            if state.seams.admits_fetched(trade.timestamp, shared) {
+                changed |= state.keep(trade, false);
+            }
+        }
+        state.seams.filled(newest);
+        changed
+    };
+    if changed {
+        feed.notify();
+    }
+    // Only now: a tick chart keeps more prints than the feed, and has just
+    // taken in every one that filled the gap.
+    feed.state().state.borrow_mut().trim();
+}
+
+fn phase_changed(feed: &Rc<Feed>, phase: TopicPhase) {
+    let prints = feed.state();
+    let (changed, back, cut) = {
+        let mut state = prints.state.borrow_mut();
+        let streamed = state.streaming;
+        let streams = matches!(phase, TopicPhase::Subscribed | TopicPhase::Live);
+        let cut = streamed
+            && matches!(
+                phase,
+                TopicPhase::Connecting | TopicPhase::Subscribing | TopicPhase::Failed
+            );
+        state.streaming = streams || (streamed && !cut);
+        if cut {
+            let newest = state.rows.back().map(|row| row.trade.timestamp);
+            state.seams.cut(newest);
+        }
+        let changed = match phase {
             TopicPhase::Failed if !state.failed => {
                 state.failed = true;
                 state.loading = false;
@@ -440,8 +633,17 @@ fn phase_changed(feed: &Feed, phase: TopicPhase) {
                 true
             }
             _ => false,
-        }
+        };
+        (changed, streams && !streamed, cut)
     };
+    if cut {
+        // What it would bring now has the hole's beginning only: it is
+        // asked for once the stream is back.
+        done(feed);
+    }
+    if back {
+        ask(feed);
+    }
     if changed {
         feed.notify();
     }
@@ -456,10 +658,30 @@ fn settle(feed: &Feed) {
     }
 }
 
-/// The last [`MAX_ROWS`] prints of `market`, unless its venue publishes no
-/// trade history. A failure is logged and the feed goes on live only, as
-/// the old app's did.
-async fn snapshot(ferris: &Ferris, market: &MarketSelection, label: &str) -> Option<Value> {
+/// Why there is no snapshot.
+enum Missing {
+    /// The venue publishes no trade history.
+    Denied,
+    /// The request failed; `outage`: with no answer at all.
+    Failed { outage: bool },
+}
+
+impl From<&ApiError> for Missing {
+    fn from(error: &ApiError) -> Self {
+        Self::Failed {
+            outage: error.is_outage(),
+        }
+    }
+}
+
+/// The last `limit` prints of `market`, unless its venue publishes no
+/// trade history. A failure is logged.
+async fn snapshot(
+    ferris: &Ferris,
+    market: &MarketSelection,
+    limit: usize,
+    label: &str,
+) -> Result<Value, Missing> {
     if let Ok(capabilities) = ferris.capabilities().await
         && Requirement::snapshot(Operation::FetchTrades).availability(
             &capabilities,
@@ -467,28 +689,28 @@ async fn snapshot(ferris: &Ferris, market: &MarketSelection, label: &str) -> Opt
             market.kind.product(),
         ) == Availability::Unsupported
     {
-        return None;
+        return Err(Missing::Denied);
     }
     let RestTarget {
         exchange,
         symbol,
         params,
-    } = market.rest_target().ok()?;
+    } = market.rest_target().map_err(|_| Missing::Denied)?;
     let body = json!({
         "exchange": exchange,
         "symbol": symbol,
         "params": params,
-        "limit": MAX_ROWS,
+        "limit": limit,
     });
     match ferris.request::<Value>(Operation::FetchTrades, &body).await {
-        Ok(payload) => Some(payload),
+        Ok(payload) => Ok(payload),
         Err(error) => {
             log::warn!(
-                "Trades: no snapshot for {label} ({}: {}); streaming only",
+                "Trades: no snapshot for {label} ({}: {})",
                 error.code,
                 error.message
             );
-            None
+            Err(Missing::from(&error))
         }
     }
 }
@@ -501,8 +723,8 @@ impl Ferris {
     pub fn trades(&self, market: &MarketSelection, on_change: impl Fn() + 'static) -> TradeFeed {
         let lease = self.feeds.hub::<MarketKey, Prints>().lease(
             market.identity(),
-            || Prints::new(market),
-            |feed| start(self, feed),
+            || Prints::new(self, market),
+            start,
             on_change,
         );
         TradeFeed(lease)

@@ -42,6 +42,8 @@ struct State {
     connections: usize,
     /// The way to the connection that is open, if one is.
     open: Option<mpsc::UnboundedSender<Frame>>,
+    /// Whether connections are refused.
+    refused: bool,
 }
 
 impl ScriptedSocket {
@@ -68,6 +70,20 @@ impl ScriptedSocket {
     pub(crate) fn sever(&self) {
         self.0
             .deliver(Frame::Close(1006, "the connection was lost".to_owned()));
+    }
+
+    /// Refuses every connection from now on; the one there is stays.
+    pub(crate) fn refuse(&self) {
+        self.0.state().refused = true;
+    }
+
+    /// Takes connections again, with the one there is unless it does not
+    /// `survive`.
+    pub(crate) fn restore(&self, survive: bool) {
+        self.0.state().refused = false;
+        if !survive {
+            self.sever();
+        }
     }
 
     /// Every text frame the app sent so far, in order.
@@ -101,12 +117,21 @@ impl WebSocketTransport for ScriptedSocket {
         mut events: WebSocketEvents,
     ) -> Result<Box<dyn WebSocketTask>, String> {
         let (frames, mut arriving) = mpsc::unbounded_channel();
-        {
+        let refused = {
             let mut state = self.0.state();
             state.connections += 1;
             state.open = Some(frames.clone());
-        }
+            state.refused
+        };
         let task = TaskHandle::spawn(async move {
+            if refused {
+                events(WebSocketEvent::Close {
+                    code: 1006,
+                    reason: "refused".to_owned(),
+                    was_clean: false,
+                });
+                return;
+            }
             events(WebSocketEvent::Open {
                 protocol: String::new(),
             });
