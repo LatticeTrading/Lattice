@@ -234,6 +234,8 @@ pub struct Ferris {
     feeds: FeedHubs,
     /// What the streams missed while they were cut goes out by.
     catching_up: Rc<Pace>,
+    /// What candles older than a chart's oldest are asked for by.
+    history: Rc<candles::History>,
 }
 
 impl Ferris {
@@ -272,6 +274,7 @@ impl Ferris {
             queries,
             feeds: FeedHubs::default(),
             catching_up: Rc::default(),
+            history: Rc::default(),
         })
     }
 

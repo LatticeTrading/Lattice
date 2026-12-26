@@ -606,8 +606,8 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     app.wait(pause).unwrap();
     assert!(app.shows("1108.08") && app.shows("990.920"));
 
-    // Zoomed out past the oldest bar, the pages before it are asked for
-    // while the pointer moves, and no more once it rests.
+    // Zoomed out past the oldest bar, those before it are asked for, though
+    // the pointer rests, and no more once the plot has them.
     app.drag(
         "id:chart-time-axis",
         Point::new(px(700.0), px(0.0)),

@@ -17,6 +17,8 @@ use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
+mod history;
+
 use super::{Candle, FerrisConfig, MarketSelection, Timeframe};
 use crate::{
     data::{DataServices, net::ScriptedSocket},
@@ -58,6 +60,10 @@ struct Api {
     bars: BTreeMap<i64, (f64, f64)>,
     /// The minute the venue's bars go to.
     newest: i64,
+    /// The minute they begin at, if they do.
+    oldest: Option<i64>,
+    /// The bars a reply holds, if not a thousand.
+    cap: Option<usize>,
     /// The prints: id, milliseconds since [`START`], price.
     prints: Vec<(String, i64, f64)>,
     /// Every request: its operation and body.
@@ -101,7 +107,8 @@ impl Api {
             })).into_iter().collect::<Vec<_>>() }),
             "fetchOHLCV" => ((ms("since") + 59_999).div_euclid(60_000)
                 ..=ms("until").div_euclid(60_000).min(self.newest))
-                .take(1_000)
+                .filter(|at| self.oldest.is_none_or(|oldest| *at >= oldest))
+                .take(self.cap.unwrap_or(1_000))
                 .map(|at| {
                     let (close, volume) = self.bars.get(&at).copied().unwrap_or((at as f64, 1.0));
                     bar(at, close, volume)
@@ -288,7 +295,28 @@ fn Following() -> impl IntoElement {
     let kept = first.clone();
     let count = move || {
         told.get();
-        format!("{} kept", kept.with_candles(<[Candle]>::len))
+        let older = if kept.loading_older() {
+            ", asking for older"
+        } else {
+            ""
+        };
+        // After the newest: what a view on older bars moves by.
+        let after = kept.appended();
+        format!(
+            "{} kept{older}, {after} after.",
+            kept.with_candles(<[Candle]>::len)
+        )
+    };
+    let wanting = first.clone();
+    let want = move |slots: usize| {
+        let first = wanting.clone();
+        view()
+            .test_id(&format!("want-{slots}"))
+            .on_press(move || {
+                first.want_older(slots);
+                tell();
+            })
+            .child(text(format!("want {slots}")))
     };
     view()
         .child(text(bars))
@@ -299,10 +327,11 @@ fn Following() -> impl IntoElement {
             view()
                 .test_id("older")
                 .on_press(move || {
-                    first.load_older();
+                    first.want_older(500);
                 })
                 .child(text("older")),
         )
+        .children([0, 3_000, 4_000, 30_000].map(want))
 }
 
 /// A bar as minutes since [`START`] and its close.
