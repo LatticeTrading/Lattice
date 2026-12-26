@@ -113,6 +113,24 @@ impl PartialEq for Input {
     }
 }
 
+impl Input {
+    fn snap(&self) -> FeedSnap {
+        FeedSnap::new(
+            self.scope.clone(),
+            self.snapshot.clone(),
+            self.error.clone(),
+        )
+    }
+
+    /// Whether `feed` was made of this result.
+    fn is(&self, feed: &FeedSnap) -> bool {
+        let snapshot = self.snapshot.as_ref().map(Rc::as_ptr);
+        Rc::ptr_eq(&self.scope, &feed.scope)
+            && snapshot == feed.snapshot.as_ref().map(Rc::as_ptr)
+            && self.error == feed.error
+    }
+}
+
 /// One shared statistics watch per scope, by query key, with the scope it
 /// was made for.
 type Watches = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>>;
@@ -242,8 +260,9 @@ pub(crate) struct Screener {
     pub(super) search: Signal<String>,
     /// `None` until the user picks a column.
     pub(super) sort: Signal<Option<Sort>>,
-    /// What the view shows, updated while the widget is visible.
-    pub(super) table: Signal<Shared<Table>>,
+    /// What the view shows, updated while the widget is visible, and kept as
+    /// it was while it is not.
+    pub(super) table: Memo<Shared<Table>>,
     /// A watchlist's markets, which alone it polls and shows; `None` for a
     /// screener, which shows every market of its scope and products.
     pub(super) watched: Option<Memo<Vec<WatchKey>>>,
@@ -262,11 +281,28 @@ impl Screener {
         let offered = signal(None::<Rc<Vec<ScopeChoice>>>);
         let search = signal(String::new());
         let sort = signal(None::<Sort>);
-        let table = signal(Shared::new(Table {
-            universe: Rc::new(Universe::empty()),
-            order: Vec::new(),
-            missing: 0,
-        }));
+        // What the feeds said when the widget last showed: a view made again
+        // starts from it, and from the table made of it.
+        let universe = signal(Shared::new(Universe::empty()));
+        let products = computed(move || settings.with(ScreenerSettings::products));
+        // Sorted before it is searched: another key typed reads the rows in
+        // the order they are in.
+        let sorted = computed(move || {
+            let universe = universe.get();
+            let sort = sort
+                .get()
+                .unwrap_or_else(|| products.with(|p| default_sort(p)));
+            Shared::new(match watched {
+                Some(watched) => {
+                    watched.with(|watched| Table::sorted(universe.0, sort, Some(watched)))
+                }
+                None => Table::sorted(universe.0, sort, None),
+            })
+        });
+        let table = computed(move || {
+            let sorted = sorted.get();
+            Shared(search.with(|search| sorted.0.matching(search)))
+        });
 
         follow_scopes(
             scope,
@@ -295,22 +331,25 @@ impl Screener {
             });
             // Bumped when a value goes stale with no new data.
             let tick = signal(0.0_f64);
-            let universe = signal(Shared::new(Universe::empty()));
             effect(move || {
                 tick.get();
-                let snaps = inputs.with(|inputs| {
-                    inputs
-                        .iter()
-                        .map(|input| {
-                            FeedSnap::new(
-                                input.scope.clone(),
-                                input.snapshot.clone(),
-                                input.error.clone(),
-                            )
-                        })
-                        .collect()
+                let now = unix_ms();
+                let next = inputs.with(|inputs| {
+                    // Shown again with nothing new since: the same universe.
+                    let current = universe.with_untracked(|universe| {
+                        let universe = &universe.0;
+                        universe.holds(now)
+                            && universe.feeds.len() == inputs.len()
+                            && inputs.iter().zip(&universe.feeds).all(|(a, b)| a.is(b))
+                    });
+                    (!current).then(|| {
+                        let snaps = inputs.iter().map(Input::snap).collect();
+                        Shared::new(Universe::build(snaps, now))
+                    })
                 });
-                universe.set(Shared::new(Universe::build(snaps, unix_ms())));
+                if let Some(next) = next {
+                    universe.set(next);
+                }
             });
             effect(move || {
                 let Some(due) = universe.with(|universe| universe.0.next_change) else {
@@ -322,25 +361,6 @@ impl Screener {
                     timer(Duration::from_millis(delay as u64)).await;
                     tick.try_set(unix_ms());
                 });
-            });
-            let products = computed(move || settings.with(ScreenerSettings::products));
-            // Sorted before it is searched: another key typed reads the rows
-            // in the order they are in.
-            let sorted = computed(move || {
-                let universe = universe.get();
-                let sort = sort
-                    .get()
-                    .unwrap_or_else(|| products.with(|p| default_sort(p)));
-                Shared::new(match watched {
-                    Some(watched) => {
-                        watched.with(|watched| Table::sorted(universe.0, sort, Some(watched)))
-                    }
-                    None => Table::sorted(universe.0, sort, None),
-                })
-            });
-            effect(move || {
-                let sorted = sorted.get();
-                table.set(Shared(search.with(|search| sorted.0.matching(search))));
             });
         });
 
