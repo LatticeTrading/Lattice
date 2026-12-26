@@ -9,12 +9,13 @@
 //! its exchange by an id the test puts in its storage ([`RENDEZVOUS`]).
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use nsh_core::{
@@ -61,6 +62,17 @@ pub(crate) const RENDEZVOUS: &str = "lattice.test.exchange";
 /// Where Hyperliquid's integration keeps its agents between runs.
 pub(crate) const KEPT: &str = "lattice.trading.hyperliquid.v1";
 
+/// What goes wrong with a cancel the app posts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mishap {
+    /// It is taken, and the connection drops before the answer.
+    Lost,
+    /// The address's request limit is reached: it is not taken.
+    Limited,
+    /// It is taken, and answered this long after.
+    Slow(Duration),
+}
+
 /// What the stubbed Hyperliquid keeps.
 pub(crate) struct Book {
     /// The orders that rest, as the open orders are answered.
@@ -90,6 +102,9 @@ pub(crate) struct Book {
     pub(crate) quotes: HashMap<String, (String, String)>,
     /// The coins whose best bid and offer the app follows now.
     pub(crate) quoted: HashSet<String>,
+    /// What goes wrong with the next cancels posted, in order: nothing with
+    /// a `None`, nor with those after them.
+    pub(crate) mishaps: VecDeque<Option<Mishap>>,
     /// Whether no price is said: a subscription to a context or a best bid
     /// and offer is acknowledged, and nothing follows.
     pub(crate) hushed: bool,
@@ -291,6 +306,7 @@ impl Exchange {
             .collect(),
             quoted: HashSet::new(),
             hushed: false,
+            mishaps: VecDeque::new(),
         }));
         let script = book.clone();
         let exchange = Self {
@@ -570,7 +586,8 @@ fn reduced(held: &Value, size: f64) -> Option<Value> {
 /// takes off the position, and refused with nothing to reduce), any other
 /// rests in the book, with the exits sent with it as its children until it
 /// trades; a position's exits rest as orders of no size; a cancel takes
-/// its order out of the book. What changes is said over the socket too,
+/// its orders out of the book and answers for each ([`Mishap`] is what may
+/// go wrong with it). What changes is said over the socket too,
 /// as Hyperliquid says it.
 pub(crate) fn stub_exchange(exchange: &Exchange, request: &HttpRequest, reply: StubReply) {
     let action = &body_of(request)["action"];
@@ -582,6 +599,8 @@ pub(crate) fn stub_exchange(exchange: &Exchange, request: &HttpRequest, reply: S
         response.body = serde_json::to_vec(&json!({ "status": "err", "response": why })).unwrap();
         reply.send(response);
     };
+    let mut response = StubResponse::default();
+    response.status = 200;
     let made = match action["type"].as_str().unwrap_or_default() {
         "approveAgent" => {
             book.agent = action["agentAddress"].as_str().map(str::to_owned);
@@ -686,21 +705,34 @@ pub(crate) fn stub_exchange(exchange: &Exchange, request: &HttpRequest, reply: S
             json!({ "type": "order", "data": { "statuses": statuses } })
         }
         "cancel" => {
-            let id = &action["cancels"][0]["o"];
-            let before = book.resting.len();
-            book.resting.retain(|order| order["oid"] != *id);
-            let status = if book.resting.len() < before {
+            let mishap = book.mishaps.pop_front().flatten();
+            if mishap == Some(Mishap::Limited) {
+                response.status = 429;
+                response.body = b"null".to_vec();
+                return reply.send(response);
+            }
+            let mut statuses = Vec::new();
+            for cancel in action["cancels"].as_array().unwrap() {
+                let before = book.resting.len();
+                book.resting.retain(|order| order["oid"] != cancel["o"]);
+                statuses.push(if book.resting.len() < before {
+                    json!("success")
+                } else {
+                    json!({ "error": "Order was never placed, already canceled, or filled." })
+                });
+            }
+            if statuses.contains(&json!("success")) {
                 exchange.tell(&book, orders_frame);
-                json!("success")
-            } else {
-                json!({ "error": "Order was never placed, already canceled, or filled." })
-            };
-            json!({ "type": "cancel", "data": { "statuses": [status] } })
+            }
+            match mishap {
+                Some(Mishap::Lost) => response.error = Some("connection reset".to_owned()),
+                Some(Mishap::Slow(delay)) => response.delay = delay,
+                Some(Mishap::Limited) | None => {}
+            }
+            json!({ "type": "cancel", "data": { "statuses": statuses } })
         }
         _ => return refuse("Unknown action", reply),
     };
-    let mut response = StubResponse::default();
-    response.status = 200;
     response.body = serde_json::to_vec(&json!({ "status": "ok", "response": made })).unwrap();
     reply.send(response);
 }

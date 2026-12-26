@@ -54,7 +54,7 @@ pub use model::{
     Access, AccountEvent, CancelRequest, Exits, Instrument, Instruments, MARKET_SLIPPAGE,
     OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce,
 };
-pub use venue::{Doing, Following, Hears, TradingVenue};
+pub use venue::{Doing, DoingEach, Following, Hears, Holds, TradingVenue};
 
 use super::{
     Wallet,
@@ -274,6 +274,36 @@ impl Trading {
             Ok((venue, address)) => venue.cancel(&address, cancel),
             Err(why) => refuse(why),
         }
+    }
+
+    /// Cancels `cancels`, open orders of `account`: at once where its venue
+    /// can, one after another otherwise. What became of each, in their
+    /// order; fewer than were asked when `account` stopped being the
+    /// connected wallet's on the way, which is looked at before each
+    /// request: nothing was sent of the rest.
+    pub async fn cancel_several(
+        &self,
+        account: &Account,
+        cancels: Vec<CancelRequest>,
+    ) -> Vec<Result<(), ApiError>> {
+        let holds: Holds = {
+            let (this, account) = (self.clone(), account.clone());
+            Rc::new(move || untracked(|| this.account(&account.venue)).as_ref() == Some(&account))
+        };
+        let at_once = self
+            .venue(&account.venue)
+            .and_then(|venue| venue.cancel_several(&account.address, &cancels, holds.clone()));
+        if let Some(cancelling) = at_once {
+            return cancelling.await;
+        }
+        let mut came = Vec::with_capacity(cancels.len());
+        for cancel in cancels {
+            if !holds() {
+                break;
+            }
+            came.push(self.cancel(&account.venue, cancel).await);
+        }
+        came
     }
 
     /// Sets how the connected account trades `instrument` on `venue`: its

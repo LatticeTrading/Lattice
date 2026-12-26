@@ -72,6 +72,17 @@ impl ApiError {
         )
     }
 
+    /// Whether the API may have done what it was asked all the same: no
+    /// answer came, or none that says (a gateway's, one that does not
+    /// read). What it refused, and what was never sent, was not done.
+    pub fn leaves_unknown(&self) -> bool {
+        match self.kind {
+            ErrorKind::Network | ErrorKind::Timeout | ErrorKind::InvalidResponse => true,
+            ErrorKind::Api => self.status.is_some_and(|status| status >= 500),
+            ErrorKind::InvalidRequest | ErrorKind::Internal => false,
+        }
+    }
+
     /// A call whose code panicked, with the panic's message.
     pub fn panicked(message: impl AsRef<str>) -> Self {
         Self::new(ErrorKind::Internal, "PANICKED", message)

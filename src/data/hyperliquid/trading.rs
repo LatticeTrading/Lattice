@@ -36,6 +36,12 @@
 //!   site sends. An exit on the wrong side of the price it is measured
 //!   from (the order's, or the position's mark) would trigger at once: it
 //!   is refused here, in words.
+//! - Several orders are cancelled by one action
+//!   ([`TradingVenue::cancel_several`]), up to [`exchange::MOST_CANCELS`]
+//!   of them; more are sent one action after another. Hyperliquid answers
+//!   for each order. An action whose answer is lost is not sent again: its
+//!   orders may be cancelled or not, which the open orders asked for after
+//!   it say.
 //! - Leverage and margin mode ([`TradingVenue::set_leverage`]): one
 //!   action sets both for an asset (`updateLeverage`). Leverage is a whole
 //!   number up to the asset's most; an asset traded with isolated margin
@@ -54,9 +60,9 @@
 //! Not done: spot and builder-deployed dexes, trigger orders that are no
 //! exit (a stop that opens a position) and limit ones (an exit that rests
 //! at a price once triggered), adding margin to an isolated position,
-//! vaults and sub-accounts (`vaultAddress`), batches, and an expiry of the
-//! app's own for the agent (it lasts until it is disabled here or retired
-//! on Hyperliquid).
+//! vaults and sub-accounts (`vaultAddress`), placing several orders at
+//! once, and an expiry of the app's own for the agent (it lasts until it is
+//! disabled here or retired on Hyperliquid).
 
 use std::time::Duration;
 
@@ -79,8 +85,8 @@ use crate::data::{
     net::{ApiError, ErrorKind, Queries, QuerySpec, Subject},
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
-        CancelRequest, Doing, Exits, Following, Hears, Instrument, Instruments, OpenOrders,
-        OrderKind, OrderRequest, Placed, Side, TimeInForce, TradingVenue,
+        CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
+        OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce, TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
@@ -339,6 +345,22 @@ fn listed<'a>(
     Ok((index, instrument))
 }
 
+/// The order `cancel` names, as an action lists it: its asset's index
+/// among `instruments` and its id.
+fn resting(instruments: &Instruments, cancel: &CancelRequest) -> Result<(u32, u64), ApiError> {
+    let order = cancel
+        .id
+        .parse()
+        .map_err(|_| refused("This order has no Hyperliquid id."))?;
+    let (asset, _) = asset(instruments, &cancel.instrument).ok_or_else(|| {
+        refused(format!(
+            "{} is not a market Lattice trades on Hyperliquid yet.",
+            cancel.instrument
+        ))
+    })?;
+    Ok((asset, order))
+}
+
 /// What the connection panel calls a request of trading's.
 fn subject(name: &str, detail: &str) -> Subject {
     Subject {
@@ -373,6 +395,39 @@ impl Hyperliquid {
             .ok_or_else(|| refused("Enable trading on Hyperliquid for this account first."))?
             .map_err(|error| ApiError::new(ErrorKind::Internal, "SIGNING_FAILED", error))?;
         self.api.exchange(&action, nonce, &signature).await
+    }
+
+    /// Cancels `cancels`, no more than one action holds, as `owner`'s agent
+    /// and by that one action: what became of each, in their order. One that
+    /// names no order of Hyperliquid's is refused here and keeps none of
+    /// the others.
+    async fn cancel_at_once(
+        &self,
+        owner: Address,
+        instruments: &Instruments,
+        cancels: &[CancelRequest],
+    ) -> Vec<Result<(), ApiError>> {
+        let named: Vec<Result<(u32, u64), ApiError>> = cancels
+            .iter()
+            .map(|cancel| resting(instruments, cancel))
+            .collect();
+        let orders: Vec<(u32, u64)> = named.iter().flatten().copied().collect();
+        let answered = if orders.is_empty() {
+            Vec::new()
+        } else {
+            match self.act(owner, exchange::cancel_action(&orders)).await {
+                Ok(made) => exchange::cancelled(&made, orders.len()),
+                Err(error) => vec![Err(error); orders.len()],
+            }
+        };
+        let mut answered = answered.into_iter();
+        named
+            .into_iter()
+            .filter_map(|named| match named {
+                Ok(_) => answered.next(),
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
     }
 
     /// Takes up the agent kept for `owner` from an earlier run, once
@@ -623,21 +678,41 @@ impl TradingVenue for Hyperliquid {
         let (this, address) = (self.clone(), address.to_owned());
         Box::pin(async move {
             let owner = owner(&address)?;
-            let order: u64 = cancel
-                .id
-                .parse()
-                .map_err(|_| refused("This order has no Hyperliquid id."))?;
             let instruments = this.queries.get(this.instruments_query()).await?;
-            let (asset, _) = asset(&instruments, &cancel.instrument).ok_or_else(|| {
-                refused(format!(
-                    "{} is not a market Lattice trades on Hyperliquid yet.",
-                    cancel.instrument
-                ))
-            })?;
-            let made = this.act(owner, exchange::cancel_action(asset, order)).await;
+            let came = this.cancel_at_once(owner, &instruments, &[cancel]).await;
             this.refresh_account(owner);
-            exchange::cancelled(&made?)
+            came.into_iter().collect()
         })
+    }
+
+    fn cancel_several(
+        &self,
+        address: &str,
+        cancels: &[CancelRequest],
+        holds: Holds,
+    ) -> Option<DoingEach> {
+        let (this, address, cancels) = (self.clone(), address.to_owned(), cancels.to_vec());
+        Some(Box::pin(async move {
+            // Nothing is sent before both are known, whatever kept them.
+            let unsent = |error: ApiError| vec![Err(refused(error.message)); cancels.len()];
+            let owner = match owner(&address) {
+                Ok(owner) => owner,
+                Err(error) => return unsent(error),
+            };
+            let instruments = match this.queries.get(this.instruments_query()).await {
+                Ok(instruments) => instruments,
+                Err(error) => return unsent(error),
+            };
+            let mut came = Vec::with_capacity(cancels.len());
+            for batch in cancels.chunks(exchange::MOST_CANCELS) {
+                if !holds() {
+                    break;
+                }
+                came.extend(this.cancel_at_once(owner, &instruments, batch).await);
+            }
+            this.refresh_account(owner);
+            came
+        }))
     }
 
     fn set_leverage(&self, address: &str, instrument: &str, leverage: Leverage) -> Doing<()> {
