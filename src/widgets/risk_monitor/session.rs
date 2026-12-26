@@ -9,7 +9,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -132,9 +132,9 @@ impl AccountRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Board {
     /// A line per account, in the settings' order.
-    pub accounts: Vec<AccountRow>,
+    pub accounts: Rc<Vec<AccountRow>>,
     /// A row per open position, the nearest its liquidation first.
-    pub rows: Vec<Row>,
+    pub rows: Rc<Vec<Row>>,
     /// What is missing, in sentences: an account with no margin summary,
     /// positions with no liquidation price.
     pub notes: Vec<String>,
@@ -190,6 +190,7 @@ pub(super) fn board_of(
     let mut accounts = Vec::with_capacity(parts.len());
     let mut listed: Vec<(Row, f64)> = Vec::new();
     let mut notes = Vec::new();
+    let mut keys = HashSet::new();
     for part in parts {
         let priced: Vec<Position> = part
             .margin
@@ -218,7 +219,7 @@ pub(super) fn board_of(
             let own = format!("{}\n{}", position.instrument, position.direction.label());
             let mut key = Mark::key(Some(&part.mark), &own);
             let mut nth = 1;
-            while listed.iter().any(|(row, _)| row.key == key) {
+            while !keys.insert(key.clone()) {
                 nth += 1;
                 key = Mark::key(Some(&part.mark), &format!("{own}\n{nth}"));
             }
@@ -273,8 +274,8 @@ pub(super) fn board_of(
             .then_with(|| format::compare_text(&a.instrument, &b.instrument))
     });
     Board {
-        accounts,
-        rows: listed.into_iter().map(|(row, _)| row).collect(),
+        accounts: Rc::new(accounts),
+        rows: Rc::new(listed.into_iter().map(|(row, _)| row).collect()),
         notes,
     }
 }

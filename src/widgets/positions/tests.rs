@@ -28,9 +28,9 @@ use crate::{
             accounts::{
                 AccountSettings, Mark, NONE, Tone,
                 testing::{
-                    IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
+                    CROWD, IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
                     asked_lighter, asked_txflow, count, lighter_account, on, start, start_manual,
-                    txflow_account, workspace_of, workspace_within,
+                    start_on_desktop, txflow_account, workspace_of, workspace_within,
                 },
             },
             trade_bench::{self, ACCOUNT, Bench, Exchange, acted, sent, start_on},
@@ -1495,4 +1495,21 @@ fn another_exchanges_positions_are_reduced_and_closed_through_the_same_table() {
     assert!(asked(&network).is_empty());
     assert!(sent(&network, "exchange").is_empty());
     assert!(exchange.socket.sent().is_empty());
+}
+
+/// One watching an account with more positions than its pane shows.
+#[component]
+fn Crowded() -> impl IntoElement {
+    workspace_of(WidgetKind::Positions, Some(account(CROWD)))
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let mut app = start_on_desktop(nsh_testing::windowed_root::<Crowded>());
+    app.wait_for("C0").unwrap();
+    assert!(app.shows("MARKET") && !app.shows("C59"));
+    app.wheel("id:positions-table", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59").unwrap();
+    assert!(!app.shows("C0"));
 }

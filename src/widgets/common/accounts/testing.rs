@@ -64,6 +64,11 @@ pub(crate) const WHALE: &str = "0x1f250df59a777d61cb8bd043c12970f3afe4f925";
 pub(crate) const SLOW: &str = "0x00000000000000000000000000000000000000cc";
 /// How long [`SLOW`]'s replies take: less than a request's deadline.
 pub(crate) const SLOW_FOR: Duration = Duration::from_secs(10);
+/// An account with [`CROWD_OF`] positions, named `C0` on, the first worth
+/// the most and the nearest its liquidation, and as many trades, the first
+/// the latest.
+pub(crate) const CROWD: &str = "0x00000000000000000000000000000000000000dd";
+const CROWD_OF: usize = 60;
 /// An account whose requests Hyperliquid refuses, and Lighter.
 pub(crate) const LIMITED: &str = "0x00000000000000000000000000000000000000ff";
 /// An address with two accounts and a pool on Lighter.
@@ -210,6 +215,15 @@ pub(crate) fn start_storing(
     let storage = MemoryStorage::new(saved);
     let (app, _network) = start_on(root, Clock::system(), storage.clone());
     (app, storage)
+}
+
+/// [`start`] as a desktop runs an app, where a scroll view makes what it
+/// holds as it comes near: a test's app makes all of it, wherever it is.
+pub(crate) fn start_on_desktop(root: Root) -> Headless {
+    let (mut app, _network) = start_on(root, Clock::system(), MemoryStorage::new([]));
+    app.engine().control().set_content_culling(true);
+    app.settle();
+    app
 }
 
 fn start_on(root: Root, clock: Clock, storage: Arc<MemoryStorage>) -> (Headless, Arc<StubNetwork>) {
@@ -362,6 +376,40 @@ fn whale_state() -> Value {
         "time": 1_708_622_398_623_u64,
         "withdrawable": "0.0"
     })
+}
+
+/// [`CROWD`]'s perpetuals account.
+fn crowd_state() -> Value {
+    let held = (0..CROWD_OF).map(|n| {
+        json!({ "type": "oneWay", "position": {
+            "coin": format!("C{n}"), "entryPx": "99.5", "szi": "10.0",
+            "leverage": { "type": "cross", "value": 10 },
+            "liquidationPx": format!("{}", 90 - n), "marginUsed": "100.0",
+            "positionValue": format!("{}", 1000 - n), "returnOnEquity": "0.05",
+            "unrealizedPnl": "5.0",
+        } })
+    });
+    json!({
+        "assetPositions": held.collect::<Vec<_>>(),
+        "crossMaintenanceMarginUsed": "61.0",
+        "marginSummary": {
+            "accountValue": "60000.0", "totalMarginUsed": "6000.0",
+            "totalNtlPos": "58230.0", "totalRawUsd": "1770.0"
+        },
+        "time": 1_708_622_398_623_u64,
+        "withdrawable": "54000.0"
+    })
+}
+
+/// [`CROWD`]'s trades.
+fn crowd_fills() -> Value {
+    let made = (0..CROWD_OF).map(|n| {
+        json!({ "coin": format!("C{n}"), "px": "100.0", "sz": "1.0", "side": "B",
+                "time": 1_708_622_398_623_u64 - 1000 * n as u64, "startPosition": "0.0",
+                "dir": "Open Long", "closedPnl": "0.0", "hash": "0x0", "oid": n,
+                "crossed": true, "fee": "0.045", "tid": n, "feeToken": "USDC" })
+    });
+    made.collect()
 }
 
 /// An account with nothing in it.
@@ -529,6 +577,7 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
     let answer = match kind {
         "clearinghouseState" if known => clearinghouse_state(),
         "clearinghouseState" if user == WHALE || user == SLOW => whale_state(),
+        "clearinghouseState" if user == CROWD => crowd_state(),
         "clearinghouseState" => empty_state(),
         "spotClearinghouseState" if known => spot_state(),
         "spotClearinghouseState" => json!({ "balances": [] }),
@@ -546,6 +595,7 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
         ]),
         "userVaultEquities" => json!([]),
         "userFills" if known => user_fills(),
+        "userFills" if user == CROWD => crowd_fills(),
         "userFills" => json!([]),
         "userFees" if known => user_fees(),
         "userFees" => json!({

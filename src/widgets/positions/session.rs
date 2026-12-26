@@ -15,7 +15,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -257,6 +257,7 @@ pub(super) fn table_of(parts: &[Part]) -> (Vec<Row>, Totals) {
             .then_with(|| format::compare_text(&a.instrument, &b.instrument))
     });
     let mut rows: Vec<Row> = Vec::with_capacity(ordered.len());
+    let mut keys = HashSet::with_capacity(ordered.len());
     let (mut value, mut pnl) = (None::<f64>, None::<f64>);
     let add = |sum: &mut Option<f64>, part: Option<f64>| {
         if let Some(part) = part {
@@ -277,7 +278,7 @@ pub(super) fn table_of(parts: &[Part]) -> (Vec<Row>, Totals) {
         // each may hold the market: the second is a row of its own.
         let mut key = Mark::key(mark, &own);
         let mut nth = 1;
-        while rows.iter().any(|row| row.key == key) {
+        while !keys.insert(key.clone()) {
             nth += 1;
             key = Mark::key(mark, &format!("{own}\n{nth}"));
         }

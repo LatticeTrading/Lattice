@@ -403,7 +403,7 @@ fn comes_to_say(app: &mut Headless, id: &str, text: &str) {
     app.wait_for(&format!("id:{id} >> text:{text}")).unwrap();
 }
 
-/// The row of the order `id` on Hyperliquid, by its first cell.
+/// The row of the order `id` on Hyperliquid.
 fn row(id: u64) -> String {
     format!("id:open-orders-order-hyperliquid-{id}")
 }
@@ -794,6 +794,59 @@ fn another_account_in_the_wallet_stops_the_cancels_not_sent_yet() {
     app.run_for(Duration::from_secs(120)).unwrap();
     assert_eq!(batches(&network), [100]);
     assert_eq!(exchange.book.lock().unwrap().resting.len(), 150);
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_cancels_the_order_pressed() {
+    let exchange = Exchange::new();
+    for id in 1..=300 {
+        exchange.rest(id, "BTC", "B", "60000.0", "0.01");
+    }
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = start_on(
+        nsh_testing::windowed_root::<Listed>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    // As a desktop runs it: a scroll view makes what it holds as it comes
+    // near.
+    app.engine().control().set_content_culling(true);
+    enable(&mut app);
+    app.wait_for(&row(300)).unwrap();
+    assert!(says(&app, "open-orders-table", "60000.0"));
+    // The rows of the orders in view, and no more than those near them.
+    assert!(!app.screen().matches(&row(1)).unwrap());
+
+    // Down the list, an order arrives over it and another is filled: each
+    // row's control goes on cancelling its own order.
+    let table = "id:open-orders-table";
+    app.wheel(table, point(px(0.0), px(31.0 * 100.0))).unwrap();
+    app.wait_for(&row(195)).unwrap();
+    let was = placed(&app, "open-orders-order-hyperliquid-195").origin.y;
+    exchange.rest(301, "BTC", "B", "59000.0", "0.01");
+    comes_to_say(&mut app, "open-orders-venue-hyperliquid", "301");
+    app.settle();
+    let is = placed(&app, "open-orders-order-hyperliquid-195").origin.y;
+    assert_eq!(is, was);
+    exchange.fill(300);
+    comes_to_say(&mut app, "open-orders-venue-hyperliquid", "300");
+    app.press(&cancels(195)).unwrap();
+    app.wait_for_gone(&row(195), WAIT).unwrap();
+    assert_eq!(cancelled(&network), [json!(195)]);
+
+    // The question before all are cancelled is about all of them, in view
+    // or not.
+    app.press(ALL).unwrap();
+    comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 299 orders?");
+    app.wheel(table, point(px(0.0), px(1.0e6))).unwrap();
+    app.wait_for(&row(1)).unwrap();
+    assert!(says(&app, "open-orders-cancel-all", "Cancel 299 orders?"));
 }
 
 #[test]

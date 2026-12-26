@@ -19,8 +19,8 @@ use crate::{
     },
 };
 
-/// The most trades the table lists: the latest. A row is a view per cell,
-/// and what is further back is the exchange's own history to read.
+/// The most trades the table lists: the latest. What is further back is the
+/// exchange's own history to read.
 pub(super) const MAX_ROWS: usize = 200;
 
 /// The asset fees are written in dollars for.

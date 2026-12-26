@@ -19,9 +19,9 @@ use crate::{
         common::accounts::{
             AccountSettings, Mark, NONE, Tone,
             testing::{
-                IDLE, SLOW, SLOW_FOR, TRADER, TRADER_MAIN, TRADER_SUB, USER, account, accounts,
-                asked, asked_lighter, asked_txflow, count, lighter_account, on, start,
-                start_manual, txflow_account, workspace_of,
+                CROWD, IDLE, SLOW, SLOW_FOR, TRADER, TRADER_MAIN, TRADER_SUB, USER, account,
+                accounts, asked, asked_lighter, asked_txflow, count, lighter_account, on, start,
+                start_manual, start_on_desktop, txflow_account, workspace_of,
             },
         },
     },
@@ -398,4 +398,21 @@ fn a_history_shows_its_newest_and_says_the_rest_is_loading() {
                     "startTimeMs": 1_710_363_940_000_u64 }),
         ]
     );
+}
+
+/// One watching an account with more trades than its pane shows.
+#[component]
+fn Crowded() -> impl IntoElement {
+    workspace_of(WidgetKind::TradeHistory, Some(account(CROWD)))
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let mut app = start_on_desktop(nsh_testing::windowed_root::<Crowded>());
+    app.wait_for("C0").unwrap();
+    assert!(app.shows("MARKET") && !app.shows("C59"));
+    app.wheel("id:trade-history-table", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59").unwrap();
+    assert!(!app.shows("C0"));
 }

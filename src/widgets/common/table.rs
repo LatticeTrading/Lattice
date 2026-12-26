@@ -13,7 +13,12 @@
 //!   a press over a virtualized list of rows, with what a column's cells
 //!   have besides their text ([`Extra`]), in the view of a widget that is
 //!   its table ([`frame`], with its [`bar`]).
+//!
+//! The widgets that list an account's own (the Positions, the Open Orders,
+//! the Trade History and the Risk Monitor) have rows made of more than text
+//! and columns as wide as what they hold: their tables are [`fitted`]'s.
 
+pub(crate) mod fitted;
 mod order;
 mod sort;
 mod view;
