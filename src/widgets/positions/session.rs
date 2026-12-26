@@ -321,7 +321,7 @@ fn locked(trading: &Trading, venue: &str) -> Option<String> {
     let name = trading.venue(venue).map_or(venue, |venue| venue.name());
     Some(match trading.access(venue) {
         Access::Ready => return None,
-        Access::Resuming => {
+        Access::Resuming | Access::Unanswered(_) => {
             format!("Checking whether trading is still enabled on {name}. Try again in a moment.")
         }
         Access::Enabling => {

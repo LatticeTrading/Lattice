@@ -304,6 +304,9 @@ pub enum Access {
     /// What it allowed in an earlier run is being taken up again: the
     /// venue is asked whether it still holds. No wallet is asked.
     Resuming,
+    /// It could not be asked yet whether that still holds, and why. It is
+    /// asked again until the venue says.
+    Unanswered(String),
     /// It is being asked to allow it (its wallet shows what to sign).
     Enabling,
     /// Orders can be placed for it.

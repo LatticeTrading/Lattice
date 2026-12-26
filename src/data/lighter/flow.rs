@@ -95,6 +95,8 @@ struct Books {
     setting: Option<(String, bool)>,
     /// What the next transaction is refused with, once.
     refusing: Option<&'static str>,
+    /// Whether the connection is lost before it says which keys it lists.
+    unlisted: bool,
 }
 
 /// The stubbed Lighter, and its socket. Cloning is cheap: every clone is
@@ -291,6 +293,11 @@ fn stub_get(stub: &Stub, request: &HttpRequest, reply: StubReply) {
             let index: u8 = asked("api_key_index").parse().unwrap_or_default();
             let nonce = books.nonces.get(&index).copied().unwrap_or(0);
             answer(reply, 200, &json!({ "code": 200, "nonce": nonce }));
+        }
+        "/api/v1/apikeys" if books.unlisted => {
+            let mut response = StubResponse::default();
+            response.error = Some("the connection was lost".to_owned());
+            reply.send(response);
         }
         "/api/v1/apikeys" => {
             let index: u8 = asked("api_key_index").parse().unwrap_or_default();
@@ -1327,6 +1334,42 @@ fn a_stop_alone_waits_for_its_order() {
     bench.settle(read);
     let orders = bench.orders();
     assert!(orders.ends_with("with (None, Some(58000.0))]"), "{orders}");
+}
+
+#[test]
+fn trading_enabled_earlier_resumes_once_lighter_says_it_still_holds() {
+    let stub = Stub::new();
+    let mut first = Bench::start_over(&stub, BTreeMap::new());
+    first.connect();
+    first.app.press("enable trading").unwrap();
+    first.app.wait_for("lighter is Ready").unwrap();
+    let saved = first.storage.entries();
+    drop(first.app);
+
+    // The next run starts with no answer to be had.
+    stub.books().unlisted = true;
+    let kept = BTreeMap::from([(KEPT.to_owned(), saved[KEPT].clone())]);
+    let mut bench = Bench::start_over(&stub, kept);
+    bench.connect();
+    bench
+        .app
+        .wait_until("the asking", WAIT, |screen| {
+            let texts = screen.texts();
+            texts
+                .iter()
+                .any(|text| text.starts_with("lighter is Unanswered"))
+        })
+        .unwrap();
+    let refused = bench.ask("buy with a stop");
+    assert!(refused.contains("Enable trading on Lighter"), "{refused}");
+    assert_eq!(stub.taken(14).len(), 0, "nothing is sent");
+
+    // Then Lighter answers, and the key is taken up: no signature, and
+    // nothing registered.
+    stub.books().unlisted = false;
+    bench.app.wait_for("lighter is Ready").unwrap();
+    assert_eq!(stub.taken(8).len(), 1);
+    assert_eq!(bench.ask("buy with a stop"), "Accepted");
 }
 
 #[test]

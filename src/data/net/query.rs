@@ -528,6 +528,9 @@ struct Core {
     /// [`tidy`], while it waits.
     waiting: RefCell<Option<Waker>>,
     tidying: RefCell<Option<TaskHandle>>,
+    /// How often the API was heard from, and who waits for the next time.
+    answers: Cell<u64>,
+    listening: RefCell<Vec<Waker>>,
 }
 
 struct Entry {
@@ -744,6 +747,8 @@ impl Queries {
             untidy: Cell::new(false),
             waiting: RefCell::new(None),
             tidying: RefCell::new(None),
+            answers: Cell::new(0),
+            listening: RefCell::default(),
         }));
         let tidying = TaskHandle::spawn(tidy(Rc::downgrade(&queries.0)));
         *queries.0.tidying.borrow_mut() = Some(tidying);
@@ -989,6 +994,28 @@ impl Queries {
     pub fn is_partial(&self, key: &str) -> bool {
         let entries = self.0.entries.borrow();
         entries.get(key).is_some_and(|entry| entry.partial)
+    }
+
+    /// How often the API was heard from so far: a reply, or its
+    /// socket.
+    pub fn answers(&self) -> u64 {
+        self.0.answers.get()
+    }
+
+    /// Waits until the API was heard from more often than `seen`
+    /// ([`Self::answers`]).
+    pub async fn answered_since(&self, seen: u64) {
+        poll_fn(|cx| {
+            if self.answers() > seen {
+                return Poll::Ready(());
+            }
+            let mut listening = self.0.listening.borrow_mut();
+            if !listening.iter().any(|waker| waker.will_wake(cx.waker())) {
+                listening.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await;
     }
 
     /// The hub in full, as it stands now: its report, and every watched
@@ -1266,6 +1293,10 @@ impl Core {
     /// turn.
     fn heard(&self) {
         self.heard_at.set(Some(now()));
+        self.answers.set(self.answers.get() + 1);
+        for waker in self.listening.take() {
+            waker.wake();
+        }
         let mut entries = self.entries.borrow_mut();
         let mut waiting: Vec<(&String, &mut Entry)> = entries
             .iter_mut()
