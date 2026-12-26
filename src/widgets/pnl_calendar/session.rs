@@ -62,7 +62,9 @@ impl PnlCalendarSession {
                 let several = accounts.with(|accounts| accounts.len() > 1);
                 let ledger = reports.arrived().map(|arrived| {
                     let parts: Vec<&Fills> = arrived.iter().map(|(_, fills)| &**fills).collect();
-                    Ledger::of(&parts, offset)
+                    let mut ledger = Ledger::of(&parts, offset);
+                    ledger.filling = reports.filling();
+                    ledger
                 });
                 let settled = reports.settled();
                 page.set(Page::of(ledger.as_ref(), settled, month, today, several));

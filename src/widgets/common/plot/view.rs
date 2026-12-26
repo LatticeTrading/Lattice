@@ -7,7 +7,9 @@
 //!
 //! Layout, in points, as the old chart's: the plot is inset 12 from the
 //! left and top, 74 from the right (the price axis) and 24 from the bottom
-//! (the time axis).
+//! (the time axis). The grid stays where it is, and what is drawn on the
+//! bars, the tiles and a widget's own layers of them, is on layers a pan
+//! moves ([`on_bars`], [`super::roll`]).
 //!
 //! A plot with panes ([`paned_view`], [`super::panes`]) has them between
 //! its area and its time axis, each under a divider with its values named
@@ -35,14 +37,20 @@ use super::{
     Plot,
     panes::{MARKS, Pane},
     scene::{Mode, Scene},
-    shader::{self, GRID_ROWS, Palette},
+    shader::{self, Palette},
     viewport::{Prices, Viewport},
 };
 use crate::{
     shell::clock::{self, Clock, ClockPrefs},
     theme, ui,
-    widgets::common::{CLICK_SLOP, Clicks, Shared, wheel_factor, wheel_steps},
+    widgets::common::{CLICK_SLOP, Clicks, PointerFrames, Shared, wheel_factor, wheel_steps},
 };
+
+/// How many columns and rows the grid divides the plot into (the old
+/// overlay's), and its lines' color.
+const GRID_COLUMNS: usize = 7;
+pub(crate) const GRID_ROWS: usize = 6;
+pub(super) const GRID: theme::Role = theme::BORDER.opacity(0.4);
 
 /// The plot's insets (the old chart's paddings).
 const LEFT: f32 = 12.0;
@@ -141,6 +149,21 @@ pub(crate) fn area() -> View {
         .bottom(px(BOTTOM))
 }
 
+/// `layers` on the bars of the plot showing `scene`, in its area: a pan
+/// moves them, all by the same, and draws nothing. Each of `layers` is
+/// placed where [`Scene::place`] says.
+pub(crate) fn on_bars(scene: Signal<Shared<Scene>>, layers: impl IntoElement) -> View {
+    let shift = computed(move || scene.with(|scene| scene.0.shift()));
+    area().overflow_hidden().child(
+        view()
+            .absolute()
+            .left(move || px(shift.get()))
+            .top(px(0.0))
+            .size_full()
+            .child(layers),
+    )
+}
+
 /// The view of `plot`, as `look` says, with `over` (what the widget shows
 /// of its own, its [`header`]) over the plot and under the crosshair.
 pub(crate) fn plot_view(plot: &Rc<Plot>, look: PlotLook, over: View) -> View {
@@ -205,7 +228,7 @@ fn build(plot: &Rc<Plot>, look: PlotLook, over: View, resized: Option<Resized>) 
                 bounds.size.height.0 - TOP - BOTTOM,
             );
         })
-        .child(tiles(id, scene, grid, has_bars, below))
+        .child(tiles(id, scene, size, grid, has_bars, below))
         .child(
             // The time axis' line.
             view()
@@ -361,54 +384,105 @@ pub(crate) fn header_end(text: &str) -> f32 {
     HEADER_ORIGIN.0 + text.chars().count() as f32 * HEADER_SIZE * ADVANCE
 }
 
-/// The plot: one shader view per tile of the scene, side by side.
+/// How far along `length` points, `pixels` device pixels each, line `at` of
+/// a grid of `cells` cells is and how thick: on one whole pixel, the last
+/// one's kept inside.
+pub(super) fn grid_line(at: usize, cells: usize, length: f32, pixels: f32) -> (f32, f32) {
+    let pixels = if pixels > 0.0 { pixels } else { 1.0 };
+    let length = (length * pixels).round();
+    let line = (length * at as f32 / cells as f32).floor();
+    (line.min(length - 1.0).max(0.0) / pixels, 1.0 / pixels)
+}
+
+/// The grid behind the bars, where it stays while they move. Its lines are
+/// of what their color gives over the plot's background, so two that cross
+/// are no stronger there.
+fn grid_lines(id: &str, size: Signal<(f32, f32)>, grid: Memo<bool>) -> View {
+    let ink = move || {
+        let ground = nsh_core::element::color(theme::BACKGROUND.get());
+        ground.blend(nsh_core::element::color(GRID.get()))
+    };
+    let line = move || view().absolute().bg(ink);
+    let columns = (0..=GRID_COLUMNS).map(move |at| {
+        let place = move || grid_line(at, GRID_COLUMNS, size.get().0, pixel_ratio());
+        line()
+            .left(move || px(place().0))
+            .w(move || px(place().1))
+            .top(px(0.0))
+            .bottom(px(0.0))
+    });
+    let rows = (0..=GRID_ROWS).map(move |at| {
+        let place = move || grid_line(at, GRID_ROWS, size.get().1, pixel_ratio());
+        line()
+            .top(move || px(place().0))
+            .h(move || px(place().1))
+            .left(px(0.0))
+            .right(px(0.0))
+    });
+    view()
+        .absolute()
+        .size_full()
+        .test_id(&format!("{id}-grid"))
+        .style_when(move || !grid.get(), |s| s.hidden())
+        .children(columns)
+        .children(rows)
+}
+
+/// The plot: the grid, and one shader view per tile of the bars on it.
 fn tiles(
     id: &'static str,
     scene: Signal<Shared<Scene>>,
+    size: Signal<(f32, f32)>,
     grid: Memo<bool>,
     has_bars: Memo<bool>,
     below: Memo<f32>,
 ) -> View {
     // The area, over the panes.
-    let frame = area().bottom(move || px(BOTTOM + below.get()));
+    let frame = |layer: View| layer.bottom(move || px(BOTTOM + below.get()));
     let Some(program) = shader::program() else {
-        return unavailable(frame);
+        return unavailable(frame(area()));
     };
-    let count = computed(move || scene.with(|scene| scene.0.tiles.len()));
-    frame
-        .flex_row()
-        .style_when(
-            move || !(has_bars.get() && shaders_available()),
-            |s| s.hidden(),
-        )
-        .child(each(
-            move || (0..count.get()).collect::<Vec<_>>(),
-            |tile: &usize| *tile,
-            move |tile, _| {
-                let at = tile.get_untracked();
-                let width = computed(move || {
-                    scene.with(|scene| scene.0.tiles.get(at).map_or(0.0, |tile| tile.width))
-                });
-                shader()
-                    .source(program.clone())
-                    .uniform("d", move || {
-                        scene.with(|scene| match scene.0.tiles.get(at) {
-                            Some(tile) => {
-                                shader::uniforms(&scene.0, tile, grid.get(), &Palette::themed())
-                            }
-                            None => UniformValue::List(Vec::new()),
-                        })
+    let numbers = computed(move || {
+        scene.with(|scene| {
+            let tiles = scene.0.tiles.iter();
+            tiles.map(|tile| tile.number).collect::<Vec<_>>()
+        })
+    });
+    let bars = each(
+        move || numbers.get(),
+        |number: &i64| *number,
+        move |number, _| {
+            let number = number.get_untracked();
+            // Read of the scene's tile of that number, while it has one.
+            let place = computed(move || {
+                scene.with(|scene| {
+                    let tile = scene.0.tile(number);
+                    tile.map_or((0.0, 0.0), |tile| (tile.left, tile.width))
+                })
+            });
+            shader()
+                .source(program.clone())
+                .uniform("d", move || {
+                    scene.with(|scene| match scene.0.tile(number) {
+                        Some(tile) => shader::uniforms(&scene.0, tile, &Palette::themed()),
+                        None => UniformValue::List(Vec::new()),
                     })
-                    .flex_none()
-                    .h_full()
-                    .w(move || px(width.get()))
-                    .test_id(&format!("{id}-tile-{at}"))
-            },
-        ))
-        .child(
-            unavailable(view().absolute().size_full())
-                .style_when(shaders_available, |s| s.hidden()),
-        )
+                })
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(move || px(place.get().0))
+                .w(move || px(place.get().1))
+                .test_id(&format!("{id}-tile-{number}"))
+        },
+    );
+    let hidden = move || !(has_bars.get() && shaders_available());
+    view()
+        .absolute()
+        .size_full()
+        .style_when(hidden, |s| s.hidden())
+        .child(frame(area().child(grid_lines(id, size, grid))))
+        .child(frame(on_bars(scene, bars)))
 }
 
 /// `frame` saying the plot cannot be drawn here (the old chart's "WebGL2
@@ -445,9 +519,8 @@ fn price_labels(
     size: Signal<(f32, f32)>,
     values: fn(f64) -> String,
 ) -> impl Iterator<Item = Text> {
-    let rows = GRID_ROWS as usize;
-    (0..=rows).map(move |row| {
-        let down = row as f32 / rows as f32;
+    (0..=GRID_ROWS).map(move |row| {
+        let down = row as f32 / GRID_ROWS as f32;
         text(move || {
             scene.with(|scene| match scene.0.bars {
                 0 => String::new(),
@@ -842,6 +915,9 @@ fn plot_surface(
     let (grabs, moved, left) = (pointer.clone(), pointer.clone(), pointer.clone());
     let (pressed, dragged) = (pointer.clone(), pointer.clone());
     let (released, terminated) = (pointer.clone(), pointer);
+    // The crosshair follows the pointer, pressed or not.
+    let frames = PointerFrames::default();
+    let follows = frames.clone();
     view()
         .absolute()
         .left(px(LEFT))
@@ -857,6 +933,7 @@ fn plot_surface(
         .test_id(&format!("{id}-plot"))
         .on_mouse_move(move |event: &MouseEvent| {
             let at = (event.position.x.0, event.position.y.0);
+            frames.moved(at);
             hover.set(Some(at));
             if let Some(pointer) = &moved
                 && event.pressed_button.is_none()
@@ -895,6 +972,7 @@ fn plot_surface(
         })
         .on_responder_move(move |event: &ResponderEvent| {
             let at = (event.location.x.0, event.location.y.0);
+            follows.moved(at);
             hover.set(Some(at));
             if takes.get() {
                 if let Some(pointer) = &dragged {

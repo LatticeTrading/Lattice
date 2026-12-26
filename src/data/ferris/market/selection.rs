@@ -68,6 +68,12 @@ impl MarketType {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MarketKey(Rc<str>);
 
+impl MarketKey {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// One market of one exchange, as a widget's settings keep it.
 /// Saved with `Serialize`; read with [`Self::from_value`], which is lenient.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

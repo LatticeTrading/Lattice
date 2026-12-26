@@ -15,7 +15,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -257,6 +257,7 @@ pub(super) fn table_of(parts: &[Part]) -> (Vec<Row>, Totals) {
             .then_with(|| format::compare_text(&a.instrument, &b.instrument))
     });
     let mut rows: Vec<Row> = Vec::with_capacity(ordered.len());
+    let mut keys = HashSet::with_capacity(ordered.len());
     let (mut value, mut pnl) = (None::<f64>, None::<f64>);
     let add = |sum: &mut Option<f64>, part: Option<f64>| {
         if let Some(part) = part {
@@ -277,7 +278,7 @@ pub(super) fn table_of(parts: &[Part]) -> (Vec<Row>, Totals) {
         // each may hold the market: the second is a row of its own.
         let mut key = Mark::key(mark, &own);
         let mut nth = 1;
-        while rows.iter().any(|row| row.key == key) {
+        while !keys.insert(key.clone()) {
             nth += 1;
             key = Mark::key(mark, &format!("{own}\n{nth}"));
         }
@@ -320,7 +321,7 @@ fn locked(trading: &Trading, venue: &str) -> Option<String> {
     let name = trading.venue(venue).map_or(venue, |venue| venue.name());
     Some(match trading.access(venue) {
         Access::Ready => return None,
-        Access::Resuming => {
+        Access::Resuming | Access::Unanswered(_) => {
             format!("Checking whether trading is still enabled on {name}. Try again in a moment.")
         }
         Access::Enabling => {
@@ -350,7 +351,8 @@ pub(in crate::widgets) type Heard = HashMap<String, HashMap<String, f64>>;
 /// instrument no position is in any more is let go, with its price; when
 /// another kind of price is asked for, every instrument is followed anew
 /// and what was heard of the kind before is forgotten. Every hold goes
-/// when the owner is cleaned up.
+/// when the owner is cleaned up, with every price: none is kept that nothing
+/// follows.
 pub(in crate::widgets) fn follow_prices(
     source: &Prices,
     reports: Reports<MarginAccount>,
@@ -362,13 +364,14 @@ pub(in crate::widgets) fn follow_prices(
     type Followed = (String, String, PriceKind);
     let feeds: Rc<Keyed<Followed, Option<PriceFeed>>> = Rc::default();
     {
-        let feeds = feeds.clone();
+        let (feeds, prices) = (feeds.clone(), prices.clone());
         cleanup(move || {
             feeds.follow(
                 std::iter::empty::<(Followed, Held)>(),
                 |_, _| true,
                 |_| None,
             );
+            prices.borrow_mut().clear();
         });
     }
     // The instruments held, each once, in the order they are met.
@@ -572,28 +575,34 @@ impl PositionsSession {
         let closing = signal(None::<Rc<str>>);
         {
             let portfolio = portfolio.clone();
+            let marks: Rc<RefCell<Heard>> = Rc::default();
+            // A price was heard since the rows were made. The first one
+            // wakes the effect below, which makes them again on the next
+            // frame however many more are heard before it: a busy market's
+            // price is said many times a second, and an exchange says every
+            // instrument's mark at the same moment. A frame is all that is
+            // waited: a price heard shows on the next one.
+            let stale = Rc::new(Cell::new(false));
+            let wake = signal(0_u64);
+            let heard: Rc<dyn Fn()> = {
+                let (stale, wakes) = (stale.clone(), Cell::new(0_u64));
+                Rc::new(move || {
+                    if !stale.replace(true) {
+                        wakes.set(wakes.get().wrapping_add(1));
+                        wake.try_set(wakes.get());
+                    }
+                })
+            };
+            // The prices are followed while the window is out of sight too:
+            // back in sight, the rows are valued at the price of now, not at
+            // the report's until the next one is heard.
+            {
+                let marks = marks.clone();
+                scope.while_open(move || {
+                    follow_prices(&prices, reports, pricing, &marks, &heard);
+                });
+            }
             scope.while_visible(move || {
-                let marks: Rc<RefCell<Heard>> = Rc::default();
-                // A price was heard since the rows were made. The first one
-                // wakes the effect below, which makes them again on the next
-                // frame however many more are heard before it: a busy
-                // market's price is said many times a second, and an
-                // exchange says every instrument's mark at the same moment.
-                // A frame is all that is waited: a price heard shows on the
-                // next one.
-                let stale = Rc::new(Cell::new(false));
-                let wake = signal(0_u64);
-                let heard: Rc<dyn Fn()> = {
-                    let (stale, wakes) = (stale.clone(), Cell::new(0_u64));
-                    Rc::new(move || {
-                        if !stale.replace(true) {
-                            wakes.set(wakes.get().wrapping_add(1));
-                            wake.try_set(wakes.get());
-                        }
-                    })
-                };
-                follow_prices(&prices, reports, pricing, &marks, &heard);
-
                 let make: Rc<dyn Fn()> = {
                     let (portfolio, marks, stale) =
                         (portfolio.clone(), marks.clone(), stale.clone());
@@ -642,6 +651,7 @@ impl PositionsSession {
                     effect(move || make());
                 }
                 // And so do the prices heard since, once a frame.
+                let stale = stale.clone();
                 effect(move || {
                     wake.get();
                     if stale.get() {

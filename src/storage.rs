@@ -4,6 +4,8 @@
 //! browser storage on WebAssembly, so the same Rust persistence boundary works
 //! on both targets.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result};
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize};
@@ -164,6 +166,27 @@ pub(crate) fn load_address_groups() -> Option<serde_json::Value> {
 pub(crate) fn save_address_groups(groups: &impl Serialize) -> Result<()> {
     let contents = serde_json::to_string(groups).context("serializing address groups")?;
     Storage::set_item(ADDRESS_GROUPS_KEY, contents).context("saving address groups")?;
+    Ok(())
+}
+
+const MARKET_RANKS_KEY: &str = "lattice.market-ranks.v1";
+
+/// The volumes markets were last ranked by, by exchange and catalog id
+/// (`crate::data::markets`); none when none are saved or what is saved is
+/// not that, which the next save replaces.
+pub(crate) fn load_market_ranks() -> BTreeMap<String, BTreeMap<String, u64>> {
+    let Some(contents) = Storage::get_item(MARKET_RANKS_KEY) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str(&contents).unwrap_or_else(|error| {
+        log::warn!("Lattice: ignoring malformed market ranks: {error}");
+        BTreeMap::new()
+    })
+}
+
+pub(crate) fn save_market_ranks(ranks: &impl Serialize) -> Result<()> {
+    let contents = serde_json::to_string(ranks).context("serializing market ranks")?;
+    Storage::set_item(MARKET_RANKS_KEY, contents).context("saving market ranks")?;
     Ok(())
 }
 

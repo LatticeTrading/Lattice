@@ -1,27 +1,38 @@
-//! The indicators' layer: one canvas over the plot's area and its panes,
-//! under the chart's drawings and the crosshair, on which every indicator
-//! that shows is painted ([`paint`]) where it is drawn (the area on the
+//! The indicators' layer: canvases over the plot's area and its panes,
+//! under the chart's drawings and the crosshair, side by side on the bars,
+//! each a piece of them ([`Stretch`]) on which every indicator that shows
+//! is painted ([`paint`]) where it is drawn (the area on the
 //! bars' prices, the strip along its bottom, or its pane: `grounds`): each
 //! of its lines through its value at every bucket of the scene, over the
 //! bucket's middle, as the plot draws a line's points, in its indicator's
 //! color or, for a trend's line, in the bars' (the rising ones' under
 //! them, the falling ones' over them); its columns, one a bucket from the
-//! bottom of where it is drawn, in the color of the bucket's rise or fall;
-//! and, in a pane, its kind's levels as dashed lines across it.
+//! bottom of where it is drawn, in the color of the bucket's rise or fall.
+//! In a pane, its kind's levels are dashed lines across it ([`levels`]),
+//! under them all.
 //! A line of an indicator of several may be in a color after its
 //! indicator's ([`Line::color_after`]). A line displaced ahead of its bars
 //! goes on past the newest one, over the middles of the empty slots the
-//! plot has right of it ([`spot`]). Under an indicator's lines are the
+//! plot has right of it. Under an indicator's lines are the
 //! areas its kind has filled ([`Fill`]): between two of its lines,
 //! wherever both have a value, in the rising bars' color, faint, where the
 //! first is over the second and in the falling ones' where it is under
 //! it, changing where they cross: one shape from a crossing to the next.
-//! It is painted again when the plot moves or its series or an indicator
-//! changes, and not at all while no indicator shows.
+//!
+//! A pan moves the canvases with the bars ([`plot::on_bars`]) and paints
+//! only a piece that comes in. A zoom, a scale that changes ([`Laid`]: the
+//! prices', or one that fits the values that show), a bar or an indicator
+//! that changes paints them again, and a piece whose painting
+//! comes out as it was is not drawn again: a trade that moves the newest
+//! bar draws the piece that bar is on, and those its lines reach displaced
+//! in time. Nothing is painted while no indicator shows.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
-use nsh_core::{canvas::LineJoin, prelude::*};
+use nsh_core::{
+    canvas::{Drawing, LineJoin},
+    prelude::*,
+};
 
 use super::{COLORS, Computed, Fill, Line, Placement, grounds};
 use crate::{
@@ -31,8 +42,8 @@ use crate::{
     widgets::{
         chart::session::ChartSession,
         common::{
-            Pen, Shared,
-            plot::{self, Pane, Scene},
+            Pen,
+            plot::{self, Pane, Prices, Scene, Stretch},
         },
     },
 };
@@ -98,45 +109,24 @@ fn after(color: LinkColor, steps: usize) -> LinkColor {
     COLORS[(at.unwrap_or(0) + steps) % COLORS.len()]
 }
 
-/// The buckets a line may be drawn at on `scene`'s plot, where the last
-/// bar any has a value at is the one before `end`: the scene's own, and
-/// past the newest bar those of the empty slots under the plot (and one
-/// more) that a line displaced ahead reaches.
-fn buckets(scene: &Scene, end: usize) -> std::ops::Range<usize> {
-    let held = scene.first_bucket + scene.buckets.len();
-    if end <= scene.bars {
-        return scene.first_bucket..held;
-    }
-    let bucket = scene.bucket as f64;
-    let first = ((scene.left / bucket).floor() - 1.0).max(scene.first_bucket as f64) as usize;
-    let last = ((scene.right / bucket).floor() + 2.0).max(0.0) as usize;
-    first..last.min(end.div_ceil(scene.bucket)).max(held)
+/// The buckets a line may be drawn at on `piece` of `scene`'s bars, where
+/// the last bar any has a value at is the one before `end`: those that hold
+/// a bar, and past the newest those of the empty slots a line displaced
+/// ahead reaches.
+fn buckets(scene: &Scene, piece: &Stretch, end: usize) -> Range<usize> {
+    let on = scene.buckets_on(piece);
+    let last = end.max(scene.bars).div_ceil(scene.bucket);
+    on.start.min(last)..on.end.min(last)
 }
 
-/// The middle of bucket `at`'s slots on `scene`'s plot, in points from its
-/// left edge, and the bar a line is read at there: the newest of the
-/// bucket's bars ([`Scene::bucket_end`]) and, past the series' newest bar,
-/// the last of its slots. None for a bucket of bars the scene does not
-/// hold.
-fn spot(scene: &Scene, at: usize) -> Option<(f64, usize)> {
-    scene.bucket_end(at).or_else(|| {
-        (at * scene.bucket >= scene.bars).then(|| {
-            (
-                scene.x_of((at as f64 + 0.5) * scene.bucket as f64),
-                (at + 1) * scene.bucket - 1,
-            )
-        })
-    })
-}
-
-/// The shapes that fill the area between `above` and `below` on `scene`'s
-/// plot through `buckets`, on `ground`, wherever both have a value: those where `above`
-/// is over `below`, then those where it is under it. Each is the area
-/// from where the two cross (or start) to where they next do (or end):
-/// its corners along `above`, then back along `below`.
+/// The shapes that fill the area between `above` and `below` on `piece` of
+/// `scene`'s bars through `buckets`, on `ground`, wherever both have a
+/// value: those where `above` is over `below`, then those where it is under
+/// it. Each is the area from where the two cross (or start) to where they
+/// next do (or end): its corners along `above`, then back along `below`.
 fn filled(
-    scene: &Scene,
-    buckets: std::ops::Range<usize>,
+    (scene, piece): (&Scene, &Stretch),
+    buckets: Range<usize>,
     above: &Line,
     below: &Line,
     ground: &Pane,
@@ -160,10 +150,10 @@ fn filled(
     // plot each is.
     let mut before: Option<(f64, f64, f64)> = None;
     for at in buckets {
-        let here = spot(scene, at).and_then(|(x, bar)| {
-            let down = |value: f64| Some(ground.y_of(value)?.clamp(top, bottom));
-            Some((x, down(above.at(bar)?)?, down(below.at(bar)?)?))
-        });
+        let (x, bar) = scene.end_on(piece, at);
+        let down = |value: f64| Some(ground.y_of(value)?.clamp(top, bottom));
+        let both = || Some((down(above.at(bar)?)?, down(below.at(bar)?)?));
+        let here = both().map(|(a, b)| (x, a, b));
         let Some((x, a, b)) = here else {
             close(&mut under, &mut along, &mut back);
             before = None;
@@ -192,16 +182,18 @@ fn filled(
 }
 
 /// `computed`'s indicators painted in order (later ones over earlier
-/// ones) on the plot showing `scene`, in `ink`'s colors, each kept to
-/// where it is drawn: a line is cut where it has no value, and where it
-/// starts over. A trend's line that changes sides is painted a side at a
-/// time, each in its color; any other line in one stroke. What an
-/// indicator's kind has filled is painted under its lines, each color's
-/// shapes at once.
-pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
-    let width = f64::from(scene.width);
-    let buckets = buckets(scene, computed.end());
+/// ones) on `piece` of the bars of the plot showing `scene`, in `ink`'s
+/// colors, each kept to where it is drawn: a line is cut where it has no
+/// value, and where it starts over. A trend's line that changes sides is
+/// painted a side at a time, each in its color; any other line in one
+/// stroke. What an indicator's kind has filled is painted under its lines,
+/// each color's shapes at once. No operation at all where nothing is on the
+/// piece, so its canvas keeps no pixels.
+pub(crate) fn paint(scene: &Scene, piece: &Stretch, computed: &Computed, ink: &Ink) -> Painter {
+    let (_, width) = scene.place(piece);
+    let buckets = buckets(scene, piece, computed.end());
     let mut pen = Pen(Painter::new());
+    let mut painted = false;
     for (indicator, lines, ground) in grounds(computed, scene) {
         let Some(ground) = ground.filter(|ground| ground.values().is_some()) else {
             continue;
@@ -209,23 +201,28 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
         let (top, height) = (f64::from(ground.top), f64::from(ground.height));
         let (highest, lowest) = (top - FAR * height, top + (FAR + 1.0) * height);
         pen.save();
-        pen.clip(0.0, top, width, height);
-        if indicator.placement() == Placement::Below {
-            guides(&mut pen, &ground, indicator.kind().guides(), width, ink);
-        }
+        pen.clip(0.0, top, f64::from(width), height);
         if let Some(of) = indicator.kind().columns() {
-            pillars(&mut pen, scene, &ground, of, ink);
+            painted |= pillars(&mut pen, scene, piece, &ground, of, ink);
         }
         for Fill { above, below } in indicator.kind().fills() {
             let (Some(above), Some(below)) = (lines.get(*above), lines.get(*below)) else {
                 continue;
             };
-            let reach = (highest, lowest);
-            let shapes = filled(scene, buckets.clone(), above, below, &ground, reach);
+            let on = (scene, piece);
+            let shapes = filled(
+                on,
+                buckets.clone(),
+                above,
+                below,
+                &ground,
+                (highest, lowest),
+            );
             for (shapes, color) in shapes.iter().zip([ink.filled_rising, ink.filled_falling]) {
                 pen.fill(color);
                 for shape in shapes {
                     pen.area(shape);
+                    painted = true;
                 }
             }
         }
@@ -242,6 +239,7 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
                 }
             };
             for (stroke, side) in strokes {
+                let mut points = false;
                 pen.with(|painter| {
                     let mut painter = painter
                         .stroke_color(stroke)
@@ -253,11 +251,11 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
                     // them.
                     let mut drawn = None;
                     for at in buckets.clone() {
-                        let spot = spot(scene, at)
-                            .and_then(|(x, bar)| Some((x, bar, ground.y_of(line.at(bar)?)?)))
+                        let (x, bar) = scene.end_on(piece, at);
+                        let y = (line.at(bar).and_then(|value| ground.y_of(value)))
                             // Of a trend's line, the bars on this side.
-                            .filter(|(_, bar, _)| side.is_none() || line.rising_at(*bar) == side);
-                        let Some((x, bar, y)) = spot else {
+                            .filter(|_| side.is_none() || line.rising_at(bar) == side);
+                        let Some(y) = y else {
                             drawn = None;
                             continue;
                         };
@@ -268,53 +266,64 @@ pub(crate) fn paint(scene: &Scene, computed: &Computed, ink: &Ink) -> Painter {
                         } else {
                             painter.move_to(x, y)
                         };
+                        points = true;
                         drawn = Some(bar);
                     }
-                    painter.stroke()
+                    if points { painter.stroke() } else { painter }
                 });
+                painted |= points;
             }
         }
         pen.restore();
     }
-    pen.0
+    if painted { pen.0 } else { Painter::new() }
 }
 
-/// The levels `at` of what is drawn on `ground`, as dashed lines across
-/// the plot's `width`.
-fn guides(pen: &mut Pen, ground: &Pane, at: &[f64], width: f64, ink: &Ink) {
-    for level in at {
-        let Some(y) = ground.y_of(*level) else {
-            continue;
-        };
-        // On a half point, so it is one sharp line.
-        let y = y.round() as f32 + 0.5;
-        pen.save();
-        pen.with(|painter| {
-            painter
-                .stroke_color(ink.guide)
-                .line_width(1.0_f32)
-                .line_dash(&[px(3.0), px(3.0)])
-                .begin_path()
-                .move_to(0.0, y)
-                .line_to(width as f32, y)
-                .stroke()
-        });
-        pen.restore();
-    }
+/// How far down the plot the levels of `computed`'s indicators drawn in
+/// panes on `scene` are, in points: each on a half point, so it is one
+/// sharp line.
+pub(crate) fn levels(scene: &Scene, computed: &Computed) -> Vec<f32> {
+    let below = grounds(computed, scene).filter_map(|(indicator, _, ground)| {
+        let below = indicator.placement() == Placement::Below;
+        ground
+            .filter(|_| below)
+            .map(|ground| (indicator.kind().guides(), ground))
+    });
+    let levels = below.flat_map(|(at, ground)| {
+        at.iter()
+            .filter_map(move |level| Some(ground.y_of(*level)?.round() as f32 + 0.5))
+    });
+    levels.collect()
 }
 
-/// The column of each bucket of `scene` on `ground`: from its bottom up
-/// to the bucket's value (`of` it), in the color of the bucket's rise or
-/// fall. A bucket with no value has none.
-fn pillars(pen: &mut Pen, scene: &Scene, ground: &Pane, of: fn(&Candle) -> Option<f64>, ink: &Ink) {
+/// The column of each bucket of `scene` any of which is on `piece` of its
+/// bars, on `ground`: from its bottom up to the bucket's value (`of` it),
+/// in the color of the bucket's rise or fall. A bucket with no value has
+/// none. Whether there is any.
+fn pillars(
+    pen: &mut Pen,
+    scene: &Scene,
+    piece: &Stretch,
+    ground: &Pane,
+    of: fn(&Candle) -> Option<f64>,
+    ink: &Ink,
+) -> bool {
+    let width = f64::from(scene.place(piece).1);
     let wide = (scene.pitch() * COLUMN_WIDTH).max(1.0);
     let bottom = f64::from(ground.top + ground.height);
-    for (number, bucket) in scene.buckets.iter().enumerate() {
-        let spot = scene.bucket_end(scene.first_bucket + number);
+    let mut painted = false;
+    let held = (scene.first_bucket..).zip(&scene.buckets);
+    let on = scene.buckets_on(piece);
+    let before = on.start.saturating_sub(scene.first_bucket);
+    for (at, bucket) in held.skip(before).take_while(|(at, _)| *at < on.end) {
         let value = of(bucket).filter(|value| *value > 0.0);
-        let (Some((x, _)), Some(y)) = (spot, value.and_then(|value| ground.y_of(value))) else {
+        let Some(y) = value.and_then(|value| ground.y_of(value)) else {
             continue;
         };
+        let (x, _) = scene.end_on(piece, at);
+        if x + wide / 2.0 <= 0.0 || x - wide / 2.0 >= width {
+            continue;
+        }
         // No shorter than a point, so what traded little still shows.
         let tall = (bottom - y).clamp(1.0, f64::from(ground.height));
         pen.fill(if bucket.close >= bucket.open {
@@ -323,32 +332,119 @@ fn pillars(pen: &mut Pen, scene: &Scene, ground: &Pane, of: fn(&Candle) -> Optio
             ink.fell
         });
         pen.rect(x - wide / 2.0, bottom - tall, wide, tall);
+        painted = true;
+    }
+    painted
+}
+
+/// All that places what is painted on the pieces of a scene's bars: where
+/// the bars are along them, and each indicator's place and scale down the
+/// plot. While it stays (the plot is panned, and no scale follows the bars
+/// that come and go), every piece is as it was painted.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Laid {
+    bars: plot::Laid,
+    grounds: Vec<Option<(f32, f32, Option<Prices>)>>,
+}
+
+impl Laid {
+    pub fn of(scene: &Scene, computed: &Computed) -> Self {
+        let grounds = grounds(computed, scene).map(|(_, _, ground)| {
+            ground.map(|ground| (ground.top, ground.height, ground.values()))
+        });
+        Self {
+            bars: scene.laid(),
+            grounds: grounds.collect(),
+        }
     }
 }
 
-/// The canvas of `session`'s indicators, over the plot's area and its
-/// panes: a child of what the chart lays over its plot.
+/// What is painted on a piece, equal to what paints the same.
+#[derive(Clone)]
+struct Painted(Rc<Drawing>);
+
+impl PartialEq for Painted {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+/// The canvases of `session`'s indicators, over the plot's area and its
+/// panes: what the chart lays over its plot under its drawings.
 pub(crate) fn layer(session: &Rc<ChartSession>) -> View {
     let (scene, lines) = (session.plot.scene, session.indicators);
-    // Nothing while no indicator shows, so the plot's moves paint nothing
-    // then.
-    let painted = computed(move || {
-        let lines = lines.get();
-        (!lines.0.is_blank()).then(|| {
-            let ink = Ink::themed();
-            scene.with(|scene| Shared::new(paint(&scene.0, &lines.0, &ink)))
-        })
+    // What a pan mostly leaves as it was, so that it paints nothing.
+    let laid =
+        computed(move || lines.with(|lines| scene.with(|scene| Laid::of(&scene.0, &lines.0))));
+    // None while no indicator shows, so nothing is painted then.
+    let pieces = computed(move || {
+        if lines.with(|lines| lines.0.is_blank()) {
+            return Vec::new();
+        }
+        scene.with(|scene| scene.0.pieces())
     });
-    plot::area().child(
-        canvas(move || {
-            painted.with(|painted| {
-                painted
-                    .as_ref()
-                    .map_or_else(Painter::new, |painted| painted.0.as_ref().clone())
+    let canvases = each(
+        move || pieces.get(),
+        |piece: &Stretch| piece.number,
+        move |piece, _| {
+            let painted = computed(move || {
+                laid.with(|_| ());
+                let (piece, ink) = (piece.get(), Ink::themed());
+                lines.with(|lines| {
+                    let painter =
+                        scene.with_untracked(|scene| paint(&scene.0, &piece, &lines.0, &ink));
+                    Painted(Rc::new(painter.finish()))
+                })
+            });
+            let place = computed(move || scene.with(|scene| scene.0.place(&piece.get())));
+            let number = piece.with_untracked(|piece| piece.number);
+            canvas(move || painted.with(|painted| Painter::from(painted.0.as_ref().clone())))
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(move || px(place.get().0))
+                .w(move || px(place.get().1))
+                .test_id(&format!("chart-indicator-lines-{number}"))
+        },
+    );
+    let across = computed(move || scene.with(|scene| scene.0.width));
+    let level = move |at: usize, levels: Memo<Vec<f32>>| {
+        canvas(move || level(across.get(), Ink::themed().guide))
+            .absolute()
+            .left(px(0.0))
+            .right(px(0.0))
+            .top(move || {
+                px(levels.with(|levels| levels.get(at).copied().unwrap_or_default()) - 1.5)
             })
-        })
+            .h(px(LEVEL))
+            .test_id(&format!("chart-indicator-level-{at}"))
+    };
+    let levels =
+        computed(move || lines.with(|lines| scene.with(|scene| levels(&scene.0, &lines.0))));
+    let count = computed(move || levels.with(Vec::len));
+    view()
         .absolute()
         .size_full()
-        .test_id("chart-indicator-lines"),
-    )
+        .child(plot::area().child(each(
+            move || (0..count.get()).collect::<Vec<_>>(),
+            |at: &usize| *at,
+            move |at, _| level(at.get_untracked(), levels),
+        )))
+        .child(plot::on_bars(scene, canvases))
+}
+
+/// How tall a level's canvas is, the line in its middle.
+const LEVEL: f32 = 3.0;
+
+/// A level: a dashed line `width` points long in `color`, down the middle
+/// of its canvas.
+fn level(width: f32, color: Hsla) -> Painter {
+    Painter::new()
+        .stroke_color(color)
+        .line_width(1.0_f32)
+        .line_dash(&[px(3.0), px(3.0)])
+        .begin_path()
+        .move_to(0.0, LEVEL / 2.0)
+        .line_to(width, LEVEL / 2.0)
+        .stroke()
 }

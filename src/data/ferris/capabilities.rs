@@ -7,23 +7,34 @@
 //! states and products are kept as `Unknown` / `Other`, and a feature this
 //! client cannot read is skipped, so a newer backend does not break the
 //! whole document.
+//!
+//! Much waits for the document at a launch, so the last run's is used until
+//! this one's arrives (at once asked for). An old document can be wrong
+//! about what has changed since, so it only ever lets a request through,
+//! which the server can still refuse: that something is not supported is
+//! for this run's document to say ([`Ferris::refuses`]).
 
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use nsh_core::prelude::timer;
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 use super::{Channel, Ferris, Operation};
-use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
+use crate::data::net::{ApiError, Kept, QuerySpec, Subject, Watch};
+
+/// How long the other requests that waited for the document let a chart's
+/// candles go ahead: long enough for them to take the open connection.
+const CANDLES_AHEAD: Duration = Duration::from_millis(5);
 
 /// The whole capabilities document.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Capabilities {
     pub exchanges: Vec<ExchangeCapabilities>,
 }
 
 /// One exchange's capabilities.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExchangeCapabilities {
     /// The exchange id, lower case (`binance`).
@@ -62,6 +73,18 @@ impl From<BTreeMap<String, Value>> for Features {
     }
 }
 
+/// As the document has them, which [`Features::from`] reads.
+impl Serialize for Features {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut document = serializer.serialize_map(None)?;
+        for (name, feature) in &self.snapshot {
+            document.serialize_entry(name, feature)?;
+        }
+        document.serialize_entry("realtime", &self.realtime)?;
+        document.end()
+    }
+}
+
 /// The entries that read as features; one that does not is skipped.
 fn features(entries: impl Iterator<Item = (String, Value)>) -> BTreeMap<String, Feature> {
     entries
@@ -76,7 +99,7 @@ fn features(entries: impl Iterator<Item = (String, Value)>) -> BTreeMap<String, 
 }
 
 /// One operation's or channel's support.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feature {
     pub state: CapabilityState,
@@ -95,9 +118,24 @@ pub struct Feature {
     /// A polled channel's cadence.
     #[serde(default)]
     pub poll_interval_ms: Option<u64>,
+    /// How a realtime channel's updates can be asked for (`orderbook`).
+    #[serde(default)]
+    pub update_modes: Vec<UpdateMode>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+/// How a realtime channel's updates come.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Everything, each time.
+    Snapshot,
+    /// Everything once, then what changed.
+    Delta,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CapabilityState {
     Supported,
@@ -121,7 +159,7 @@ pub enum Product {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeliveryMode {
     Polling,
@@ -154,6 +192,16 @@ impl Feature {
             CapabilityState::Supported | CapabilityState::Partial => Availability::Supported,
             CapabilityState::Unknown => Availability::Unknown,
         }
+    }
+}
+
+impl ExchangeCapabilities {
+    /// Whether its order books can be asked for as changes.
+    pub fn book_changes(&self) -> bool {
+        self.features
+            .realtime
+            .get(Channel::OrderBook.as_str())
+            .is_some_and(|feature| feature.update_modes.contains(&UpdateMode::Delta))
     }
 }
 
@@ -308,12 +356,27 @@ impl Ferris {
     /// The capabilities request: shared, cached and refreshed every five
     /// minutes while watched.
     pub fn capabilities_query(&self) -> QuerySpec<Capabilities> {
-        let http = self.http.clone();
+        let (http, books) = (self.http.clone(), self.books.clone());
         QuerySpec::new("ferris:capabilities", move || {
-            let http = http.clone();
-            async move { http.get::<Capabilities>("/v1/capabilities").await }
+            let (http, books) = (http.clone(), books.clone());
+            async move {
+                let capabilities = http.get::<Capabilities>("/v1/capabilities").await?;
+                books.learn(&capabilities);
+                Ok(capabilities)
+            }
         })
         .refresh_every(REFRESH)
+        .keep_equal()
+        .kept_on(
+            &self.shelf,
+            self.shelved("capabilities"),
+            Kept {
+                write: |document| serde_json::to_vec(document).ok(),
+                read: |bytes| serde_json::from_slice(bytes).ok(),
+                make: |document: Capabilities| document,
+                for_its_interval: false,
+            },
+        )
         .subject(Subject {
             exchange: String::new(),
             name: "Capabilities".to_owned(),
@@ -326,8 +389,72 @@ impl Ferris {
         self.queries.get(self.capabilities_query()).await
     }
 
+    /// Whether the capabilities say that `exchange` does not serve
+    /// `requirement` for `product`. Unread capabilities refuse nothing, and
+    /// the last run's do not either: what they let through is not waited
+    /// for, what they would refuse is asked of this run's.
+    pub async fn refuses(
+        &self,
+        requirement: Requirement,
+        exchange: &str,
+        product: Product,
+    ) -> bool {
+        let refused = |document: &Capabilities| {
+            requirement.availability(document, exchange, product) == Availability::Unsupported
+        };
+        let last = self.queries.recalled(self.capabilities_query()).await;
+        if last.is_some_and(|document| !refused(&document)) {
+            return false;
+        }
+        let known = self.capabilities().await;
+        // All that waited go now, a chart's candles first: the connection the
+        // capabilities came by is free, and one of its own takes another
+        // several round trips to open.
+        if requirement != Requirement::snapshot(Operation::FetchOhlcv) {
+            timer(CANDLES_AHEAD).await;
+        }
+        known.is_ok_and(|document| refused(&document))
+    }
+
     /// Watches the capabilities (refreshed while watched).
     pub fn watch_capabilities(&self) -> Watch<Capabilities> {
         self.queries.watch(self.capabilities_query())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_document_kept_for_the_next_run_reads_as_the_one_it_was() {
+        let document: Capabilities = serde_json::from_value(json!({ "exchanges": [{
+            "exchange": "bybit",
+            "features": {
+                "fetchMarkets": { "state": "supported", "supportedProducts": ["perp", "warrant"] },
+                "fetchTrades": { "state": "someday", "reason": "why", "message": "what" },
+                "unread": 5,
+                "realtime": {
+                    "trades": {
+                        "state": "partial", "marketScope": "allMarkets",
+                        "mode": "polling", "pollIntervalMs": 500,
+                        "updateModes": ["snapshot", "delta", "someday"],
+                    },
+                    "news": { "state": "notApplicable", "mode": "pigeon" },
+                },
+            },
+            "marketStats": { "fields": { "perp": ["funding"] }, "pollIntervalMs": 15_000 },
+        }, { "exchange": "bare" }] }))
+        .unwrap();
+        let kept = serde_json::to_vec(&document).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Capabilities>(&kept).unwrap(),
+            document
+        );
+        // What it says is told from what it does not.
+        let bybit = &document.exchanges[0].features;
+        assert_eq!((bybit.snapshot.len(), bybit.realtime.len()), (2, 2));
     }
 }

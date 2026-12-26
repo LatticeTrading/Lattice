@@ -1,11 +1,11 @@
 //! The browser WebSocket stack, through web-sys. Browser callbacks only
 //! queue events and wake a pump task, so the app sees them inside the
 //! engine's run like any other task wake (NSH's web runtime pumps when a
-//! wasm-bindgen callback wakes a task).
+//! wasm-bindgen callback wakes a task). The browser delivers a backlog bit by
+//! bit, with input and frames between, so a run finds little of it.
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
     future::poll_fn,
     rc::Rc,
     task::{Poll, Waker},
@@ -18,9 +18,12 @@ use nsh_core::websocket::{
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
+use super::backlog::{Arrived, Backlog, ReplacedBy};
 use crate::data::net::task::TaskHandle;
 
-pub(super) struct BrowserTransport;
+pub(super) struct BrowserTransport {
+    pub(super) replaced_by: Option<ReplacedBy>,
+}
 
 impl WebSocketTransport for BrowserTransport {
     fn supports_headers(&self) -> bool {
@@ -47,7 +50,10 @@ impl WebSocketTransport for BrowserTransport {
         .map_err(describe)?;
         socket.set_binary_type(BinaryType::Arraybuffer);
 
-        let inbox = Rc::new(RefCell::new(Inbox::default()));
+        let inbox = Rc::new(RefCell::new(Inbox {
+            events: Backlog::new(self.replaced_by),
+            waker: None,
+        }));
         let handlers = Handlers {
             open: Closure::new({
                 let (inbox, socket) = (inbox.clone(), socket.clone());
@@ -109,16 +115,15 @@ impl WebSocketTransport for BrowserTransport {
 }
 
 /// Events the browser delivered that the pump has not handed on yet.
-#[derive(Default)]
 struct Inbox {
-    events: VecDeque<WebSocketEvent>,
+    events: Backlog<WebSocketEvent>,
     waker: Option<Waker>,
 }
 
 fn push(inbox: &Rc<RefCell<Inbox>>, event: WebSocketEvent) {
     let waker = {
         let mut inbox = inbox.borrow_mut();
-        inbox.events.push_back(event);
+        inbox.events.push(event);
         inbox.waker.take()
     };
     if let Some(waker) = waker {
@@ -126,25 +131,33 @@ fn push(inbox: &Rc<RefCell<Inbox>>, event: WebSocketEvent) {
     }
 }
 
+impl Arrived for WebSocketEvent {
+    fn text(&self) -> Option<&str> {
+        match self {
+            WebSocketEvent::Message(WebSocketData::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+}
+
 /// Hands each queued event on, in order, until the socket closes.
 async fn pump(inbox: Rc<RefCell<Inbox>>, mut events: WebSocketEvents) {
     loop {
-        let batch = poll_fn(|cx| {
+        let next = poll_fn(|cx| {
             let mut inbox = inbox.borrow_mut();
-            if inbox.events.is_empty() {
-                inbox.waker = Some(cx.waker().clone());
-                Poll::Pending
-            } else {
-                Poll::Ready(std::mem::take(&mut inbox.events))
+            match inbox.events.pop() {
+                Some(event) => Poll::Ready(event),
+                None => {
+                    inbox.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
             }
-        })
-        .await;
-        for event in batch {
-            let closed = matches!(event, WebSocketEvent::Close { .. });
-            events(event);
-            if closed {
-                return;
-            }
+        });
+        let event = next.await;
+        let closed = matches!(event, WebSocketEvent::Close { .. });
+        events(event);
+        if closed {
+            return;
         }
     }
 }

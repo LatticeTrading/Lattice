@@ -34,7 +34,10 @@
 //!   [`REQUEST_LIMIT`] requests in any minute, whatever they ask. Every
 //!   request spends one from a [`RateBudget`] first and waits while the
 //!   minute is spent ([`LighterConfig::requests_per_minute`]); a `429` all
-//!   the same spends what is left, so nothing more goes out for a minute.
+//!   the same spends all of it, so no poll goes out for a minute. What the
+//!   user does (a transaction, and what it cannot be sent without) is
+//!   counted and never waits, and what trading shows of the account has
+//!   [`TRADING_RESERVE`] that no poll spends.
 //! - Requests are shared and polled through one [`Queries`] hub, which
 //!   reports to the status board as `lighter.queries`.
 //! - An account is an L1 (Ethereum) address, which holds several accounts
@@ -88,7 +91,7 @@ pub use tx::Network;
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, RateBudget, SharedSocket, SocketConfig,
-    SourceDetails, StatusBoard, WeakQueries, platform_transport,
+    SourceDetails, StatusBoard, WeakQueries,
 };
 
 /// The production API (Lighter's mainnet).
@@ -96,6 +99,15 @@ pub const PRODUCTION_HTTP: &str = "https://mainnet.zklighter.elliot.ai";
 /// The requests Lighter allows one IP address a minute while it sends no
 /// auth token (a standard account's limit, which is not weighted).
 pub const REQUEST_LIMIT: u32 = 60;
+/// The requests kept for trading on top of what polls may make
+/// ([`LighterConfig::requests_per_minute`]). A trading widget polls 7 a
+/// minute (the address's accounts 4, its open orders 2, a market's setting
+/// 1), and a transaction is 4 at most: the book it is priced from, itself,
+/// and the 2 that read what it changed. This is the widget and three of
+/// them a minute, their outcomes shown at once whatever the polls have
+/// spent. With it the app plans fifty of the sixty, and a transaction goes
+/// out in the ten.
+const TRADING_RESERVE: u32 = 20;
 /// The window Lighter counts requests in.
 const REQUEST_WINDOW: Duration = Duration::from_secs(60);
 
@@ -110,7 +122,7 @@ pub struct LighterConfig {
     pub ws_url: Option<String>,
     /// The deadline for one request (headers and body).
     pub request_timeout: Duration,
-    /// The requests the app makes a minute at most. Half of
+    /// The requests the app's polls make a minute at most. Half of
     /// [`REQUEST_LIMIT`] by default: the limit is the address's, which
     /// Lighter's own site and anything else the user runs spend from too.
     pub requests_per_minute: u32,
@@ -288,10 +300,10 @@ impl Lighter {
             },
         )?;
         let keys = Rc::<key::Keys>::default();
-        let socket = SharedSocket::with_transport(
+        let socket = SharedSocket::new(
             stream::Protocol { keys: keys.clone() },
             SocketConfig::new(config.socket_url()?),
-            config.transport.clone().unwrap_or_else(platform_transport),
+            config.transport.clone(),
             status,
             "lighter.socket",
             "Lighter realtime",
@@ -299,7 +311,11 @@ impl Lighter {
         Ok(Self {
             api: Api {
                 http,
-                budget: RateBudget::new(config.requests_per_minute, REQUEST_WINDOW),
+                budget: RateBudget::reserving(
+                    config.requests_per_minute,
+                    TRADING_RESERVE,
+                    REQUEST_WINDOW,
+                ),
                 directory: Rc::default(),
             },
             queries: Queries::new(status, "lighter.queries", "Lighter requests"),

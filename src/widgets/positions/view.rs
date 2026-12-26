@@ -2,11 +2,12 @@
 //! strip, what could not be read, the form while no account is set:
 //! [`account_frame`]) around its table.
 //!
-//! - The table is one grid, a row per open position under titles that stay
-//!   at the top while the rows scroll: the market (whose it is, while
-//!   several accounts show: its exchange's logo, named in its tooltip; its
-//!   instrument, which way the position faces, green long and red short,
-//!   and its leverage setting), its size, what it is worth, its entry and mark prices, its
+//! - The table ([`fitted`](crate::widgets::common::table::fitted)) has a
+//!   row per open position under titles that stay at the top while the rows
+//!   scroll: the market (whose it is, while several accounts show: its
+//!   exchange's logo, named in its tooltip; its instrument, which way the
+//!   position faces, green long and red short, and its leverage setting),
+//!   its size, what it is worth, its entry and mark prices, its
 //!   unrealized profit and loss with its return on equity (green above
 //!   zero, red below), its liquidation price and the margin it holds. The
 //!   price, the worth and the profit move with the price as the exchange
@@ -33,8 +34,9 @@
 //! - What closing one came to, or why nothing was sent, is said in a strip
 //!   over the table, with × to take it away.
 //!
-//! A row is made once per position and its cells follow its row's values,
-//! so a new report rewrites text and makes no view.
+//! A row is made once per position, while it is near the ones in view, and
+//! its cells follow its row's values, so a new report rewrites text and
+//! makes no view.
 
 use std::rc::Rc;
 
@@ -54,6 +56,7 @@ use crate::{
             access::{Said, strip},
             accounts::{Tone, account_frame, mark_view},
             orders::order_line,
+            table::fitted::{Columns, Fitted, breadth},
         },
     },
 };
@@ -65,7 +68,11 @@ const ROW_HEIGHT: f32 = 37.0;
 const TITLE_HEIGHT: f32 = 29.0;
 /// A cell's side padding.
 const PADDING: f32 = 10.0;
-/// The grid's columns: each at least as wide as its widest cell, sharing
+/// The size of a row's text, and what a character of the tag beside its
+/// market takes, spaced out as it is, as a size.
+const FIGURE_SIZE: f32 = 12.0;
+const TAG_SIZE: f32 = 11.0;
+/// The columns: each at least as wide as its widest cell, sharing
 /// the room left over in proportion to what a column of its kind usually
 /// holds (so a pane with no room to spare is not made any wider).
 const COLUMNS: &str = "minmax(max-content,17fr) minmax(max-content,7.5fr) \
@@ -175,31 +182,13 @@ pub(super) fn positions_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open positions"));
 
-    // The pane's room below the strip, which the table fills (and scrolls
-    // past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    // One selection across the table, as a page's.
-    let content = view()
-        .selectable(true)
-        .flex_col()
-        .child(table(session))
-        .child(empty);
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
+    let area = table(session, empty);
     let content = view()
         .flex_1()
         .min_h(px(0.0))
@@ -295,38 +284,54 @@ fn totals_bar(totals: Signal<Totals>) -> View {
         .child(figure("Total PnL", "pnl", |totals| totals.pnl.clone()).text_color(tone))
 }
 
-/// The table: the titles, then a row per position.
-fn table(session: &Rc<PositionsSession>) -> View {
+/// The table: the titles, then a row per position; `empty` with none.
+fn table(session: &Rc<PositionsSession>, empty: View) -> View {
     let (rows, pricing) = (session.rows, session.pricing);
     // The last column is there while there is a row to close.
     let closable = computed(move || rows.with(|rows| rows.0.iter().any(|row| row.close.is_some())));
-    let lines = {
-        let session = session.clone();
-        each(
-            move || rows.with(|rows| Vec::clone(&rows.0)),
-            |row: &Row| row.key.clone(),
-            move |row, _| {
-                Column::ALL
-                    .iter()
-                    .map(|column| match column {
-                        Column::Close => close_cell(&session, row, closable),
-                        Column::Exits => {
-                            cell(*column, row).style_when(move || !closable.get(), |s| s.hidden())
-                        }
-                        _ => cell(*column, row),
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
+    let session = session.clone();
+    let columns = Columns {
+        columns: &Column::ALL,
+        shows: Some(Rc::new(move |column| !column.own() || closable.get())),
+        rows: computed(move || rows.get()),
+        key: |row: &Row| row.key.clone(),
+        template: Rc::new(move || template(closable.get())),
+        title: Rc::new(move |column| title(column, pricing)),
+        cell: Rc::new(move |column, row| match column {
+            Column::Close => close_cell(&session, row),
+            _ => cell(column, row),
+        }),
+        breadth: |column, row| {
+            let figure = breadth(&column.figure(row), FIGURE_SIZE);
+            Some(match column {
+                Column::Market => {
+                    figure
+                        + breadth(row.direction.label(), TAG_SIZE)
+                        + breadth(&row.leverage, FIGURE_SIZE)
+                }
+                Column::Close => return None,
+                _ => figure,
+            })
+        },
     };
-    view()
-        .test_id(&format!("{ID}-table"))
-        .w_full()
-        .grid()
-        .grid_template_columns(move || template(closable.get()))
+    let table = Fitted {
+        id: format!("{ID}-table"),
+        label: "Positions",
+        scrollbar: "Scroll positions",
+        columns,
+        row_id: None,
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        empty,
+        above: None,
+        below: None,
+        untitled: false,
+    };
+    // One selection across the table, as a page's.
+    table
+        .view()
         .font_weight(FontWeight::MEDIUM)
-        .children(Column::ALL.map(|column| title(column, closable, pricing)))
-        .child(lines)
+        .selectable(true)
 }
 
 /// What every cell of the table is: as high as its row, its content in the
@@ -353,35 +358,23 @@ fn boxed(height: f32, column: Column) -> View {
     }
 }
 
-/// A column's title, which stays at the top while the rows scroll; those of
-/// the wallet's own two columns are there while a row is `closable`, and
-/// the price's is `Price` while the rows are valued at the live price and
-/// `Mark` while at the exchange's mark (`pricing`).
-fn title(column: Column, closable: Memo<bool>, pricing: Memo<PriceKind>) -> View {
+/// A column's title; the price's is `Price` while the rows are valued at
+/// the live price and `Mark` while at the exchange's mark (`pricing`).
+fn title(column: Column, pricing: Memo<PriceKind>) -> View {
     // The price's column is named for the price the rows are valued at.
     let named = move || match (column, pricing.get()) {
         (Column::Mark, PriceKind::Live) => "Price".to_owned(),
         _ => column.title().to_owned(),
     };
-    let title = boxed(TITLE_HEIGHT, column)
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
-        .bg(theme::SURFACE)
-        .child(
-            text(named)
-                .number_of_lines(1)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .letter_spacing(px(0.8))
-                .uppercase()
-                .text_color(theme::TEXT_FAINT),
-        );
-    if column.own() {
-        title.style_when(move || !closable.get(), |s| s.hidden())
-    } else {
-        title
-    }
+    boxed(TITLE_HEIGHT, column).bg(theme::SURFACE).child(
+        text(named)
+            .number_of_lines(1)
+            .text_size(px(10.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(px(0.8))
+            .uppercase()
+            .text_color(theme::TEXT_FAINT),
+    )
 }
 
 /// `row`'s cell of `column`, one of the columns that say something.
@@ -436,11 +429,10 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
     }
 }
 
-/// `row`'s cell of the closing column, there while a row of the table is
-/// `closable`: empty for a position that is not the wallet's to close;
-/// else `Reduce` and `Close` as two halves, and in their place, while its
+/// `row`'s cell of the closing column, there while a row of the table can be
+/// closed: empty for a position that is not the wallet's to close; else `Reduce` and `Close` as two halves, and in their place, while its
 /// position is the one being closed, what sends the order ([`editor`]).
-fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>, closable: Memo<bool>) -> View {
+fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>) -> View {
     // A row keeps its key, its instrument and its direction.
     let (key, instrument, direction) =
         row.with_untracked(|row| (row.key.clone(), row.instrument.clone(), row.direction));
@@ -482,7 +474,6 @@ fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>, closable: Me
         .border_l_1()
         .border_color(theme::BORDER)
         .test_id(&format!("{ID}-close"))
-        .style_when(move || !closable.get(), |s| s.hidden())
         .child(buttons)
         .child(editing)
 }

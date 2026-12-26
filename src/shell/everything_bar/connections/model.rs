@@ -91,7 +91,7 @@ pub(super) struct SourceView {
     pub name: &'static str,
     /// `WS` or `HTTP`.
     pub protocol: &'static str,
-    /// A socket's last keepalive round trip, in milliseconds.
+    /// A socket's last answered ping's round trip, in milliseconds.
     pub latency_ms: Option<u64>,
     pub severity: Severity,
     /// `Connected`, `Reconnecting`, `Up to date`, ...
@@ -302,12 +302,13 @@ impl Snapshot {
     }
 }
 
-/// Whether a source can deliver right now: a socket that is open, has
-/// answered and misses no keepalive; a query hub always.
+/// Whether a source can deliver right now: a socket that is open and has
+/// answered; a query hub always.
 fn available(source: &SourceDetails) -> bool {
-    source.link.as_ref().is_none_or(|link| {
-        link.state == LinkState::Open && link.responsive && link.missed_keepalives == 0
-    })
+    source
+        .link
+        .as_ref()
+        .is_none_or(|link| link.state == LinkState::Open && link.responsive)
 }
 
 fn source_view(source: &SourceDetails, time: &dyn Fn(f64) -> String) -> SourceView {
@@ -320,12 +321,13 @@ fn source_view(source: &SourceDetails, time: &dyn Fn(f64) -> String) -> SourceVi
     };
     let link = source.link.as_ref();
     let socket = link.is_some();
-    let retrying = link.is_some_and(|link| link.state == LinkState::Retrying);
+    let is = |state: LinkState| link.is_some_and(|link| link.state == state);
     let pending = status.health == Health::Pending;
     let word = match severity {
         Severity::Neutral => "Idle",
         Severity::Error => "Needs attention",
-        _ if retrying => "Reconnecting",
+        _ if is(LinkState::Silent) => "Not answering",
+        _ if is(LinkState::Retrying) => "Reconnecting",
         Severity::Healthy if socket => "Connected",
         Severity::Healthy => "Up to date",
         Severity::Warning if pending && socket => "Connecting",
@@ -336,11 +338,10 @@ fn source_view(source: &SourceDetails, time: &dyn Fn(f64) -> String) -> SourceVi
     let mut notices = Vec::new();
     let troubled = active && severity > Severity::Healthy;
     if troubled && let Some(link) = link {
-        if link.missed_keepalives > 0 {
+        if let Some(silent) = link.silent_for {
             notices.push(format!(
-                "No response to {} consecutive keepalive {}.",
-                link.missed_keepalives,
-                plural(link.missed_keepalives as usize, "check", "checks")
+                "Nothing received for {}s, opening another connection.",
+                silent.as_secs()
             ));
         } else if !link.responsive {
             notices.push(format!("Waiting for a response from {}.", status.label));
@@ -390,12 +391,27 @@ fn source_view(source: &SourceDetails, time: &dyn Fn(f64) -> String) -> SourceVi
 /// How a feed is doing. `available` is whether its source can deliver.
 fn row_state(feed: &Feed, available: bool, now_ms: f64) -> RowState {
     match &feed.state {
-        FeedState::Topic { phase, alias } => {
+        FeedState::Topic {
+            phase,
+            alias,
+            behind,
+        } => {
             let (severity, label, note) = match phase {
                 TopicPhase::Failed => (Severity::Error, "Feed error", None),
+                TopicPhase::Silent => (Severity::Warning, "Not answering", None),
                 _ if !available => (Severity::Warning, "Waiting for source", None),
                 _ if feed.failure.is_some() => (Severity::Warning, "Warning", None),
-                TopicPhase::Live => (Severity::Healthy, "Receiving", None),
+                TopicPhase::Live => match behind {
+                    Some(behind) => (
+                        Severity::Warning,
+                        "Behind",
+                        Some(format!(
+                            "What it shows is {} old: its data arrives more slowly than it is made.",
+                            span(*behind)
+                        )),
+                    ),
+                    None => (Severity::Healthy, "Receiving", None),
+                },
                 TopicPhase::Subscribed => match alias {
                     Some(alias) => (
                         Severity::Warning,
@@ -526,6 +542,7 @@ fn link_word(state: LinkState) -> &'static str {
         LinkState::Idle => "not connected",
         LinkState::Connecting => "connecting",
         LinkState::Open => "open",
+        LinkState::Silent => "not answering",
         LinkState::Retrying => "retrying",
     }
 }
@@ -534,7 +551,7 @@ fn link_word(state: LinkState) -> &'static str {
 fn link_timing(link: &Link, source: &SourceDetails) -> String {
     json!({
         "responsive": link.responsive,
-        "missedKeepalives": link.missed_keepalives,
+        "silentMs": link.silent_for.map(|silent| silent.as_millis() as u64),
         "retryAtMs": link.retry_at_ms,
         "attempt": link.attempt,
         "latencyMs": link.latency.map(|latency| latency.as_millis() as u64),
@@ -546,10 +563,15 @@ fn link_timing(link: &Link, source: &SourceDetails) -> String {
 /// A feed's timings, for the report.
 fn feed_timing(feed: &Feed) -> String {
     match &feed.state {
-        FeedState::Topic { phase, alias } => json!({
+        FeedState::Topic {
+            phase,
+            alias,
+            behind,
+        } => json!({
             "phase": format!("{phase:?}"),
             "lastDataAtMs": feed.last_data_ms,
             "arrivingAs": alias,
+            "behindMs": behind.map(|behind| behind.as_millis() as u64),
         }),
         FeedState::Request {
             loaded,
@@ -584,7 +606,11 @@ mod tests {
                 name: symbol.to_owned(),
                 detail: "Order book · 50 levels".to_owned(),
             },
-            state: FeedState::Topic { phase, alias: None },
+            state: FeedState::Topic {
+                phase,
+                alias: None,
+                behind: None,
+            },
             held: Held {
                 consumers: widgets.iter().map(|id| Consumer::Widget(*id)).collect(),
                 unattributed: 0,
@@ -663,7 +689,7 @@ mod tests {
         Link {
             state: LinkState::Open,
             responsive: true,
-            missed_keepalives: 0,
+            silent_for: None,
             latency: Some(Duration::from_millis(42)),
             retry_at_ms: None,
             attempt: 0,
@@ -729,6 +755,16 @@ mod tests {
         );
         assert_eq!(state.activity_ms, Some(9_000.0));
         assert_eq!(row("ETH/USDT").1.label, "Subscribed");
+        // Data arrives, but what it shows is long past.
+        let mut late = topic("BTC/USDT", TopicPhase::Live, &[1]);
+        late.state = FeedState::Topic {
+            phase: TopicPhase::Live,
+            alias: None,
+            behind: Some(Duration::from_secs(73)),
+        };
+        let late = row_state(&late, true, 10_000.0);
+        assert_eq!((late.severity, late.label), (Severity::Warning, "Behind"));
+        assert!(late.hint().contains("73s old"), "{}", late.hint());
 
         let (stats, state) = row("stats");
         assert_eq!(stats.description, "Market statistics · every 5s");
@@ -772,7 +808,7 @@ mod tests {
         let retrying = Link {
             state: LinkState::Retrying,
             responsive: false,
-            missed_keepalives: 0,
+            silent_for: None,
             latency: None,
             retry_at_ms: Some(12_000.0),
             attempt: 2,
@@ -820,6 +856,42 @@ mod tests {
         assert!(report.contains("\nFerris realtime WS · Reconnecting\nConnection: retrying\n"));
         assert!(report.contains("\nBybit · BTC/USDT · Waiting for source\n  Components: Order Book\n  Feed: Order book · 50 levels\n"));
         assert!(report.contains("\nBybit · ETH/USDT · Feed error\n"));
+    }
+
+    #[test]
+    fn a_socket_that_stopped_answering_passes_no_topic_for_live() {
+        let silent = Link {
+            state: LinkState::Silent,
+            responsive: false,
+            silent_for: Some(Duration::from_millis(7_400)),
+            attempt: 1,
+            ..open()
+        };
+        let mut heard = topic("BTC/USDT", TopicPhase::Silent, &[1]);
+        heard.last_data_ms = Some(2_600.0);
+        let details = vec![socket(
+            Health::Degraded,
+            silent,
+            vec![heard, topic("ETH/USDT", TopicPhase::Subscribing, &[3])],
+        )];
+        let snapshot = Snapshot::of(details, &names(), 10_000.0, &clock);
+        let source = &snapshot.sources[0];
+        assert_eq!(
+            (source.severity, source.status),
+            (Severity::Warning, "Not answering")
+        );
+        assert_eq!(
+            source.notices[0],
+            "Nothing received for 7s, opening another connection."
+        );
+        let labels: Vec<_> = snapshot
+            .rows
+            .iter()
+            .map(|row| snapshot.states[&row.id].label)
+            .collect();
+        assert_eq!(labels, ["Not answering", "Waiting for source"]);
+        assert_eq!(snapshot.online(), 0);
+        assert!(snapshot.report().contains("\nConnection: not answering\n"));
     }
 
     #[test]

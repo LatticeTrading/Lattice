@@ -24,6 +24,58 @@ fn every_bundled_theme_gives_every_role_a_color() {
     }
 }
 
+/// Settings lists the themes without making them: what it shows is what
+/// each is called once it is drawn with, at the place it is switched to by.
+#[test]
+fn the_list_names_each_theme_as_the_theme_does() {
+    let listed: Vec<_> = names().collect();
+    assert_eq!(listed.len(), BUNDLED.len());
+    for (index, (id, name)) in listed.into_iter().enumerate() {
+        let theme = bundled(index);
+        assert_eq!((theme.id, &theme.name), (id, &name));
+        assert_eq!(index_of(id), Some(index));
+    }
+}
+
+/// Whichever theme is made first, the ones after the default fall back on
+/// it: making one alone gives what making them all in order gave.
+#[test]
+fn a_theme_is_the_same_whatever_was_made_before_it() {
+    let (default, _) = Theme::parse(BUNDLED[0].0, BUNDLED[0].1, None).unwrap();
+    for index in (0..BUNDLED.len()).rev() {
+        let (id, json) = BUNDLED[index];
+        let base = (index > 0).then_some(&default.tokens);
+        let (alone, _) = Theme::parse(id, json, base).unwrap();
+        let theme = bundled(index);
+        for role in ROLES {
+            assert_eq!(
+                theme.tokens.color(role.name()),
+                alone.tokens.color(role.name()),
+                "{id}: {}",
+                role.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_no_theme_draws_as_the_default() {
+    let (default, _) = Theme::parse(BUNDLED[0].0, BUNDLED[0].1, None).unwrap();
+    let torn = Theme::load("torn", "{ \"name\": \"To", Some(&default.tokens));
+    assert_eq!((torn.id, torn.name.as_str()), ("torn", "torn"));
+    let odd = r#"{ "name": "Odd", "appearance": "dim", "colors": {} }"#;
+    let odd = Theme::load("odd", odd, Some(&default.tokens));
+    assert_eq!(odd.name, "Odd");
+    for theme in [torn, odd] {
+        for role in ROLES {
+            assert_eq!(
+                theme.tokens.color(role.name()),
+                default.tokens.color(role.name())
+            );
+        }
+    }
+}
+
 #[test]
 fn a_theme_falls_back_on_the_default_for_roles_it_gets_wrong() {
     let (default, _) = Theme::parse(BUNDLED[0].0, BUNDLED[0].1, None).unwrap();

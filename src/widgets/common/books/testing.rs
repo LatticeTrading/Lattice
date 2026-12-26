@@ -1,20 +1,25 @@
 //! What the tests of the widgets that draw order books share: books as
 //! the old tests gave them ([`book`]), colors that tell the series apart
 //! ([`colors`], [`palette`]), a canvas's drawing read back ([`Record`]),
-//! and a `fetchOrderBook` a test answers ([`FERRIS`], [`stub_book`]).
+//! what an app's canvases say ([`Canvases`]), and a `fetchOrderBook` a test
+//! answers ([`FERRIS`], [`stub_book`]).
 
-use std::rc::Rc;
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use nsh_core::{
-    Color,
+    Color, MountItem, NodeId,
     canvas::{CanvasOp, Drawing, Num, Paint, PathOp},
     prelude::*,
 };
-use nsh_engine::HttpRequest;
-use nsh_testing::{StubReply, StubResponse};
+use nsh_engine::{HttpBody, HttpRequest};
+use nsh_testing::{Headless, StubReply, StubResponse};
 use serde_json::json;
 
-use super::{Colors, Palette};
+use super::{Colors, Palette, Patch};
 use crate::data::ferris::{BookLevel, BookTraits, OrderBook};
 
 /// One side as the old tests gave it: prices and amounts from the best
@@ -170,6 +175,23 @@ impl Record {
         record
     }
 
+    /// What `patches` drew, then what `self` did.
+    pub fn over<'a>(self, patches: impl IntoIterator<Item = &'a Patch>) -> Self {
+        let mut under = Self::default();
+        for patch in patches {
+            under.extend(Self::of(&patch.drawing));
+        }
+        under.extend(self);
+        under
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.texts.extend(other.texts);
+        self.lines.extend(other.lines);
+        self.boxes.extend(other.boxes);
+        self.areas.extend(other.areas);
+    }
+
     /// Every text, in the order written.
     pub fn words(&self) -> Vec<&str> {
         self.texts.iter().map(|text| text.text.as_str()).collect()
@@ -202,15 +224,102 @@ pub(crate) fn same(left: Hsla, right: Hsla) -> bool {
     Color::from(left) == Color::from(right)
 }
 
+/// What an app shows on its canvases and its shaders' tiles.
+#[derive(Clone, Default)]
+pub(crate) struct Canvases(Arc<Mutex<Seen>>);
+
+#[derive(Default)]
+struct Seen {
+    /// What each canvas says now, and how often it was drawn.
+    canvases: HashMap<NodeId, (Vec<String>, usize)>,
+    /// The uniforms of the last tile drawn.
+    tile: Vec<f32>,
+}
+
+impl Canvases {
+    /// What `app` shows from now on: it takes the place of the app's
+    /// observer.
+    pub fn of(app: &mut Headless) -> Self {
+        let canvases = Self::default();
+        let seen = canvases.0.clone();
+        app.observe(move |_, batch| {
+            let mut seen = seen.lock().unwrap();
+            for item in &batch.items {
+                match item {
+                    MountItem::Canvas { id, drawing } => {
+                        let record = Record::of(drawing);
+                        let (said, drawn) = seen.canvases.entry(*id).or_default();
+                        *said = record.words().into_iter().map(str::to_owned).collect();
+                        *drawn += 1;
+                    }
+                    MountItem::Shader {
+                        layer: Some(layer), ..
+                    } => {
+                        let words = layer.uniforms.iter().map(|word| f32::from_bits(*word));
+                        seen.tile = words.collect();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        canvases
+    }
+
+    /// How often `text` is written on them.
+    pub fn count(&self, text: &str) -> usize {
+        let seen = self.0.lock().unwrap();
+        let words = seen.canvases.values().flat_map(|(words, _)| words);
+        words.filter(|word| *word == text).count()
+    }
+
+    pub fn writes(&self, text: &str) -> bool {
+        self.count(text) > 0
+    }
+
+    /// How often the one canvas that says `text` was drawn.
+    pub fn drawn(&self, text: &str) -> usize {
+        let seen = self.0.lock().unwrap();
+        let says = |(words, _): &&(Vec<String>, usize)| words.iter().any(|word| word == text);
+        let mut saying = seen.canvases.values().filter(says);
+        let (_, drawn) = saying
+            .next()
+            .unwrap_or_else(|| panic!("no canvas says {text:?}"));
+        assert!(saying.next().is_none(), "one canvas says {text:?}");
+        *drawn
+    }
+
+    /// The `word`th uniform of the last tile drawn.
+    pub fn uniform(&self, word: usize) -> Option<f32> {
+        self.0.lock().unwrap().tile.get(word).copied()
+    }
+}
+
+/// Answers `fetchOrderBook` as [`stub_book`] does, but with ten times the
+/// amounts once 50 levels are asked for: another book at the same prices.
+pub(crate) fn stub_books(request: HttpRequest, reply: StubReply) {
+    let shallow = match &request.body {
+        HttpBody::Bytes(bytes) => {
+            serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|body| body["limit"] == 50)
+        }
+        _ => false,
+    };
+    answer(reply, if shallow { 10.0 } else { 1.0 });
+}
+
 /// A Ferris no test reaches: its HTTP is the test's stub network, and
 /// nothing listens where its socket would connect.
 pub(crate) const FERRIS: &str = "https://ferris.test";
 
 /// Answers `fetchOrderBook` with two levels a side about 100.25.
 pub(crate) fn stub_book(_: HttpRequest, reply: StubReply) {
+    answer(reply, 1.0);
+}
+
+/// The book of [`stub_book`] with `times` its amounts.
+fn answer(reply: StubReply, times: f64) {
     let book = json!({
-        "bids": [[100.0, 2.0], [99.5, 4.0]],
-        "asks": [[100.5, 1.0], [101.0, 3.0]],
+        "bids": [[100.0, 2.0 * times], [99.5, 4.0 * times]],
+        "asks": [[100.5, times], [101.0, 3.0 * times]],
         "timestamp": 1_700_000_000_000_i64,
         "nonce": null,
         "symbol": "BTC/USDT:USDT",

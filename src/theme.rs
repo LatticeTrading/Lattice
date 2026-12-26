@@ -8,6 +8,10 @@
 //! theme changes. Switching themes repaints the open UI in place: panels,
 //! focus, and drags carry on.
 //!
+//! A theme is made the first time something draws with it, so opening the
+//! app costs the default and the saved one, not the whole list. Settings
+//! lists them by [`names`], which reads no color.
+//!
 //! Each theme becomes NSH design tokens, one per role under the role's own
 //! name, so roles are Tailwind colors too (`bg-surface`), and NSH's
 //! standard token names are drawn from the roles (`roles::NSH_ALIASES`).
@@ -18,7 +22,7 @@ mod roles;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use nsh_core::{
     element::{Tokens, set_color_scheme, set_tokens},
@@ -98,6 +102,12 @@ enum Mode {
     Dark,
 }
 
+/// What a list of themes needs of a [`ThemeFile`].
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
 /// A bundled theme, ready to draw with.
 #[derive(Debug)]
 pub(crate) struct Theme {
@@ -167,40 +177,64 @@ impl Theme {
         };
         Ok((theme, problems))
     }
-}
 
-static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
-    let mut themes = Vec::<Theme>::with_capacity(BUNDLED.len());
-    for &(id, json) in BUNDLED {
-        let base = themes.first().map(|default| &default.tokens);
-        match Theme::parse(id, json, base) {
+    /// The theme `id` of file `json`, as [`Theme::parse`] reads it, with
+    /// what is wrong with it logged. A file that is no theme at all gives
+    /// `base`'s colors under its id.
+    fn load(id: &'static str, json: &str, base: Option<&Tokens>) -> Self {
+        match Self::parse(id, json, base) {
             Ok((theme, problems)) => {
                 for problem in problems {
                     log::warn!("Lattice: theme `{id}`: {problem}");
                 }
-                themes.push(theme);
+                theme
             }
-            Err(error) => log::error!("Lattice: skipping theme `{id}`: {error}"),
+            Err(error) => {
+                log::error!("Lattice: theme `{id}` does not parse: {error}");
+                Self {
+                    id,
+                    name: name_of(id, json),
+                    appearance: Appearance::Dark,
+                    tokens: base
+                        .cloned()
+                        .unwrap_or_else(|| nsh_base::Theme::default().into_tokens()),
+                }
+            }
         }
     }
-    assert!(!themes.is_empty(), "no bundled Lattice theme loads");
-    themes
-});
+}
 
-/// Every bundled theme, in Settings' order; the first is the default.
-pub(crate) fn all() -> &'static [Theme] {
-    &THEMES
+/// The name the theme file `json` gives itself, or its `id` when it gives
+/// none.
+fn name_of(id: &str, json: &str) -> String {
+    serde_json::from_str::<Named>(json).map_or_else(|_| id.to_owned(), |file| file.name)
+}
+
+/// The theme at `index` of [`BUNDLED`], made the first time it is asked for.
+fn bundled(index: usize) -> &'static Theme {
+    static THEMES: [OnceLock<Theme>; BUNDLED.len()] = [const { OnceLock::new() }; BUNDLED.len()];
+    THEMES[index].get_or_init(|| {
+        let (id, json) = BUNDLED[index];
+        let base = (index > 0).then(|| &bundled(0).tokens);
+        Theme::load(id, json, base)
+    })
+}
+
+/// The id and the name of every bundled theme, in Settings' order; the
+/// first is the default.
+pub(crate) fn names() -> impl Iterator<Item = (&'static str, String)> {
+    BUNDLED.iter().map(|&(id, json)| (id, name_of(id, json)))
 }
 
 /// The default theme's tokens, which the desktop launcher opens the window
 /// with; the saved theme replaces them before the first frame.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub fn tokens() -> Tokens {
-    all()[0].tokens.clone()
+    bundled(0).tokens.clone()
 }
 
 fn index_of(id: &str) -> Option<usize> {
-    all().iter().position(|theme| theme.id == id)
+    BUNDLED.iter().position(|&(bundled, _)| bundled == id)
 }
 
 fn apply(theme: &Theme) {
@@ -218,13 +252,13 @@ impl ActiveTheme {
     pub(crate) fn restore() -> Self {
         let saved = storage::load_settings().theme;
         let index = saved.as_deref().and_then(index_of).unwrap_or(0);
-        apply(&all()[index]);
+        apply(bundled(index));
         Self(signal(index))
     }
 
     /// The theme now (tracked).
     pub(crate) fn get(self) -> &'static Theme {
-        &all()[self.0.get()]
+        bundled(self.0.get())
     }
 
     /// Switches to the theme `id`, and saves the choice.
@@ -237,7 +271,7 @@ impl ActiveTheme {
     /// Switches `by` themes along Settings' order, wrapping around at
     /// either end (1: the next, -1: the previous), and saves the choice.
     pub(crate) fn step(self, by: isize) {
-        let count = all().len() as isize;
+        let count = BUNDLED.len() as isize;
         let index = (self.0.get_untracked() as isize + by).rem_euclid(count);
         self.switch(index as usize);
     }
@@ -246,7 +280,7 @@ impl ActiveTheme {
         if index == self.0.get_untracked() {
             return;
         }
-        let theme = &all()[index];
+        let theme = bundled(index);
         apply(theme);
         self.0.set(index);
         let mut settings = storage::load_settings();

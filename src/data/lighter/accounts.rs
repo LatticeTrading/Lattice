@@ -45,7 +45,7 @@ use super::{
     state::{AccountStates, AccountsReply},
 };
 use crate::data::{
-    net::{ApiError, Queries, QuerySpec, Subject, TaskHandle, WeakQueries},
+    net::{ApiError, Pace, Queries, QuerySpec, Subject, TaskHandle, Urgency, WeakQueries},
     portfolio::{
         AccountSource, AddressError, Balances, Fills, MarginAccount, Performance, Prices,
         evm_address, short_address,
@@ -107,11 +107,11 @@ fn subject(address: &str, detail: &str) -> Subject {
 impl Api {
     /// `address`'s own accounts; none for an address Lighter knows no
     /// account of.
-    async fn accounts(&self, address: &str) -> Result<AccountStates, ApiError> {
+    async fn accounts(&self, address: &str, pace: &Pace) -> Result<AccountStates, ApiError> {
         let request = Request::Accounts {
             l1_address: address.to_owned(),
         };
-        match self.get::<AccountsReply>(&request).await {
+        match self.get::<AccountsReply>(&request, pace).await {
             Ok(reply) => {
                 let accounts = AccountStates::from(reply);
                 // Every entry names its market's index beside its symbol.
@@ -127,7 +127,12 @@ impl Api {
 
     /// The history of the accounts `indexes` together, as it stands at
     /// `now` (Unix seconds).
-    async fn performance(&self, indexes: &[u64], now: u64) -> Result<Performance, ApiError> {
+    async fn performance(
+        &self,
+        indexes: &[u64],
+        now: u64,
+        pace: &Pace,
+    ) -> Result<Performance, ApiError> {
         let mut histories = Vec::with_capacity(indexes.len());
         for account_index in indexes.iter().copied() {
             let asked = |resolution, start| Request::Pnl {
@@ -139,8 +144,8 @@ impl Api {
             let hours = asked(Resolution::Hour, now.saturating_sub(HOURS_SPAN));
             let days = asked(Resolution::Day, DAYS_FROM);
             histories.push(History {
-                hourly: self.get::<PnlReply>(&hours).await?.entries(),
-                daily: self.get::<PnlReply>(&days).await?.entries(),
+                hourly: self.get::<PnlReply>(&hours, pace).await?.entries(),
+                daily: self.get::<PnlReply>(&days, pace).await?.entries(),
             });
         }
         Ok(performance(histories, now as f64))
@@ -148,14 +153,14 @@ impl Api {
 
     /// The latest trades of the accounts `indexes` together, newest first:
     /// as many of each as one request returns.
-    async fn fills(&self, indexes: &[u64]) -> Result<Fills, ApiError> {
+    async fn fills(&self, indexes: &[u64], pace: &Pace) -> Result<Fills, ApiError> {
         let mut parts = Vec::with_capacity(indexes.len());
         for account_index in indexes.iter().copied() {
             let request = Request::Trades {
                 account_index,
                 limit: TRADES_LIMIT,
             };
-            let reply = self.get::<TradesReply>(&request).await?;
+            let reply = self.get::<TradesReply>(&request, pace).await?;
             parts.push(Fills(reply.fills(account_index)));
         }
         Ok(Fills::combined(&parts))
@@ -166,25 +171,26 @@ impl Api {
 /// from.
 fn accounts_query(api: &Api, address: &str) -> QuerySpec<AccountStates> {
     let (api, user) = (api.clone(), address.to_owned());
-    let query = QuerySpec::new(format!("accounts {address}"), move || {
+    let query = QuerySpec::paced(format!("accounts {address}"), move |pace| {
         let (api, user) = (api.clone(), user.clone());
-        async move { api.accounts(&user).await }
+        async move { api.accounts(&user, &pace).await }
     });
     query.subject(subject(address, "Accounts"))
 }
 
 /// `address`'s accounts, as the hub last had them when that is no older
 /// than [`ACCOUNTS_FRESH`], else asked of Lighter (once, whichever reports
-/// wait for them).
+/// wait for them, and as urgently as `pace` says).
 pub(super) async fn accounts_of(
     api: &Api,
     hub: &WeakQueries,
     address: &str,
+    pace: &Pace,
 ) -> Result<Rc<AccountStates>, ApiError> {
     let hub = hub
         .upgrade()
         .ok_or_else(|| ApiError::network("the data services shut down"))?;
-    hub.get(accounts_query(api, address).fresh_for(ACCOUNTS_FRESH))
+    hub.get_at(accounts_query(api, address).fresh_for(ACCOUNTS_FRESH), pace)
         .await
 }
 
@@ -213,17 +219,17 @@ impl Lighter {
     fn report<T, F, Fut>(&self, address: &str, name: &str, detail: &str, read: F) -> QuerySpec<T>
     where
         T: 'static,
-        F: Fn(Api, Rc<AccountStates>) -> Fut + 'static,
+        F: Fn(Api, Rc<AccountStates>, Pace) -> Fut + 'static,
         Fut: Future<Output = Result<T, ApiError>> + 'static,
     {
         let (api, hub) = (self.api.clone(), self.queries.downgrade());
         let (user, read) = (address.to_owned(), Rc::new(read));
-        QuerySpec::new(report_key(name, address), move || {
+        QuerySpec::paced(report_key(name, address), move |pace| {
             let (api, hub) = (api.clone(), hub.clone());
             let (user, read) = (user.clone(), read.clone());
             async move {
-                let accounts = accounts_of(&api, &hub, &user).await?;
-                read(api, accounts).await
+                let accounts = accounts_of(&api, &hub, &user, &pace).await?;
+                read(api, accounts, pace).await
             }
         })
         .refresh_every(REFRESH)
@@ -231,8 +237,12 @@ impl Lighter {
     }
 
     /// `address`'s accounts, no older than a report's may be.
-    pub(super) async fn accounts(&self, address: &str) -> Result<Rc<AccountStates>, ApiError> {
-        accounts_of(&self.api, &self.queries.downgrade(), address).await
+    pub(super) async fn accounts(
+        &self,
+        address: &str,
+        pace: &Pace,
+    ) -> Result<Rc<AccountStates>, ApiError> {
+        accounts_of(&self.api, &self.queries.downgrade(), address, pace).await
     }
 
     /// [`refresh_soon`] for `address` after something the user did here,
@@ -283,6 +293,12 @@ pub(super) fn refresh_soon(
     };
     let (api, hub, kept) = (api.clone(), hub.clone(), Rc::downgrade(kept));
     let user = address.to_owned();
+    // What the user did is shown ahead of the polls; a busy account's own
+    // trades would spend all that is kept for that.
+    let urgency = match cause {
+        Cause::Own => Urgency::Trading,
+        Cause::Stream => Urgency::Poll,
+    };
     refreshing.waiting = Some(TaskHandle::spawn(async move {
         timer(wait).await;
         // Its own handle is held until it is done: dropped any sooner, it
@@ -305,10 +321,10 @@ pub(super) fn refresh_soon(
             return;
         };
         let anew = accounts_query(&api, &user).fresh_for(Duration::ZERO);
-        if hub.get(anew).await.is_ok() {
+        if hub.get(anew.urgency(urgency)).await.is_ok() {
             let reports = ["margin", "balances"].map(|name| report_key(name, &user));
             for key in reports.iter().chain(&also) {
-                hub.refresh(key);
+                hub.refresh_at(key, urgency);
             }
         }
         drop(own);
@@ -341,7 +357,7 @@ impl AccountSource for Lighter {
             address,
             "margin",
             "Perpetuals account",
-            |_, accounts| async move { Ok(accounts.margin()) },
+            |_, accounts, _| async move { Ok(accounts.margin()) },
         ))
     }
 
@@ -350,28 +366,31 @@ impl AccountSource for Lighter {
             address,
             "balances",
             "Token balances",
-            |_, accounts| async move { Ok(accounts.balances()) },
+            |_, accounts, _| async move { Ok(accounts.balances()) },
         ))
     }
 
     fn performance_query(&self, address: &str) -> Option<QuerySpec<Performance>> {
-        Some(self.report(
+        let query = self.report(
             address,
             "performance",
             "Account history",
-            |api, accounts| async move {
+            |api, accounts, pace| async move {
                 let now = (unix_ms() / 1000.0).floor().max(0.0) as u64;
-                api.performance(&accounts.indexes(), now).await
+                api.performance(&accounts.indexes(), now, &pace).await
             },
-        ))
+        );
+        Some(query.urgency(Urgency::History))
     }
 
     fn prices_query(&self) -> Option<QuerySpec<Prices>> {
         let api = self.api.clone();
-        let query = QuerySpec::new("prices", move || {
+        let query = QuerySpec::paced("prices", move |pace| {
             let api = api.clone();
             async move {
-                let reply = api.get::<AssetDetails>(&Request::AssetDetails).await?;
+                let reply = api
+                    .get::<AssetDetails>(&Request::AssetDetails, &pace)
+                    .await?;
                 Ok(Prices::from(reply))
             }
         });
@@ -383,11 +402,13 @@ impl AccountSource for Lighter {
     }
 
     fn fills_query(&self, address: &str) -> Option<QuerySpec<Fills>> {
-        Some(
-            self.report(address, "fills", "Trades", |api, accounts| async move {
-                api.fills(&accounts.indexes()).await
-            }),
-        )
+        let query = self.report(
+            address,
+            "fills",
+            "Trades",
+            |api, accounts, pace| async move { api.fills(&accounts.indexes(), &pace).await },
+        );
+        Some(query.urgency(Urgency::History))
     }
 }
 

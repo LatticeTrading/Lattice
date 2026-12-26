@@ -20,7 +20,7 @@
 //! - While it shows, each report makes the rows again: the positions worth
 //!   the most first, whichever account each is of. A hidden widget makes
 //!   none.
-//! - While it shows, it follows the price of the instrument of every
+//! - While its tab is the one shown, it follows the price of the instrument of every
 //!   position, where the exchange streams it
 //!   ([`Prices::follow`](crate::data::Prices::follow)): a
 //!   position shows as it stands at the price heard since its report
@@ -31,7 +31,9 @@
 //!   the live one while they say nothing (the middle of the best bid and
 //!   offer, each time either changes), or the exchange's own mark (said at
 //!   the exchange's pace, about once a second on Hyperliquid). A price is
-//!   shown on the frame after it is heard: nothing here holds one back. A
+//!   shown on the frame after it is heard: nothing here holds one back.
+//!   With the app's window out of sight the prices go on being heard, and
+//!   the first rows made when it is back are at the price of then. A
 //!   price whose stream stops is forgotten: the row is its report again.
 //!   Prices move no row from its place, and ask the exchange for nothing.
 //! - An account that is the connected wallet's own

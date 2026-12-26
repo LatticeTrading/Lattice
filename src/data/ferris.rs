@@ -69,6 +69,8 @@ pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;
+#[cfg(test)]
+mod comeback;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
@@ -83,15 +85,16 @@ pub mod trades;
 pub mod universe;
 mod venues;
 
-use std::{rc::Rc, time::Duration};
+use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 
+use nsh_core::{time::unix_ms, websocket::WebSocketTransport};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use candles::{Candle, CandleFeed, Timeframe};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
-    Features, LiquidationSource, Product, Requirement,
+    Features, LiquidationSource, Product, Requirement, UpdateMode,
 };
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
@@ -101,14 +104,15 @@ pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
-pub use protocol::{ALL_MARKETS, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
+pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;
 pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
-    ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket,
-    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase,
+    ApiError, FeedHubs, HttpClient, HttpOptions, Keep, Line, Queries, QuerySpec, Request,
+    SharedSocket, Shelf, SocketConfig, SourceDetails, StatusBoard, Subscription, TaskHandle,
+    TopicPhase, Turns,
 };
 
 /// The production API.
@@ -117,7 +121,7 @@ pub const PRODUCTION_HTTP: &str = "https://api.latticeterminal.com";
 pub const PRODUCTION_WS: &str = "wss://api.latticeterminal.com/v1/ws";
 
 /// Where Ferris is and how long to wait for it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FerrisConfig {
     /// The HTTP origin.
     pub http_base: String,
@@ -125,6 +129,25 @@ pub struct FerrisConfig {
     pub ws_url: String,
     /// The default deadline for one request (headers and body).
     pub request_timeout: Duration,
+    /// A stand-in for the platform's WebSocket stack (a test's).
+    pub(crate) transport: Option<Arc<dyn WebSocketTransport>>,
+}
+
+impl fmt::Debug for FerrisConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let transport = if self.transport.is_some() {
+            "a stand-in"
+        } else {
+            "the platform's"
+        };
+        formatter
+            .debug_struct("FerrisConfig")
+            .field("http_base", &self.http_base)
+            .field("ws_url", &self.ws_url)
+            .field("request_timeout", &self.request_timeout)
+            .field("transport", &transport)
+            .finish()
+    }
 }
 
 impl FerrisConfig {
@@ -133,6 +156,7 @@ impl FerrisConfig {
             http_base: PRODUCTION_HTTP.to_owned(),
             ws_url: PRODUCTION_WS.to_owned(),
             request_timeout: Duration::from_secs(15),
+            transport: None,
         }
     }
 
@@ -191,6 +215,12 @@ impl Operation {
     }
 }
 
+/// How much later than what the widgets show a market catalog takes its place
+/// on a line that carries little: it is large, and rarely looked at.
+const CATALOGS_BEHIND: Duration = Duration::from_secs(10);
+/// What the shelf has of a line that was quick.
+const QUICK: &[u8] = b"quick";
+
 /// The Ferris client. Cloning is cheap: every clone shares one HTTP
 /// client, one socket, one query hub and one set of feed hubs.
 ///
@@ -205,20 +235,35 @@ impl Operation {
 pub struct Ferris {
     config: Rc<FerrisConfig>,
     http: HttpClient,
+    line: Line,
     socket: SharedSocket<FerrisProtocol>,
+    /// Shared with the socket's protocol.
+    books: BookChanges,
     queries: Queries,
     feeds: FeedHubs,
+    /// What the streams missed while they were cut goes out by.
+    catching_up: Rc<Turns>,
+    /// What candles older than a chart's oldest are asked for by.
+    history: Rc<candles::History>,
+    /// What the app's next run may show again: the capabilities, the market
+    /// catalogs and closed candles, nothing else; and whether this run's
+    /// line was quick.
+    shelf: Shelf,
+    /// The task that reads how quick the last run's line was.
+    _recalling: Rc<TaskHandle>,
 }
 
 impl Ferris {
     /// A client for `config` that reports to `status` as `ferris.socket`
     /// and `ferris.queries`. Nothing connects until something asks for data.
     pub fn new(config: FerrisConfig, status: StatusBoard) -> Result<Self, ApiError> {
+        let line = Line::default();
         let http = HttpClient::new(
             &config.http_base,
             HttpOptions {
                 timeout: config.request_timeout,
                 decode_error,
+                line: line.clone(),
                 ..HttpOptions::default()
             },
         )?;
@@ -230,25 +275,58 @@ impl Ferris {
                 "the Ferris WebSocket URL must be ws: or wss:",
             ));
         }
+        let books = BookChanges::default();
         let socket = SharedSocket::new(
-            FerrisProtocol,
+            FerrisProtocol::new(books.clone()),
             SocketConfig::new(ws.as_str()),
+            config.transport.clone(),
             status,
             "ferris.socket",
             "Ferris realtime",
         );
         let queries = Queries::new(status, "ferris.queries", "Ferris requests");
+        let shelf = Shelf::open();
+        let name = format!("{} line", http.origin());
+        let (kept, known) = (shelf.clone(), line.clone());
+        let recalling = TaskHandle::spawn({
+            let name = name.clone();
+            async move {
+                let quick = kept.read(&name, |_, bytes| Some(bytes == QUICK));
+                if quick.await == Some(true) {
+                    known.was_quick();
+                }
+            }
+        });
+        let known = line.clone();
+        shelf.keep(name, move || {
+            Some(Keep {
+                at_ms: unix_ms(),
+                bytes: if known.is_quick() { QUICK } else { b"slow" }.to_vec(),
+            })
+        });
         Ok(Self {
             config: Rc::new(config),
             http,
+            line,
             socket,
+            books,
             queries,
             feeds: FeedHubs::default(),
+            catching_up: Rc::default(),
+            history: Rc::default(),
+            shelf,
+            _recalling: Rc::new(recalling),
         })
     }
 
     pub fn config(&self) -> &FerrisConfig {
         &self.config
+    }
+
+    /// What `key` goes by on the shelf: another server's answers are not
+    /// this one's.
+    fn shelved(&self, key: &str) -> String {
+        format!("{} {key}", self.http.origin())
     }
 
     /// The HTTP client, for an endpoint without an [`Operation`].
@@ -290,7 +368,8 @@ impl Ferris {
     /// A shared `POST` of `body` to `operation` under `key`, within
     /// `timeout`, its reply read as `R` and turned into the value by
     /// `decode`, refetched every `refresh` while watched: what every polled
-    /// service's query is (statistics, catalogs).
+    /// service's query is (statistics, catalogs). It waits for its turn on
+    /// the line ([`Request::can_wait`]).
     fn post_query<R, T>(
         &self,
         key: impl Into<String>,
@@ -305,8 +384,12 @@ impl Ferris {
         T: 'static,
     {
         let http = self.http.clone();
-        let request =
-            Request::post_json(operation.path(), body).map(|request| request.timeout(timeout));
+        let behind = match operation {
+            Operation::FetchMarkets => CATALOGS_BEHIND,
+            _ => Duration::ZERO,
+        };
+        let request = Request::post_json(operation.path(), body)
+            .map(|request| request.timeout(timeout).can_wait(behind));
         let decode = Rc::new(decode);
         QuerySpec::new(key, move || {
             let (http, request, decode) = (http.clone(), request.clone(), decode.clone());
@@ -329,8 +412,16 @@ impl Ferris {
         let http = self.http.clone();
         QuerySpec::new(key, move || {
             let (http, path) = (http.clone(), path.clone());
-            async move { read(&http.get::<Value>(&path?).await?) }
+            async move {
+                let request = Request::get(path?).can_wait(Duration::ZERO);
+                read(&http.send::<Value>(request).await?)
+            }
         })
+    }
+
+    /// Whose books Ferris sends as changes.
+    pub(super) fn book_changes(&self) -> &BookChanges {
+        &self.books
     }
 
     /// Subscribes to a live topic on the shared socket.
@@ -342,15 +433,29 @@ impl Ferris {
         self.socket.subscribe(topic, on_message)
     }
 
-    /// [`Self::subscribe`], also told the topic's phase as it changes.
+    /// [`Self::subscribe`], also told the topic's phase as it changes. A
+    /// topic the server took says Ferris is there, so the requests an
+    /// outage left unanswered are asked again ([`Queries::reachable`]).
     pub fn subscribe_with_phase(
         &self,
         topic: FerrisTopic,
         on_message: impl Fn(&FerrisPush) + 'static,
         on_phase: impl Fn(TopicPhase) + 'static,
     ) -> Subscription {
+        // Weakly: the socket holds this, and the client holds the socket.
+        let (queries, line) = (self.queries.downgrade(), self.line.clone());
         self.socket
-            .subscribe_with_phase(topic, on_message, on_phase)
+            .subscribe_with_phase(topic, on_message, move |phase| {
+                if matches!(phase, TopicPhase::Subscribed | TopicPhase::Live)
+                    && let Some(queries) = queries.upgrade()
+                {
+                    queries.reachable();
+                }
+                if phase == TopicPhase::Subscribing {
+                    line.opened();
+                }
+                on_phase(phase);
+            })
     }
 
     /// Its sources in full, as they stand now, in the order the connection

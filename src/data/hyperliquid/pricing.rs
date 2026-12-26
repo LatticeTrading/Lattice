@@ -28,10 +28,10 @@
 //! one such topic would end them all for as long as it is wanted. A context
 //! that speaks is Hyperliquid saying the asset is one it knows.
 //!
-//! While a topic is not live (the socket is reconnecting, or Hyperliquid
-//! refused the subscription) what it last said is forgotten, and the holds
-//! are told the price they are left with: the last one heard is never said
-//! to be the price now.
+//! While a topic is not live (the socket is reconnecting or stopped
+//! answering, or Hyperliquid refused the subscription) the holds are told
+//! the price they are left with: what it last said is never said to be the
+//! price now. It is again when the same connection goes on ([`LastSaid`]).
 //!
 //! Nothing is asked over HTTP for any of it. An account's report says what
 //! its positions were priced at when it was made, which is what shows until
@@ -50,8 +50,8 @@ use super::{
     stream::{AssetFeed, Protocol, Topic},
 };
 use crate::data::{
-    net::{FeedLease, FeedNode, Figure, Subscription, TopicPhase, WeakSocket},
-    prices::{HearsPrice, PriceFeed, PriceKind, PriceSource},
+    net::{FeedLease, FeedNode, Figure, Subscription, WeakSocket},
+    prices::{HearsPrice, LastSaid, PriceFeed, PriceKind, PriceSource},
 };
 
 /// Which of an asset's prices was heard.
@@ -183,12 +183,6 @@ fn mid_of(data: &Value) -> Option<f64> {
     }
 }
 
-/// Whether a topic in `phase` says nothing now: what it last said is not
-/// the price any more.
-fn silent(phase: TopicPhase) -> bool {
-    matches!(phase, TopicPhase::Connecting | TopicPhase::Failed)
-}
-
 /// Subscribes `coin`'s best bid and offer for the feed `node`, which holds
 /// them, unless it does already. Only ever for an asset whose context has
 /// spoken ([`Priced::known`]): see the module's note on why.
@@ -201,20 +195,22 @@ fn start_book(socket: &WeakSocket<Protocol>, node: &Rc<Node>, coin: &str) {
         return;
     };
     let (heard, phased): (Weak<Node>, Weak<Node>) = (Rc::downgrade(node), Rc::downgrade(node));
+    let said = Rc::new(LastSaid::default());
+    let last = said.clone();
     // Asked for on behalf of the feed's holds, as its context was.
     let subscription = node.scope(|| {
         socket.subscribe_with_phase(
             Topic::asset(AssetFeed::Book, coin),
             move |data: &Value| {
                 if let Some(node) = heard.upgrade() {
-                    node.state().heard(Heard::Mid, mid_of(data));
+                    let mid = mid_of(data);
+                    said.keep(mid);
+                    node.state().heard(Heard::Mid, mid);
                 }
             },
             move |phase| {
-                if silent(phase)
-                    && let Some(node) = phased.upgrade()
-                {
-                    node.state().heard(Heard::Mid, None);
+                if let (Some(mid), Some(node)) = (last.after(phase), phased.upgrade()) {
+                    node.state().heard(Heard::Mid, mid);
                 }
             },
         )
@@ -270,6 +266,8 @@ impl Hyperliquid {
     fn start_context(&self, node: &Rc<Node>, coin: &str) {
         let (heard, phased): (Weak<Node>, Weak<Node>) = (Rc::downgrade(node), Rc::downgrade(node));
         let (socket, asset) = (self.socket.downgrade(), coin.to_owned());
+        let said = Rc::new(LastSaid::default());
+        let last = said.clone();
         let subscription = self.socket.subscribe_with_phase(
             Topic::asset(AssetFeed::Context, coin),
             move |data: &Value| {
@@ -280,6 +278,7 @@ impl Hyperliquid {
                 // Hyperliquid knows the asset: its book may be asked for.
                 priced.known.set(true);
                 if let Some(mark) = mark_of(data) {
+                    said.keep(Some(mark));
                     priced.heard(Heard::Mark, Some(mark));
                 }
                 if priced.wants_live() {
@@ -287,10 +286,8 @@ impl Hyperliquid {
                 }
             },
             move |phase| {
-                if silent(phase)
-                    && let Some(node) = phased.upgrade()
-                {
-                    node.state().heard(Heard::Mark, None);
+                if let (Some(mark), Some(node)) = (last.after(phase), phased.upgrade()) {
+                    node.state().heard(Heard::Mark, mark);
                 }
             },
         );

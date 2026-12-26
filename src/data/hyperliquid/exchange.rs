@@ -4,9 +4,13 @@
 //! - The body is the action, the nonce its signature was made with, the
 //!   signature, and the vault it is for (none here): [`Api::exchange`].
 //! - An action weighs 1 of the address's limit ([`super::WEIGHT_LIMIT`]),
-//!   and 1 more for every 40 orders or cancels in it; every action here
-//!   holds three at most. It is spent from the client's budget as an info request's
-//!   weight is, and a `429` handled the same way.
+//!   and 1 more for every 40 orders or cancels in it. It is counted
+//!   against the client's budget and sent at once, whatever the polls have
+//!   spent: the budget never holds an action back to be sent later. A `429`
+//!   quiets the polls and fails the action, which is not sent again.
+//! - An action cancels up to [`MOST_CANCELS`] orders at once. Each counts
+//!   as a request of its own against what the account may send for the
+//!   volume it traded, as it would alone.
 //! - The reply says `ok` with what the action made, or `err` with why not
 //!   in words, under a 200 either way; an order or a cancel that the
 //!   exchange took and then refused says so in its own status
@@ -43,8 +47,13 @@ use crate::data::{
 
 /// The endpoint every action is posted to.
 const PATH: &str = "/exchange";
-/// What an action of one order or cancel costs of the address's limit.
-const WEIGHT: u32 = 1;
+/// How many orders or cancels of one action cost 1 of the address's limit
+/// more than the 1 every action does.
+const BATCH: usize = 40;
+/// How many orders one action cancels at most. Hyperliquid documents no
+/// maximum: this is what one lost or refused request leaves open at most,
+/// in an action of a few kilobytes.
+pub(super) const MOST_CANCELS: usize = 100;
 /// The code of what Hyperliquid answered and would not do.
 const REJECTED: &str = "REJECTED";
 
@@ -77,9 +86,22 @@ fn rejected(said: &Value) -> ApiError {
     ApiError::api(Some(200), REJECTED, said)
 }
 
+/// What `action` costs of the address's limit.
+fn weight(action: &Packed) -> u32 {
+    let Packed::Map(members) = action else {
+        return 1;
+    };
+    let batched = members.iter().find_map(|(name, value)| match value {
+        Packed::List(items) if matches!(*name, "orders" | "cancels") => Some(items.len()),
+        _ => None,
+    });
+    let more = batched.unwrap_or(0) / BATCH;
+    u32::try_from(more).unwrap_or(u32::MAX).saturating_add(1)
+}
+
 impl Api {
-    /// Posts `action` with the `signature` made of it at `nonce`, once the
-    /// budget has room, and gives what Hyperliquid made of it (the reply's
+    /// Posts `action` with the `signature` made of it at `nonce`, at once
+    /// and once, and gives what Hyperliquid made of it (the reply's
     /// `response`).
     pub(super) async fn exchange(
         &self,
@@ -87,7 +109,7 @@ impl Api {
         nonce: u64,
         signature: &Signature,
     ) -> Result<Value, ApiError> {
-        self.budget.spend(WEIGHT).await?;
+        self.budget.charge(weight(action));
         let posted = Posted {
             action,
             nonce,
@@ -255,15 +277,18 @@ pub(super) fn leverage_action(asset: u32, cross: bool, leverage: u32) -> Packed 
     ])
 }
 
-/// The action that cancels the order `order` of the asset `asset`.
-pub(super) fn cancel_action(asset: u32, order: u64) -> Packed {
-    let cancel = Packed::Map(vec![
-        ("a", Packed::Uint(asset.into())),
-        ("o", Packed::Uint(order)),
-    ]);
+/// The action that cancels `orders`, each the index of its asset and its
+/// id (the SDK's `bulk_cancel`).
+pub(super) fn cancel_action(orders: &[(u32, u64)]) -> Packed {
+    let cancel = |(asset, order): &(u32, u64)| {
+        Packed::Map(vec![
+            ("a", Packed::Uint((*asset).into())),
+            ("o", Packed::Uint(*order)),
+        ])
+    };
     Packed::Map(vec![
         ("type", Packed::text("cancel")),
-        ("cancels", Packed::List(vec![cancel])),
+        ("cancels", Packed::List(orders.iter().map(cancel).collect())),
     ])
 }
 
@@ -348,12 +373,26 @@ pub(super) fn exits_placed(response: &Value) -> Result<(), ApiError> {
     }
 }
 
-/// Whether a `cancel` action cancelled its order, from the action's
-/// `response`.
-pub(super) fn cancelled(response: &Value) -> Result<(), ApiError> {
-    match first_status(response)?.get("error") {
+/// What became of each of the `count` orders of a `cancel` action, in the
+/// action's order, from its `response`. Hyperliquid answers for each, or
+/// once for them all when it refuses the action as a whole; an answer for
+/// any other number says nothing of any of them.
+pub(super) fn cancelled(response: &Value, count: usize) -> Vec<Result<(), ApiError>> {
+    let of_one = |status: &Value| match status.get("error") {
         Some(refused) => Err(rejected(refused)),
-        None => Ok(()),
+        None if status == "success" => Ok(()),
+        None => Err(ApiError::invalid_response(
+            "the exchange's reply does not say whether the order was cancelled",
+        )),
+    };
+    match statuses(response) {
+        Ok(each) if each.len() == count => each.iter().map(of_one).collect(),
+        Ok([whole]) if whole.get("error").is_some() => vec![of_one(whole); count],
+        Ok(_) => {
+            let odd = "the exchange's reply answers for another number of orders";
+            vec![Err(ApiError::invalid_response(odd)); count]
+        }
+        Err(error) => vec![Err(error); count],
     }
 }
 
@@ -468,6 +507,45 @@ mod tests {
         );
     }
 
+    /// What `bulk_cancel` of hyperliquid-python-sdk 0.24.1 posts, with the
+    /// key and the nonce above it: run for this on 2026-12-26, with the
+    /// post itself replaced so that nothing was sent.
+    #[test]
+    fn cancels_of_several_orders_are_signed_as_hyperliquids_sdk_signs_them() {
+        let nonce = 1_700_000_000_000;
+        let three = cancel_action(&[(0, 77_738_308), (1, 643_275_514_086), (5, 7)]);
+        assert_eq!(
+            serde_json::to_string(&three).unwrap(),
+            r#"{"type":"cancel","cancels":[{"a":0,"o":77738308},{"a":1,"o":643275514086},{"a":5,"o":7}]}"#
+        );
+        assert_eq!(
+            sdk_signature(&three, nonce, None, Network::Mainnet),
+            expected(
+                "0xc822883e110f069b40b9d1c16deb0d17a2a17a9bb4a98c5eaaee2306a39f98c0",
+                "0x72be638d1ea3d084e2ca960e211836becef52875a8f43a4f2cfff79f0ad967e0",
+                27
+            )
+        );
+        assert_eq!(
+            sdk_signature(&three, nonce, None, Network::Testnet),
+            expected(
+                "0x1fa111ecdd3e484fe4b9f30f9700c8ae6d23e7a4969b4bf508d90665dd954201",
+                "0x3cbbf5ebac7efaac77b4b75868a2df26ed907ca02ef3062951df68a9ff3dc620",
+                27
+            )
+        );
+        // As many as one action holds: a list MessagePack heads otherwise.
+        let orders: Vec<(u32, u64)> = (700_000..).take(MOST_CANCELS).map(|id| (0, id)).collect();
+        assert_eq!(
+            sdk_signature(&cancel_action(&orders), nonce, None, Network::Mainnet),
+            expected(
+                "0xd14b21f8dffd49bdb37fff5fe3469a9561b4f3be346d3ff705804cdde6acc55a",
+                "0xc4ba117fc52a6c3a8a7d716793d8084c2b0d67cee9b68d36f0f2d944dc6f678",
+                27
+            )
+        );
+    }
+
     #[test]
     fn exits_are_grouped_with_their_order_or_their_position() {
         let exit = |exit: Exit, trigger: f64, price: f64, size: &str| WireOrder {
@@ -543,7 +621,7 @@ mod tests {
     #[test]
     fn cancels_and_approvals_are_written_member_for_member() {
         assert_eq!(
-            serde_json::to_string(&cancel_action(4, 91_490_942)).unwrap(),
+            serde_json::to_string(&cancel_action(&[(4, 91_490_942)])).unwrap(),
             r#"{"type":"cancel","cancels":[{"a":4,"o":91490942}]}"#
         );
         // The SDK's `update_leverage`: its members in its order.
@@ -634,17 +712,61 @@ mod tests {
             "Invalid TP/SL price."
         );
         assert!(exits_placed(&group(json!([]))).is_err());
+    }
 
+    #[test]
+    fn each_order_of_a_cancel_is_answered_for() {
         let response =
-            |status: Value| json!({ "type": "cancel", "data": { "statuses": [status] } });
-        assert_eq!(cancelled(&response(json!("success"))), Ok(()));
-        let gone = cancelled(&response(json!({
-            "error": "Order was never placed, already canceled, or filled."
-        })))
-        .unwrap_err();
+            |statuses: Value| json!({ "type": "cancel", "data": { "statuses": statuses } });
+        let gone = "Order was never placed, already canceled, or filled.";
+        let refused = || Err(rejected(&json!(gone)));
+        assert_eq!(cancelled(&response(json!(["success"])), 1), [Ok(())]);
         assert_eq!(
-            gone.message,
-            "Order was never placed, already canceled, or filled."
+            cancelled(&response(json!([{ "error": gone }])), 1),
+            [refused()]
         );
+        // One that is gone is refused in its place, and keeps no other.
+        assert_eq!(
+            cancelled(
+                &response(json!(["success", { "error": gone }, "success"])),
+                3
+            ),
+            [Ok(()), refused(), Ok(())]
+        );
+        // One error for the action is every order's.
+        assert_eq!(
+            cancelled(&response(json!([{ "error": gone }])), 2),
+            [refused(), refused()]
+        );
+        // What does not say so is never taken for a cancel.
+        for unclear in [
+            response(json!(["success"])),
+            response(json!(["success", "success", "success"])),
+            response(json!(["waiting", "waiting"])),
+            response(json!([])),
+            json!({ "type": "default" }),
+        ] {
+            let came = cancelled(&unclear, 2);
+            assert_eq!(came.len(), 2, "{unclear}");
+            for one in came {
+                assert!(one.unwrap_err().leaves_unknown(), "{unclear}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_action_weighs_one_and_one_more_for_every_forty_in_it() {
+        assert_eq!(weight(&leverage_action(1, true, 5)), 1);
+        assert_eq!(weight(&cancel_action(&[(1, 7)])), 1);
+        let most: Vec<(u32, u64)> = (0..).take(MOST_CANCELS).map(|id| (0, id)).collect();
+        assert_eq!(weight(&cancel_action(&most)), 3);
+        let batch = |count: usize| {
+            let order = sdk_order(TimeInForce::GoodTilCancelled);
+            let orders: Vec<WireOrder> = std::iter::repeat_with(|| order.clone())
+                .take(count)
+                .collect();
+            weight(&orders_action(&orders, Grouping::Apart))
+        };
+        assert_eq!([batch(1), batch(39), batch(40), batch(80)], [1, 1, 2, 3]);
     }
 }

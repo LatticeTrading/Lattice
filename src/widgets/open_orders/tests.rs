@@ -11,7 +11,7 @@
 use std::{
     collections::BTreeMap,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use nsh_core::{prelude::*, time::Clock};
@@ -33,7 +33,7 @@ use crate::{
         common::{
             access::{Said, Voice},
             accounts::{Mark, NONE, Standing},
-            trade_bench::{self, ACCOUNT, Bench, Exchange, acted, sent, start_on},
+            trade_bench::{self, ACCOUNT, Bench, Exchange, Mishap, acted, sent, start_on},
         },
     },
 };
@@ -308,25 +308,42 @@ fn what_is_said_of_exchanges_reports_and_cancels() {
         voice,
     };
     assert_eq!(
-        cleared(3, 3, None),
+        cleared(3, 3, None, None),
         said("Cancelled 3 orders.", Voice::Passed)
     );
     assert_eq!(
-        cleared(1, 1, None),
+        cleared(1, 1, None, None),
         said("Cancelled 1 order.", Voice::Passed)
     );
     let why = || Some("Buy 0.01 BTC at 60000.0: Already filled.".to_owned());
     assert_eq!(
-        cleared(2, 3, why()),
+        cleared(2, 3, why(), None),
         said(
             "Cancelled 2 of 3 orders. Not cancelled: Buy 0.01 BTC at 60000.0: Already filled.",
             Voice::Failed
         )
     );
     assert_eq!(
-        cleared(0, 1, why()),
+        cleared(0, 1, why(), None),
         said(
             "No order cancelled. Buy 0.01 BTC at 60000.0: Already filled.",
+            Voice::Failed
+        )
+    );
+    // Orders no answer came about are neither.
+    let lost = |count| Some((count, "connection reset".to_owned()));
+    assert_eq!(
+        cleared(0, 1, None, lost(1)),
+        said(
+            "No answer for 1 order (connection reset), which may still be open.",
+            Voice::Failed
+        )
+    );
+    assert_eq!(
+        cleared(2, 5, why(), lost(2)),
+        said(
+            "Cancelled 2 of 5 orders. No answer for 2 orders (connection reset), which may \
+             still be open. Not cancelled: Buy 0.01 BTC at 60000.0: Already filled.",
             Voice::Failed
         )
     );
@@ -386,7 +403,7 @@ fn comes_to_say(app: &mut Headless, id: &str, text: &str) {
     app.wait_for(&format!("id:{id} >> text:{text}")).unwrap();
 }
 
-/// The row of the order `id` on Hyperliquid, by its first cell.
+/// The row of the order `id` on Hyperliquid.
 fn row(id: u64) -> String {
     format!("id:open-orders-order-hyperliquid-{id}")
 }
@@ -402,7 +419,17 @@ fn cancelled(network: &StubNetwork) -> Vec<Value> {
     acted(network)
         .iter()
         .filter(|action| action["type"] == "cancel")
-        .map(|action| action["cancels"][0]["o"].clone())
+        .flat_map(|action| action["cancels"].as_array().unwrap())
+        .map(|cancel| cancel["o"].clone())
+        .collect()
+}
+
+/// How many orders each cancel the app sent Hyperliquid held, in order.
+fn batches(network: &StubNetwork) -> Vec<usize> {
+    let acted = acted(network);
+    let cancels = acted.iter().filter(|action| action["type"] == "cancel");
+    cancels
+        .map(|action| action["cancels"].as_array().unwrap().len())
         .collect()
 }
 
@@ -558,8 +585,8 @@ fn the_wallets_orders_are_listed_followed_and_cancelled() {
     assert!(says(&app, "open-orders-cancel-all", "Cancel all"));
     assert_eq!(cancelled(&network).len(), 2);
 
-    // The second press cancels them, one after another in the table's
-    // order, and the table says there is none left.
+    // The second press cancels them, in the table's order and by one
+    // action, and the table says there is none left.
     app.press(ALL).unwrap();
     comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 3 orders?");
     app.press(ALL).unwrap();
@@ -569,6 +596,7 @@ fn the_wallets_orders_are_listed_followed_and_cancelled() {
         cancelled(&network)[2..],
         [json!(7005), json!(7004), json!(7003)]
     );
+    assert_eq!(batches(&network), [1, 1, 3]);
     assert!(says(&app, "open-orders-cancel-all", "Cancel all"));
     comes_to_say(&mut app, "open-orders-venue-hyperliquid", "0");
 
@@ -620,6 +648,205 @@ fn cancelling_every_order_is_not_asked_again_when_the_settings_say_so() {
     app.press(ALL).unwrap();
     comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 1 order?");
     assert_eq!(cancelled(&network).len(), 2);
+}
+
+/// The widget over an exchange `orders` of whose orders rest, numbered from
+/// 1, with their cancels going wrong as `mishaps` say, on a clock that
+/// moves only as the test waits; one press cancels them all.
+fn listing(orders: u64, mishaps: impl IntoIterator<Item = Option<Mishap>>) -> Bench {
+    let exchange = Exchange::new();
+    for id in 1..=orders {
+        exchange.rest(id, "BTC", "B", "60000.0", "0.01");
+    }
+    exchange.book.lock().unwrap().mishaps.extend(mishaps);
+    let mut bench = start_on(
+        nsh_testing::windowed_root::<Unasked>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::manual(SystemTime::now()),
+    );
+    enable(&mut bench.app);
+    bench.app.wait_for(&row(orders)).unwrap();
+    bench
+}
+
+/// Waits for what cancelling every order came to, which starts with
+/// `start`: long enough for a request limit's minute to pass.
+fn comes_to(app: &mut Headless, start: &str) -> String {
+    let found = |screen: &nsh_testing::Screen| {
+        let texts = screen.texts().into_iter();
+        let mut said = texts.filter(|text| text.starts_with(start));
+        said.next().map(str::to_owned)
+    };
+    app.wait_until(start, Duration::from_secs(150), |screen| {
+        found(screen).is_some()
+    })
+    .unwrap();
+    found(app.screen()).unwrap()
+}
+
+/// The ids from `newest` down to 1: a table's order.
+fn down_from(newest: u64) -> Vec<Value> {
+    (1..=newest).rev().map(|id| json!(id)).collect()
+}
+
+#[test]
+fn many_orders_are_cancelled_a_hundred_at_a_time_and_none_placed_since() {
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = listing(250, [Some(Mishap::Slow(Duration::from_secs(5)))]);
+    let polls = asked(&network, "frontendOpenOrders");
+    app.press(ALL).unwrap();
+    eventually("the first cancels", || batches(&network).len() == 1);
+    // While the first are answered, another order comes to rest, and is
+    // listed.
+    exchange.rest(251, "BTC", "B", "59000.0", "0.01");
+    app.wait_for(&row(251)).unwrap();
+    assert_eq!(batches(&network), [100]);
+
+    comes_to(&mut app, "Cancelled 250 orders.");
+    assert_eq!(batches(&network), [100, 100, 50]);
+    assert_eq!(cancelled(&network), down_from(250));
+    app.wait_for_gone(&row(1), WAIT).unwrap();
+    assert!(app.screen().matches(&row(251)).unwrap());
+    // What it changed is asked for once.
+    eventually("the orders being asked for", || {
+        asked(&network, "frontendOpenOrders") > polls
+    });
+    app.settle();
+    assert_eq!(asked(&network, "frontendOpenOrders"), polls + 1);
+}
+
+#[test]
+fn an_order_gone_meanwhile_is_told_and_keeps_none_of_the_rest() {
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = listing(3, []);
+    // Filled, which the exchange has not said yet.
+    let mut book = exchange.book.lock().unwrap();
+    book.resting.retain(|order| order["oid"] != 2);
+    drop(book);
+    app.press(ALL).unwrap();
+    comes_to(
+        &mut app,
+        "Cancelled 2 of 3 orders. Not cancelled: Buy 0.01 BTC at 60000.0: Order was never placed",
+    );
+    assert_eq!(batches(&network), [3]);
+    assert!(exchange.book.lock().unwrap().resting.is_empty());
+}
+
+#[test]
+fn cancels_whose_answer_is_lost_are_told_as_unknown_and_not_sent_again() {
+    let Bench {
+        mut app, network, ..
+    } = listing(250, [None, Some(Mishap::Lost)]);
+    app.press(ALL).unwrap();
+    let said = comes_to(
+        &mut app,
+        "Cancelled 150 of 250 orders. No answer for 100 orders (",
+    );
+    assert!(said.ends_with("), which may still be open."), "{said}");
+    // The rest went on, and every order was sent once.
+    assert_eq!(batches(&network), [100, 100, 50]);
+    assert_eq!(cancelled(&network), down_from(250));
+    // What became of them is read from the exchange: it had taken them.
+    app.wait_for("No open orders").unwrap();
+}
+
+#[test]
+fn cancels_over_the_request_limit_are_told_and_keep_none_of_the_rest() {
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = listing(250, [None, Some(Mishap::Limited)]);
+    app.press(ALL).unwrap();
+    comes_to(
+        &mut app,
+        "Cancelled 150 of 250 orders. Not cancelled: Buy 0.01 BTC at 60000.0: Hyperliquid \
+         refused it",
+    );
+    assert_eq!(cancelled(&network), down_from(250));
+    let left = exchange.book.lock().unwrap().resting.len();
+    assert_eq!(left, 100);
+}
+
+#[test]
+fn another_account_in_the_wallet_stops_the_cancels_not_sent_yet() {
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = listing(250, [Some(Mishap::Slow(Duration::from_secs(10)))]);
+    app.press(ALL).unwrap();
+    eventually("the first cancels", || batches(&network).len() == 1);
+    app.press("the wallet changes account").unwrap();
+    app.wait_for("id:open-orders-ask").unwrap();
+    app.run_for(Duration::from_secs(120)).unwrap();
+    assert_eq!(batches(&network), [100]);
+    assert_eq!(exchange.book.lock().unwrap().resting.len(), 150);
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_cancels_the_order_pressed() {
+    let exchange = Exchange::new();
+    for id in 1..=300 {
+        exchange.rest(id, "BTC", "B", "60000.0", "0.01");
+    }
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = start_on(
+        nsh_testing::windowed_root::<Listed>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    // As a desktop runs it: a scroll view makes what it holds as it comes
+    // near.
+    app.engine().control().set_content_culling(true);
+    enable(&mut app);
+    app.wait_for(&row(300)).unwrap();
+    assert!(says(&app, "open-orders-table", "60000.0"));
+    // The rows of the orders in view, and no more than those near them.
+    assert!(!app.screen().matches(&row(1)).unwrap());
+
+    // Down the list, an order arrives over it and another is filled: each
+    // row's control goes on cancelling its own order.
+    let table = "id:open-orders-table";
+    app.wheel(table, point(px(0.0), px(31.0 * 100.0))).unwrap();
+    app.wait_for(&row(195)).unwrap();
+    let was = placed(&app, "open-orders-order-hyperliquid-195").origin.y;
+    exchange.rest(301, "BTC", "B", "59000.0", "0.01");
+    comes_to_say(&mut app, "open-orders-venue-hyperliquid", "301");
+    app.settle();
+    let is = placed(&app, "open-orders-order-hyperliquid-195").origin.y;
+    assert_eq!(is, was);
+    exchange.fill(300);
+    comes_to_say(&mut app, "open-orders-venue-hyperliquid", "300");
+    app.press(&cancels(195)).unwrap();
+    app.wait_for_gone(&row(195), WAIT).unwrap();
+    assert_eq!(cancelled(&network), [json!(195)]);
+
+    // The question before all are cancelled is about all of them, in view
+    // or not.
+    app.press(ALL).unwrap();
+    comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 299 orders?");
+    app.wheel(table, point(px(0.0), px(1.0e6))).unwrap();
+    app.wait_for(&row(1)).unwrap();
+    assert!(says(&app, "open-orders-cancel-all", "Cancel 299 orders?"));
 }
 
 #[test]
@@ -806,6 +1033,47 @@ fn another_exchanges_orders_are_listed_and_cancelled_through_the_same_table() {
     assert!(sent(&network, "info").is_empty());
     assert!(sent(&network, "exchange").is_empty());
     assert!(exchange.socket.sent().is_empty());
+}
+
+#[test]
+fn every_exchanges_orders_are_cancelled_each_as_its_exchange_takes_them() {
+    let exchange = Exchange::new();
+    for id in 7001..=7003 {
+        exchange.rest(id, "BTC", "B", "60000.0", "0.01");
+    }
+    // Hyperliquid's answer is lost: Paper's are cancelled all the same.
+    let mishaps = [Some(Mishap::Lost)];
+    exchange.book.lock().unwrap().mishaps.extend(mishaps);
+    let Bench {
+        mut app, network, ..
+    } = start_on(
+        nsh_testing::windowed_root::<OnPaper>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    app.wait_for("id:open-orders-ask").unwrap();
+    app.press("Connect wallet").unwrap();
+    app.wait_for(ENABLE).unwrap();
+    app.press("the account enables trading").unwrap();
+    app.press("the account enables trading on Paper").unwrap();
+    app.wait_for(&row(7001)).unwrap();
+    app.wait_for("paper is Ready").unwrap();
+    for id in 1..=2 {
+        app.press("an order rests on Paper").unwrap();
+        app.wait_for(&format!("id:open-orders-order-paper-{id}"))
+            .unwrap();
+    }
+    app.press(ALL).unwrap();
+    comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 5 orders?");
+    app.press(ALL).unwrap();
+    comes_to(
+        &mut app,
+        "Cancelled 2 of 5 orders. No answer for 3 orders (",
+    );
+    assert_eq!(batches(&network), [3]);
+    app.wait_for("No open orders").unwrap();
 }
 
 /// A row is told apart by its account and its order, never by its place.

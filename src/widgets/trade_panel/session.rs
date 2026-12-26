@@ -426,8 +426,9 @@ impl TradeSession {
         });
 
         // The market's price is followed live, where something prices the
-        // exchange: only while the widget shows and has an account to trade
-        // a listed market for.
+        // exchange: only while the widget is open and has an account to
+        // trade a listed market for. The window out of sight, it goes on:
+        // back in sight, the ticket is worth what it says.
         let priced = computed(move || {
             let venue = traded.get()?;
             match listing.get() {
@@ -436,11 +437,11 @@ impl TradeSession {
             }
         });
         let mid = signal(None);
-        scope.while_visible(move || {
+        scope.while_open(move || {
             let prices = prices.clone();
             effect(move || {
                 // Owned by this run: let go with another exchange or market,
-                // no account, or the widget hidden.
+                // no account, or the widget not open.
                 mid.set(None);
                 let Some((venue, symbol)) = priced.get() else {
                     return;

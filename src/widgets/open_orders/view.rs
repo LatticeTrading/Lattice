@@ -13,9 +13,10 @@
 //!   In a pane [`NARROW`] wide or less the exchanges' names are left out;
 //! - what is to be said: that the orders are loading or could not be read,
 //!   then what the last cancel came to, with × to take it away;
-//! - the table, one grid, a row per order under titles that stay at the top
-//!   while the rows scroll: the market (its exchange's logo where there are
-//!   several, named in its tooltip, then its instrument), the side (green
+//! - the table ([`fitted`](crate::widgets::common::table::fitted)), a row
+//!   per order under titles that stay at the top while the rows scroll: the
+//!   market (its exchange's logo where there are several, named in its
+//!   tooltip, then its instrument), the side (green
 //!   buy, red sell), the kind as the exchange calls it, the price it may
 //!   trade at (muted for an order that waits: it is then only how far past
 //!   its trigger it may trade), what is left of it to fill, the price it
@@ -26,8 +27,9 @@
 //!   shorter than the rows scrolls down under the titles;
 //! - `No open orders` under the titles once every exchange has said so.
 //!
-//! A row is made once per order and its cells follow its row's values, so
-//! a new report rewrites text and makes no view.
+//! A row is made once per order, while it is near the ones in view, and its
+//! cells follow its row's values, so a new report rewrites text and makes no
+//! view.
 
 use std::rc::Rc;
 
@@ -47,7 +49,9 @@ use crate::{
             LogoStyle,
             access::{Said, stacked, strip, venue_rows, wallet_rows},
             accounts::mark_view,
-            exchange_logo, tag_text,
+            exchange_logo,
+            table::fitted::{Columns, Fitted, breadth},
+            tag_text,
         },
     },
 };
@@ -71,7 +75,7 @@ const DISMISS_WIDTH: f32 = 28.0;
 const FORM_WIDTH: f32 = 360.0;
 /// At or under this width the bar leaves out the exchanges' names.
 const NARROW: f32 = 420.0;
-/// The grid's columns that say something: each at least as wide as its
+/// The columns that say something: each at least as wide as its
 /// widest cell, sharing the room left over in proportion to what a column
 /// of its kind usually holds.
 const COLUMNS: &str = "minmax(max-content,14fr) minmax(max-content,6fr) \
@@ -167,31 +171,13 @@ pub(super) fn orders_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open orders"));
 
-    // The pane's room below the strips, which the table fills (and scrolls
-    // past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    // One selection across the table, as a page's.
-    let content = view()
-        .selectable(true)
-        .flex_col()
-        .child(table(session))
-        .child(empty);
-    let filled = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(filled));
+    let area = table(session, empty);
 
     let width = signal(0.0_f32);
     let narrow = computed(move || width.get() <= NARROW);
@@ -459,33 +445,44 @@ fn said_strip(said: Signal<Option<Said>>) -> View {
         .child(dismiss)
 }
 
-/// The table: the titles, then a row per order.
-fn table(session: &Rc<OpenOrdersSession>) -> View {
+/// The table: the titles, then a row per order; `empty` with none.
+fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
     let rows = session.rows;
-    let lines = {
-        let session = session.clone();
-        each(
-            move || rows.with(|rows| Vec::clone(&rows.0)),
-            |row: &Row| row.key.clone(),
-            move |row, _| {
-                Column::ALL
-                    .iter()
-                    .map(|column| match column {
-                        Column::Cancel => cancel_cell(&session, row),
-                        _ => cell(*column, row),
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
+    let session = session.clone();
+    let columns = Columns {
+        columns: &Column::ALL,
+        shows: None,
+        rows: computed(move || rows.get()),
+        key: |row: &Row| row.key.clone(),
+        template: Rc::new(|| format!("{COLUMNS} {CANCEL_WIDTH}px")),
+        title: Rc::new(title),
+        cell: Rc::new(move |column, row| match column {
+            Column::Cancel => cancel_cell(&session, row),
+            _ => cell(column, row),
+        }),
+        breadth: |column, row| match column {
+            Column::Cancel => None,
+            _ => Some(breadth(&column.figure(row), 1.0)),
+        },
     };
-    view()
-        .test_id(&format!("{ID}-table"))
-        .w_full()
-        .grid()
-        .grid_template_columns(|| format!("{COLUMNS} {CANCEL_WIDTH}px"))
+    let table = Fitted {
+        id: format!("{ID}-table"),
+        label: "Open orders",
+        scrollbar: "Scroll open orders",
+        columns,
+        row_id: Some(|row| format!("{ID}-order-{}-{}", row.account.venue, row.id)),
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        empty,
+        above: None,
+        below: None,
+        untitled: false,
+    };
+    // One selection across the table, as a page's.
+    table
+        .view()
         .font_weight(FontWeight::MEDIUM)
-        .children(Column::ALL.map(title))
-        .child(lines)
+        .selectable(true)
 }
 
 /// What every cell of the table is: as high as its row, its content in the
@@ -508,22 +505,17 @@ fn boxed(height: f32, column: Column) -> View {
     }
 }
 
-/// A column's title, which stays at the top while the rows scroll.
+/// A column's title.
 fn title(column: Column) -> View {
-    boxed(TITLE_HEIGHT, column)
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
-        .bg(theme::SURFACE)
-        .child(
-            text(column.title())
-                .number_of_lines(1)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .letter_spacing(px(0.8))
-                .uppercase()
-                .text_color(theme::TEXT_FAINT),
-        )
+    boxed(TITLE_HEIGHT, column).bg(theme::SURFACE).child(
+        text(column.title())
+            .number_of_lines(1)
+            .text_size(px(10.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(px(0.8))
+            .uppercase()
+            .text_color(theme::TEXT_FAINT),
+    )
 }
 
 /// `row`'s cell of `column`, one of the columns that say something.
@@ -535,13 +527,10 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
     };
     match column {
         Column::Market => {
-            // A row keeps its account and its order: they are its key.
-            let (mark, venue, id) = row.with_untracked(|row| {
-                (row.mark.clone(), row.account.venue.clone(), row.id.clone())
-            });
+            // A row keeps its account: it is in its key.
+            let mark = row.with_untracked(|row| row.mark.clone());
             boxed(ROW_HEIGHT, column)
                 .gap(px(8.0))
-                .test_id(&format!("{ID}-order-{venue}-{id}"))
                 .children(mark.as_ref().map(mark_view))
                 .child(
                     figure()

@@ -22,7 +22,10 @@
 //! also keeps on this device, so trading stays enabled between runs: when
 //! an account connects, each venue that kept something for it takes it up
 //! again once the exchange says it still holds ([`Access::Resuming`]), and
-//! the wallet is not asked. Another account in the wallet, or none, locks
+//! the wallet is not asked. An exchange that does not answer then (the app
+//! started offline, or in a minute whose requests are spent) is asked again
+//! until it does ([`Access::Unanswered`]). Only that question is asked
+//! again, and nothing trades before it is answered. Another account in the wallet, or none, locks
 //! every venue and has each let go of what it held in memory: nothing
 //! allowed by one account ever trades for another. [`Trading::disable`]
 //! forgets it for good.
@@ -46,7 +49,7 @@ mod model;
 pub(crate) mod paper;
 mod venue;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 
@@ -54,13 +57,19 @@ pub use model::{
     Access, AccountEvent, CancelRequest, Exits, Instrument, Instruments, MARKET_SLIPPAGE,
     OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce,
 };
-pub use venue::{Doing, Following, Hears, TradingVenue};
+pub(in crate::data) use venue::Pressed;
+pub use venue::{Doing, DoingEach, Following, Hears, Holds, TradingVenue};
 
 use super::{
     Wallet,
-    net::{ApiError, QuerySpec, TaskHandle, Watch},
+    net::{ApiError, ErrorKind, QuerySpec, TaskHandle, Watch},
     portfolio::{Account, Leverage, MarginAccount, Unavailable},
 };
+
+/// How long after an exchange did not say whether trading is still enabled
+/// it is asked again, and twice as long each time up to the longest.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+const ASK_AGAIN_MAX: Duration = Duration::from_secs(30);
 
 /// The app's trading venues, and where the connected account stands with
 /// each. Cloning is cheap and shares them.
@@ -80,6 +89,56 @@ struct Desk {
     /// The enabling, while the wallet's user is asked, or the resuming,
     /// while the venue is.
     enabling: RefCell<Option<TaskHandle>>,
+}
+
+/// `error`, with a refusal of `venue`'s for asking too much of it said as
+/// what it means for an act: polls go on by themselves later, and an act
+/// does not.
+fn told_why(venue: &str, mut error: ApiError) -> ApiError {
+    if error.status == Some(429) {
+        error.message = format!(
+            "{venue} refused it: too much was asked of it from this connection in the last \
+             minute. It will not be sent again by itself."
+        );
+    }
+    error
+}
+
+/// `doing`, with why it failed as an act is told ([`told_why`]).
+fn told<T: 'static>(venue: &'static str, doing: Doing<T>) -> Doing<T> {
+    Box::pin(async move { doing.await.map_err(|error| told_why(venue, error)) })
+}
+
+/// Whether `error` says nothing of what was asked: there was no answer, or
+/// the exchange had none to give just then (its request limit, a fault).
+fn may_answer_later(error: &ApiError) -> bool {
+    match error.kind {
+        ErrorKind::Network | ErrorKind::Timeout => true,
+        ErrorKind::Api => error
+            .status
+            .is_some_and(|status| status == 429 || status >= 500),
+        ErrorKind::InvalidRequest | ErrorKind::InvalidResponse | ErrorKind::Internal => false,
+    }
+}
+
+/// Waits before `venue`, which left a question without an answer (`error`),
+/// is asked it again: for `wait`, or until it is heard from when it said
+/// nothing at all meanwhile, having been heard from `seen` times before.
+/// One that answers others and not this is only waited for, as is one that
+/// refused.
+async fn unanswered(venue: &Rc<dyn TradingVenue>, error: &ApiError, seen: u64, wait: Duration) {
+    let hub = venue.queries();
+    if error.status.is_some() || hub.answers() != seen {
+        timer(wait).await;
+        return;
+    }
+    // Not at each answer of one that comes and goes.
+    let least = wait / 4;
+    timer(least).await;
+    tokio::select! {
+        () = timer(wait - least) => {}
+        () = hub.answered_since(seen) => {}
+    }
 }
 
 /// An answer that is why nothing was sent.
@@ -263,7 +322,7 @@ impl Trading {
     /// Places `order` on `venue` for the connected account.
     pub fn place(&self, venue: &str, order: OrderRequest) -> Doing<Placed> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.place(&address, order),
+            Ok((venue, address)) => told(venue.name(), venue.place(&address, order)),
             Err(why) => refuse(why),
         }
     }
@@ -271,16 +330,53 @@ impl Trading {
     /// Cancels an open order of the connected account on `venue`.
     pub fn cancel(&self, venue: &str, cancel: CancelRequest) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.cancel(&address, cancel),
+            Ok((venue, address)) => told(venue.name(), venue.cancel(&address, cancel)),
             Err(why) => refuse(why),
         }
+    }
+
+    /// Cancels `cancels`, open orders of `account`: at once where its venue
+    /// can, one after another otherwise. What became of each, in their
+    /// order; fewer than were asked when `account` stopped being the
+    /// connected wallet's on the way, which is looked at before each
+    /// request: nothing was sent of the rest.
+    pub async fn cancel_several(
+        &self,
+        account: &Account,
+        cancels: Vec<CancelRequest>,
+    ) -> Vec<Result<(), ApiError>> {
+        let holds: Holds = {
+            let (this, account) = (self.clone(), account.clone());
+            Rc::new(move || untracked(|| this.account(&account.venue)).as_ref() == Some(&account))
+        };
+        let at_once = self.venue(&account.venue).and_then(|venue| {
+            let cancelling = venue.cancel_several(&account.address, &cancels, holds.clone())?;
+            Some((venue.name(), cancelling))
+        });
+        if let Some((venue, cancelling)) = at_once {
+            let came = cancelling.await.into_iter();
+            return came
+                .map(|one| one.map_err(|error| told_why(venue, error)))
+                .collect();
+        }
+        let mut came = Vec::with_capacity(cancels.len());
+        for cancel in cancels {
+            if !holds() {
+                break;
+            }
+            came.push(self.cancel(&account.venue, cancel).await);
+        }
+        came
     }
 
     /// Sets how the connected account trades `instrument` on `venue`: its
     /// leverage and its margin mode.
     pub fn set_leverage(&self, venue: &str, instrument: &str, leverage: Leverage) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.set_leverage(&address, instrument, leverage),
+            Ok((venue, address)) => told(
+                venue.name(),
+                venue.set_leverage(&address, instrument, leverage),
+            ),
             Err(why) => refuse(why),
         }
     }
@@ -289,7 +385,7 @@ impl Trading {
     /// holds in `instrument` on `venue`.
     pub fn protect(&self, venue: &str, instrument: &str, exits: Exits) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.protect(&address, instrument, exits),
+            Ok((venue, address)) => told(venue.name(), venue.protect(&address, instrument, exits)),
             Err(why) => refuse(why),
         }
     }
@@ -315,7 +411,9 @@ impl Trading {
     }
 
     /// Has each venue that kept something for the connected account take
-    /// it up again, which asks the venue and no wallet.
+    /// it up again, which asks the venue and no wallet: again and again
+    /// while the venue cannot say. Enabling it meanwhile, or another
+    /// account in the wallet, ends that.
     fn resume(&self) {
         let Some(account) = self.0.wallet.connected() else {
             return;
@@ -326,19 +424,31 @@ impl Trading {
                 continue;
             }
             desk.access.set(Access::Resuming);
-            let (resuming, access) = (desk.venue.resume(&address), desk.access);
-            let name = desk.venue.name();
+            let (venue, access) = (desk.venue.clone(), desk.access);
+            let address = address.clone();
             let task = TaskHandle::spawn(async move {
-                let stands = match resuming.await {
-                    Ok(true) => Access::Ready,
-                    // It no longer holds there: enabled again, or not.
-                    Ok(false) => Access::Locked,
-                    Err(error) => Access::Failed(format!(
-                        "Could not ask {name} whether trading is still enabled: {}",
-                        error.message
-                    )),
-                };
-                access.try_set(stands);
+                let mut again = ASK_AGAIN;
+                loop {
+                    let seen = venue.queries().answers();
+                    let stands = match venue.resume(&address).await {
+                        Ok(true) => Access::Ready,
+                        // It no longer holds there: enabled again, or not.
+                        Ok(false) => Access::Locked,
+                        Err(error) if may_answer_later(&error) => {
+                            access.try_set(Access::Unanswered(error.message.clone()));
+                            unanswered(&venue, &error, seen, again).await;
+                            again = (again * 2).min(ASK_AGAIN_MAX);
+                            continue;
+                        }
+                        Err(error) => Access::Failed(format!(
+                            "Could not ask {} whether trading is still enabled: {}",
+                            venue.name(),
+                            error.message
+                        )),
+                    };
+                    access.try_set(stands);
+                    return;
+                }
             });
             *desk.enabling.borrow_mut() = Some(task);
         }

@@ -10,7 +10,7 @@ use nsh_core::{
     prelude::*,
     time::unix_ms,
 };
-use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
+use nsh_engine::{CacheLocation, CacheOptions, EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{
     DragOptions, Headless, MemoryStorage, Screen, StubNetwork, StubReply, StubResponse, StubRoute,
     TouchAction, TouchPointer, WAIT,
@@ -440,9 +440,21 @@ fn start_chart(
         format!("POST {FERRIS}/v1/fetchOHLCV"),
         StubRoute::Handler(Arc::new(stub_candles)),
     );
-    let network = Arc::new(StubNetwork::new(std::iter::once(candles).chain(routes)));
+    let routes = std::iter::once(candles).chain(routes);
+    start_chart_over(width, routes, CacheOptions::off())
+}
+
+/// The same with its Ferris answering `routes` alone, and its caches at
+/// `cache`.
+fn start_chart_over(
+    width: f32,
+    routes: impl IntoIterator<Item = (String, StubRoute)>,
+    cache: CacheOptions,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let network = Arc::new(StubNetwork::new(routes));
     let storage = MemoryStorage::new([]);
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.cache = cache;
     config.viewport = Size::new(px(width), px(800.0));
     config.storage = Some(storage.clone());
     config.network = Some(network.clone());
@@ -527,11 +539,16 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     // with 8% of room, a price beside each grid row.
     assert!(app.shows("990.920"));
     // The plot is 512 points wide here, beside the drawing toolbar's 28:
-    // two tiles of 110 slots, candles, with the grid.
+    // two tiles of 110 slots, candles, on the grid.
     assert_eq!(newest(1), Some(110.0));
     assert_eq!(newest(3), Some(0.0));
-    assert_eq!(newest(5), Some(512.0));
-    assert_eq!(newest(6), Some(7.0));
+    let grid = placed(&app, "chart-grid").expect("the grid");
+    assert_eq!(grid.size.width.0, 512.0);
+    let tiles = |app: &Headless| {
+        [0, 1, -1].map(|at| placed(app, &format!("chart-tile-{at}")).map(|tile| tile.origin.x.0))
+    };
+    let left = grid.origin.x.0;
+    assert_eq!(tiles(&app), [Some(left), Some(left + 256.0), None]);
 
     // The crosshair names the bar under the pointer and its price.
     assert_eq!(texts_starting(&app, "O ").len(), 0);
@@ -545,8 +562,8 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     // The middle of the plot is the middle of the fitted prices.
     assert!(app.shows("1049.50"));
 
-    // A drag pans: the bar under the pointer stays under it, and both
-    // tiles are drawn again as it goes.
+    // A drag pans: the bar under the pointer stays under it. The tiles
+    // go with it, and none but the next two that way is drawn.
     let drawn = layers.lock().unwrap().len();
     app.drag(
         "id:chart-plot",
@@ -556,7 +573,11 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     .unwrap();
     app.wait(pause).unwrap();
     assert_eq!(texts_starting(&app, "T "), hovered);
-    assert!(layers.lock().unwrap().len() > drawn);
+    assert_eq!(layers.lock().unwrap().len(), drawn + 2);
+    assert_eq!(
+        tiles(&app),
+        [Some(left + 200.0), Some(left + 456.0), Some(left - 56.0)]
+    );
     assert_eq!(newest(1), Some(110.0));
 
     // A drag on the time axis zooms: 150 points left shows e^(-150/220)
@@ -606,8 +627,8 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     app.wait(pause).unwrap();
     assert!(app.shows("1108.08") && app.shows("990.920"));
 
-    // Zoomed out past the oldest bar, the pages before it are asked for
-    // while the pointer moves, and no more once it rests.
+    // Zoomed out past the oldest bar, those before it are asked for, though
+    // the pointer rests, and no more once the plot has them.
     app.drag(
         "id:chart-time-axis",
         Point::new(px(700.0), px(0.0)),
@@ -628,7 +649,8 @@ fn a_chart_loads_its_candles_and_follows_the_pointer() {
     app.wait_for("id:chart-settings").unwrap();
     app.press("Show Grid").unwrap();
     app.wait(pause).unwrap();
-    assert_eq!(newest(6), Some(0.0));
+    let grid = placed(&app, "chart-grid").map(|grid| grid.size.width.0);
+    assert_eq!(grid.unwrap_or_default(), 0.0);
 
     // Its select charts the timeframe picked.
     app.press("Timeframe").unwrap();
@@ -1186,6 +1208,84 @@ fn placed(app: &Headless, id: &str) -> Option<Bounds<Points>> {
         .next()
 }
 
+/// What every canvas was last painted with, as the app goes.
+#[derive(Clone, Default)]
+struct Canvases(Arc<Mutex<HashMap<NodeId, Record>>>);
+
+/// What the indicators' canvases show on the plot, side by side.
+#[derive(Debug, Default, PartialEq)]
+struct Indicated {
+    /// The columns, and the segments of lines, that start on the plot.
+    columns: usize,
+    lines: usize,
+    /// The levels, and the filled shapes on any of them.
+    levels: usize,
+    areas: usize,
+    /// How far right on the plot the last of those segments starts.
+    furthest: f32,
+}
+
+impl Canvases {
+    fn of(app: &mut Headless) -> Self {
+        let canvases = Self::default();
+        let seen = canvases.clone();
+        app.observe(move |_, batch| batch.items.iter().for_each(|item| seen.see(item)));
+        canvases
+    }
+
+    fn see(&self, item: &MountItem) {
+        if let MountItem::Canvas { id, drawing } = item {
+            self.0.lock().unwrap().insert(*id, Record::of(drawing));
+        }
+    }
+
+    fn indicated(&self, screen: &Screen) -> Indicated {
+        let nodes = screen.layout_nodes();
+        let is = |id: &Option<Arc<str>>, name: &str| {
+            id.as_deref().is_some_and(|id| id.starts_with(name))
+        };
+        let plot = nodes.iter().find(|node| is(&node.test_id, "chart-plot"));
+        let plot = plot.expect("the plot").bounds;
+        let painted = self.0.lock().unwrap();
+        let mut shown = Indicated::default();
+        // A segment over the edge of two canvases is on both: told apart
+        // by where it starts on the plot.
+        let mut columns = std::collections::HashSet::new();
+        let mut lines = std::collections::HashSet::new();
+        for node in &nodes {
+            let Some(record) = painted.get(&node.id) else {
+                continue;
+            };
+            if is(&node.test_id, "chart-indicator-level-") {
+                assert!(record.lines.len() == 1 && record.lines[0].dashed);
+                shown.levels += 1;
+            }
+            if !is(&node.test_id, "chart-indicator-lines-") {
+                continue;
+            }
+            let on = node.bounds.origin.x.0 - plot.origin.x.0;
+            let fine = |at: f32| (at * 50.0).round() as i32;
+            let width = plot.size.width.0;
+            for ([x, y, ..], _) in &record.boxes {
+                if (0.0..width).contains(&(on + x)) {
+                    columns.insert((fine(on + x), fine(*y)));
+                }
+            }
+            for line in &record.lines {
+                let x = on + line.from.0;
+                if !(0.0..width).contains(&x) {
+                    continue;
+                }
+                lines.insert((fine(x), fine(line.from.1)));
+                shown.furthest = shown.furthest.max(x);
+            }
+            shown.areas += record.areas.len();
+        }
+        (shown.columns, shown.lines) = (columns.len(), lines.len());
+        shown
+    }
+}
+
 /// The member `name` of the first object of `value` that has one.
 fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
     match value {
@@ -1201,34 +1301,27 @@ fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     let (mut app, storage, _) = start_chart(1280.0, []);
     let shown = Arc::new(Mutex::new(Painted::default()));
-    // The plot's width, as the tile drawn last was told it.
-    let plot = Arc::new(Mutex::new(None::<f32>));
     {
-        let (shown, plot) = (shown.clone(), plot.clone());
+        let shown = shown.clone();
         app.observe(move |_, batch| {
             for item in &batch.items {
-                match item {
-                    MountItem::Canvas { drawing, .. } => {
-                        let record = Record::of(drawing);
-                        *shown.lock().unwrap() = Painted {
-                            lines: record.lines.iter().map(|line| line.from).collect(),
-                            boxes: record.boxes.len(),
-                            texts: record.words().into_iter().map(str::to_owned).collect(),
-                        };
-                    }
-                    MountItem::Shader {
-                        layer: Some(layer), ..
-                    } => {
-                        *plot.lock().unwrap() =
-                            layer.uniforms.get(5).map(|word| f32::from_bits(*word));
-                    }
-                    _ => {}
+                if let MountItem::Canvas { drawing, .. } = item {
+                    let record = Record::of(drawing);
+                    *shown.lock().unwrap() = Painted {
+                        lines: record.lines.iter().map(|line| line.from).collect(),
+                        boxes: record.boxes.len(),
+                        texts: record.words().into_iter().map(str::to_owned).collect(),
+                    };
                 }
             }
         });
     }
     let painted = move || shown.lock().unwrap().clone();
-    let plot_width = move || *plot.lock().unwrap();
+    let plot_width = |screen: &Screen| {
+        let nodes = screen.layout_nodes().into_iter();
+        let mut grids = nodes.filter(|node| node.test_id.as_deref() == Some("chart-grid"));
+        grids.next().map(|grid| grid.bounds.size.width.0)
+    };
     // What the chart's tab saved under `name`, and as its drawings.
     let saved = {
         let storage = storage.clone();
@@ -1453,7 +1546,7 @@ fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     assert_eq!(toolbar.size.height, chart.size.height);
     assert_eq!(close.origin.x, chart.origin.x);
     assert_eq!(close.bottom(), chart.bottom());
-    assert_eq!(plot_width(), Some(512.0));
+    assert_eq!(plot_width(app.screen()), Some(512.0));
     assert!(!app.screen().matches("Show drawing tools").unwrap());
 
     // Closed (which is saved), it takes no room: the plot has its width
@@ -1462,8 +1555,8 @@ fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     app.press("Hide drawing tools").unwrap();
     app.wait_for("Show drawing tools").unwrap();
     assert_eq!(saved("showDrawingTools"), Some(json!(false)));
-    app.wait_until("the plot's whole width", WAIT, |_| {
-        plot_width() == Some(540.0)
+    app.wait_until("the plot's whole width", WAIT, |screen| {
+        plot_width(screen) == Some(540.0)
     })
     .unwrap();
     for gone in ["Hide drawing tools", "Trend line", "Remove drawings"] {
@@ -1487,8 +1580,8 @@ fn drawings_are_made_picked_moved_and_removed_on_the_plot() {
     app.press("Show drawing tools").unwrap();
     app.wait_for("Hide drawing tools").unwrap();
     assert_eq!(saved("showDrawingTools"), None);
-    app.wait_until("the plot beside the toolbar", WAIT, |_| {
-        plot_width() == Some(512.0)
+    app.wait_until("the plot beside the toolbar", WAIT, |screen| {
+        plot_width(screen) == Some(512.0)
     })
     .unwrap();
     assert!(app.screen().matches("Trend line").unwrap());
@@ -1932,7 +2025,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
     let ink = indicator_ink();
     let painted = |listed: &[Indicator], scene: &Scene| {
         let computed = Computed::of(listed, &bars);
-        Record::of(&indicators::paint(scene, &computed, &ink).finish())
+        Record::of(&indicators::paint(scene, &scene.whole(), &computed, &ink).finish())
     };
     let starts_at =
         |from: (f32, f32), x: f32, y: f32| (from.0 - x).abs() < 1e-3 && (from.1 - y).abs() < 1e-3;
@@ -1997,7 +2090,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         candle.volume = Some(1.0);
     }
     let computed = Computed::of(&[indicator(Kind::Vwap, &[])], &traded);
-    let cut = Record::of(&indicators::paint(&scene, &computed, &ink).finish());
+    let cut = Record::of(&indicators::paint(&scene, &scene.whole(), &computed, &ink).finish());
     assert_eq!(cut.lines.len(), 49);
 
     // A trend's line is in the bars' colors, a side at a time, and not
@@ -2015,7 +2108,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
     }
     let computed = Computed::of(&[indicator(Kind::Supertrend, &[])], &turning);
-    let sided = Record::of(&indicators::paint(&scene, &computed, &ink).finish());
+    let sided = Record::of(&indicators::paint(&scene, &scene.whole(), &computed, &ink).finish());
     assert_eq!(sided.ruled(ink.rising).len(), 25);
     assert_eq!(sided.ruled(ink.falling).len(), 24);
     assert_eq!(sided.lines.len(), 49);
@@ -2558,7 +2651,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
     let ink = indicator_ink();
     let painted = |listed: &[Indicator], bars: &[Candle], scene: &Scene| {
         let computed = Computed::of(listed, bars);
-        Record::of(&indicators::paint(scene, &computed, &ink).finish())
+        Record::of(&indicators::paint(scene, &scene.whole(), &computed, &ink).finish())
     };
     let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
     let cloud = Indicator::new(Kind::Ichimoku, &[]);
@@ -2589,41 +2682,41 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
     assert_eq!(back.len(), 15);
     assert!(near(back[14].from.0, 135.0), "{:?}", back[14]);
     // Span A, 25 bars ahead, goes on past the newest bar to the slot past
-    // the plot's right edge (111): 53 slots from 59. Span B starts at
+    // the plot's right edge (110): 52 slots from 59. Span B starts at
     // slot 76 (bar 51's, 25 on).
     let lead = shown.ruled(ink.rising);
-    assert_eq!(lead.len(), 52);
-    assert!(near(lead[0].from.0, -5.0) && near(lead[51].from.0, 505.0));
-    // Its value at slot 110 is bar 85's: 176.75 (the mean of 181 and
-    // 172.5 there), where the plot's prices put it.
+    assert_eq!(lead.len(), 51);
+    assert!(near(lead[0].from.0, -5.0) && near(lead[50].from.0, 495.0));
+    // Its value at slot 109 is bar 84's: 175.75 (the mean of 180 and
+    // 171.5 there), where the plot's prices put it.
     assert!(
-        near(lead[51].from.1, scene.y_of(176.75) as f32),
+        near(lead[50].from.1, scene.y_of(175.75) as f32),
         "{:?}",
-        lead[51]
+        lead[50]
     );
     let lag = shown.ruled(ink.falling);
-    assert_eq!(lag.len(), 35);
-    assert!(near(lag[0].from.0, 165.0) && near(lag[34].from.0, 505.0));
-    assert_eq!(shown.lines.len(), 40 + 40 + 15 + 52 + 35);
+    assert_eq!(lag.len(), 34);
+    assert!(near(lag[0].from.0, 165.0) && near(lag[33].from.0, 495.0));
+    assert_eq!(shown.lines.len(), 40 + 40 + 15 + 51 + 34);
 
-    // The cloud is one shape where both spans are (slots 76 to 111), A
+    // The cloud is one shape where both spans are (slots 76 to 110), A
     // over B all the way: along A and back along B, under the lines (it
     // is painted first), in the rising color.
     assert_eq!(shown.areas.len(), 1);
     let (corners, color) = &shown.areas[0];
     assert!(same(*color, ink.filled_rising));
-    assert_eq!(corners.len(), 72);
-    assert!(near(corners[0].0, 165.0) && near(corners[35].0, 515.0));
-    assert!(near(corners[36].0, 515.0) && near(corners[71].0, 165.0));
+    assert_eq!(corners.len(), 70);
+    assert!(near(corners[0].0, 165.0) && near(corners[34].0, 505.0));
+    assert!(near(corners[35].0, 505.0) && near(corners[69].0, 165.0));
     // At slot 76 A is bar 51's 142.75 and B its 125.5.
     assert!(near(corners[0].1, scene.y_of(142.75) as f32));
-    assert!(near(corners[71].1, scene.y_of(125.5) as f32));
+    assert!(near(corners[69].1, scene.y_of(125.5) as f32));
 
     // With the newest bar at the plot's right edge span A is painted
-    // from its first value (slot 50) to the two slots kept past the edge.
+    // from its first value (slot 50) to the slot past the edge.
     let edge = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
     let shown = painted(listed, &bars, &edge);
-    assert_eq!(shown.ruled(ink.rising).len(), 51);
+    assert_eq!(shown.ruled(ink.rising).len(), 50);
     assert_eq!(shown.ruled(ink.plain[yellow]).len(), 50);
     // An indicator without a displaced line is painted to the newest bar
     // and no further, as it was.
@@ -2694,23 +2787,16 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
 #[test]
 fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
     let (mut app, storage, _) = start_chart(1280.0, []);
-    // How many lines each canvas ruled when it was last painted (an icon
-    // is a canvas too), and how opaque each view is.
-    let ruled = Arc::new(Mutex::new(HashMap::<NodeId, usize>::new()));
+    // What the canvases show, and how opaque each view is.
+    let canvases = Canvases::default();
     let opacities = Arc::new(Mutex::new(HashMap::<NodeId, f32>::new()));
     {
-        let (ruled, opacities) = (ruled.clone(), opacities.clone());
+        let (canvases, opacities) = (canvases.clone(), opacities.clone());
         app.observe(move |_, batch| {
             for item in &batch.items {
-                match item {
-                    MountItem::Canvas { id, drawing } => {
-                        let lines = Record::of(drawing).lines.len();
-                        ruled.lock().unwrap().insert(*id, lines);
-                    }
-                    MountItem::ViewStyle { id, style } => {
-                        opacities.lock().unwrap().insert(*id, style.opacity);
-                    }
-                    _ => {}
+                canvases.see(item);
+                if let MountItem::ViewStyle { id, style } = item {
+                    opacities.lock().unwrap().insert(*id, style.opacity);
                 }
             }
         });
@@ -2729,10 +2815,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         opacities.lock().unwrap().get(&control).copied() == Some(1.0)
     };
     // The lines the indicators' layer shows.
-    let lines = |screen: &Screen| -> usize {
-        let layer = node(screen, "chart-indicator-lines").expect("the indicators' layer");
-        ruled.lock().unwrap().get(&layer).copied().unwrap_or(0)
-    };
+    let lines = |screen: &Screen| canvases.indicated(screen).lines;
     // What the chart's tab saved as its indicators.
     let saved = move || saved_list(&storage, "indicators");
     // The text after `name` on screen: a row's values after its name.
@@ -2788,9 +2871,9 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         saved(),
         [json!({ "type": "ema", "length": 20, "color": "yellow" })]
     );
-    // It is drawn through the 220 slots that show and the one before
-    // them...
-    app.wait_until("its line", WAIT, |screen| lines(screen) == 220)
+    // It is drawn through the 220 slots that show, a segment from each to
+    // the next...
+    app.wait_until("its line", WAIT, |screen| lines(screen) == 219)
         .unwrap();
     // ...and listed under the header, with its value at the newest bar:
     // within the stub's prices.
@@ -2839,7 +2922,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
     .unwrap();
     assert!(!control(app.screen(), "remove"));
     app.press("Show EMA 20").unwrap();
-    app.wait_until("its line again", WAIT, |screen| lines(screen) == 220)
+    app.wait_until("its line again", WAIT, |screen| lines(screen) == 219)
         .unwrap();
     assert_eq!(saved()[0].get("hidden"), None);
 
@@ -2868,7 +2951,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         saved()[1],
         json!({ "type": "bb", "length": 20, "mult": 2.0, "color": "yellow" })
     );
-    app.wait_until("four lines", WAIT, |screen| lines(screen) == 4 * 220)
+    app.wait_until("four lines", WAIT, |screen| lines(screen) == 4 * 219)
         .unwrap();
     let second = placed(&app, "chart-indicator-1").expect("the bands' row");
     assert_eq!(second.origin.y.0 - top, 50.0);
@@ -2889,7 +2972,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
         saved()[1],
         json!({ "type": "supertrend", "length": 10, "factor": 3.0, "color": "yellow" })
     );
-    app.wait_until("its line too", WAIT, |screen| lines(screen) > 220)
+    app.wait_until("its line too", WAIT, |screen| lines(screen) > 219)
         .unwrap();
     app.press("ST 10 3 settings").unwrap();
     app.wait_for("id:chart-indicator-settings").unwrap();
@@ -3070,27 +3153,27 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     };
     let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
 
-    // Volume over the bars: a column a bucket the scene has (the fifty
-    // under the plot and the one before them) along the bottom fifth of
+    // Volume over the bars: a column a bucket (the fifty under the
+    // plot) along the bottom fifth of
     // the plot (23 of its 116 points), the tallest that shows a little
     // under the strip's top, each seven tenths of its slot wide and in
     // the color of its bar's rise or fall.
     let volume = Indicator::new(Kind::Volume, &[]);
     let computed = Computed::of(std::slice::from_ref(&volume), &bars);
     assert!(!computed.is_blank());
-    let over = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    let over = Record::of(&indicators::paint(&scene(), &scene().whole(), &computed, &ink).finish());
     assert!(over.lines.is_empty() && over.texts.is_empty());
-    assert_eq!(over.boxes.len(), 51);
-    let ([left, top, width, height], color) = over.boxes[50];
+    assert_eq!(over.boxes.len(), 50);
+    let ([left, top, width, height], color) = over.boxes[49];
     let tall = 23.0 * 100.0 / 108.0;
     assert!(
         near(left, 491.5) && near(width, 7.0),
         "{:?}",
-        over.boxes[50]
+        over.boxes[49]
     );
     assert!(near(top, 116.0 - tall) && near(height, tall));
     assert!(same(color, ink.fell));
-    assert!(same(over.boxes[49].1, ink.rose));
+    assert!(same(over.boxes[48].1, ink.rose));
     assert!(over.boxes.iter().all(|(place, _)| place[1] >= 93.0));
     // It leaves the bars' fitted prices alone.
     assert_eq!(computed.reach(0, 100), None);
@@ -3161,9 +3244,11 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         .expect("the pane's scale");
     assert_eq!((scale.values.low, scale.values.high), (0.0, 108.0));
     assert_eq!((scale.text)(1_500.0), "1.5k");
-    let pane = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
-    assert_eq!(pane.boxes.len(), 51);
-    let ([_, top, _, height], _) = pane.boxes[50];
+    let pane = Record::of(
+        &indicators::paint(&scene_below, &scene_below.whole(), &computed, &ink).finish(),
+    );
+    assert_eq!(pane.boxes.len(), 50);
+    let ([_, top, _, height], _) = pane.boxes[49];
     assert!(near(top, 166.0 - 50.0 * 100.0 / 108.0) && near(top + height, 166.0));
     assert!(pane.boxes.iter().all(|(place, _)| place[1] >= 116.0));
 
@@ -3186,7 +3271,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     assert_eq!(merged.bucket, 4);
     let computed = Computed::of(std::slice::from_ref(&volume), &many);
     assert_eq!(said(&computed, &volume, &merged, None).text, "6.00");
-    let record = Record::of(&indicators::paint(&merged, &computed, &ink).finish());
+    let record = Record::of(&indicators::paint(&merged, &merged.whole(), &computed, &ink).finish());
     assert!(near(record.boxes[0].0[3], 23.0 / 1.08));
 
     // Hidden, it paints nothing and says nothing.
@@ -3210,12 +3295,11 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         pane.labels(),
         [(15.0, "70.00".to_owned()), (35.0, "30.00".to_owned())]
     );
-    let record = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
-    let guides: Vec<_> = record.lines.iter().filter(|line| line.dashed).collect();
-    assert_eq!(guides.len(), 2);
-    assert!(near(guides[0].from.1, 131.5) && near(guides[1].from.1, 151.5));
-    assert!(guides.iter().all(|line| same(line.color, ink.guide)));
-    let line: Vec<_> = record.lines.iter().filter(|line| !line.dashed).collect();
+    assert_eq!(indicators::levels(&scene_below, &computed), [131.5, 151.5]);
+    let record = Record::of(
+        &indicators::paint(&scene_below, &scene_below.whole(), &computed, &ink).finish(),
+    );
+    let line = &record.lines;
     assert_eq!(line.len(), 50);
     assert!(
         line.iter()
@@ -3228,7 +3312,9 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // levels, and still off the bars' prices.
     let over = rsi.clone().with_placement(Placement::Over);
     let computed = Computed::of(std::slice::from_ref(&over), &bars);
-    let record = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    assert!(indicators::levels(&scene(), &computed).is_empty());
+    let record =
+        Record::of(&indicators::paint(&scene(), &scene().whole(), &computed, &ink).finish());
     assert_eq!(record.lines.len(), 50);
     assert!(record.lines.iter().all(|ruled| !ruled.dashed));
     assert!(
@@ -3252,14 +3338,195 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // The closes go 100 and 200 by turns: it swings a third of the way
     // in from each.
     assert!((125.0..134.0).contains(&range.low) && (166.0..175.0).contains(&range.high));
-    let record = Record::of(&indicators::paint(&scene_below, &computed, &ink).finish());
+    let record = Record::of(
+        &indicators::paint(&scene_below, &scene_below.whole(), &computed, &ink).finish(),
+    );
     assert_eq!(record.lines.len(), 50);
     assert!(record.lines.iter().all(|ruled| ruled.from.1 >= 116.0));
 
     // A pane whose indicator is not there yet (the settings change a
     // frame before the plot's panes) paints nothing, and nothing breaks.
-    let record = Record::of(&indicators::paint(&scene(), &computed, &ink).finish());
+    let record =
+        Record::of(&indicators::paint(&scene(), &scene().whole(), &computed, &ink).finish());
     assert!(record.lines.is_empty());
+}
+
+/// What each piece of `scene`'s bars is painted with, by its number.
+fn pieces(scene: &Scene, computed: &Computed) -> Vec<(i64, nsh_core::canvas::Drawing)> {
+    let ink = indicator_ink();
+    let painted = |piece| indicators::paint(scene, piece, computed, &ink).finish();
+    let pieces = scene.pieces();
+    pieces
+        .iter()
+        .map(|piece| (piece.number, painted(piece)))
+        .collect()
+}
+
+#[test]
+fn indicators_are_painted_a_piece_of_the_bars_at_a_time() {
+    use indicators::Kind;
+    let bars: Vec<Candle> = (0..400)
+        .map(|bar| {
+            let price = 100.0 + 10.0 * (f64::from(bar) / 9.0).sin();
+            ohlc(
+                f64::from(bar) * 60.0,
+                price,
+                price + 1.0,
+                price - 1.0,
+                price + 0.5,
+            )
+        })
+        .collect();
+    let listed = [
+        indicator(Kind::Ema, &[5.0]),
+        Indicator::new(Kind::Volume, &[]),
+    ];
+    let computed = Computed::of(&listed, &bars);
+    // Fifty slots of ten points from bar 200, prices that do not follow
+    // the bars.
+    let view = |pan: f64| Viewport {
+        prices: Some(crate::widgets::common::plot::Prices {
+            low: 80.0,
+            high: 120.0,
+        }),
+        ..Viewport::showing(50.0).panned(pan, 400)
+    };
+    let scene = Scene::build(&bars, &view(150.0), Mode::Candles, 500.0, 116.0);
+    let ink = indicator_ink();
+    let whole = indicators::paint(&scene, &scene.whole(), &computed, &ink);
+    let whole = Record::of(&whole.finish());
+    // Side by side the pieces are what the plot was painted with in one:
+    // every line starts where it did, and every column stands there.
+    let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
+    let mut columns = 0;
+    let mut ruled = vec![false; whole.lines.len()];
+    for (piece, (_, painted)) in scene.pieces().iter().zip(pieces(&scene, &computed)) {
+        let record = Record::of(&painted);
+        let (left, width) = scene.place(piece);
+        for (known, seen) in whole.lines.iter().zip(&mut ruled) {
+            *seen |= record.lines.iter().any(|line| {
+                near(left + line.from.0, known.from.0) && near(line.from.1, known.from.1)
+            });
+        }
+        // Whatever starts on it is where the plot has it.
+        for line in &record.lines {
+            let x = left + line.from.0;
+            let on = (0.0..500.0).contains(&x) && (0.0..width).contains(&line.from.0);
+            assert!(!on || whole.lines.iter().any(|known| near(known.from.0, x)));
+        }
+        columns += record
+            .boxes
+            .iter()
+            .filter(|([x, ..], _)| (0.0..width).contains(x) && (0.0..500.0).contains(&(left + x)))
+            .count();
+    }
+    assert!(ruled.iter().all(|seen| *seen), "{ruled:?}");
+    assert_eq!(columns, 50);
+
+    // The newest bar moved: only the piece it is on is painted another way.
+    let scene = Scene::build(&bars, &view(0.0), Mode::Candles, 500.0, 116.0);
+    let before = pieces(&scene, &computed);
+    let mut moved = bars.clone();
+    moved[399].close += 0.7;
+    let next = Scene::build(&moved, &view(0.0), Mode::Candles, 500.0, 116.0);
+    let after = pieces(&next, &Computed::of(&listed, &moved));
+    let changed: Vec<i64> = (before.iter().zip(&after))
+        .filter(|(before, after)| before != after)
+        .map(|(before, _)| before.0)
+        .collect();
+    // Bar 399 is at 490 to 500 points: the second piece of 256.
+    assert_eq!(changed, [1]);
+
+    // Where nothing shows, a piece is painted with nothing at all.
+    let late = Computed::of(&[indicator(Kind::Ema, &[380.0])], &bars);
+    let first = &pieces(&scene, &late)[0];
+    assert!(first.1.ops.is_empty(), "{:?}", first.1);
+}
+
+#[test]
+fn a_piece_is_painted_again_only_when_a_scale_moves_and_always_then() {
+    use crate::widgets::common::plot::{Plot, Prices};
+    use nsh_core::element::{Runtime, create_root};
+    // What trades jumps at bar 1,950, near the plot's right edge at first:
+    // panned out of view, volume over the bars is on another scale.
+    let bars: Vec<Candle> = (0..2_000)
+        .map(|bar| {
+            let price = 100.0 + 10.0 * (f64::from(bar) / 9.0).sin();
+            let mut candle = ohlc(
+                f64::from(bar) * 60.0,
+                price,
+                price + 1.0,
+                price - 1.0,
+                price,
+            );
+            candle.volume = Some(if bar == 1_950 { 90.0 } else { 9.0 });
+            candle
+        })
+        .collect();
+    let steady = [
+        Indicator::new(indicators::Kind::Ichimoku, &[]),
+        Indicator::new(indicators::Kind::Rsi, &[]),
+    ];
+    let fitted = [
+        steady[0].clone(),
+        Indicator::new(indicators::Kind::Volume, &[]),
+    ];
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    // Slots wider than a bucket needs, and several bars to one.
+    for (visible, listed, moves) in [
+        (73.3, &steady, false),
+        (900.0, &steady, false),
+        (73.3, &fitted, true),
+    ] {
+        let computed = Computed::of(listed, &bars);
+        let (root, ()) = create_root(|| {
+            let plot = Plot::new(Mode::Candles, visible);
+            plot.size.set((500.0, 116.0));
+            let mut before: Option<(indicators::Laid, HashMap<_, _>)> = None;
+            let mut moved = false;
+            for pan in [40.0, 40.4, 47.0, 45.1, 52.0, 58.0, 57.7, 30.0] {
+                plot.viewport.set(Viewport {
+                    pan,
+                    prices: Some(Prices {
+                        low: 80.0,
+                        high: 120.0,
+                    }),
+                    ..Viewport::showing(visible)
+                });
+                let (_, scene) = plot.frame(&bars, 0, Mode::Candles);
+                let scales = indicators::scales(&computed, &scene).into_iter();
+                let panes = scales.map(|scale| Pane {
+                    top: 116.0,
+                    height: 50.0,
+                    scale,
+                });
+                let scene = scene.with_panes(panes.collect());
+                let laid = indicators::Laid::of(&scene, &computed);
+                let painted: HashMap<_, _> = pieces(&scene, &computed).into_iter().collect();
+                if let Some((was, known)) = &before {
+                    let both = painted.iter().filter_map(|(number, painted)| {
+                        Some((number, known.get(number)?, painted))
+                    });
+                    let mut again = 0;
+                    for (number, known, painted) in both {
+                        again += 1;
+                        // What would be left as it was is what would be
+                        // painted.
+                        assert!(
+                            known == painted || *was != laid,
+                            "{visible} {pan}: piece {number}"
+                        );
+                    }
+                    assert!(again > 0, "{visible} {pan}");
+                    moved |= *was != laid;
+                }
+                before = Some((laid, painted));
+            }
+            assert_eq!(moved, moves, "{visible}");
+        });
+        root.dispose();
+    }
 }
 
 #[test]
@@ -3279,7 +3546,7 @@ fn volume_says_plainly_where_there_is_none() {
                 scale,
             });
             let scene = scene.with_panes(panes.collect());
-            Record::of(&indicators::paint(&scene, computed, &ink).finish())
+            Record::of(&indicators::paint(&scene, &scene.whole(), computed, &ink).finish())
                 .boxes
                 .len()
         };
@@ -3353,36 +3620,11 @@ fn volume_says_plainly_where_there_is_none() {
 #[test]
 fn indicators_move_between_the_bars_and_panes_of_their_own() {
     let (mut app, storage, _) = start_chart(1280.0, []);
-    // What each canvas last painted: its columns, its lines and how many
-    // of those are dashed.
-    let painted = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, usize)>::new()));
-    {
-        let painted = painted.clone();
-        app.observe(move |_, batch| {
-            for item in &batch.items {
-                if let MountItem::Canvas { id, drawing } = item {
-                    let record = Record::of(drawing);
-                    let dashed = record.lines.iter().filter(|line| line.dashed).count();
-                    let counts = (record.boxes.len(), record.lines.len() - dashed, dashed);
-                    painted.lock().unwrap().insert(*id, counts);
-                }
-            }
-        });
-    }
-    // The columns, lines and dashed lines the indicators' layer shows.
+    let canvases = Canvases::of(&mut app);
+    // The columns, lines and levels the indicators' canvases show.
     let layer = |screen: &Screen| -> (usize, usize, usize) {
-        let nodes = screen.layout_nodes().into_iter();
-        let layer = nodes
-            .filter(|node| node.test_id.as_deref() == Some("chart-indicator-lines"))
-            .map(|node| node.id)
-            .next()
-            .expect("the indicators' layer");
-        painted
-            .lock()
-            .unwrap()
-            .get(&layer)
-            .copied()
-            .unwrap_or_default()
+        let shown = canvases.indicated(screen);
+        (shown.columns, shown.lines, shown.levels)
     };
     let saved = move || saved_list(&storage, "indicators");
     let after = |screen: &Screen, name: &str| -> Option<String> {
@@ -3401,14 +3643,14 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     assert!(placed(&app, "chart-pane-0").is_none());
 
     // Volume is not on a chart until it is added. It starts over the
-    // bars: a column each of the 220 slots that show and the one before,
-    // no pane, its row under the header with what traded in the newest.
+    // bars: a column each of the 220 slots that show, no pane,
+    // its row under the header with what traded in the newest.
     app.press("Indicators").unwrap();
     app.press("Add Volume").unwrap();
     app.wait_until("volume", WAIT, |_| saved().len() == 1)
         .unwrap();
     assert_eq!(saved(), [json!({ "type": "volume", "color": "yellow" })]);
-    app.wait_until("its columns", WAIT, |screen| layer(screen) == (221, 0, 0))
+    app.wait_until("its columns", WAIT, |screen| layer(screen) == (220, 0, 0))
         .unwrap();
     assert_eq!(after(app.screen(), "Vol").as_deref(), Some("1.00"));
     let row = placed(&app, "chart-indicator-0").expect("its row");
@@ -3433,7 +3675,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     let tall = (room * 0.2).round();
     assert_eq!(pane.size.height.0, tall);
     assert_eq!(pane.origin.y.0 - top, room - tall);
-    app.wait_until("its columns", WAIT, |screen| layer(screen) == (221, 0, 0))
+    app.wait_until("its columns", WAIT, |screen| layer(screen) == (220, 0, 0))
         .unwrap();
     let row = placed(&app, "chart-indicator-0").expect("its row");
     assert_eq!(row.origin.y.0 - pane.origin.y.0, 4.0);
@@ -3452,7 +3694,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     );
     app.wait_for("id:chart-pane-1").unwrap();
     app.wait_until("its line and levels", WAIT, |screen| {
-        layer(screen) == (221, 220, 2)
+        layer(screen) == (220, 219, 2)
     })
     .unwrap();
     let first = placed(&app, "chart-pane-0").expect("the first pane");
@@ -3525,7 +3767,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     .unwrap();
     app.wait_for_gone("id:chart-pane-1", WAIT).unwrap();
     app.wait_until("its line alone", WAIT, |screen| {
-        layer(screen) == (221, 220, 0)
+        layer(screen) == (220, 219, 0)
     })
     .unwrap();
     assert!(!app.shows("70.00"));
@@ -3548,37 +3790,12 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
 #[test]
 fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
     let (mut app, storage, _) = start_chart(1280.0, []);
-    // What each canvas ruled and filled when it was last painted, and how
-    // far right of its first line's end (the first indicator's first
-    // line: it ends at the newest bar) its rightmost line starts.
-    let drawn = Arc::new(Mutex::new(HashMap::<NodeId, (usize, usize, f32)>::new()));
-    {
-        let drawn = drawn.clone();
-        app.observe(move |_, batch| {
-            for item in &batch.items {
-                if let MountItem::Canvas { id, drawing } = item {
-                    let record = Record::of(drawing);
-                    let starts: Vec<f32> = record.lines.iter().map(|line| line.from.0).collect();
-                    let first = starts.windows(2).position(|pair| pair[1] < pair[0]);
-                    let first = first.map_or(f32::NAN, |last| starts[last]);
-                    let rightmost = starts.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let counts = (record.lines.len(), record.areas.len(), rightmost - first);
-                    drawn.lock().unwrap().insert(*id, counts);
-                }
-            }
-        });
-    }
-    // The lines and the filled shapes the indicators' layer shows, and
-    // how far past the newest bar the rightmost line starts.
+    let canvases = Canvases::of(&mut app);
+    // The lines and the filled shapes the indicators' canvases show, and
+    // how far right on the plot the last segment of a line starts.
     let painted = |screen: &Screen| -> (usize, usize, f32) {
-        let nodes = screen.layout_nodes().into_iter();
-        let layer = nodes
-            .filter(|node| node.test_id.as_deref() == Some("chart-indicator-lines"))
-            .map(|node| node.id)
-            .next()
-            .expect("the indicators' layer");
-        let drawn = drawn.lock().unwrap().get(&layer).copied();
-        drawn.unwrap_or((0, 0, f32::NEG_INFINITY))
+        let shown = canvases.indicated(screen);
+        (shown.lines, shown.areas, shown.furthest)
     };
     let layer = |screen: &Screen| -> (usize, usize) {
         let (lines, areas, _) = painted(screen);
@@ -3694,13 +3911,13 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
     app.wait_for("Ichimoku 9 26 52 26").unwrap();
     app.wait_until("its lines and its cloud", WAIT, |screen| {
         let (lines, areas) = layer(screen);
-        lines > 4 * 220 && areas >= 1
+        lines > 4 * 219 && areas >= 1
     })
     .unwrap();
     // The plot was left looking at older bars (the drags above): every
-    // line goes to its right edge, none past another.
-    let (.., past) = painted(app.screen());
-    assert_eq!(past, 0.0);
+    // line goes to its right edge, 512 points along.
+    let (.., furthest) = painted(app.screen());
+    assert!(furthest > 512.0 - 512.0 / 220.0, "{furthest}");
     app.press("Ichimoku 9 26 52 26 settings").unwrap();
     app.wait_for("id:chart-indicator-settings").unwrap();
     for name in ["Conversion", "Base", "Span B", "Displacement", "Color"] {
@@ -3710,14 +3927,17 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
     app.wait_for_gone("id:chart-indicator-settings", WAIT)
         .unwrap();
     assert!(texts_starting(&app, "from ").is_empty());
-    // Panned well past the newest bar (the plot is 512 points wide, 220
-    // slots), the spans go on 25 slots (58 points) right of it, in the
-    // slots no bar has.
+    // Panned well past the newest bar (300 of the plot's 512 points right
+    // of it, 220 slots across), the spans go on 25 slots, in the slots no
+    // bar has: to the middle of the slot there, whose segment starts a
+    // slot before.
+    let slot = 512.0 / 220.0;
+    let last = 512.0 - 300.0 + 25.0 * slot - 1.5 * slot;
     app.drag("id:chart-plot", by(-400.0, 0.0), DragOptions::default())
         .unwrap();
     app.wait_until("the cloud past the newest bar", WAIT, |screen| {
-        let (_, areas, past) = painted(screen);
-        areas >= 1 && (58.0..58.4).contains(&past)
+        let (_, areas, furthest) = painted(screen);
+        areas >= 1 && (furthest - last).abs() < 0.6
     })
     .unwrap();
 }
@@ -4032,13 +4252,13 @@ fn the_style_badge_draws_the_candles_another_way() {
             }
         });
     }
-    // How the last tile was drawn (the view's fourth word and the second
+    // How the last tile was drawn (the view's fourth word and the one
     // after the baseline), and its first bar's prices down the plot.
     let look = || {
         let words = layer.lock().unwrap();
-        (words[3], words[25])
+        (words[3], words[5])
     };
-    let first = || layer.lock().unwrap()[28..32].to_vec();
+    let first = || layer.lock().unwrap()[24..28].to_vec();
     // What the chart's tab saved as its style.
     let saved = move || saved_member(&storage, "style");
     // What the newest price's tag says.
@@ -4161,4 +4381,54 @@ fn the_style_badge_draws_the_candles_another_way() {
         .unwrap();
     app.wait_until("plain candles", WAIT, |_| look() == (0.0, 0.0))
         .unwrap();
+}
+
+/// Whether the view `id` is on screen and shown.
+fn appears(app: &Headless, id: &str) -> bool {
+    let shown = format!("id:{id}");
+    app.screen().matches(&shown).unwrap()
+}
+
+#[test]
+fn a_chart_of_the_last_runs_candles_says_so_and_no_price_until_the_new_ones_come() {
+    let dir = std::env::temp_dir().join(format!("lattice-chart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = || CacheOptions::at(CacheLocation::Dir(dir.clone()));
+    let route = format!("POST {FERRIS}/v1/fetchOHLCV");
+    let answers = StubRoute::Handler(Arc::new(stub_candles));
+    let (mut app, ..) = start_chart_over(1280.0, [(route.clone(), answers)], cache());
+    app.wait_until("the candles", Duration::from_secs(10), |screen| {
+        screen.matches("id:chart-last-price").unwrap()
+    })
+    .unwrap();
+    drop(app);
+
+    // The next run's requests wait.
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let holds = held.clone();
+    let holding = StubRoute::Handler(Arc::new(move |request, reply| {
+        holds.lock().unwrap().push((request, reply));
+    }));
+    let (mut app, ..) = start_chart_over(1280.0, [(route, holding)], cache());
+    let not_live = "NOT LIVE · candles from last time, loading new ones...";
+    app.wait_until(
+        "the last run's candles",
+        Duration::from_secs(10),
+        |screen| screen.texts().contains(&not_live),
+    )
+    .unwrap();
+    // No newest price anywhere, on the axis or beside it.
+    assert!(!appears(&app, "chart-last-price"));
+    assert_eq!(held.lock().unwrap().len(), 1);
+
+    for (request, reply) in held.lock().unwrap().drain(..) {
+        stub_candles(request, reply);
+    }
+    app.wait_until("the new candles", Duration::from_secs(10), |screen| {
+        screen.matches("id:chart-last-price").unwrap()
+    })
+    .unwrap();
+    assert!(!app.shows(not_live));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3,7 +3,8 @@
 //!
 //! - They are asked for with `aggregateByTime`, so what one order filled at
 //!   one time is one fill (its price the average) rather than one per
-//!   resting order it met. Hyperliquid returns the latest 2000.
+//!   resting order it met. Hyperliquid returns the latest 2000, or those
+//!   from a time on ([`super::history`]).
 //! - `side` is `B` (bid: a buy) or `A` (ask: a sell); `dir` says what the
 //!   trade did (`Open Long`, `Close Short`, `Buy` for spot), and `crossed`
 //!   whether it took liquidity.
@@ -20,11 +21,11 @@ use crate::data::{
 
 /// The reply to [`Info::UserFills`](super::Info).
 #[derive(Debug, Deserialize)]
-pub(super) struct UserFills(pub(super) Vec<UserFill>);
+pub(super) struct UserFills(Vec<UserFill>);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct UserFill {
+struct UserFill {
     coin: String,
     px: Option<Figure>,
     sz: Option<Figure>,
@@ -70,11 +71,25 @@ impl UserFill {
     }
 }
 
-impl From<UserFills> for Fills {
-    fn from(UserFills(fills): UserFills) -> Self {
-        let mut fills: Vec<Fill> = fills.into_iter().filter_map(UserFill::fill).collect();
+impl UserFills {
+    /// How many it lists.
+    pub(super) fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The trades of a list that is newest first, as the latest are.
+    pub(super) fn newest_first(self) -> Fills {
+        let mut fills: Vec<Fill> = self.0.into_iter().filter_map(UserFill::fill).collect();
         fills.sort_by(|a, b| b.time_ms.total_cmp(&a.time_ms));
-        Self(fills)
+        Fills(fills)
+    }
+
+    /// The trades, newest first, of a list that is oldest first, as those
+    /// from a time on and those of the stream are. Those of one millisecond
+    /// are turned round too: they are then as the latest list has them.
+    pub(super) fn oldest_first(mut self) -> Fills {
+        self.0.reverse();
+        self.newest_first()
     }
 }
 
@@ -99,7 +114,7 @@ mod tests {
             { "coin": "BTC", "px": "60000", "side": "B", "time": 2 }
         ]))
         .expect("the documented reply reads");
-        let Fills(fills) = reply.into();
+        let Fills(fills) = reply.newest_first();
         assert_eq!(fills.len(), 2, "what is no trade is left out");
         let (link, eth) = (&fills[0], &fills[1]);
         assert_eq!(link.instrument, "LINK", "newest first");

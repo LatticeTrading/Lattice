@@ -10,16 +10,17 @@
 //! A request costs one of the address's allowance
 //! ([`super::REQUEST_LIMIT`] a minute, whatever is asked). It is spent from
 //! the client's budget before the request is sent, waiting while the minute
-//! is spent; Lighter refusing one all the same (`429`) spends what is left
-//! of the minute and fails the request as `RATE_LIMITED`, which its query
+//! is spent; Lighter refusing one all the same (`429`) spends the whole of
+//! a minute and fails the request as `RATE_LIMITED`, which its query
 //! retries once the budget has room. What an order waits on is never held
-//! back so ([`Api::get_now`], [`Api::send`]): it is counted against the
+//! back so ([`Api::get_now`], [`Api::send`], and what is asked through the
+//! hub as [`Urgency::Now`](crate::data::net::Urgency::Now)): it is counted against the
 //! minute and sent at once, so it is the polls that make room for it.
 
 use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{Api, tx::Signed};
-use crate::data::net::{ApiError, Request as HttpRequest};
+use crate::data::net::{ApiError, Pace, Request as HttpRequest};
 
 /// What every request's path starts with.
 const API: &str = "/api/v1";
@@ -174,10 +175,14 @@ struct Sent {
 }
 
 impl Api {
-    /// Sends `request` once the budget has room for it, and reads the reply
-    /// as `T`.
-    pub(super) async fn get<T: DeserializeOwned>(&self, request: &Request) -> Result<T, ApiError> {
-        self.budget.spend(1).await?;
+    /// Sends `request` once the budget has room for it, which it waits for
+    /// as long as `pace` says, and reads the reply as `T`.
+    pub(super) async fn get<T: DeserializeOwned>(
+        &self,
+        request: &Request,
+        pace: &Pace,
+    ) -> Result<T, ApiError> {
+        self.budget.spend_at(1, pace).await?;
         self.limited(self.http.get(&request.path()).await)
     }
 
@@ -198,8 +203,9 @@ impl Api {
         &self,
         request: &Request,
         token: &str,
+        pace: &Pace,
     ) -> Result<T, ApiError> {
-        self.budget.spend(1).await?;
+        self.budget.spend_at(1, pace).await?;
         let authorized = HttpRequest::get(request.path()).header("authorization", token);
         self.limited(self.http.send(authorized).await)
     }

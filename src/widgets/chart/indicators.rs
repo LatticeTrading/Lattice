@@ -92,7 +92,7 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 #[cfg(test)]
-pub(crate) use self::layer::{Ink, paint};
+pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height, pane_legends},
@@ -950,8 +950,9 @@ pub(crate) struct Said {
 /// `scene`'s plot with the pointer `x` points from its left edge, or off
 /// it: each of its lines' values at the bar under the pointer, else at the
 /// newest; for one with columns the bucket's there. None while it is
-/// hidden or not computed yet, and for one with columns while it says why
-/// it shows nothing.
+/// hidden or not computed yet, for one with columns while it says why it
+/// shows nothing, and off the plot while the newest bar is not the market's
+/// now ([`Scene::without_newest`]).
 pub(crate) fn said(
     computed: &Computed,
     at: usize,
@@ -965,7 +966,8 @@ pub(crate) fn said(
         return None;
     }
     let text = indicator.kind().text();
-    let newest = computed.bars().checked_sub(1);
+    // Bars that are not the market now have a value under the pointer alone.
+    let newest = scene.last.and(computed.bars().checked_sub(1));
     if let Some(of) = indicator.kind().columns() {
         if computed.note_of(at, indicator).is_some() {
             return None;

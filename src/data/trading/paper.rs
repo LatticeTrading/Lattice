@@ -2,9 +2,9 @@
 //! traded on as an exchange's integration is ([`AccountSource`],
 //! [`TradingVenue`]), from a book it keeps in memory, and it has nothing a
 //! venue may leave out: no stream of accounts, no leverage setting, no
-//! margin report for trading, no price source, nothing to sign and nothing
-//! kept between runs. Its instruments are named as no other exchange names
-//! its own (`BTC-PERP`).
+//! margin report for trading, no price source, no cancelling of several
+//! orders at once, nothing to sign and nothing kept between runs. Its
+//! instruments are named as no other exchange names its own (`BTC-PERP`).
 //!
 //! It is what shows that the layers above a venue know no exchange: the
 //! widgets that trade are run over it as they are over Hyperliquid
@@ -23,8 +23,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use alloy::signers::Signer;
 
 use super::{
-    CancelRequest, Doing, Exits, Following, Hears, Instrument, Instruments, OpenOrder, OpenOrders,
-    OrderKind, OrderRequest, Placed, Side, TradingVenue,
+    CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
+    OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TradingVenue,
 };
 use crate::data::{
     net::{ApiError, Queries, QuerySpec, StatusBoard},
@@ -256,6 +256,15 @@ impl TradingVenue for Paper {
         };
         self.changed(address);
         Box::pin(async move { made })
+    }
+
+    fn cancel_several(
+        &self,
+        _address: &str,
+        _cancels: &[CancelRequest],
+        _holds: Holds,
+    ) -> Option<DoingEach> {
+        None
     }
 }
 

@@ -39,19 +39,17 @@ use serde_json::Value;
 use super::{
     Hyperliquid, Info,
     fills::UserFills,
+    history::{self, Histories},
+    info::MOST_FILLS,
     orders::FrontendOpenOrders,
     perps::ClearinghouseState,
     stream::{Channel, Topic},
 };
 use crate::data::{
-    net::{FeedLease, FeedNode, Queries, Subscription, WeakQueries},
+    net::{FeedLease, FeedNode, Queries, Subscription, Urgency},
     portfolio::{Fill, Fills, MarginAccount},
     trading::{AccountEvent, Hears, OpenOrders},
 };
-
-/// The most trades the request for an account's keeps: what Hyperliquid
-/// answers it with at most.
-const MAX_FILLS: usize = 2000;
 
 /// One account's feed: its topics, and who hears what happens to it.
 #[derive(Default)]
@@ -117,7 +115,7 @@ fn with_new(known: &Fills, arrived: &[Fill]) -> Option<Fills> {
     }
     fills.extend(known.0.iter().cloned());
     fills.sort_by(|a, b| b.time_ms.total_cmp(&a.time_ms));
-    fills.truncate(MAX_FILLS);
+    fills.truncate(MOST_FILLS);
     Some(Fills(fills))
 }
 
@@ -152,27 +150,40 @@ fn account(queries: &Queries, user: &str, data: &Value) {
 
 /// Fills of `user`, as their topic sent them: added to the trades asked
 /// for, and told to the account's holds unless they are the snapshot.
-fn fills(queries: &Queries, live: &Live, user: &str, data: &Value) {
+///
+/// A snapshot that shares none with what is held, and whatever comes before
+/// anything is, may come after trades the stream missed: the history is
+/// then a part of itself until a reply reaches them, and is asked for
+/// ([`super::history`]).
+fn fills(queries: &Queries, histories: &Histories, live: &Live, user: &str, data: &Value) {
     let Some(arrived) = data
         .get("fills")
         .and_then(|fills| read::<UserFills>(fills, "fills"))
     else {
         return;
     };
-    let Fills(arrived) = arrived.into();
-    let request = Info::UserFills {
-        user: user.to_owned(),
-        aggregate_by_time: true,
-    };
-    let key = request.key();
-    // Only into trades something asked for: nobody else has a list to add
-    // them to, and whoever asks next is answered with them.
-    if let Some(known) = queries.cached::<Fills>(&key)
-        && let Some(fills) = with_new(&known, &arrived)
-    {
-        queries.supply(&key, fills);
-    }
+    let Fills(arrived) = arrived.oldest_first();
     let snapshot = data.get("isSnapshot").and_then(Value::as_bool) == Some(true);
+    let key = history::whole(user).key();
+    let held = queries.cached::<Fills>(&key);
+    let joins = held.as_ref().is_some_and(|held| {
+        !snapshot
+            || arrived
+                .iter()
+                .any(|new| held.0.iter().any(|fill| fill.id == new.id))
+    });
+    if let Some(oldest) = arrived.last()
+        && let Some(fills) = with_new(held.as_deref().unwrap_or(&Fills::default()), &arrived)
+    {
+        // Only into trades something asked for: nobody else has a list to
+        // add them to, and whoever asks next is answered with them.
+        if joins && !queries.is_partial(&key) {
+            queries.supply(&key, fills);
+        } else if queries.supply_part(&key, fills) && !joins {
+            histories.apart(user, oldest.time_ms);
+            queries.refresh_at(&key, Urgency::Trading);
+        }
+    }
     if !snapshot {
         // Newest first as read; told in the order they happened.
         for fill in arrived.into_iter().rev() {
@@ -204,24 +215,21 @@ impl Hyperliquid {
     /// Their callbacks hold the hub and the feed weakly: the feed holds
     /// the subscriptions, and the socket their callbacks.
     fn start(&self, node: &Rc<Node>, user: &str) {
-        let subscribe = |channel: Channel, takes: fn(&Queries, &Live, &str, &Value)| {
-            let (queries, node, user): (WeakQueries, Weak<Node>, String) = (
-                self.queries.downgrade(),
-                Rc::downgrade(node),
-                user.to_owned(),
-            );
+        let subscribe = |channel: Channel, takes: fn(&Queries, &Histories, &Live, &str, &Value)| {
+            let (queries, histories) = (self.queries.downgrade(), self.histories.clone());
+            let (node, user): (Weak<Node>, String) = (Rc::downgrade(node), user.to_owned());
             self.socket
                 .subscribe(Topic::new(channel, &user), move |data: &Value| {
                     if let (Some(queries), Some(node)) = (queries.upgrade(), node.upgrade()) {
-                        takes(&queries, node.state(), &user, data);
+                        takes(&queries, &histories, node.state(), &user, data);
                     }
                 })
         };
         let subscriptions = vec![
-            subscribe(Channel::OpenOrders, |queries, _, user, data| {
+            subscribe(Channel::OpenOrders, |queries, _, _, user, data| {
                 orders(queries, user, data);
             }),
-            subscribe(Channel::ClearinghouseState, |queries, _, user, data| {
+            subscribe(Channel::ClearinghouseState, |queries, _, _, user, data| {
                 account(queries, user, data);
             }),
             subscribe(Channel::UserFills, fills),
@@ -268,12 +276,12 @@ mod tests {
 
         // No more are kept than the request answers with.
         let many = Fills(
-            (0..MAX_FILLS)
+            (0..MOST_FILLS)
                 .map(|at| fill(&format!("old-{at}"), at as f64))
                 .collect(),
         );
         let fills = with_new(&many, &[fill("new", 1e9)]).unwrap();
-        assert_eq!(fills.0.len(), MAX_FILLS);
+        assert_eq!(fills.0.len(), MOST_FILLS);
         assert_eq!(fills.0[0].id, "new");
     }
 }

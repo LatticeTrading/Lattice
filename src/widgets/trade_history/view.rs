@@ -2,22 +2,27 @@
 //! accounts' strip, what could not be read, the form while no account is
 //! set: [`account_frame`]) around its totals and its table.
 //!
-//! - The totals: how many trades are listed and since when, then their
+//! - The totals: how many trades are listed and since when, and whether
+//!   older ones are still loading, which the rest will then count; then their
 //!   volume, the fees paid and the profit and loss they closed (green above
 //!   zero, red below), side by side.
-//! - The table is one grid, a row per trade under titles that stay at the
-//!   top while the rows scroll: when (as the clock writes it), the market
-//!   (whose it is, while several accounts show: its exchange's logo, named
-//!   in its tooltip; its instrument, what the trade did, green for a buy and red for a
-//!   sell, and whether it took liquidity), its price, size and worth, its
+//! - The table ([`fitted`](crate::widgets::common::table::fitted)) has a
+//!   row per trade under titles that stay at the top while the rows scroll:
+//!   when (as the clock writes it), the market (whose it is, while several
+//!   accounts show: its exchange's logo, named in its tooltip; its
+//!   instrument, what the trade did, green for a buy and red for a sell,
+//!   and whether it took liquidity), its price, size and worth, its
 //!   fee and what it closed.
 //! - A column is at least as wide as its figures and they share the room
 //!   left over; a pane narrower than the columns scrolls sideways, and one
 //!   shorter than the rows scrolls down under the titles.
 //! - Accounts with no trades say so under the titles.
 //!
-//! A row is made once per trade and its cells follow its row's values, so
-//! a new report rewrites text and makes no view for a trade already shown.
+//! A row is made once per trade, while it is near the ones in view, and its
+//! cells follow its row's values, so a new report rewrites text and makes no
+//! view for a trade already shown.
+
+use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
@@ -35,6 +40,7 @@ use crate::{
         common::{
             Shared,
             accounts::{Tone, account_frame, mark_view},
+            table::fitted::{Columns, Fitted, breadth},
         },
     },
 };
@@ -46,7 +52,11 @@ const ROW_HEIGHT: f32 = 33.0;
 const TITLE_HEIGHT: f32 = 29.0;
 /// A cell's side padding.
 const PADDING: f32 = 10.0;
-/// The grid's columns: each at least as wide as its widest cell, sharing
+/// The size of a row's text, and what a character of the tag beside its
+/// market takes, spaced out as it is, as a size.
+const FIGURE_SIZE: f32 = 12.0;
+const TAG_SIZE: f32 = 11.0;
+/// The columns: each at least as wide as its widest cell, sharing
 /// the room left over.
 const COLUMNS: &str = "minmax(max-content,11fr) minmax(max-content,18fr) \
                        minmax(max-content,9fr) minmax(max-content,8fr) \
@@ -123,27 +133,13 @@ pub(super) fn history_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_made.get(), |s| s.hidden())
         .child(text("No trades"));
 
-    // The pane's room below the totals, which the table fills (and scrolls
-    // past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
     // One selection across the table and the totals, as a page's.
-    let content = view().flex_col().child(table(rows)).child(empty);
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
     let whole = view()
         .selectable(true)
         .flex_1()
@@ -151,7 +147,7 @@ pub(super) fn history_view(
         .min_w(px(0.0))
         .flex_col()
         .child(summary(totals))
-        .child(area);
+        .child(table(rows, empty));
     account_frame(tab, &session.portfolio, reports.standing, "trades", whole)
 }
 
@@ -164,7 +160,7 @@ fn summary(totals: Signal<Totals>) -> View {
                 .since_ms
                 .map(|since| format!(" since {}", when(since, prefs())))
                 .unwrap_or_default();
-            if totals.count > totals.listed {
+            let listed = if totals.count > totals.listed {
                 format!(
                     "Latest {} of {} trades{since}",
                     totals.listed,
@@ -172,6 +168,11 @@ fn summary(totals: Signal<Totals>) -> View {
                 )
             } else {
                 format!("{} trades{since}", totals.count)
+            };
+            if totals.filling {
+                format!("{listed} (loading older trades…)")
+            } else {
+                listed
             }
         })
     };
@@ -229,27 +230,46 @@ fn clock_prefs() -> impl Fn() -> ClockPrefs + Copy + 'static {
     move || clock.map(Clock::get).unwrap_or_default()
 }
 
-/// The table: the titles, then a row per trade.
-fn table(rows: Signal<Shared<Vec<Row>>>) -> View {
+/// The table: the titles, then a row per trade; `empty` with none.
+fn table(rows: Signal<Shared<Vec<Row>>>, empty: View) -> View {
     let prefs = clock_prefs();
-    let lines = each(
-        move || rows.with(|rows| Vec::clone(&rows.0)),
-        |row: &Row| row.key.clone(),
-        move |row, _| {
-            Column::ALL
-                .iter()
-                .map(|column| cell(*column, row, prefs))
-                .collect::<Vec<_>>()
+    let columns = Columns {
+        columns: &Column::ALL,
+        shows: None,
+        rows: computed(move || rows.get()),
+        key: |row: &Row| row.key.clone(),
+        template: Rc::new(|| COLUMNS.to_owned()),
+        title: Rc::new(title),
+        cell: Rc::new(move |column, row| cell(column, row, prefs)),
+        breadth: |column, row| {
+            Some(match column {
+                // The clock writes every time as wide, but for the day of
+                // the month.
+                Column::Time => breadth(&when(row.time_ms, ClockPrefs::default()), FIGURE_SIZE),
+                Column::Market => {
+                    breadth(&row.instrument, FIGURE_SIZE)
+                        + breadth(&row.action, TAG_SIZE)
+                        + breadth(row.liquidity, FIGURE_SIZE)
+                }
+                _ => breadth(&column.figure(row), FIGURE_SIZE),
+            })
         },
-    );
-    view()
-        .test_id(&format!("{ID}-table"))
-        .w_full()
-        .grid()
-        .grid_template_columns(COLUMNS)
-        .font_weight(FontWeight::MEDIUM)
-        .children(Column::ALL.map(title))
-        .child(lines)
+    };
+    Fitted {
+        id: format!("{ID}-table"),
+        label: "Trades",
+        scrollbar: "Scroll trades",
+        columns,
+        row_id: None,
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        empty,
+        above: None,
+        below: None,
+        untitled: false,
+    }
+    .view()
+    .font_weight(FontWeight::MEDIUM)
 }
 
 /// What every cell of the table is: as high as its row, its content in the
@@ -273,22 +293,17 @@ fn boxed(height: f32, column: Column) -> View {
     }
 }
 
-/// A column's title, which stays at the top while the rows scroll.
+/// A column's title.
 fn title(column: Column) -> View {
-    boxed(TITLE_HEIGHT, column)
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
-        .bg(theme::SURFACE)
-        .child(
-            text(column.title())
-                .number_of_lines(1)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .letter_spacing(px(0.8))
-                .uppercase()
-                .text_color(theme::TEXT_FAINT),
-        )
+    boxed(TITLE_HEIGHT, column).bg(theme::SURFACE).child(
+        text(column.title())
+            .number_of_lines(1)
+            .text_size(px(10.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(px(0.8))
+            .uppercase()
+            .text_color(theme::TEXT_FAINT),
+    )
 }
 
 /// `row`'s cell of `column`.

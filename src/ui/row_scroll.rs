@@ -17,10 +17,16 @@
 //! scrolling stays native (the screener's horizontal scroll view and its
 //! pinned symbol column).
 //!
-//! The list must be a `list` of rows all one height (no header,
-//! footer, padding or separators), with `.scrollable(false)`,
-//! `.scrollbar(false)`, `.on_wheel(.. scroll.wheel(event))` and
+//! The list must be a `list` of rows all one height (no padding or
+//! separators; a header or a footer says its height to
+//! [`RowScroll::header`] or [`RowScroll::footer`]), with
+//! `.scrollable(false)`, `.scrollbar(false)`,
+//! `.on_wheel(.. scroll.wheel(event))` and
 //! `.on_layout(.. scroll.measure(height))`.
+//!
+//! A list whose rows have keys keeps the rows in view where they are when
+//! others come or go above them, which moves its offset: its owner tells
+//! [`RowScroll::keep_up`] when its rows change.
 
 use std::{
     cell::{Cell, RefCell},
@@ -87,20 +93,27 @@ pub struct RowScroll {
     viewport: Signal<f32>,
     /// How many rows there are.
     count: Memo<usize>,
+    /// How tall what scrolls over the rows and under them is.
+    header: Signal<f32>,
+    footer: Signal<f32>,
     /// The furthest offset: the rows' height past the viewport.
     max: Memo<f32>,
 }
 
 impl RowScroll {
     /// The offset of `list`, a list of `count` rows `row_height` tall (no
-    /// header, footer, padding or separators), which sends it to the list
-    /// once a turn while it changes.
+    /// padding or separators), which sends it to the list once a turn while
+    /// it changes.
     pub fn new(list: ElementRef, row_height: f32, count: impl Fn() -> usize + 'static) -> Self {
         let row = row_height;
         let target = signal(0.0_f32);
         let viewport = signal(0.0_f32);
         let count = computed(count);
-        let max = computed(move || (count.get() as f32 * row - viewport.get()).max(0.0));
+        let (header, footer) = (signal(0.0_f32), signal(0.0_f32));
+        let max = computed(move || {
+            let content = header.get() + count.get() as f32 * row + footer.get();
+            (content - viewport.get()).max(0.0)
+        });
         // Fewer rows (a narrower search) or a taller viewport: still within
         // the rows.
         effect(move || {
@@ -134,8 +147,41 @@ impl RowScroll {
             target,
             viewport,
             count,
+            header,
+            footer,
             max,
         }
+    }
+
+    /// What the list has over its rows is `height` tall.
+    pub fn header(self, height: f32) {
+        self.header.set(height);
+    }
+
+    /// What the list has under its rows is `height` tall.
+    pub fn footer(self, height: f32) {
+        self.footer.set(height);
+    }
+
+    /// The rows of `list`, which have keys, changed: the list may have moved
+    /// its offset to keep those in view where they are, and this offset
+    /// becomes that one, unless something scrolled the rows meanwhile.
+    pub fn keep_up(self, list: ElementRef) {
+        let before = self.target.get_untracked();
+        if before <= 0.0 {
+            // At the start the rows that arrive show.
+            return;
+        }
+        let place = list.measure_scroll_position();
+        spawn(async move {
+            let Some(place) = place.await else {
+                return;
+            };
+            if self.target.try_get() == Some(before) {
+                let row = place.index as f32 * self.row;
+                self.to(self.header.get_untracked() + row + place.offset.0);
+            }
+        });
     }
 
     /// Scrolls the rows to `offset` (within them).
@@ -159,7 +205,7 @@ impl RowScroll {
     /// Scrolls just enough to show the row at `index` whole (the keyboard's
     /// current row).
     pub fn reveal(self, index: usize) {
-        let top = index as f32 * self.row;
+        let top = self.header.get_untracked() + index as f32 * self.row;
         let bottom = top + self.row;
         let (offset, viewport) = (self.target.get_untracked(), self.viewport.get_untracked());
         if top < offset {
@@ -167,6 +213,11 @@ impl RowScroll {
         } else if bottom > offset + viewport {
             self.to(bottom - viewport);
         }
+    }
+
+    /// Whether the rows are scrolled away from the first (tracked).
+    pub fn scrolled(self) -> bool {
+        self.target.get() > 0.0
     }
 
     /// The rows' viewport is `height` tall.
@@ -177,8 +228,8 @@ impl RowScroll {
     /// `list` scrolled by this offset: the four calls the list needs, made
     /// together so none is missed. The platform neither scrolls it nor
     /// draws its scrollbar, the wheel over it goes here, and its laid-out
-    /// height is the viewport. Its rows must all be one height (no header,
-    /// footer, padding or separators).
+    /// height is the viewport. Its rows must all be one height (no padding
+    /// or separators).
     pub fn drive(self, list: List) -> List {
         list.scrollable(false)
             .scrollbar(false)
@@ -240,11 +291,13 @@ impl RowScroll {
             target,
             viewport,
             count,
+            header,
+            footer,
             max,
         } = self;
         let thumb = computed(move || {
             let view = viewport.get();
-            let content = count.get() as f32 * row;
+            let content = header.get() + count.get() as f32 * row + footer.get();
             if content <= view {
                 return view;
             }
@@ -316,8 +369,9 @@ impl RowScroll {
         let (release_stop, terminate_stop) = (stop.clone(), stop.clone());
         let rows_label = move || {
             let rows = count.get();
-            let first = (target.get() / row).floor() as usize;
-            let last = ((target.get() + viewport.get()) / row).ceil() as usize;
+            let offset = target.get() - header.get();
+            let first = (offset / row).floor() as usize;
+            let last = ((offset + viewport.get()) / row).ceil() as usize;
             format!(
                 "Rows {} to {} of {rows}",
                 (first + 1).min(rows),

@@ -8,7 +8,7 @@ ARG WASM_BINDGEN_VERSION=0.2.129
 ARG LATTICE_FERRIS_HTTP=
 ARG LATTICE_FERRIS_WS=
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git build-essential pkg-config libgtk-4-dev clang llvm \
+      ca-certificates curl git build-essential pkg-config libgtk-4-dev clang llvm brotli \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:/root/.nsh/bin:$PATH
@@ -23,6 +23,11 @@ COPY . .
 RUN [ -n "$LATTICE_FERRIS_HTTP" ] && export LATTICE_FERRIS_HTTP || unset LATTICE_FERRIS_HTTP; \
     [ -n "$LATTICE_FERRIS_WS" ] && export LATTICE_FERRIS_WS || unset LATTICE_FERRIS_WS; \
     nsh package --target web -o /out
+# What `nsh package` compresses it compresses fast, and the fonts not at all:
+# done again at brotli's best, a first visit downloads a fifth less. Icons
+# (PNG) are compressed already.
+RUN find /out/Lattice -type f ! -name '*.br' ! -name '*.gz' ! -name '*.png' \
+      -exec brotli --force --best {} +
 
 FROM caddy:2-alpine
 COPY Caddyfile /etc/caddy/Caddyfile

@@ -172,8 +172,9 @@ impl Tape {
     /// which can arrive after the first live ones and only adds the prints
     /// older than those. So nothing of the first read that brings prints
     /// is live, and after it a print is live when it printed no earlier
-    /// than [`LATE_MS`] before the newest read until then. No clock is
-    /// asked: an exchange's and this machine's need not agree.
+    /// than [`LATE_MS`] before the newest read until then. Nor is one the
+    /// feed fetched to fill a cut in its stream, however long ago it
+    /// printed. No clock is asked: an exchange's and this machine's need not agree.
     pub fn read<'a>(
         &mut self,
         reader: &mut Reader,
@@ -197,7 +198,7 @@ impl Tape {
             let Some(print) = self.keep(reader.slot, market, row) else {
                 continue;
             };
-            let live = floor.is_some_and(|floor| at >= floor - LATE_MS);
+            let live = row.live && floor.is_some_and(|floor| at >= floor - LATE_MS);
             if live && rule.alert.is_some_and(|level| worth >= f64::from(level)) {
                 loud.push(print);
             }

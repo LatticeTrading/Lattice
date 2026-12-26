@@ -30,11 +30,14 @@
 //!   hidden widget makes none.
 //! - Cancelling is asked of trading
 //!   ([`Trading::cancel`](crate::data::Trading::cancel)), which asks the
-//!   exchange, for the connected account and no other. Every order is
-//!   cancelled one after another, in the table's order; one the exchange
-//!   refuses (filled meanwhile) does not keep the rest, and another account
-//!   in the wallet stops what is left. What came of either is said over the
-//!   table. What is being cancelled and the question asked before all are
+//!   exchange, for the connected account and no other. Every order listed
+//!   when it was confirmed, and none placed since, is cancelled in the
+//!   table's order, an exchange's together where it takes them so
+//!   ([`Trading::cancel_several`](crate::data::Trading::cancel_several));
+//!   one the exchange refuses (filled meanwhile) does not keep the rest,
+//!   and another account in the wallet stops what is left. What came of
+//!   either is said over the table, an order no answer came about as one
+//!   that may still be open. What is being cancelled and the question asked before all are
 //!   live in the session, so another tab or page leaves them as they were.
 //!
 //! Settings ([`OpenOrdersSettings`]: whether cancelling every order is

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use nsh_core::{
+    element::Root,
     platform::{Idiom, Os},
     prelude::*,
 };
@@ -20,8 +21,9 @@ use crate::{
     layout,
     shell::clock::Clock,
     storage::StoredWorkspace,
+    ui,
     widgets::{
-        WidgetKind,
+        WidgetKind, WidgetSettings,
         common::books::testing::{FERRIS, book},
         picker::Picker,
     },
@@ -226,6 +228,41 @@ fn rows_measure_each_market_against_the_base() {
 /// shell provides them.
 #[component]
 fn Harness() -> impl IntoElement {
+    comparing(None)
+}
+
+/// One comparing sixty of Bybit's perpetuals, once it is opened.
+#[component]
+fn Crowded() -> impl IntoElement {
+    let opened = signal(false);
+    let markets = || {
+        let markets = (0..60).map(|n| {
+            let base = format!("C{n:02}");
+            saved_market(&MarketSelection {
+                symbol: format!("{base}/USDT"),
+                request_symbol: format!("{base}/USDT:USDT"),
+                exchange_symbol: format!("{base}USDT"),
+                base,
+                ..bybit()
+            })
+        });
+        json!({ "comparisonMarkets": markets.collect::<Vec<_>>() })
+    };
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            ui::button("Open it", ui::Tone::Normal)
+                .h(px(30.0))
+                .flex_none()
+                .on_press(move || opened.set(true)),
+        )
+        .child(dynamic(move || {
+            opened.get().then(|| comparing(Some(markets())))
+        }))
+}
+
+fn comparing(settings: Option<Value>) -> View {
     let services = DataServices::provide_with(FerrisConfig {
         http_base: FERRIS.to_owned(),
         ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -235,6 +272,14 @@ fn Harness() -> impl IntoElement {
     let mut saved = StoredWorkspace::default();
     layout::normalize(&mut saved);
     layout::spawn(&mut saved, WidgetKind::PriceDeltaMonitor);
+    if let Some(settings) = settings {
+        let widget = layout::widget_ids(&saved)
+            .into_iter()
+            .next()
+            .expect("the widget just added");
+        let settings = WidgetSettings::read(WidgetKind::PriceDeltaMonitor, settings);
+        assert!(layout::set_tab_settings(&mut saved, widget, &settings));
+    }
     let workspace = signal(saved);
     let picker = Picker::new();
     services
@@ -292,30 +337,52 @@ fn bounds(app: &Headless, test_id: &str) -> [f32; 4] {
     ]
 }
 
-#[test]
-fn a_monitor_shows_its_markets_against_the_base_and_edits_them() {
+/// `root` running in a wide window against the stubbed Ferris.
+fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
     let network = Arc::new(StubNetwork::new([(
         format!("POST {FERRIS}/v1/fetchOrderBook"),
         StubRoute::Handler(Arc::new(stub_books)),
     )]));
-    // The books asked for, as their request bodies.
-    let asked = {
-        let network = network.clone();
-        move || -> Vec<Value> {
-            let requests = network.requests().into_iter();
-            requests
-                .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
-                .map(|request| body(&request))
-                .collect()
-        }
-    };
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    let mut config = EngineConfig::new(root);
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.storage = Some(MemoryStorage::new([]));
     config.network = Some(network.clone());
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    (Headless::start(config).unwrap(), network)
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Crowded>());
+    // As a desktop runs it: a scroll view makes what it holds as it comes
+    // near.
+    app.engine().control().set_content_culling(true);
+    app.wait_for("Open it").unwrap();
+    app.press("Open it").unwrap();
+    app.wait_for("C00/USDT").unwrap();
+    assert!(app.shows("DIFF") && !app.shows("C59/USDT"));
+    app.wheel("id:price-delta-monitor", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59/USDT").unwrap();
+    // The titles stay, and "Add comparison market" ends the rows.
+    assert!(app.shows("DIFF") && app.shows("Add comparison market") && !app.shows("C00/USDT"));
+    app.press("label:Remove Bybit C59/USDT").unwrap();
+    app.wait_for_gone("C59/USDT", WAIT).unwrap();
+    assert!(app.shows("C58/USDT"));
+}
+
+#[test]
+fn a_monitor_shows_its_markets_against_the_base_and_edits_them() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Harness>());
+    // The books asked for, as their request bodies.
+    let asked = move || -> Vec<Value> {
+        let requests = network.requests().into_iter();
+        requests
+            .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
+            .map(|request| body(&request))
+            .collect()
+    };
 
     // Hyperliquid's BTC/USDC against Bybit's and Binance's BTC/USDT by
     // default. Each price is the top of its market's book: one level a

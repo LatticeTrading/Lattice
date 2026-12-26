@@ -1,10 +1,6 @@
-use std::{
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{rc::Rc, sync::Arc};
 
 use nsh_core::{
-    MountItem,
     platform::{Idiom, Os},
     prelude::*,
     shader::ShaderLayer,
@@ -32,8 +28,11 @@ use crate::{
         WidgetKind,
         common::{
             books::{
-                BookLayout, BookSettings, Grouping, Layer, Logo, Pair, Side, UNAVAILABLE, WAITING,
-                testing::{FERRIS, Record, book, colors, palette, same, stub_book},
+                BookLayout, BookSettings, Grouping, Layer, Logo, Pair, Patch, Side, UNAVAILABLE,
+                WAITING,
+                testing::{
+                    Canvases, FERRIS, Record, book, colors, palette, same, stub_book, stub_books,
+                },
             },
             gpu_bench::{CLEAR, GREEN, RED, drawn, pixel},
         },
@@ -614,7 +613,8 @@ fn prices_are_marked_at_places_that_never_move() {
     let rules = |frame: &Frame| -> Vec<(f32, f32)> {
         let (record, _) = overlaid(frame, None);
         let ruled = record.ruled(faded(colors().grid, 0.5));
-        let along = ruled.iter().filter(|line| line.from.1 == 0.0);
+        let bottom = frame.plot_bottom as f32;
+        let along = ruled.iter().filter(|line| line.from.1 == bottom);
         along.map(|line| line.from).collect()
     };
     assert_eq!(rules(&frame).len(), 5);
@@ -945,10 +945,16 @@ fn the_gpu_draws_areas_and_lines_where_the_frame_puts_them() {
     assert!(filled(pixel(&combined, 90, 80), red));
 }
 
-/// The overlay of `frame`, with the pointer where `pointer` says.
+/// All that is drawn over the curves of `frame`, with the pointer where
+/// `pointer` says.
 fn overlaid(frame: &Frame, pointer: Option<(f64, f64)>) -> (Record, Vec<Logo>) {
-    let drawn = overlay::draw(frame, pointer, &colors(), false);
-    (Record::of(&drawn.painter.finish()), drawn.logos)
+    let drawn = overlay::draw(frame, &colors());
+    let reach = pointer.and_then(|at| overlay::pointer_reach(frame, at, &colors()));
+    let shown = pointer.and_then(|at| overlay::pointer_box(frame, at, &colors()));
+    let under = reach.iter().map(|reach| &reach.line);
+    let record =
+        Record::of(&drawn.painter.finish()).over(drawn.lines.iter().chain(under).chain(&shown));
+    (record, drawn.logos)
 }
 
 /// How often the pointer's box of `record` says `number` of `asset`: the
@@ -1116,8 +1122,7 @@ fn without_a_shader_the_overlay_draws_the_curves() {
             .all(|(edge, wanted)| (edge - wanted).abs() < 1e-3)
     };
     let areas = |frame: &Frame, color: Hsla| -> Vec<[f32; 4]> {
-        let drawn = overlay::draw(frame, None, &colors(), true);
-        let record = Record::of(&drawn.painter.finish());
+        let record = Record::of(&overlay::curves(frame, &colors()).finish());
         let boxes = record.boxes.iter();
         boxes
             .filter(|(_, fill)| same(*fill, faded(color, FILL)))
@@ -1148,8 +1153,7 @@ fn without_a_shader_the_overlay_draws_the_curves() {
     assert!(close(&band[0], [0.0, 60.0, 25.0, 20.0]), "{band:?}");
     // Each run's line, and one up the edge between two: the bids' two
     // runs, the step between them and the edge at the best bid.
-    let drawn = overlay::draw(&across, None, &colors(), true);
-    let record = Record::of(&drawn.painter.finish());
+    let record = Record::of(&overlay::curves(&across, &colors()).finish());
     assert_eq!(record.ruled(colors().bid).len(), 4);
     assert_eq!(record.ruled(colors().ask).len(), 4);
     // With a shader, it leaves them to it.
@@ -1250,6 +1254,59 @@ fn the_pointers_box_counts_what_rests_within_its_distance() {
     assert!(held(&record, "2", "BTC") >= 2 && record.count("Total") == 1);
 }
 
+#[test]
+fn the_pointers_band_is_whole_between_its_lines() {
+    for layout in [BookLayout::Horizontal, BookLayout::Vertical] {
+        let frame = stepped(layout);
+        let across = frame.config.horizontal();
+        let (start, end) = if across {
+            (frame.plot_left, frame.plot_right)
+        } else {
+            (frame.plot_top, frame.plot_bottom)
+        };
+        let middle = f64::midpoint(start, end);
+        let along = |patch: &Patch| {
+            if across {
+                (patch.left, patch.left + patch.width)
+            } else {
+                (patch.top, patch.top + patch.height)
+            }
+        };
+        for away in [0.0, 1.0, 3.0, 5.0, 17.5, 70.0, end - middle - 1.0] {
+            for at in [middle - away, middle + away] {
+                let pointer = if across { (at, 50.0) } else { (100.0, at) };
+                let reach = overlay::pointer_reach(&frame, pointer, &colors()).expect("on it");
+                let own = along(&reach.line);
+                assert!((own.0..own.1).contains(&at), "{at}: {own:?}");
+                let Some(mirror) = &reach.mirror else {
+                    // Both lines are on the one patch.
+                    let other = 2.0 * middle - at;
+                    assert!((own.0..own.1).contains(&other), "{at}: {own:?}");
+                    assert_eq!(reach.band, None);
+                    continue;
+                };
+                // The patches do not overlap, and the band is what is
+                // between them: nothing is shaded twice or not at all.
+                let mirror = along(mirror);
+                let (first, last) = if own.0 < mirror.0 {
+                    (own, mirror)
+                } else {
+                    (mirror, own)
+                };
+                let between = reach.band.map_or((first.1, first.1), |band| {
+                    let (from, room) = if across {
+                        (band[0], band[2])
+                    } else {
+                        (band[1], band[3])
+                    };
+                    (from, from + room)
+                });
+                assert_eq!(between, (first.1, last.0), "{layout:?} {at}");
+            }
+        }
+    }
+}
+
 /// A workspace of one depth chart, with its data services as the shell
 /// provides them.
 #[component]
@@ -1302,47 +1359,11 @@ fn a_depth_chart_shows_its_book_and_follows_its_settings() {
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).unwrap();
-    // What the overlay wrote last, and the uniforms of every tile drawn.
-    let written = Arc::new(Mutex::new(Vec::<String>::new()));
-    let layers = Arc::new(Mutex::new(Vec::<Vec<f32>>::new()));
-    {
-        let (written, layers) = (written.clone(), layers.clone());
-        app.observe(move |_, batch| {
-            for item in &batch.items {
-                match item {
-                    MountItem::Canvas { drawing, .. } => {
-                        let record = Record::of(drawing);
-                        if !record.texts.is_empty() {
-                            *written.lock().unwrap() =
-                                record.words().into_iter().map(str::to_owned).collect();
-                        }
-                    }
-                    MountItem::Shader {
-                        layer: Some(layer), ..
-                    } => {
-                        let words = layer.uniforms.iter().map(|word| f32::from_bits(*word));
-                        layers.lock().unwrap().push(words.collect());
-                    }
-                    _ => {}
-                }
-            }
-        });
-    }
-    let count = {
-        let written = written.clone();
-        move |text: &str| -> usize {
-            let written = written.lock().unwrap();
-            written.iter().filter(|word| *word == text).count()
-        }
-    };
-    let writes = |text: &str| count(text) > 0;
-    let newest = |word: usize| {
-        layers
-            .lock()
-            .unwrap()
-            .last()
-            .map(|words: &Vec<f32>| words[word])
-    };
+    // What the canvases say, and the uniforms of every tile drawn.
+    let canvases = Canvases::of(&mut app);
+    let writes = |text: &str| canvases.writes(text);
+    let count = |text: &str| canvases.count(text);
+    let newest = |word: usize| canvases.uniform(word);
 
     // Bybit's BTC/USDT by default, 200 levels a side: the feed a default
     // order book of it shares.
@@ -1409,4 +1430,44 @@ fn a_depth_chart_shows_its_book_and_follows_its_settings() {
     app.press_key("Escape").unwrap();
     app.wait_for_gone("Search for symbol", WAIT).unwrap();
     assert!(app.shows("BTC/USDT"));
+}
+
+#[test]
+fn only_what_follows_the_pointer_is_drawn_as_it_moves() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOrderBook"),
+        StubRoute::Handler(Arc::new(stub_books)),
+    )]));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    let canvases = Canvases::of(&mut app);
+    app.wait_until("the book", WAIT, |_| canvases.writes("8 BTC"))
+        .unwrap();
+
+    // The pointer comes: its box shows, and the scale is not drawn again.
+    let scale = canvases.drawn("8 BTC");
+    app.hover("id:depth-chart-plot").unwrap();
+    app.wait_until("the pointer's box", WAIT, |_| canvases.writes("From mid"))
+        .unwrap();
+    assert_eq!(canvases.drawn("8 BTC"), scale);
+
+    // Another book under the resting pointer, its amounts ten times as
+    // large: the box stays, with the scale's new names.
+    app.press("Depth").unwrap();
+    app.press("50").unwrap();
+    app.wait_until("the new book's scale", WAIT, |_| canvases.writes("80 BTC"))
+        .unwrap();
+    assert!(canvases.writes("From mid"));
+
+    // It leaves: the box goes, and the scale is not drawn for it.
+    let scale = canvases.drawn("80 BTC");
+    app.hover("Widget settings").unwrap();
+    app.wait_until("no box", WAIT, |_| !canvases.writes("From mid"))
+        .unwrap();
+    assert_eq!(canvases.drawn("80 BTC"), scale);
 }

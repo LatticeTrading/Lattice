@@ -261,6 +261,12 @@ pub(crate) fn venue_rows(
             "Enable",
             format!("Checking whether trading is still enabled on {name}"),
         ),
+        Access::Unanswered(_) => (
+            "Checking…",
+            theme::TEXT_MUTED,
+            "Enable",
+            format!("Enable trading on {name}"),
+        ),
         Access::Enabling => (
             "Waiting for the wallet…",
             theme::WARNING,
@@ -274,7 +280,10 @@ pub(crate) fn venue_rows(
             format!("Disable trading on {name}"),
         ),
     };
-    let enables = matches!(access, Access::Locked | Access::Failed(_));
+    let enables = matches!(
+        access,
+        Access::Locked | Access::Unanswered(_) | Access::Failed(_)
+    );
     let trading = trading.clone();
     let row = view()
         .h(ui::ROW_HEIGHT)
@@ -329,6 +338,13 @@ pub(crate) fn venue_rows(
                 }
             };
             rows.push(strip(asks, Voice::Waiting));
+        }
+        Access::Unanswered(why) => {
+            let asking = format!(
+                "{name} has not said yet whether trading is still enabled: {why}. It is asked \
+                 again until it does."
+            );
+            rows.push(strip(asking, Voice::Waiting));
         }
         Access::Failed(why) => {
             rows.push(strip(format!("{name}: {why}"), Voice::Failed));

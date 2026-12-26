@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
-    calc::{Cost, Leg, Opportunity, asset_of, opportunities},
+    calc::{Cost, Leg, Opportunity, Pair, Quote, asset_of, opportunities},
     settings::FundingArbSettings,
 };
 use crate::{
@@ -23,10 +23,7 @@ use crate::{
         markets::{Directory, MarketsLease},
         net::{ApiError, QueryState, Watch},
     },
-    widgets::{
-        common::{Keyed, Shared},
-        funding_rates::session::payment_interval,
-    },
+    widgets::common::{Keyed, Shared},
 };
 
 /// Funding is a perpetual's: the only product asked for.
@@ -181,6 +178,7 @@ impl Arb {
     ) -> Self {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
+        let markets = markets.clone();
         let directory = markets.lease();
         let listing = directory.directory();
         let feeds = signal(Vec::<Feed>::new());
@@ -212,6 +210,7 @@ impl Arb {
 
         let board = signal(Shared::new(Board::default()));
         scope.while_visible(move || {
+            let markets = markets.clone();
             let inputs = computed(move || {
                 feeds.with(|feeds| {
                     feeds
@@ -252,6 +251,21 @@ impl Arb {
                 let next = shaped.with(|(cost, assets, selected)| {
                     board_of(&snaps, unix_ms(), *cost, assets, selected.as_deref())
                 });
+                // A leg read out that the catalogs do not list has no market
+                // to link: it may be newer than its exchange's.
+                untracked(|| {
+                    for leg in next
+                        .selected
+                        .iter()
+                        .flat_map(|pair| [&pair.long, &pair.short])
+                    {
+                        if listing.with(|listing| {
+                            listing.0.market(&leg.exchange, &leg.market_id).is_none()
+                        }) {
+                            markets.seek(&leg.exchange);
+                        }
+                    }
+                });
                 // Only what changed: a refresh that brings the same rates
                 // sets nothing.
                 if board.with_untracked(|board| *board.0 != next) {
@@ -277,11 +291,7 @@ impl Arb {
         self.listing.with(|directory| {
             directory
                 .0
-                .exchanges
-                .iter()
-                .filter(|listed| listed.exchange == leg.exchange)
-                .flat_map(|listed| &listed.markets)
-                .find(|market| market.selection.market_id.as_deref() == Some(&leg.market_id))
+                .market(&leg.exchange, &leg.market_id)
                 .map(|market| Rc::new(market.selection.clone()))
         })
     }
@@ -365,18 +375,18 @@ fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
-/// `market`'s leg as of `now`, from the feed `snap`: its funding a year
+/// `market`'s quote as of `now`, from the feed `snap`: its funding a year
 /// while that is available or stale and the API restates it (the Funding
 /// Rates' rule for its 1Y column, and the same figure), with its mark price
 /// when it has one.
-fn leg_of(snap: &FeedSnap, market: &StatsMarket, now: f64) -> Option<Leg> {
+fn quote_of<'a>(snap: &'a FeedSnap, market: &'a StatsMarket, now: f64) -> Option<Quote<'a>> {
     let field = market.fields.funding.as_ref()?;
     let state = snap.effective(Some(field.meta()), now);
     if !matches!(state, FieldState::Available | FieldState::Stale) {
         return None;
     }
     let funding = field.value.as_ref()?;
-    let annualized = funding.equivalents.as_ref()?.annualized_percent.clone()?;
+    let annualized = funding.equivalents.as_ref()?.annualized_percent.as_ref()?;
     let apr = number(annualized.as_str())?;
     let mark = market
         .fields
@@ -385,15 +395,15 @@ fn leg_of(snap: &FeedSnap, market: &StatsMarket, now: f64) -> Option<Leg> {
         .and_then(StatsField::usable)
         .and_then(|price| number(price.amount.as_str()))
         .filter(|price| *price > 0.0);
-    Some(Leg {
-        exchange: snap.scope.exchange.clone(),
-        market_id: market.market_id.clone(),
-        symbol: market.symbol.clone(),
-        base: market.base.clone(),
+    Some(Quote {
+        exchange: &snap.scope.exchange,
+        market_id: &market.market_id,
+        symbol: &market.symbol,
+        base: &market.base,
         annualized,
         apr,
         mark,
-        interval: payment_interval(funding),
+        interval_ms: funding.payment_interval_ms,
         stale: state == FieldState::Stale,
     })
 }
@@ -401,8 +411,8 @@ fn leg_of(snap: &FeedSnap, market: &StatsMarket, now: f64) -> Option<Leg> {
 /// Every active perpetual of `snaps` with usable funding as of `now`, each
 /// once (an exchange's last listing of a market wins), of `assets` alone
 /// when it names any.
-pub(super) fn legs_of(snaps: &[FeedSnap], now: f64, assets: &[String]) -> Vec<Leg> {
-    let mut legs: Vec<Leg> = Vec::new();
+pub(super) fn quotes_of<'a>(snaps: &'a [FeedSnap], now: f64, assets: &[String]) -> Vec<Quote<'a>> {
+    let mut quotes: Vec<Quote<'a>> = Vec::new();
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for snap in snaps {
         let Some(snapshot) = &snap.snapshot else {
@@ -412,23 +422,23 @@ pub(super) fn legs_of(snaps: &[FeedSnap], now: f64, assets: &[String]) -> Vec<Le
             if !market.active || market.product != Product::Perp {
                 continue;
             }
-            if !assets.is_empty() && !assets.contains(&asset_of(&market.base)) {
+            if !assets.is_empty() && !assets.iter().any(|a| *a == asset_of(&market.base)) {
                 continue;
             }
-            let Some(leg) = leg_of(snap, market, now) else {
+            let Some(quote) = quote_of(snap, market, now) else {
                 continue;
             };
             let key = (snap.scope.exchange.as_str(), market.market_id.as_str());
             match seen.get(&key) {
-                Some(&at) => legs[at] = leg,
+                Some(&at) => quotes[at] = quote,
                 None => {
-                    seen.insert(key, legs.len());
-                    legs.push(leg);
+                    seen.insert(key, quotes.len());
+                    quotes.push(quote);
                 }
             }
         }
     }
-    legs
+    quotes
 }
 
 /// What the view shows of `snaps` as of `now`: the pairs of `assets` (or
@@ -440,17 +450,15 @@ pub(super) fn board_of(
     assets: &[String],
     selected: Option<&str>,
 ) -> Board {
-    let legs = legs_of(snaps, now, assets);
-    let mut rows = opportunities(&legs, cost);
-    let selected = selected.and_then(|asset| rows.iter().find(|row| row.asset == asset).cloned());
-    let more = rows.len().saturating_sub(MAX_ROWS);
-    rows.truncate(MAX_ROWS);
+    let quotes = quotes_of(snaps, now, assets);
+    let pairs = opportunities(&quotes, cost);
+    let selected = selected.and_then(|asset| pairs.iter().find(|pair| pair.asset == asset));
     let answering = || snaps.iter().filter(|snap| !snap.absent());
     Board {
-        rows,
-        more,
-        selected,
-        legs: legs.len(),
+        rows: pairs.iter().take(MAX_ROWS).map(Pair::keep).collect(),
+        more: pairs.len().saturating_sub(MAX_ROWS),
+        selected: selected.map(Pair::keep),
+        legs: quotes.len(),
         waiting: answering().any(|snap| snap.snapshot.is_none() && snap.error.is_none()),
         messages: answering()
             .filter_map(|snap| {

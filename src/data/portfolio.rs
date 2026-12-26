@@ -23,6 +23,8 @@
 //!   [`Balances::combined`], [`Fills::combined`]), for a widget that shows
 //!   accounts together whichever venues they are on, and for a venue whose
 //!   address holds several accounts;
+//! - [`history`]: an account's trades brought up to date by those since the
+//!   newest known, for an exchange that can be asked for them;
 //! - [`Portfolio`] (here): the sources by venue, which is all a widget
 //!   asks. It never names an exchange.
 //!
@@ -38,12 +40,14 @@
 
 mod account;
 mod combine;
+mod history;
 mod model;
 mod source;
 
 use std::rc::Rc;
 
 pub use account::{Account, AddressError, evm_address, short_address};
+pub(in crate::data) use history::{joined, since};
 pub use model::{
     Balance, Balances, Direction, Fees, Fill, Fills, Leverage, MarginAccount, MarginMode,
     Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide, VaultShare, Vaults,

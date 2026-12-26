@@ -16,7 +16,7 @@ use std::{rc::Rc, time::Duration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{Api, TxFlow};
-use crate::data::net::{ApiError, QuerySpec, Subject, canonical_json};
+use crate::data::net::{ApiError, Pace, QuerySpec, Subject, canonical_json};
 
 /// The endpoint every [`Info`] request is posted to.
 const PATH: &str = "/info";
@@ -81,8 +81,14 @@ pub enum Info {
     #[serde(rename = "uservaultequities")]
     UserVaultEquities { user: String },
     /// A user's latest perpetuals fills, newest first: `limit` of them,
-    /// which TxFlow caps at [`FILLS_LIMIT`].
-    UserFills { user: String, limit: u32 },
+    /// which TxFlow caps at [`FILLS_LIMIT`], none older than
+    /// `start_time_ms` (inclusive, in Unix milliseconds).
+    UserFills {
+        user: String,
+        limit: u32,
+        #[serde(rename = "startTimeMs", skip_serializing_if = "Option::is_none")]
+        start_time_ms: Option<u64>,
+    },
 }
 
 impl Info {
@@ -106,10 +112,14 @@ struct Wrapped<T> {
 }
 
 impl Api {
-    /// Posts `request` once the budget has room for it, and reads the reply
-    /// as `T`.
-    pub(super) async fn info<T: DeserializeOwned>(&self, request: &Info) -> Result<T, ApiError> {
-        self.budget.spend(1).await?;
+    /// Posts `request` once the budget has room for it, which it waits for
+    /// as long as `pace` says, and reads the reply as `T`.
+    pub(super) async fn info<T: DeserializeOwned>(
+        &self,
+        request: &Info,
+        pace: &Pace,
+    ) -> Result<T, ApiError> {
+        self.budget.spend_at(1, pace).await?;
         let reply = if request.wrapped() {
             self.http
                 .post::<Wrapped<T>>(PATH, request)
@@ -153,9 +163,9 @@ impl TxFlow {
         let api = self.api.clone();
         let key = request.key();
         let decode = Rc::new(decode);
-        QuerySpec::new(key, move || {
+        QuerySpec::paced(key, move |pace| {
             let (api, request, decode) = (api.clone(), request.clone(), decode.clone());
-            async move { Ok(decode(api.info::<R>(&request).await?)) }
+            async move { Ok(decode(api.info::<R>(&request, &pace).await?)) }
         })
         .refresh_every(refresh)
         .subject(subject)
@@ -225,8 +235,18 @@ mod tests {
                 Info::UserFills {
                     user: USER.to_owned(),
                     limit: FILLS_LIMIT,
+                    start_time_ms: None,
                 },
                 json!({ "type": "userFills", "user": USER, "limit": 2000 }),
+            ),
+            (
+                Info::UserFills {
+                    user: USER.to_owned(),
+                    limit: FILLS_LIMIT,
+                    start_time_ms: Some(1_795_087_836_840),
+                },
+                json!({ "type": "userFills", "user": USER, "limit": 2000,
+                        "startTimeMs": 1_795_087_836_840_u64 }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&request).unwrap(), body);
@@ -238,6 +258,7 @@ mod tests {
         let request = Info::UserFills {
             user: USER.to_owned(),
             limit: 10,
+            start_time_ms: None,
         };
         assert_eq!(
             request.key(),

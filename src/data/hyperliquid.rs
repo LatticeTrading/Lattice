@@ -31,14 +31,17 @@
 //!   weight a minute over REST. Every request spends its weight from one
 //!   [`RateBudget`] first and waits while the minute is spent
 //!   ([`HyperliquidConfig::weight_per_minute`]); a `429` all the same
-//!   spends what is left, so nothing more goes out for a minute.
+//!   spends all of it, so no poll goes out for a minute. What the user does
+//!   (an action, and what it cannot be sent without) is counted and never
+//!   waits, and what trading shows of the account has [`TRADING_RESERVE`]
+//!   that no poll spends.
 //! - Requests are shared and polled through one [`Queries`] hub, which
 //!   reports to the status board as `hyperliquid.queries`.
 //! - What it reports of an account, each from one request: its perpetuals
 //!   ([`perps`]), its token balances ([`spot`]), its history
 //!   ([`performance`]), what it has staked and in vaults ([`staking`]) and
-//!   what it pays to trade ([`fees`]), its latest trades ([`fills`]); and,
-//!   for every account, what the
+//!   what it pays to trade ([`fees`]), its latest trades ([`fills`], kept
+//!   up to date by [`history`]); and, for every account, what the
 //!   tokens are worth ([`prices`]). [`accounts`] gives them to the app in the
 //!   portfolio's shapes ([`AccountSource`](super::portfolio::AccountSource)),
 //!   which is all the widgets know of Hyperliquid.
@@ -55,6 +58,9 @@ mod agent;
 mod exchange;
 mod fees;
 mod fills;
+#[cfg(test)]
+mod flow;
+mod history;
 mod info;
 mod leverage;
 mod live;
@@ -80,13 +86,21 @@ pub use signing::Network;
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, RateBudget, SharedSocket, SocketConfig,
-    SourceDetails, StatusBoard, platform_transport,
+    SourceDetails, StatusBoard,
 };
 
 /// The production API.
 pub const PRODUCTION_HTTP: &str = "https://api.hyperliquid.xyz";
 /// The weight Hyperliquid allows one IP address a minute over REST.
 pub const WEIGHT_LIMIT: u32 = 1200;
+/// The weight kept for trading on top of what polls may spend
+/// ([`HyperliquidConfig::weight_per_minute`]). A Trade Panel with its
+/// stream silent polls 94 a minute (open orders 60, its asset's setting 20,
+/// the account 12, the listing 2), and what an action changed is read again
+/// for 22: this is that and four actions a minute, their outcomes shown at
+/// once whatever the polls have spent. With it the app plans two thirds of
+/// [`WEIGHT_LIMIT`] at most: an action, which weighs 1, always has room.
+const TRADING_RESERVE: u32 = 200;
 /// The window Hyperliquid counts weight in.
 const WEIGHT_WINDOW: Duration = Duration::from_secs(60);
 
@@ -101,7 +115,7 @@ pub struct HyperliquidConfig {
     pub ws_url: Option<String>,
     /// The deadline for one request (headers and body).
     pub request_timeout: Duration,
-    /// The weight the app spends a minute at most. Half of
+    /// The weight the app's polls spend a minute at most. Half of
     /// [`WEIGHT_LIMIT`] by default: the limit is the address's, which
     /// Hyperliquid's own site and anything else the user runs spend from
     /// too.
@@ -203,6 +217,8 @@ pub struct Hyperliquid {
     socket: SharedSocket<stream::Protocol>,
     /// The accounts followed live ([`live`]) and the prices ([`pricing`]).
     feeds: FeedHubs,
+    /// What the accounts' trades are read with ([`history`]).
+    histories: Rc<history::Histories>,
 }
 
 /// What sends the requests: the HTTP client, and the budget each spends
@@ -249,24 +265,35 @@ impl Hyperliquid {
                 ..HttpOptions::default()
             },
         )?;
-        let socket = SharedSocket::with_transport(
-            stream::Protocol,
-            SocketConfig::new(config.socket_url()?),
-            config.transport.clone().unwrap_or_else(platform_transport),
-            status,
-            "hyperliquid.socket",
-            "Hyperliquid realtime",
-        );
+        let socket = |config_of: SocketConfig, id, label| {
+            let transport = config.transport.clone();
+            SharedSocket::new(stream::Protocol, config_of, transport, status, id, label)
+        };
+        let live = SocketConfig::new(config.socket_url()?);
+        let pages = SocketConfig {
+            // Read once: there is nobody to keep it for.
+            release_grace: Duration::ZERO,
+            ..live.clone()
+        };
         Ok(Self {
             api: Api {
                 http,
-                budget: RateBudget::new(config.weight_per_minute, WEIGHT_WINDOW),
+                budget: RateBudget::reserving(
+                    config.weight_per_minute,
+                    TRADING_RESERVE,
+                    WEIGHT_WINDOW,
+                ),
             },
             queries: Queries::new(status, "hyperliquid.queries", "Hyperliquid requests"),
             network: Network::of(&config.http_base),
             agents: Rc::default(),
-            socket,
+            socket: socket(live, "hyperliquid.socket", "Hyperliquid realtime"),
             feeds: FeedHubs::default(),
+            histories: Rc::new(history::Histories::new(socket(
+                pages,
+                "hyperliquid.pages",
+                "Hyperliquid latest trades",
+            ))),
         })
     }
 
@@ -286,10 +313,14 @@ impl Hyperliquid {
     }
 
     /// Its sources in full, as they stand now: the socket with every
-    /// topic followed, and the query hub with every watched request, each
-    /// with who wants it.
+    /// topic followed, the one the newest trades of accounts are read over,
+    /// and the query hub with every watched request, each with who wants it.
     pub fn sources(&self) -> Vec<SourceDetails> {
-        vec![self.socket.details(), self.queries.details()]
+        vec![
+            self.socket.details(),
+            self.histories.pages.details(),
+            self.queries.details(),
+        ]
     }
 
     /// Closes the socket and drops every query and the agent's key held
@@ -298,6 +329,7 @@ impl Hyperliquid {
     pub(crate) fn shutdown(&self) {
         self.agents.forget();
         self.socket.shutdown();
+        self.histories.pages.shutdown();
         self.queries.shutdown();
     }
 }

@@ -201,7 +201,7 @@ impl FundingArbSettings {
     /// [`MAX_ASSETS`]); none shows every asset.
     pub fn with_assets(mut self, assets: Vec<String>) -> Self {
         let mut kept: Vec<String> = Vec::new();
-        for asset in assets.iter().map(|asset| asset_of(asset)) {
+        for asset in assets.iter().map(|asset| asset_of(asset).into_owned()) {
             if !asset.is_empty() && !kept.contains(&asset) && kept.len() < MAX_ASSETS {
                 kept.push(asset);
             }
@@ -222,7 +222,9 @@ impl FundingArbSettings {
 
     /// These settings with `asset`'s row picked, or none.
     pub fn with_selected(mut self, asset: Option<&str>) -> Self {
-        self.selected = asset.map(asset_of).filter(|asset| !asset.is_empty());
+        self.selected = asset
+            .map(|asset| asset_of(asset).into_owned())
+            .filter(|asset| !asset.is_empty());
         self
     }
 

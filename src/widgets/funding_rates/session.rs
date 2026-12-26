@@ -384,9 +384,15 @@ fn row(watched: &Watched, snaps: &[FeedSnap], now: f64) -> Row {
 /// How often `funding` is paid: in whole hours or minutes when it is, else
 /// in milliseconds.
 pub(in crate::widgets) fn payment_interval(funding: &FundingValue) -> String {
+    interval_text(funding.payment_interval_ms)
+}
+
+/// A payment interval of so many milliseconds, as [`payment_interval`]
+/// writes it.
+pub(in crate::widgets) fn interval_text(ms: Option<f64>) -> String {
     const HOUR: f64 = 3_600_000.0;
     const MINUTE: f64 = 60_000.0;
-    match funding.payment_interval_ms {
+    match ms {
         None => NONE.to_owned(),
         Some(ms) if ms % HOUR == 0.0 => format!("{}h", ms / HOUR),
         Some(ms) if ms % MINUTE == 0.0 => format!("{}m", ms / MINUTE),

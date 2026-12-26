@@ -71,6 +71,13 @@ impl Prices {
         self.high - fraction * self.span()
     }
 
+    /// Whether `other` draws every price within half a pixel of where this
+    /// draws it, down a plot `pixels` device pixels tall.
+    pub fn is_near(self, other: Self, pixels: f64) -> bool {
+        let half = self.span() / pixels.max(1.0) / 2.0;
+        (self.low - other.low).abs() < half && (self.high - other.high).abs() < half
+    }
+
     /// Moved with a drag of `dy` points down a plot `height` points tall:
     /// the bars follow the pointer.
     pub fn dragged(self, dy: f64, height: f64) -> Self {

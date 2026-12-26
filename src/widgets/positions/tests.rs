@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nsh_core::{prelude::*, time::Clock};
+use nsh_core::{platform::Lifecycle, prelude::*, time::Clock};
 use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
@@ -28,9 +28,9 @@ use crate::{
             accounts::{
                 AccountSettings, Mark, NONE, Tone,
                 testing::{
-                    IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
+                    CROWD, IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
                     asked_lighter, asked_txflow, count, lighter_account, on, start, start_manual,
-                    txflow_account, workspace_of, workspace_within,
+                    start_on_desktop, txflow_account, workspace_of, workspace_within,
                 },
             },
             trade_bench::{self, ACCOUNT, Bench, Exchange, acted, sent, start_on},
@@ -1252,6 +1252,48 @@ fn prices_heard_between_reports_move_the_rows_and_what_they_come_to() {
 }
 
 #[test]
+fn rows_nobody_can_see_wait_and_are_at_the_price_of_now_when_the_window_is_back() {
+    let exchange = Exchange::new();
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    let Bench {
+        mut app, exchange, ..
+    } = start_on(
+        nsh_testing::windowed_root::<Own>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    app.wait_for("$610.00").unwrap();
+    let followed = [asset("activeAssetCtx", "BTC"), asset("bbo", "BTC")];
+    eventually("the price being followed", || {
+        exchange.subscribed() == followed
+    });
+    exchange.quote("BTC", "61999.5", "62000.5");
+    app.wait_for("id:positions-table >> text:$620.00").unwrap();
+
+    app.set_environment("the window is minimized", |env| {
+        env.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    app.wait(Duration::from_secs(3)).unwrap();
+    exchange.quote("BTC", "58999.5", "59000.5");
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(says(&app, "positions-table", "$620.00"), "no row is made");
+
+    // Back: the price heard meanwhile, though the exchange says nothing
+    // more and was asked for nothing again.
+    exchange.hush(true);
+    app.set_environment("the window is back", |env| {
+        env.lifecycle = Lifecycle::Active;
+    })
+    .unwrap();
+    app.wait_for("id:positions-table >> text:$590.00").unwrap();
+    assert!(says(&app, "positions-total-pnl", "-$10.00"));
+    assert_eq!(exchange.subscribed(), followed);
+}
+
+#[test]
 fn the_settings_say_which_price_values_the_rows() {
     let exchange = Exchange::new();
     exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
@@ -1495,4 +1537,21 @@ fn another_exchanges_positions_are_reduced_and_closed_through_the_same_table() {
     assert!(asked(&network).is_empty());
     assert!(sent(&network, "exchange").is_empty());
     assert!(exchange.socket.sent().is_empty());
+}
+
+/// One watching an account with more positions than its pane shows.
+#[component]
+fn Crowded() -> impl IntoElement {
+    workspace_of(WidgetKind::Positions, Some(account(CROWD)))
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let mut app = start_on_desktop(nsh_testing::windowed_root::<Crowded>());
+    app.wait_for("C0").unwrap();
+    assert!(app.shows("MARKET") && !app.shows("C59"));
+    app.wheel("id:positions-table", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59").unwrap();
+    assert!(!app.shows("C0"));
 }

@@ -14,7 +14,7 @@
 //!   the same request the Positions and the Account Summary share: it asks
 //!   an exchange for nothing of its own. The watches follow the settings,
 //!   and a hidden widget keeps them, so showing it again is instant.
-//! - While it shows, and while it notifies whether it shows or not, it
+//! - While its tab is the one shown, and while it notifies whichever is, it
 //!   follows the mark price of the instrument of every position, where the
 //!   exchange streams it
 //!   ([`Prices::follow`](crate::data::Prices::follow), through the
@@ -25,7 +25,8 @@
 //!   report again.
 //! - The figures are made again with each report and, a few times a second
 //!   at most, with the prices heard since; what shows is set only when it
-//!   changed. A hidden widget that notifies nobody makes none.
+//!   changed. A hidden widget that notifies nobody makes none, nor does
+//!   one whose window is out of sight.
 //! - A position that crosses into a tighter band is told through the app's
 //!   notifications ([`crate::notify`]) while the settings say so: once per
 //!   crossing, and again only after it has moved back out of the band

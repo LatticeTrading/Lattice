@@ -36,9 +36,9 @@ use crate::{
 
 /// The ticks a tick chart keeps (the old chart's bound).
 const MAX_TICKS: usize = 25_000;
-/// A page of older candles is asked for once the plot's left edge is
-/// within this share of its slots of the oldest bar (the old chart's).
-const OLDER_WITHIN: f64 = 0.25;
+/// How far left of the plot's left edge the series should reach, as a share
+/// of the slots across it: what is not there is asked for.
+const ROOM: f64 = 0.5;
 
 /// What the plot says about its data: in its middle while it has no bar,
 /// above its bars otherwise.
@@ -48,12 +48,29 @@ pub(super) enum Status {
     LoadingHistory,
     NoHistory,
     HistoryUnavailable,
+    RetryingHistory,
     LiveOnly,
+    LiveMeanwhile,
+    CatchingUp,
+    LastRun,
+    LastRunOnly,
     WaitingForTicks,
     Unavailable,
 }
 
 impl Status {
+    /// What the chart says over its bars while none of them is the market
+    /// now; nothing otherwise.
+    pub fn not_live(self) -> Option<&'static str> {
+        match self {
+            Self::LastRun => Some("NOT LIVE · candles from last time, loading new ones..."),
+            Self::LastRunOnly => {
+                Some("NOT LIVE · candles from last time, trying to load new ones...")
+            }
+            _ => None,
+        }
+    }
+
     /// What it says (the old chart's messages), nothing while all is well.
     pub fn text(self) -> &'static str {
         match self {
@@ -61,7 +78,12 @@ impl Status {
             Self::LoadingHistory => "Loading historical candles...",
             Self::NoHistory => "No historical candles available; waiting for live data...",
             Self::HistoryUnavailable => "Historical fetch unavailable; waiting for candles...",
+            Self::RetryingHistory => "Historical candles did not load; trying again...",
             Self::LiveOnly => "Showing live candles; historical candles unavailable",
+            Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
+            Self::CatchingUp => "Loading the candles missed while disconnected...",
+            // The view says these where they cannot be missed ([`Self::not_live`]).
+            Self::LastRun | Self::LastRunOnly => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -122,6 +144,8 @@ impl Ticks {
             self.taken.set(Some(newest));
             // The feed keeps its prints in time order, so these are too.
             let mut bars = self.bars.borrow_mut();
+            // What a cut left out comes late, among the ticks kept.
+            let oldest = bars.first().map(|kept| kept.time);
             for row in fresh {
                 // A forced print may have no price: it is no tick.
                 let Some(price) = row
@@ -133,7 +157,7 @@ impl Ticks {
                 };
                 let time = row.trade.timestamp / 1_000.0;
                 let at = bars.partition_point(|kept| kept.time <= time);
-                if at == bars.len() {
+                if at == bars.len() || oldest.is_some_and(|oldest| time > oldest) {
                     self.appended.set(self.appended.get() + 1);
                 }
                 bars.insert(
@@ -208,11 +232,17 @@ impl Source {
         }
     }
 
+    /// Its bars are the app's last run's: none of them is the market now.
+    fn of_last_run(&self) -> bool {
+        self.candles().is_some_and(CandleFeed::of_last_run)
+    }
+
     /// Its bars, oldest first.
     fn with_bars<R>(&self, f: impl FnOnce(&[Candle]) -> R) -> R {
         match self {
-            Self::Candles(feed, _) => feed.with_candles(f),
-            Self::Fast(fast, _) => fast.with_bars(f),
+            Self::Fast(fast, _) if !self.of_last_run() => fast.with_bars(f),
+            Self::Candles(feed, _) => feed.with_shown(f),
+            Self::Fast(fast, _) => fast.candles().with_shown(f),
             Self::Ticks(ticks) => f(&ticks.bars.borrow()),
         }
     }
@@ -245,8 +275,16 @@ impl Source {
             };
         };
         if !empty {
-            return if feed.history_failed() {
+            return if feed.of_last_run() && feed.history_failed() {
+                Status::LastRunOnly
+            } else if feed.of_last_run() {
+                Status::LastRun
+            } else if feed.history_denied() {
                 Status::LiveOnly
+            } else if feed.history_failed() {
+                Status::LiveMeanwhile
+            } else if feed.catching_up() {
+                Status::CatchingUp
             } else {
                 Status::Ready
             };
@@ -255,8 +293,10 @@ impl Source {
             Status::LoadingHistory
         } else if feed.failed() {
             Status::Unavailable
-        } else if feed.history_failed() {
+        } else if feed.history_denied() {
             Status::HistoryUnavailable
+        } else if feed.history_failed() {
+            Status::RetryingHistory
         } else {
             Status::NoHistory
         }
@@ -274,7 +314,7 @@ pub(crate) struct ChartSession {
     /// with the scene, when a bar or an indicator changed since.
     pub(super) indicators: Signal<Shared<Computed>>,
     pub(super) status: Signal<Status>,
-    /// A page of older candles is on its way.
+    /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
     source: Rc<RefCell<Option<Source>>>,
@@ -373,13 +413,8 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
-            // The plot's `moves` a page of older candles was last asked for
-            // at: they are asked for once per move of the viewport, as the
-            // old chart did, so a plot resting at the oldest bar does not
-            // page through a venue's whole history.
-            let asked = Rc::new(Cell::new(0_u64));
             scope.while_visible(move || {
-                let (source, appended, asked) = (source.clone(), appended.clone(), asked.clone());
+                let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let drawn = plot.clone();
                 plot.drive(move || {
@@ -417,6 +452,11 @@ impl ChartSession {
                         );
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;
+                        let scene = if source.of_last_run() {
+                            scene.without_newest()
+                        } else {
+                            scene
+                        };
                         let scales = indicators::scales(&computed.0, &scene);
                         let frame = (held, plot.paned(scene, scales));
                         (frame, fresh, source.status(bars.is_empty()))
@@ -427,11 +467,11 @@ impl ChartSession {
                         had || !computed.0.is_empty()
                     });
                     if let Some(feed) = source.candles() {
-                        let near_oldest = next.left <= (next.right - next.left) * OLDER_WITHIN;
-                        if next.bars > 0 && near_oldest && asked.get() != plot.moves() {
-                            asked.set(plot.moves());
-                            feed.load_older();
-                        }
+                        // The slots it has no bars for, and some beyond
+                        // them. Told at each frame: those it does not need
+                        // any more are not asked for any further.
+                        let slots = (next.right - next.left) * ROOM - next.left;
+                        feed.want_older(slots.ceil().max(0.0) as usize);
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
                     batch(|| {

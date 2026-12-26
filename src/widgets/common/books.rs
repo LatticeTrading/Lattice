@@ -15,7 +15,8 @@
 //! - [`colors`]: the colors two books are told apart by, for a canvas
 //!   ([`Colors`]) and for a shader ([`Palette`]);
 //! - [`drawn`]: what a canvas overlay hands its view ([`Drawn`]: the
-//!   drawing, and the exchange logos that go over it), and what a plot
+//!   drawing, the lines under it and the exchange logos over it), a part
+//!   of a plot on a small canvas of its own ([`Patch`]), and what a plot
 //!   says while it has no book ([`status`]).
 
 mod bar;
@@ -36,7 +37,7 @@ pub(crate) use self::{
         quick_select, shown_text, top_bar,
     },
     colors::{Colors, Palette},
-    drawn::{Drawn, Logo, logos, status},
+    drawn::{Drawn, Logo, PLOT_WIDE, Patch, following, lines, logos, overlay_pen, status},
     feeds::BookFeeds,
     levels::{Side, pack, round},
     panel::{depth_row, grouping_row, market_row},

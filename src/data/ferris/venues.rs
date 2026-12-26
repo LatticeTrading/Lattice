@@ -120,6 +120,10 @@ pub struct Venue {
     /// Where its statistics put 24h volume.
     pub settlement_volume: SettlementVolume,
 
+    /// The candles one reply of its history holds at most, as far as is
+    /// known: a reply that shows it holds fewer is believed.
+    pub candles_per_reply: u32,
+
     /// The depths its book topics come in, ascending: a book streams the
     /// smallest of them that holds the depth asked for (the largest, past
     /// them all). Empty: a book streams at the depth asked for.
@@ -185,6 +189,8 @@ const DEFAULT: Venue = Venue {
     stats_typed_scopes_large: false,
     stats_large_timeout: secs(20),
     settlement_volume: SettlementVolume::Never,
+    // What Bybit and Binance give; one that gives less shows it.
+    candles_per_reply: 1_000,
     book_levels: &[],
     book_level_cap: None,
     book_depth_by_limit: false,
@@ -291,6 +297,7 @@ pub static VENUES: &[Venue] = &[
         ],
         stats_typed_scopes_large: true,
         stats_large_timeout: secs(30),
+        candles_per_reply: 5_000,
         ..DEFAULT
     },
     Venue {
@@ -339,6 +346,7 @@ pub static VENUES: &[Venue] = &[
         logo: logo!("apex"),
         repair_symbol: Some(market::apex_symbol),
         stats_profiles: PERP,
+        candles_per_reply: 200,
         ..DEFAULT
     },
     Venue {
@@ -358,6 +366,7 @@ pub static VENUES: &[Venue] = &[
         ],
         settlement_volume: SettlementVolume::CoinMargined,
         book_level_cap: Some(100),
+        candles_per_reply: 200,
         ..DEFAULT
     },
     Venue {
@@ -378,6 +387,7 @@ pub static VENUES: &[Venue] = &[
         defillama: Some("nado"),
         logo: logo!("nado"),
         stats_profiles: PERP_SPOT,
+        candles_per_reply: 500,
         ..DEFAULT
     },
     Venue {
