@@ -3,10 +3,11 @@
 //! that stay at the top while the rows scroll), and under it the picked
 //! pair's two markets and what the net is net of.
 //!
-//! - The table is one grid, so a column is as wide as its widest cell and
-//!   the titles line up with the rows; a pane narrower than the columns
-//!   scrolls sideways, and one shorter than the rows scrolls down under
-//!   the titles (the Funding Rates' table, whose rates these are).
+//! - The table ([`fitted`](crate::widgets::common::table::fitted)) makes only
+//!   the rows near the ones in view; a column is as wide as its widest cell
+//!   in any row, and the titles line up with the rows. A pane narrower than
+//!   the columns scrolls sideways, and one shorter than the rows scrolls
+//!   down under the titles and what could not be read.
 //! - A leg's rate is written and colored as the Funding Rates writes its
 //!   1Y column ([`Rate::of`]); a stale one is dimmed.
 //! - Pressing a row picks its asset (pressing it again lets it go): the
@@ -34,7 +35,11 @@ use crate::{
     ui,
     widgets::{
         TabContext,
-        common::{LogoStyle, Shared, exchange_logo, tag_text},
+        common::{
+            LogoStyle, Shared, exchange_logo,
+            table::fitted::{Columns, Fitted},
+            tag_text,
+        },
         funding_rates::session::{Rate, Sign},
     },
 };
@@ -286,28 +291,17 @@ pub(super) fn arb_view(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> V
         dynamic(move || titled.get().then(|| table(&arb, &tab)))
     };
 
-    // The pane's room, which the table fills (and scrolls past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    let content = view()
-        .flex_col()
-        .child(loading)
-        .child(failed)
-        .child(unsupported)
-        .child(too_few)
-        .child(errors)
-        .child(empty)
-        .child(table);
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
+    // What there is to say, over the table; past half the pane it scrolls.
+    let said = scroll().flex_none().max_h(relative(0.5)).child(
+        view()
+            .flex_col()
+            .child(loading)
+            .child(failed)
+            .child(unsupported)
+            .child(too_few)
+            .child(errors)
+            .child(empty),
+    );
 
     view()
         .test_id("funding-arb")
@@ -319,7 +313,15 @@ pub(super) fn arb_view(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> V
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
         .text_size(px(TEXT_SIZE))
-        .child(area)
+        .child(said)
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .flex_col()
+                .child(table),
+        )
         .child(picked(arb, tab))
         .child(footer(board, saved))
 }
@@ -356,39 +358,35 @@ fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
 /// The table: the titles, then a row per pair.
 fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
     let board = arb.board;
-    let last = Column::ALL.len() - 1;
-    let titles = Column::ALL
-        .iter()
-        .enumerate()
-        .map(|(at, column)| title(*column, at == last));
-    let lines = {
-        let tab = tab.clone();
-        each(
-            move || board.with(|board| board.0.rows.clone()),
-            Opportunity::key,
-            move |row, _| {
-                Column::ALL
-                    .iter()
-                    .enumerate()
-                    .map(|(at, column)| cell(*column, at == last, row, &tab))
-                    .collect::<Vec<_>>()
-            },
-        )
+    let tab = tab.clone();
+    let columns = Columns {
+        columns: &Column::ALL,
+        rows: computed(move || board.with(|board| Shared::new(board.0.rows.clone()))),
+        key: |row: &Opportunity| row.key().into(),
+        template: Rc::new(move || board.with(|board| tracks(&board.0.rows))),
+        title: Rc::new(title),
+        cell: Rc::new(move |column, row| cell(column, row, &tab)),
+        breadth: |column, row| Some(column.cell_width(row)),
     };
-    let template = computed(move || board.with(|board| tracks(&board.0.rows)));
-    view()
-        .test_id("funding-arb-table")
-        .w_full()
-        .grid()
-        .grid_template_columns(move || template.get())
-        .children(titles)
-        .child(lines)
+    Fitted {
+        id: "funding-arb-table".to_owned(),
+        label: "Funding pairs",
+        scrollbar: "Scroll funding pairs",
+        columns,
+        row_id: Some(|row| format!("funding-arb-row-{}", row.asset)),
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        // The view says why there is no row, and shows no table then.
+        empty: view(),
+        ends: None,
+    }
+    .view()
 }
 
 /// What every cell of the table is: as high as its row, its content in the
-/// middle of its height, a line under it and, unless it is the last of its
-/// row, one at its right.
-fn boxed(height: f32, last: bool) -> View {
+/// middle of its height, a line under it and, unless `column` is the
+/// last of its row, one at its right.
+fn boxed(height: f32, column: Column) -> View {
     let cell = view()
         .h(px(height))
         .flex()
@@ -396,19 +394,19 @@ fn boxed(height: f32, last: bool) -> View {
         .px(px(CELL_PADDING))
         .border_b_1()
         .border_color(theme::BORDER);
-    if last { cell } else { cell.border_r_1() }
+    match column {
+        Column::Gap => cell,
+        _ => cell.border_r_1(),
+    }
 }
 
-/// A column's title, which stays at the top while the rows scroll.
-fn title(column: Column, last: bool) -> View {
+/// A column's title.
+fn title(column: Column) -> View {
     let name = text(column.title())
         .number_of_lines(1)
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::TEXT_FAINT);
-    boxed(TITLE_HEIGHT, last)
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
+    boxed(TITLE_HEIGHT, column)
         .bg(theme::SURFACE)
         .test_id(&format!("funding-arb-title-{}", column.title()))
         .tooltip(ui::hint(move || column.hint().to_owned()))
@@ -428,7 +426,6 @@ fn rate_role(sign: Sign) -> Role {
 /// as long as it is that row ([`Opportunity::key`]); its figures follow it.
 fn cell(
     column: Column,
-    last: bool,
     row: ReadSignal<Opportunity>,
     tab: &TabContext<FundingArbSettings>,
 ) -> View {
@@ -446,7 +443,7 @@ fn cell(
             tab.save(&settings.with_selected(next));
         }
     };
-    let cell = boxed(ROW_HEIGHT, last)
+    let cell = boxed(ROW_HEIGHT, column)
         .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
         .style_when(
             move || is_picked.get(),
@@ -465,7 +462,6 @@ fn cell(
             cell.gap(px(CELL_GAP))
                 .role(AccessibilityRole::Button)
                 .label(format!("Pick {asset}: long on {long}, short on {short}"))
-                .test_id(&format!("funding-arb-row-{asset}"))
                 .child(
                     text(asset)
                         .number_of_lines(1)
