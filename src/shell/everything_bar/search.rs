@@ -8,8 +8,11 @@
 //!   global symbol; nothing in Lattice follows one.)
 //! - The field opens its dropdown when it takes the focus or is typed in.
 //!   With nothing typed the dropdown lists the most traded markets of every
-//!   exchange, each once its volumes are known; typing searches every
-//!   market at once ([`Directory::search`]).
+//!   exchange, by the volumes known last time until the new ones are in (an
+//!   exchange never ranked before, once it has answered); typing searches
+//!   every market at once ([`Directory::search`]). The rows change places
+//!   only at a keystroke or an opening: what arrives while they show goes
+//!   below them ([`markets::Search`]).
 //! - A pick (a press, or Enter on the keyboard's row, which Up, Down and
 //!   the pointer move) shows the market on every widget linked to the
 //!   bar's color ([`layout::link_market`]), clears the field and closes
@@ -39,7 +42,11 @@ use nsh_core::{
 };
 
 use crate::{
-    data::{DataServices, Markets, Shared, ferris::CatalogMarket, markets::Directory},
+    data::{
+        DataServices, Markets, Shared,
+        ferris::CatalogMarket,
+        markets::{self, Directory},
+    },
     exchanges, layout,
     link::ActiveLink,
     storage::StoredWorkspace,
@@ -390,31 +397,21 @@ fn results(
 ) -> View {
     let query = search.query;
     let volumes = markets.lease().rank().release_on_cleanup();
-    // What the list is ranked by: the volumes as they were when the search
-    // last changed, or since completed. A mere refresh of them never moves
-    // the rows under the pointer.
-    let ranking = signal(volumes.get_untracked());
+    // Typing orders the list; what arrives while it shows only adds to it.
+    let shown = signal(Shared::new(Vec::new()));
+    let listing = RefCell::new(markets::Search::default());
     effect(move || {
-        query.with(|_| ());
-        ranking.set(volumes.get_untracked());
-    });
-    effect(move || {
-        let latest = volumes.get();
-        if ranking.with_untracked(|held| held.0.pending() || held.0.is_empty()) {
-            ranking.set(latest);
+        let (typed, directory, volumes) = (query.get(), directory.get(), volumes.get());
+        let found = listing.borrow_mut().follow(&typed, &directory, &volumes.0);
+        if let Some(found) = found {
+            shown.set(Shared(found));
         }
-    });
-    let shown = computed(move || {
-        let typed = query.get();
-        directory.with(|directory| {
-            ranking.with(|volumes| Shared::new(directory.0.search(&volumes.0, &typed)))
-        })
     });
     let count = computed(move || shown.with(|shown| shown.0.len()));
     let empty = move || {
         let typed = query.with(|typed| typed.trim().to_owned());
         let waiting = directory.with(|directory| directory.0.loading())
-            || (typed.is_empty() && ranking.with(|volumes| volumes.0.pending()));
+            || (typed.is_empty() && volumes.with(|volumes| volumes.0.pending()));
         if waiting {
             "Loading symbols...".to_owned()
         } else if typed.is_empty() {
@@ -426,11 +423,10 @@ fn results(
 
     let list = element_ref();
     let scroll = RowScroll::new(list, ROW_HEIGHT, move || count.get());
-    // The keyboard's row: the first after every new search or result count.
+    // The keyboard's row: the first after every new search.
     let highlight = signal(0_usize);
-    let reset = computed(move || (query.get(), count.get()));
     effect(move || {
-        reset.with(|_| ());
+        query.with(|_| ());
         highlight.set(0);
         scroll.to(0.0);
     });
@@ -515,7 +511,7 @@ fn results(
 /// row has no divider under it.
 fn row(
     at: Position,
-    shown: Memo<Shared<Vec<Rc<CatalogMarket>>>>,
+    shown: Signal<Shared<Vec<Rc<CatalogMarket>>>>,
     highlight: Signal<usize>,
     pick: Rc<dyn Fn(usize)>,
 ) -> View {

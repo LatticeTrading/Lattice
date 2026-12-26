@@ -14,7 +14,11 @@
 //!   Market Screener polls, so a screener in the workspace shares them)
 //!   through a [`Universe`]. They are polled only while something ranks
 //!   ([`MarketsLease::rank`]): the statistics are large. Until an
-//!   exchange's have answered, it is awaited ([`Volumes::awaits`]).
+//!   exchange's have answered, its markets rank as they last did, this run
+//!   or the one before ([`Remembered`]); one never ranked before is awaited
+//!   ([`Volumes::awaits`]).
+//! - A [`Search`]: what a search of the directory lists, in an order that
+//!   only what the user types changes.
 //!
 //! [`Markets::lease`] is a consumer's hold on the directory. The first lease
 //! starts it, under the data services' owner, so what it watches never
@@ -24,7 +28,13 @@
 //! as long as the app runs, which is what keeps the search and every market
 //! picker instant.
 
-use std::{cell::OnceCell, cmp::Ordering, collections::HashMap, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -38,6 +48,7 @@ use super::{
     },
     net::{ApiError, Consumer, QueryState, Watch},
 };
+use crate::storage;
 
 /// Who the directory's requests are for, as the connection panel names it:
 /// the directory is no widget, and outlives whichever view leased it first.
@@ -140,9 +151,10 @@ impl Directory {
     ///   pair (`hyperliquid btc`): words that start an exchange's id or
     ///   name pick the exchanges, the others together are the pair.
     ///
-    /// A market `volumes` has no estimate for (spot, dated futures, or
-    /// every market while none has arrived) comes after those it has one
-    /// for, in list order.
+    /// A market `volumes` has no estimate for (spot, dated futures, one
+    /// that was not among its exchange's most traded when they were last
+    /// saved, or every market while none is known) comes after those it has
+    /// one for, in list order.
     pub fn search(&self, volumes: &Volumes, typed: &str) -> Vec<Rc<CatalogMarket>> {
         let query = SymbolQuery::new(typed);
         let mut at = 0_usize;
@@ -301,26 +313,111 @@ fn rank(exchange: &str) -> (usize, &str) {
     (at, exchange)
 }
 
-/// How much the perpetuals trade: each one's estimated 24h volume in USD,
-/// by its catalog id. Spot markets and dated futures have no estimate.
-#[derive(Default)]
+/// How much one exchange's perpetuals trade: each one's estimated 24h volume
+/// in USD, by its catalog id.
+type Ranks = HashMap<String, f64>;
+
+/// How much the perpetuals trade, by exchange: what markets are ranked by,
+/// never shown. Spot markets and dated futures have no estimate.
+#[derive(Clone, Default)]
 pub struct Volumes {
-    by_market: HashMap<String, f64>,
-    /// The exchanges whose statistics have not all answered yet.
+    /// Every exchange that can be ranked now: its statistics answered (with
+    /// nothing in them, if they failed), or it was ranked before.
+    ranked: BTreeMap<String, Rc<Ranks>>,
+    /// The exchanges whose statistics have not all answered, and which were
+    /// never ranked before.
     awaited: Vec<String>,
-    /// Ranking was asked for before the capabilities said whose statistics
-    /// to ask for: every exchange is awaited.
-    undiscovered: bool,
 }
 
 impl Volumes {
-    fn of(inputs: &[StatsInput], undiscovered: bool) -> Self {
-        let mut awaited: Vec<String> = inputs
-            .iter()
-            .filter(|input| input.snapshot.is_none() && input.error.is_none())
-            .map(|input| input.scope.exchange.clone())
-            .collect();
-        awaited.dedup();
+    /// The volumes of `answers`, with what is `remembered` of the exchanges
+    /// that have not answered, or not with everything.
+    fn of(answers: &[Answer], remembered: &Remembered) -> Self {
+        let mut volumes = Self::default();
+        for answer in answers {
+            let before = remembered.ranks.get(&answer.exchange);
+            let ranks = match (answer.standing, before) {
+                (Standing::Complete, _) | (Standing::Failed, None) => answer.ranks.clone(),
+                (Standing::Awaited, None) => {
+                    volumes.awaited.push(answer.exchange.clone());
+                    continue;
+                }
+                (Standing::Awaited | Standing::Failed, Some(before)) => {
+                    if answer.ranks.is_empty() {
+                        before.clone()
+                    } else {
+                        let mut ranks = Ranks::clone(before);
+                        ranks.extend(answer.ranks.iter().map(|(id, v)| (id.clone(), *v)));
+                        Rc::new(ranks)
+                    }
+                }
+            };
+            volumes.ranked.insert(answer.exchange.clone(), ranks);
+        }
+        volumes
+    }
+
+    /// Takes from `latest` the exchanges these cannot rank yet, and leaves
+    /// the ones they rank as they are; whether there were any.
+    fn complete(&mut self, latest: &Self) -> bool {
+        let before = self.ranked.len();
+        for (exchange, ranks) in &latest.ranked {
+            if !self.ranked.contains_key(exchange) {
+                self.ranked.insert(exchange.clone(), ranks.clone());
+            }
+        }
+        self.awaited = latest.awaited.clone();
+        self.awaited
+            .retain(|exchange| !self.ranked.contains_key(exchange));
+        self.ranked.len() > before
+    }
+
+    /// Some exchange cannot be ranked yet, but will be.
+    pub fn pending(&self) -> bool {
+        !self.awaited.is_empty()
+    }
+
+    /// Whether `exchange`'s markets cannot be ranked yet, but will be: its
+    /// statistics are still on their way, and it was never ranked before.
+    pub fn awaits(&self, exchange: &str) -> bool {
+        self.awaited.iter().any(|awaited| awaited == exchange)
+    }
+
+    /// `market`'s estimated 24h USD volume, when it has one.
+    pub fn of_market(&self, market: &CatalogMarket) -> Option<f64> {
+        let id = market.selection.market_id.as_deref()?;
+        self.ranked
+            .get(&market.selection.exchange)?
+            .get(id)
+            .copied()
+    }
+}
+
+/// What one exchange's statistics have answered so far.
+struct Answer {
+    exchange: String,
+    standing: Standing,
+    ranks: Rc<Ranks>,
+}
+
+/// How far an exchange's statistics have come; the furthest from complete
+/// last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Complete,
+    /// All answered, some with nothing but an error.
+    Failed,
+    /// Some have not answered.
+    Awaited,
+}
+
+impl Answer {
+    /// The answers of `exchanges` (each once, in order), from the statistics
+    /// that were asked for.
+    fn all(exchanges: &[String], inputs: &[StatsInput]) -> Vec<Self> {
+        if exchanges.is_empty() {
+            return Vec::new();
+        }
         let feeds = inputs
             .iter()
             .map(|input| {
@@ -332,42 +429,159 @@ impl Volumes {
             })
             .collect();
         let universe = Universe::build(feeds, unix_ms());
-        let by_market = universe
-            .rows
+        let mut ranks: HashMap<&str, Ranks> = HashMap::new();
+        for row in &universe.rows {
+            if let Some(volume) = row.usd_volume.value {
+                ranks
+                    .entry(&universe.feed(row).scope.exchange)
+                    .or_default()
+                    .insert(universe.market(row).market_id.clone(), volume);
+            }
+        }
+        exchanges
             .iter()
-            .filter_map(|row| {
-                let volume = row.usd_volume.value?;
-                Some((universe.market(row).market_id.clone(), volume))
+            .map(|exchange| {
+                let standing = universe
+                    .feeds
+                    .iter()
+                    .filter(|feed| feed.scope.exchange == *exchange)
+                    .map(|feed| match (&feed.snapshot, &feed.error) {
+                        (None, None) => Standing::Awaited,
+                        (None, Some(_)) if !feed.absent() => Standing::Failed,
+                        _ => Standing::Complete,
+                    })
+                    .max()
+                    // None asked for yet: they are about to be.
+                    .unwrap_or(Standing::Awaited);
+                Self {
+                    exchange: exchange.clone(),
+                    standing,
+                    ranks: Rc::new(ranks.remove(exchange.as_str()).unwrap_or_default()),
+                }
+            })
+            .collect()
+    }
+}
+
+/// How long at least between two saves of the ranks, unless there is an
+/// exchange to save that the last one did not have.
+const SAVE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The volumes the exchanges' markets were last ranked by, kept so the next
+/// search has its order before any statistics answer: all of them for this
+/// run, each exchange's [`TOP_PER_EXCHANGE`] (what an empty search lists) in
+/// the app's storage for the next. An old one costs an order that is a
+/// little off until the user types, never a wrong figure: none is shown.
+#[derive(Default)]
+struct Remembered {
+    ranks: BTreeMap<String, Rc<Ranks>>,
+    /// When they were last saved this run (Unix ms), and how many exchanges.
+    saved: Option<(f64, usize)>,
+}
+
+impl Remembered {
+    /// What the last run saved.
+    fn load() -> Self {
+        let ranks = storage::load_market_ranks()
+            .into_iter()
+            .map(|(exchange, ranks)| {
+                let ranks = ranks.into_iter().map(|(id, volume)| (id, volume as f64));
+                (exchange, Rc::new(ranks.collect()))
             })
             .collect();
-        Self {
-            by_market,
-            awaited,
-            undiscovered,
+        Self { ranks, saved: None }
+    }
+
+    /// Takes over what markets are ranked by now. An exchange with nothing
+    /// to rank by keeps what it had.
+    fn learn(&mut self, volumes: &Volumes) {
+        for (exchange, ranks) in &volumes.ranked {
+            if !ranks.is_empty() {
+                self.ranks.insert(exchange.clone(), ranks.clone());
+            }
         }
     }
 
-    /// Statistics asked for have not all answered: more may be ranked soon.
-    pub fn pending(&self) -> bool {
-        self.undiscovered || !self.awaited.is_empty()
+    /// What is to be saved at `now_ms`, when it is time to.
+    fn due(&mut self, now_ms: f64) -> Option<BTreeMap<&str, BTreeMap<&str, u64>>> {
+        let recent = self.saved.is_some_and(|(at, exchanges)| {
+            let since = now_ms - at;
+            exchanges >= self.ranks.len()
+                && (0.0..SAVE_EVERY.as_secs_f64() * 1000.0).contains(&since)
+        });
+        if self.ranks.is_empty() || recent {
+            return None;
+        }
+        self.saved = Some((now_ms, self.ranks.len()));
+        Some(
+            self.ranks
+                .iter()
+                .map(|(exchange, ranks)| {
+                    let mut ranks: Vec<(&str, f64)> =
+                        ranks.iter().map(|(id, v)| (id.as_str(), *v)).collect();
+                    ranks.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+                    ranks.truncate(TOP_PER_EXCHANGE);
+                    let ranks = ranks.into_iter().map(|(id, v)| (id, v as u64));
+                    (exchange.as_str(), ranks.collect())
+                })
+                .collect(),
+        )
     }
+}
 
-    /// Whether `exchange`'s statistics are still on their way: its markets
-    /// cannot be ranked yet, but will be.
-    pub fn awaits(&self, exchange: &str) -> bool {
-        self.undiscovered || self.awaited.iter().any(|awaited| awaited == exchange)
-    }
+/// What a search of the [`Directory`] lists while its results show. What is
+/// typed decides the order ([`Directory::search`]); until something else is,
+/// whatever arrives (an exchange's volumes, a catalog) only adds rows below
+/// the ones listed, so none moves under the pointer or the keyboard's row.
+#[derive(Default)]
+pub struct Search {
+    /// What it was last made of: the text, the directory and the volumes.
+    by: Option<(String, Shared<Directory>, Volumes)>,
+    found: Rc<Vec<Rc<CatalogMarket>>>,
+}
 
-    /// `market`'s estimated 24h USD volume, when it has one.
-    pub fn of_market(&self, market: &CatalogMarket) -> Option<f64> {
-        let id = market.selection.market_id.as_deref()?;
-        self.by_market.get(id).copied()
+impl Search {
+    /// Follows what is `typed`, the `directory` and the `latest` volumes;
+    /// what it lists now, when that changed.
+    pub fn follow(
+        &mut self,
+        typed: &str,
+        directory: &Shared<Directory>,
+        latest: &Volumes,
+    ) -> Option<Rc<Vec<Rc<CatalogMarket>>>> {
+        match &mut self.by {
+            Some((searched, held, volumes)) if searched == typed => {
+                if !volumes.complete(latest) && held == directory {
+                    return None;
+                }
+                held.clone_from(directory);
+                let found = directory.0.search(volumes, typed);
+                self.found = Rc::new(below(&self.found, found));
+            }
+            by => {
+                self.found = Rc::new(directory.0.search(latest, typed));
+                *by = Some((typed.to_owned(), directory.clone(), latest.clone()));
+            }
+        }
+        Some(self.found.clone())
     }
+}
 
-    /// No market has a volume (yet).
-    pub fn is_empty(&self) -> bool {
-        self.by_market.is_empty()
-    }
+/// `listed` in its order, each market as `found` has it now (one no longer
+/// found stays until the next search), then the rest of `found`.
+fn below(listed: &[Rc<CatalogMarket>], found: Vec<Rc<CatalogMarket>>) -> Vec<Rc<CatalogMarket>> {
+    let key = |market: &Rc<CatalogMarket>| (market.selection.exchange.clone(), market.key.clone());
+    let held: HashSet<_> = listed.iter().map(key).collect();
+    let (now, new): (Vec<_>, Vec<_>) = found.into_iter().partition(|m| held.contains(&key(m)));
+    let now: HashMap<_, _> = now
+        .into_iter()
+        .map(|market| (key(&market), market))
+        .collect();
+    listed
+        .iter()
+        .map(|market| now.get(&key(market)).unwrap_or(market).clone())
+        .chain(new)
+        .collect()
 }
 
 /// One catalog scope's watch: its exchange and its query's state.
@@ -580,12 +794,42 @@ impl Running {
                     .collect::<Vec<_>>()
             })
         });
-        let volumes = computed(move || {
-            // Ranking before the capabilities say which scopes to ask for.
-            let undiscovered = ranking.get()
-                && document.with(Option::is_none)
-                && discovery_error.with(Option::is_none);
-            inputs.with(|inputs| Shared::new(Volumes::of(inputs, undiscovered)))
+        // The exchanges to rank, known before their statistics are asked for:
+        // one is awaited from the first moment, never taken for one without.
+        let exchanges = computed(move || {
+            let mut exchanges: Vec<String> = match (document.get(), ranking.get()) {
+                (Some(document), true) => {
+                    stats_scopes(&document.0, &[Product::Perp], &StatsFieldName::ALL)
+                        .into_iter()
+                        .map(|scope| scope.exchange)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            exchanges.sort();
+            exchanges.dedup();
+            exchanges
+        });
+        let answers = computed(move || {
+            exchanges
+                .with(|exchanges| inputs.with(|inputs| Shared::new(Answer::all(exchanges, inputs))))
+        });
+        let remembered = Rc::new(RefCell::new(Remembered::load()));
+        let volumes = {
+            let remembered = remembered.clone();
+            computed(move || {
+                answers.with(|answers| Shared::new(Volumes::of(&answers.0, &remembered.borrow())))
+            })
+        };
+        effect(move || {
+            volumes.with(|volumes| remembered.borrow_mut().learn(&volumes.0));
+            // Saved when the ranking ends, not while the user reads by it.
+            if !ranking.get()
+                && let Some(ranks) = remembered.borrow_mut().due(unix_ms())
+                && let Err(error) = storage::save_market_ranks(&ranks)
+            {
+                log::warn!("Lattice: unable to save the markets' ranks: {error}");
+            }
         });
 
         Self {
@@ -794,11 +1038,15 @@ mod tests {
         Directory::of(Some(Rc::new(Capabilities::default())), None, got)
     }
 
+    /// The volumes `known`, by catalog id (`bybit:perp:BTCUSDT`).
     fn volumes(known: &[(String, f64)]) -> Volumes {
-        Volumes {
-            by_market: known.iter().cloned().collect(),
-            ..Volumes::default()
+        let mut volumes = Volumes::default();
+        for (id, volume) in known {
+            let exchange = id.split(':').next().unwrap_or_default().to_owned();
+            let ranks = volumes.ranked.entry(exchange).or_default();
+            Rc::make_mut(ranks).insert(id.clone(), *volume);
         }
+        volumes
     }
 
     /// What a search listed, as `exchange PAIR TYPE`.
@@ -908,11 +1156,6 @@ mod tests {
             ["hyperliquid BTC/USDC PERP", "hyperliquid BTC/USDC SPOT"]
         );
         assert_eq!(directory.search(&awaiting, "c0").len(), 10);
-        let undiscovered = Volumes {
-            undiscovered: true,
-            ..Volumes::default()
-        };
-        assert!(directory.search(&undiscovered, "").is_empty());
     }
 
     #[test]
@@ -1012,6 +1255,177 @@ mod tests {
         assert_eq!(
             listed(&directory.search(&none, "btc usdc")),
             ["bybit BTC/USDC PERP", "hyperliquid BTC/USDC PERP"]
+        );
+    }
+
+    fn answer(exchange: &str, standing: Standing, known: &[(&str, f64)]) -> Answer {
+        let ranks = known.iter().map(|(id, volume)| ((*id).to_owned(), *volume));
+        Answer {
+            exchange: exchange.to_owned(),
+            standing,
+            ranks: Rc::new(ranks.collect()),
+        }
+    }
+
+    /// What `volumes` ranks `exchange`'s markets by, sorted by id.
+    fn ranks(volumes: &Volumes, exchange: &str) -> Vec<(String, f64)> {
+        let ranks = volumes.ranked.get(exchange);
+        let mut ranks: Vec<_> = ranks
+            .map(|ranks| ranks.iter().map(|(id, v)| (id.clone(), *v)).collect())
+            .unwrap_or_default();
+        ranks.sort_by(|a, b| a.0.cmp(&b.0));
+        ranks
+    }
+
+    #[test]
+    fn an_exchange_ranks_as_it_last_did_until_its_statistics_answer() {
+        let mut remembered = Remembered::default();
+        let first = [
+            answer("bybit", Standing::Complete, &[("a", 1.0), ("b", 2.0)]),
+            answer("aster", Standing::Awaited, &[]),
+        ];
+        let volumes = Volumes::of(&first, &remembered);
+        assert!(volumes.pending() && volumes.awaits("aster") && !volumes.awaits("bybit"));
+        remembered.learn(&volumes);
+
+        // Asked again: what is remembered stands in, over what has come of
+        // it, and an exchange never ranked is still awaited.
+        for standing in [Standing::Awaited, Standing::Failed] {
+            let again = [
+                answer("bybit", standing, &[("b", 3.0)]),
+                answer("aster", Standing::Awaited, &[]),
+            ];
+            let volumes = Volumes::of(&again, &remembered);
+            assert!(!volumes.awaits("bybit") && volumes.awaits("aster"));
+            assert_eq!(
+                ranks(&volumes, "bybit"),
+                [("a".to_owned(), 1.0), ("b".to_owned(), 3.0)]
+            );
+        }
+        // An exchange that failed and was never ranked is listed unranked,
+        // which is nothing to remember.
+        let failed = Volumes::of(&[answer("aster", Standing::Failed, &[])], &remembered);
+        assert!(!failed.awaits("aster"));
+        remembered.learn(&failed);
+        assert!(!remembered.ranks.contains_key("aster"));
+
+        // Answered whole, only the new volumes count.
+        let whole = [answer("bybit", Standing::Complete, &[("b", 4.0)])];
+        let volumes = Volumes::of(&whole, &remembered);
+        assert_eq!(ranks(&volumes, "bybit"), [("b".to_owned(), 4.0)]);
+    }
+
+    #[test]
+    fn the_ranks_are_saved_small_and_rarely() {
+        let hour = SAVE_EVERY.as_secs_f64() * 1000.0;
+        let ids: Vec<String> = (0..60).map(|n| format!("m{n:02}")).collect();
+        let known: Vec<(&str, f64)> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| (id.as_str(), n as f64 + 0.5))
+            .collect();
+        let mut remembered = Remembered::default();
+        assert!(remembered.due(0.0).is_none(), "nothing to save");
+        remembered.learn(&Volumes::of(
+            &[answer("bybit", Standing::Complete, &known)],
+            &Remembered::default(),
+        ));
+
+        // The markets an empty search lists, their volumes whole dollars.
+        let saved = remembered.due(1000.0).expect("the first save");
+        assert_eq!(saved["bybit"].len(), TOP_PER_EXCHANGE);
+        assert_eq!(saved["bybit"]["m59"], 59);
+        assert_eq!(saved["bybit"]["m35"], 35);
+
+        // Once an hour, or when another exchange is known; a clock set back
+        // does not hold it off.
+        assert!(remembered.due(hour).is_none());
+        assert!(remembered.due(hour + 1000.0).is_some());
+        remembered.learn(&Volumes::of(
+            &[answer("aster", Standing::Complete, &[("x", 1.0)])],
+            &Remembered::default(),
+        ));
+        assert_eq!(remembered.due(hour + 2000.0).expect("a new one").len(), 2);
+        assert!(remembered.due(0.0).is_some());
+    }
+
+    #[test]
+    fn only_typing_moves_the_rows_a_search_lists() {
+        let bybit = got(
+            "bybit",
+            &[
+                row("bybit", "BTC", "USDT", "perp"),
+                row("bybit", "ETH", "USDT", "perp"),
+            ],
+        );
+        let hyperliquid = got("hyperliquid", &[row("hyperliquid", "BTC", "USDC", "perp")]);
+        let of = |got: &[Got]| Shared::new(directory(got));
+        let both = of(&[bybit.clone(), hyperliquid.clone()]);
+        let btc = (id("bybit", "BTC", "USDT", "perp"), 9.0);
+        let eth = (id("bybit", "ETH", "USDT", "perp"), 5.0);
+        let hype = (id("hyperliquid", "BTC", "USDC", "perp"), 30.0);
+
+        // The first run ever: exchanges appear as they answer, each below
+        // those already there, however much it trades.
+        let mut search = Search::default();
+        let awaited = |awaited: &[&str], known: &[(String, f64)]| Volumes {
+            awaited: awaited.iter().map(|id| (*id).to_owned()).collect(),
+            ..volumes(known)
+        };
+        let none = awaited(&["bybit", "hyperliquid"], &[]);
+        assert!(search.follow("", &both, &none).unwrap().is_empty());
+        let one = awaited(&["hyperliquid"], &[btc.clone(), eth.clone()]);
+        let found = search.follow("", &both, &one).unwrap();
+        assert_eq!(
+            listed(&found),
+            ["bybit BTC/USDT PERP", "bybit ETH/USDT PERP"]
+        );
+        let all = volumes(&[btc.clone(), eth.clone(), hype.clone()]);
+        let found = search.follow("", &both, &all).unwrap();
+        assert_eq!(
+            listed(&found),
+            [
+                "bybit BTC/USDT PERP",
+                "bybit ETH/USDT PERP",
+                "hyperliquid BTC/USDC PERP",
+            ]
+        );
+
+        // Volumes that change the order wait for the user.
+        let moved = volumes(&[(btc.0.clone(), 1.0), eth.clone(), hype.clone()]);
+        assert!(search.follow("", &both, &moved).is_none());
+        // So does a catalog: what it adds goes below, and what it no longer
+        // lists stays.
+        let changed = of(&[
+            got(
+                "bybit",
+                &[
+                    row("bybit", "AAA", "USDT", "perp"),
+                    row("bybit", "ETH", "USDT", "perp"),
+                ],
+            ),
+            hyperliquid,
+        ]);
+        let found = search.follow("", &changed, &moved).unwrap();
+        assert_eq!(
+            listed(&found),
+            [
+                "bybit BTC/USDT PERP",
+                "bybit ETH/USDT PERP",
+                "hyperliquid BTC/USDC PERP",
+                "bybit AAA/USDT PERP",
+            ]
+        );
+
+        // Typing takes everything into account.
+        let found = search.follow("usd", &changed, &moved).unwrap();
+        assert_eq!(
+            listed(&found),
+            [
+                "hyperliquid BTC/USDC PERP",
+                "bybit ETH/USDT PERP",
+                "bybit AAA/USDT PERP",
+            ]
         );
     }
 }
