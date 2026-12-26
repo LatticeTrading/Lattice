@@ -11,6 +11,13 @@
 //! - [`Queries::get`] awaits the value once: a fresh cached value at once,
 //!   else the request in flight, else a new one.
 //!
+//! What a stream brings may also be only a part of the value
+//! ([`Queries::supply_part`]), or a part may be had long before the rest:
+//! watchers get it, said to be a part ([`QueryState::partial`]), and the key
+//! is fetched as one with no value is until a fetch brings all of it. A
+//! fetch that takes in what was supplied while it was out
+//! ([`QuerySpec::takes_in_supplies`]) is never dropped for it.
+//!
 //! A fetch that waits for its API's [`RateBudget`](super::RateBudget) waits
 //! as long as the keenest of those who want its value may
 //! ([`QuerySpec::urgency`]): when somebody more urgent comes to want a value
@@ -82,6 +89,7 @@ pub struct QuerySpec<T> {
     refresh: Option<Duration>,
     fresh_for: Option<Duration>,
     urgency: Urgency,
+    takes_in_supplies: bool,
     subject: Option<Subject>,
 }
 
@@ -93,6 +101,7 @@ impl<T> Clone for QuerySpec<T> {
             refresh: self.refresh,
             fresh_for: self.fresh_for,
             urgency: self.urgency,
+            takes_in_supplies: self.takes_in_supplies,
             subject: self.subject.clone(),
         }
     }
@@ -124,6 +133,7 @@ impl<T: 'static> QuerySpec<T> {
             refresh: None,
             fresh_for: None,
             urgency: Urgency::default(),
+            takes_in_supplies: false,
             subject: None,
         }
     }
@@ -149,6 +159,15 @@ impl<T: 'static> QuerySpec<T> {
     #[must_use]
     pub fn urgency(mut self, urgency: Urgency) -> Self {
         self.urgency = urgency;
+        self
+    }
+
+    /// Says that the fetch joins what it brings to the value the hub holds
+    /// as it finishes ([`Queries::cached`]), what was supplied while it was
+    /// out included: it is then the newest there is, and is kept.
+    #[must_use]
+    pub fn takes_in_supplies(mut self) -> Self {
+        self.takes_in_supplies = true;
         self
     }
 
@@ -194,6 +213,9 @@ pub struct QueryState<T> {
     pub updated_at_ms: Option<f64>,
     /// Whether a fetch is in flight.
     pub fetching: bool,
+    /// Whether `data` is only a part of the value, the rest being on its
+    /// way: right as far as it goes, and not what anything adds up to.
+    pub partial: bool,
 }
 
 impl<T> QueryState<T> {
@@ -210,6 +232,7 @@ impl<T> Clone for QueryState<T> {
             error: self.error.clone(),
             updated_at_ms: self.updated_at_ms,
             fetching: self.fetching,
+            partial: self.partial,
         }
     }
 }
@@ -221,6 +244,7 @@ impl<T> Default for QueryState<T> {
             error: None,
             updated_at_ms: None,
             fetching: false,
+            partial: false,
         }
     }
 }
@@ -237,6 +261,7 @@ impl<T> PartialEq for QueryState<T> {
             && self.error == other.error
             && self.updated_at_ms == other.updated_at_ms
             && self.fetching == other.fetching
+            && self.partial == other.partial
     }
 }
 
@@ -253,6 +278,7 @@ impl<T: 'static> QueryState<T> {
             error,
             updated_at_ms: snapshot.updated_at_ms,
             fetching: snapshot.fetching,
+            partial: snapshot.partial,
         }
     }
 }
@@ -264,6 +290,7 @@ struct Snapshot {
     error: Option<ApiError>,
     updated_at_ms: Option<f64>,
     fetching: bool,
+    partial: bool,
 }
 
 fn typed<T: 'static>(data: Erased, key: &str) -> Result<Rc<T>, ApiError> {
@@ -333,6 +360,10 @@ struct Entry {
     /// What the connection panel calls it.
     subject: Subject,
     data: Option<Erased>,
+    /// Whether `data` is only a part of the value.
+    partial: bool,
+    /// Whether a fetch takes in what was supplied while it was out.
+    takes_in_supplies: bool,
     error: Option<ApiError>,
     /// The latest fetch's error and when it failed, as the panel shows it.
     failure: Option<Failure>,
@@ -365,11 +396,13 @@ struct Watcher {
 }
 
 impl Entry {
-    fn new(fetch: Fetcher, subject: Subject) -> Self {
+    fn new<T: 'static>(spec: &QuerySpec<T>) -> Self {
         Self {
-            fetch,
-            subject,
+            fetch: spec.erased(),
+            subject: spec.named(),
             data: None,
+            partial: false,
+            takes_in_supplies: spec.takes_in_supplies,
             error: None,
             failure: None,
             updated_at: None,
@@ -393,11 +426,12 @@ impl Entry {
             error: self.error.clone(),
             updated_at_ms: self.updated_at_ms,
             fetching: self.in_flight.is_some(),
+            partial: self.partial,
         }
     }
 
     fn is_fresh(&self, age: Duration, now: Instant) -> bool {
-        self.data.is_some() && self.updated_at.is_some_and(|at| at + age > now)
+        self.data.is_some() && !self.partial && self.updated_at.is_some_and(|at| at + age > now)
     }
 
     /// The shortest interval any watcher asked for.
@@ -470,7 +504,7 @@ impl Queries {
             let mut entries = core.entries.borrow_mut();
             let entry = entries
                 .entry(spec.key.clone())
-                .or_insert_with(|| Entry::new(spec.erased(), spec.named()));
+                .or_insert_with(|| Entry::new(&spec));
             entry.watchers.push(Watcher {
                 id,
                 refresh: spec.refresh,
@@ -527,7 +561,7 @@ impl Queries {
             let mut entries = core.entries.borrow_mut();
             let entry = entries
                 .entry(spec.key.clone())
-                .or_insert_with(|| Entry::new(spec.erased(), spec.named()));
+                .or_insert_with(|| Entry::new(&spec));
             if entry.is_fresh(spec.freshness(), now())
                 && let Some(data) = &entry.data
             {
@@ -603,6 +637,7 @@ impl Queries {
             let changed = entry.failures > 0 || entry.data.is_none();
             let at = now();
             entry.data = Some(Rc::new(value) as Erased);
+            entry.partial = false;
             entry.error = None;
             entry.failure = None;
             entry.failures = 0;
@@ -619,6 +654,37 @@ impl Queries {
             core.publish();
         }
         true
+    }
+
+    /// Gives `key` the part `value` of its value, the rest of which a fetch
+    /// is to bring: watchers get it as that ([`QueryState::partial`]), in
+    /// place of the value they had, if any (one found to miss something).
+    /// It is no fetch's answer: the fetch in flight goes on, and a failed
+    /// one is tried again as for a key with no value. `false`, and nothing
+    /// kept, for a key nobody has asked for.
+    pub fn supply_part<T: 'static>(&self, key: &str, value: T) -> bool {
+        let core = &self.0;
+        let first = {
+            let mut entries = core.entries.borrow_mut();
+            let Some(entry) = entries.get_mut(key) else {
+                return false;
+            };
+            entry.partial = true;
+            entry.updated_at_ms = Some(unix_ms());
+            entry.data.replace(Rc::new(value) as Erased).is_none()
+        };
+        core.notify(key);
+        if first {
+            core.publish();
+        }
+        true
+    }
+
+    /// Whether what is held of `key` is only a part of its value
+    /// ([`Self::supply_part`]).
+    pub fn is_partial(&self, key: &str) -> bool {
+        let entries = self.0.entries.borrow();
+        entries.get(key).is_some_and(|entry| entry.partial)
     }
 
     /// The hub in full, as it stands now: its report, and every watched
@@ -727,10 +793,11 @@ impl Core {
             match result {
                 // A value was supplied while this fetch was out: it is the
                 // newer one, whatever the fetch came back with.
-                _ if std::mem::take(&mut entry.superseded) => {}
+                _ if std::mem::take(&mut entry.superseded) && !entry.takes_in_supplies => {}
                 Ok(value) => {
                     entry.settled_at = Some(at);
                     entry.data = Some(value);
+                    entry.partial = false;
                     entry.error = None;
                     entry.failure = None;
                     entry.failures = 0;
@@ -849,7 +916,7 @@ impl Core {
         Some(match entry.settled_at {
             None => now(),
             // Nothing to show yet: retry sooner, backing off to the interval.
-            Some(at) if entry.data.is_none() && entry.failures > 0 => {
+            Some(at) if (entry.data.is_none() || entry.partial) && entry.failures > 0 => {
                 let backoff = FIRST_RETRY.saturating_mul(1 << (entry.failures - 1).min(16));
                 at + backoff.min(interval)
             }

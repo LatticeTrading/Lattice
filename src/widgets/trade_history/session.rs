@@ -103,6 +103,9 @@ pub(super) struct Totals {
     /// How many trades were reported, and how many the table lists.
     pub count: usize,
     pub listed: usize,
+    /// Whether older ones are still on their way, so that nothing here is
+    /// final.
+    pub filling: bool,
     /// When the oldest was, in Unix milliseconds.
     pub since_ms: Option<f64>,
     pub volume: String,
@@ -126,6 +129,7 @@ impl Totals {
             return Self {
                 count: 0,
                 listed: 0,
+                filling: false,
                 since_ms: None,
                 volume: NONE.to_owned(),
                 fees: NONE.to_owned(),
@@ -144,6 +148,7 @@ impl Totals {
         Self {
             count: fills.len(),
             listed: fills.len().min(MAX_ROWS),
+            filling: false,
             since_ms: fills.iter().map(|fill| fill.time_ms).min_by(f64::total_cmp),
             volume: format::usd(volume),
             fees: format::usd(fees),
@@ -232,7 +237,10 @@ impl TradeHistorySession {
                         .as_ref()
                         .map(|arrived| arrived.iter().map(|(_, fills)| &**fills).collect());
                     rows.set(Shared::new(rows_of_all(&parts)));
-                    totals.set(Totals::of_all(all.as_deref()));
+                    totals.set(Totals {
+                        filling: reports.filling(),
+                        ..Totals::of_all(all.as_deref())
+                    });
                 });
             });
         }

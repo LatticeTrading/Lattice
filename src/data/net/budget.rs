@@ -284,6 +284,12 @@ impl RateBudget {
         .await
     }
 
+    /// Whether a request of `weight` as urgent as `pace` says would be sent
+    /// now ([`Self::spend_at`]).
+    pub fn has_room(&self, weight: u32, pace: &Pace) -> bool {
+        self.used().saturating_add(weight) <= self.room(pace.urgency())
+    }
+
     /// Counts `weight` as spent whether or not the window has room for it:
     /// what is sent at once.
     pub fn charge(&self, weight: u32) {

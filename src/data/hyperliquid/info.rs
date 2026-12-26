@@ -20,7 +20,7 @@ use crate::data::net::{ApiError, Pace, QuerySpec, Subject, canonical_json};
 
 /// The endpoint every [`Info`] request is posted to.
 const PATH: &str = "/info";
-/// The most fills [`Info::UserFills`] is answered with.
+/// The most fills a request for them is answered with.
 pub(super) const MOST_FILLS: usize = 2000;
 
 /// One request of the info endpoint, which serializes as its body.
@@ -56,6 +56,16 @@ pub enum Info {
         #[serde(rename = "aggregateByTime")]
         aggregate_by_time: bool,
     },
+    /// A user's fills from a time on, oldest first ([`MOST_FILLS`] at most,
+    /// the oldest).
+    UserFillsByTime {
+        user: String,
+        #[serde(rename = "aggregateByTime")]
+        aggregate_by_time: bool,
+        /// Inclusive, in Unix milliseconds.
+        #[serde(rename = "startTime")]
+        start_time: u64,
+    },
     /// The perpetuals of Hyperliquid's own dex: each one's name, the
     /// decimal places of its sizes and its most leverage, in the order
     /// that numbers them.
@@ -88,6 +98,7 @@ impl Info {
             | Self::UserVaultEquities { .. }
             | Self::UserFees { .. }
             | Self::UserFills { .. }
+            | Self::UserFillsByTime { .. }
             | Self::Meta
             | Self::FrontendOpenOrders { .. }
             | Self::ExtraAgents { .. }
@@ -99,7 +110,9 @@ impl Info {
     /// items: 1 for every 20 a list request returns, nothing for the rest.
     pub fn item_weight(&self, items: usize) -> u32 {
         match self {
-            Self::UserFills { .. } => u32::try_from(items / 20).unwrap_or(u32::MAX),
+            Self::UserFills { .. } | Self::UserFillsByTime { .. } => {
+                u32::try_from(items / 20).unwrap_or(u32::MAX)
+            }
             _ => 0,
         }
     }
@@ -108,7 +121,7 @@ impl Info {
     /// as many items as it returns.
     pub fn most_item_weight(&self) -> u32 {
         match self {
-            Self::UserFills { .. } => self.item_weight(MOST_FILLS),
+            Self::UserFills { .. } | Self::UserFillsByTime { .. } => self.item_weight(MOST_FILLS),
             _ => 0,
         }
     }
@@ -136,7 +149,7 @@ impl Api {
     /// returned ([`Info::item_weight`]): `items` counts a reply's. The most
     /// they may weigh is held from before the request is sent, so that many
     /// sent at once cannot come to more than the budget together.
-    async fn info_list<T: DeserializeOwned>(
+    pub(super) async fn info_list<T: DeserializeOwned>(
         &self,
         request: &Info,
         pace: &Pace,
@@ -171,35 +184,12 @@ impl Hyperliquid {
         R: DeserializeOwned + 'static,
         T: 'static,
     {
-        self.info_list_query(request, refresh, subject, |_: &R| 0, decode)
-    }
-
-    /// [`Self::info_query`] for a request Hyperliquid also charges per item
-    /// returned ([`Info::item_weight`]): `items` counts a reply's.
-    pub(super) fn info_list_query<R, T>(
-        &self,
-        request: Info,
-        refresh: Duration,
-        subject: Subject,
-        items: impl Fn(&R) -> usize + 'static,
-        decode: impl Fn(R) -> T + 'static,
-    ) -> QuerySpec<T>
-    where
-        R: DeserializeOwned + 'static,
-        T: 'static,
-    {
         let api = self.api.clone();
         let key = request.key();
-        let (items, decode) = (Rc::new(items), Rc::new(decode));
+        let decode = Rc::new(decode);
         QuerySpec::paced(key, move |pace| {
-            let (api, request) = (api.clone(), request.clone());
-            let (items, decode) = (items.clone(), decode.clone());
-            async move {
-                let reply = api
-                    .info_list::<R>(&request, &pace, |reply| items(reply))
-                    .await?;
-                Ok(decode(reply))
-            }
+            let (api, request, decode) = (api.clone(), request.clone(), decode.clone());
+            async move { Ok(decode(api.info::<R>(&request, &pace).await?)) }
         })
         .refresh_every(refresh)
         .subject(subject)

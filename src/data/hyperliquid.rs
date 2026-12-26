@@ -40,8 +40,8 @@
 //! - What it reports of an account, each from one request: its perpetuals
 //!   ([`perps`]), its token balances ([`spot`]), its history
 //!   ([`performance`]), what it has staked and in vaults ([`staking`]) and
-//!   what it pays to trade ([`fees`]), its latest trades ([`fills`]); and,
-//!   for every account, what the
+//!   what it pays to trade ([`fees`]), its latest trades ([`fills`], kept
+//!   up to date by [`history`]); and, for every account, what the
 //!   tokens are worth ([`prices`]). [`accounts`] gives them to the app in the
 //!   portfolio's shapes ([`AccountSource`](super::portfolio::AccountSource)),
 //!   which is all the widgets know of Hyperliquid.
@@ -60,6 +60,7 @@ mod fees;
 mod fills;
 #[cfg(test)]
 mod flow;
+mod history;
 mod info;
 mod leverage;
 mod live;
@@ -216,6 +217,8 @@ pub struct Hyperliquid {
     socket: SharedSocket<stream::Protocol>,
     /// The accounts followed live ([`live`]) and the prices ([`pricing`]).
     feeds: FeedHubs,
+    /// What the accounts' trades are read with ([`history`]).
+    histories: Rc<history::Histories>,
 }
 
 /// What sends the requests: the HTTP client, and the budget each spends
@@ -262,14 +265,16 @@ impl Hyperliquid {
                 ..HttpOptions::default()
             },
         )?;
-        let socket = SharedSocket::with_transport(
-            stream::Protocol,
-            SocketConfig::new(config.socket_url()?),
-            config.transport.clone().unwrap_or_else(platform_transport),
-            status,
-            "hyperliquid.socket",
-            "Hyperliquid realtime",
-        );
+        let socket = |config_of: SocketConfig, id, label| {
+            let transport = config.transport.clone().unwrap_or_else(platform_transport);
+            SharedSocket::with_transport(stream::Protocol, config_of, transport, status, id, label)
+        };
+        let live = SocketConfig::new(config.socket_url()?);
+        let pages = SocketConfig {
+            // Read once: there is nobody to keep it for.
+            release_grace: Duration::ZERO,
+            ..live.clone()
+        };
         Ok(Self {
             api: Api {
                 http,
@@ -282,8 +287,13 @@ impl Hyperliquid {
             queries: Queries::new(status, "hyperliquid.queries", "Hyperliquid requests"),
             network: Network::of(&config.http_base),
             agents: Rc::default(),
-            socket,
+            socket: socket(live, "hyperliquid.socket", "Hyperliquid realtime"),
             feeds: FeedHubs::default(),
+            histories: Rc::new(history::Histories::new(socket(
+                pages,
+                "hyperliquid.pages",
+                "Hyperliquid latest trades",
+            ))),
         })
     }
 
@@ -303,10 +313,14 @@ impl Hyperliquid {
     }
 
     /// Its sources in full, as they stand now: the socket with every
-    /// topic followed, and the query hub with every watched request, each
-    /// with who wants it.
+    /// topic followed, the one the newest trades of accounts are read over,
+    /// and the query hub with every watched request, each with who wants it.
     pub fn sources(&self) -> Vec<SourceDetails> {
-        vec![self.socket.details(), self.queries.details()]
+        vec![
+            self.socket.details(),
+            self.histories.pages.details(),
+            self.queries.details(),
+        ]
     }
 
     /// Closes the socket and drops every query and the agent's key held
@@ -315,6 +329,7 @@ impl Hyperliquid {
     pub(crate) fn shutdown(&self) {
         self.agents.forget();
         self.socket.shutdown();
+        self.histories.pages.shutdown();
         self.queries.shutdown();
     }
 }

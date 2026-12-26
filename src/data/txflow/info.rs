@@ -81,8 +81,14 @@ pub enum Info {
     #[serde(rename = "uservaultequities")]
     UserVaultEquities { user: String },
     /// A user's latest perpetuals fills, newest first: `limit` of them,
-    /// which TxFlow caps at [`FILLS_LIMIT`].
-    UserFills { user: String, limit: u32 },
+    /// which TxFlow caps at [`FILLS_LIMIT`], none older than
+    /// `start_time_ms` (inclusive, in Unix milliseconds).
+    UserFills {
+        user: String,
+        limit: u32,
+        #[serde(rename = "startTimeMs", skip_serializing_if = "Option::is_none")]
+        start_time_ms: Option<u64>,
+    },
 }
 
 impl Info {
@@ -225,8 +231,18 @@ mod tests {
                 Info::UserFills {
                     user: USER.to_owned(),
                     limit: FILLS_LIMIT,
+                    start_time_ms: None,
                 },
                 json!({ "type": "userFills", "user": USER, "limit": 2000 }),
+            ),
+            (
+                Info::UserFills {
+                    user: USER.to_owned(),
+                    limit: FILLS_LIMIT,
+                    start_time_ms: Some(1_795_087_836_840),
+                },
+                json!({ "type": "userFills", "user": USER, "limit": 2000,
+                        "startTimeMs": 1_795_087_836_840_u64 }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&request).unwrap(), body);
@@ -238,6 +254,7 @@ mod tests {
         let request = Info::UserFills {
             user: USER.to_owned(),
             limit: 10,
+            start_time_ms: None,
         };
         assert_eq!(
             request.key(),

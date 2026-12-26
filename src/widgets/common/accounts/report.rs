@@ -86,6 +86,8 @@ struct Part<T> {
     account: Account,
     /// Its latest report, kept through later failures.
     data: Option<Rc<T>>,
+    /// Whether that is only a part of it, the rest being on its way.
+    partial: bool,
     standing: Standing,
 }
 
@@ -94,12 +96,13 @@ impl<T> Clone for Part<T> {
         Self {
             account: self.account.clone(),
             data: self.data.clone(),
+            partial: self.partial,
             standing: self.standing.clone(),
         }
     }
 }
 
-/// The same account, standing the same, with the very same report.
+/// The same account, standing the same, with the very same report, as whole.
 impl<T> PartialEq for Part<T> {
     fn eq(&self, other: &Self) -> bool {
         let same = match (&self.data, &other.data) {
@@ -107,7 +110,9 @@ impl<T> PartialEq for Part<T> {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
             _ => false,
         };
-        same && self.account == other.account && self.standing == other.standing
+        same && self.partial == other.partial
+            && self.account == other.account
+            && self.standing == other.standing
     }
 }
 
@@ -140,15 +145,23 @@ impl<T> Reports<T> {
         })
     }
 
+    /// Whether a report that has arrived is only a part of it, the rest
+    /// being on its way (tracked): what the widget adds up is not final.
+    pub fn filling(&self) -> bool {
+        self.parts
+            .with(|parts| parts.iter().any(|part| part.partial))
+    }
+
     /// Whether what shows is all there is to show: every account's report
-    /// has arrived or failed, and one at least has arrived (tracked). What
+    /// has arrived whole or failed, and one at least has arrived (tracked). What
     /// a widget says of having nothing (no positions, no trades) waits for
     /// it: accounts still on their way may have some.
     pub fn settled(&self) -> bool {
-        matches!(
-            self.standing.get(),
-            Standing::Ready | Standing::Stale(_) | Standing::Partial(_)
-        )
+        !self.filling()
+            && matches!(
+                self.standing.get(),
+                Standing::Ready | Standing::Stale(_) | Standing::Partial(_)
+            )
     }
 }
 
@@ -272,13 +285,15 @@ pub(crate) fn follow_all<T: 'static>(
             current
                 .iter()
                 .map(|(account, made)| {
-                    let (data, standing) = match made {
-                        Err(unavailable) => (None, Standing::Unavailable(*unavailable)),
-                        Ok(state) => state.with(|state| (state.data.clone(), Standing::of(state))),
+                    let (data, partial, standing) = match made {
+                        Err(unavailable) => (None, false, Standing::Unavailable(*unavailable)),
+                        Ok(state) => state
+                            .with(|state| (state.data.clone(), state.partial, Standing::of(state))),
                     };
                     Part {
                         account: account.clone(),
                         data,
+                        partial,
                         standing,
                     }
                 })
