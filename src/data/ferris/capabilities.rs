@@ -16,11 +16,16 @@
 
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
+use nsh_core::prelude::timer;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 use super::{Channel, Ferris, Operation};
 use crate::data::net::{ApiError, Kept, QuerySpec, Subject, Watch};
+
+/// How long the other requests that waited for the document let a chart's
+/// candles go ahead: long enough for them to take the open connection.
+const CANDLES_AHEAD: Duration = Duration::from_millis(5);
 
 /// The whole capabilities document.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -401,9 +406,14 @@ impl Ferris {
         if last.is_some_and(|document| !refused(&document)) {
             return false;
         }
-        self.capabilities()
-            .await
-            .is_ok_and(|document| refused(&document))
+        let known = self.capabilities().await;
+        // All that waited go now, a chart's candles first: the connection the
+        // capabilities came by is free, and one of its own takes another
+        // several round trips to open.
+        if requirement != Requirement::snapshot(Operation::FetchOhlcv) {
+            timer(CANDLES_AHEAD).await;
+        }
+        known.is_ok_and(|document| refused(&document))
     }
 
     /// Watches the capabilities (refreshed while watched).

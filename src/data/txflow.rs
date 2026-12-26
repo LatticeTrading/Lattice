@@ -133,6 +133,7 @@ impl TxFlow {
                 timeout: config.request_timeout,
                 headers: vec![("x-api-version".to_owned(), API_VERSION.to_owned())],
                 decode_error,
+                ..HttpOptions::default()
             },
         )?;
         Ok(Self {

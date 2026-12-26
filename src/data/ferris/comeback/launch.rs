@@ -451,7 +451,7 @@ fn whatever_is_wrong_with_the_files_the_launch_is_a_first_one() {
     comes(&mut app, "taken 1600");
     comes_later(&mut app, "markets BTC.");
     drop(app);
-    assert_eq!(cache.files().len(), 3);
+    assert_eq!(cache.files().len(), 4);
     for (nth, file) in cache.files().into_iter().enumerate() {
         let mut entry = fs::read(&file).unwrap();
         match nth {
@@ -499,7 +499,8 @@ fn nothing_is_kept_but_capabilities_catalogs_and_closed_candles() {
     kinds.dedup();
     assert!(
         kinds.iter().all(|kind| {
-            ["candles", "capabilities", "ferris:fetchMarkets:"].contains(&kind.as_str())
+            // And whether the line was quick, which is nothing of the market.
+            ["candles", "capabilities", "ferris:fetchMarkets:", "line"].contains(&kind.as_str())
         }),
         "{kinds:?}"
     );
