@@ -361,6 +361,7 @@ fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
     let tab = tab.clone();
     let columns = Columns {
         columns: &Column::ALL,
+        shows: None,
         rows: computed(move || board.with(|board| Shared::new(board.0.rows.clone()))),
         key: |row: &Opportunity| row.key().into(),
         template: Rc::new(move || board.with(|board| tracks(&board.0.rows))),
@@ -378,7 +379,9 @@ fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
         title_height: TITLE_HEIGHT,
         // The view says why there is no row, and shows no table then.
         empty: view(),
-        ends: None,
+        above: None,
+        below: None,
+        untitled: false,
     }
     .view()
 }

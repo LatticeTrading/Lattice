@@ -1,4 +1,5 @@
 use super::*;
+use crate::data::ferris::FerrisConfig;
 use nsh_engine::EngineConfig;
 use nsh_testing::{DragOptions, Headless};
 
@@ -723,4 +724,89 @@ fn wheel(app: &mut Headless, test_id: &str, delta: WheelDelta) {
         EventPayload::Wheel(event),
     );
     app.wait(std::time::Duration::from_millis(100)).unwrap();
+}
+
+/// Two pages of one widget each, with a button for either, and one to
+/// say whether each widget is visible as the data services see it.
+#[component]
+fn TwoPages() -> impl IntoElement {
+    let services = DataServices::provide_with(FerrisConfig {
+        http_base: "https://ferris.test".to_owned(),
+        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+        ..FerrisConfig::production()
+    });
+    provide_context(crate::shell::clock::Clock::restore());
+    let mut saved = StoredWorkspace::default();
+    normalize(&mut saved);
+    super::spawn(&mut saved, WidgetKind::FearGreed);
+    add_page(&mut saved);
+    super::spawn(&mut saved, WidgetKind::FearGreed);
+    select_page(&mut saved, 1);
+    let widgets = [0, 1].map(|page: usize| saved.pages[page].grid.layouts[4][0].tabs[0].widget);
+    let state = signal(saved);
+    let sessions = services.sessions.clone();
+    let go = |to: usize| {
+        crate::ui::button(format!("page {to}"), crate::ui::Tone::Normal)
+            .on_press(move || state.update(|state| select_page(state, to)))
+    };
+    let seen = signal(String::new());
+    let look = crate::ui::button("look", crate::ui::Tone::Normal).on_press(move || {
+        let visible = widgets.map(|widget| sessions.is_visible(widget));
+        seen.set(format!("visible {visible:?}"));
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(view().h(px(32.0)).flex_none().flex_row().child(go(1)))
+        .child(view().h(px(32.0)).flex_none().flex_row().child(go(2)))
+        .child(view().h(px(32.0)).flex_none().flex_row().child(look))
+        .child(text(move || seen.get()))
+        .child(workspace(state, Picker::new()))
+}
+
+#[test]
+fn a_page_left_a_moment_ago_shows_as_it_was_and_does_nothing_meanwhile() {
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(px(WIDTH + 16.0), px(800.0)),
+        clock,
+        ..EngineConfig::new(nsh_testing::windowed_root::<TwoPages>())
+    })
+    .unwrap();
+    app.wait_for("page 1").unwrap();
+    app.press("look").unwrap();
+    app.wait_for("visible [Some(true), None]").unwrap();
+    let first = node(&app, "pane-1");
+    // The gear's panel goes with the page.
+    app.press("id:pane-settings-1").unwrap();
+    app.wait_for("id:fear-greed-settings").unwrap();
+
+    app.press("page 2").unwrap();
+    app.press("look").unwrap();
+    app.wait_for("visible [Some(false), Some(true)]").unwrap();
+    let shown = |app: &Headless| {
+        let nodes = app.screen().layout_nodes().into_iter();
+        let panes = nodes.filter(|node| node.test_id.as_deref() == Some("pane-1"));
+        panes.filter(|node| node.bounds.size.width.0 > 0.0).count()
+    };
+    assert_eq!(shown(&app), 1);
+    app.run_for(kept::KEPT_FOR / 2).unwrap();
+    app.press("page 1").unwrap();
+    app.press("look").unwrap();
+    app.wait_for("visible [Some(true), Some(false)]").unwrap();
+    assert_eq!(node(&app, "pane-1"), first);
+    assert_eq!(shown(&app), 1);
+    let mut left = app.screen().layout_nodes().into_iter();
+    assert!(left.all(|node| node.test_id.as_deref() != Some("fear-greed-settings")));
+
+    // Left for longer, it is made again.
+    app.press("page 2").unwrap();
+    app.run_for(kept::KEPT_FOR + std::time::Duration::from_secs(1))
+        .unwrap();
+    app.press("look").unwrap();
+    app.wait_for("visible [Some(false), Some(true)]").unwrap();
+    app.press("page 1").unwrap();
+    app.press("look").unwrap();
+    app.wait_for("visible [Some(true), Some(false)]").unwrap();
+    assert_ne!(node(&app, "pane-1"), first);
 }

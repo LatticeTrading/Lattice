@@ -12,8 +12,9 @@
 //! drags (every pointer sample), resizes and breakpoint changes therefore
 //! keep every widget's view. Each content view attaches to its widget's
 //! data session ([`crate::data::Sessions`]), visible while its tab is the
-//! active one; other pages are not mounted, so their widgets' sessions keep
-//! their data with no view attached.
+//! active one. The page shown before is kept mounted for a while, hidden
+//! and with its widgets not visible (`layout/kept.rs`); other pages are not
+//! mounted, so their widgets' sessions keep their data with no view attached.
 //!
 //! A widget's view also gets its tab ([`TabHandle`], which the widgets'
 //! host makes its kind's `TabContext` of): the settings saved in the tab
@@ -29,6 +30,7 @@
 //! made again there, attached to the session it had.
 
 mod grid;
+mod kept;
 mod tab_drag;
 pub(crate) mod templates;
 #[cfg(test)]
@@ -427,25 +429,35 @@ pub(crate) fn workspace(workspace: Signal<StoredWorkspace>, picker: Picker) -> i
         let width = width.get();
         column_step(width, columns(breakpoint(width)))
     });
-    // The panes on screen, with their page: a pane id is unique only within
-    // its page, so the page is part of the row key.
+    let breakpoint = computed(move || breakpoint(width.get()));
+    let kept = kept::kept_page(workspace, breakpoint);
+    // The panes on screen, and the kept page's, with their page: a pane id is
+    // unique only within its page, so the page is part of the row key.
     let panes = computed(move || {
         let saved = workspace.get();
         let width = width.get();
         let page = saved.active_page_id;
-        drag_state
+        let shown = drag_state
             .get()
             .filter(|drag| drag.valid(&saved, width))
             .map(|drag| drag.preview)
-            .unwrap_or_else(|| active_grid(&saved).layouts[breakpoint(width)].clone())
+            .unwrap_or_else(|| active_grid(&saved).layouts[breakpoint.get()].clone())
             .into_iter()
-            .map(|pane| (page, pane))
-            .collect::<Vec<_>>()
+            .map(|pane| (page, pane));
+        let mut panes: Vec<_> = shown.collect();
+        if let Some(kept) = kept.get() {
+            panes.extend(kept.panes.into_iter().map(|pane| (kept.id, pane)));
+        }
+        // Wherever a page's panes were, they stay as another is shown.
+        panes.sort_by_key(|(page, _)| *page);
+        panes
     });
     let height = computed(move || {
+        let page = workspace.with(|saved| saved.active_page_id);
         panes.with(|panes| {
             panes
                 .iter()
+                .filter(|(of, _)| *of == page)
                 .map(|(_, pane)| pane.rect.y + pane.rect.h)
                 .max()
                 .unwrap_or(0) as f32
@@ -494,15 +506,18 @@ fn pane_view(
     let (page, id) = pane.with_untracked(|(page, pane)| (*page, pane.id));
     // What the `+` opens the picker for.
     let add_here = Target::Tab { page, pane: id };
+    // Not while the page is one kept after it was left.
+    let on_page = computed(move || workspace.with(|saved| saved.active_page_id == page));
     let rect = computed(move || pane.with(|(_, pane)| pane.rect));
     let tabs = computed(move || pane.with(|(_, pane)| pane.tabs.clone()));
     let active_tab = computed(move || pane.with(|(_, pane)| pane.active_tab));
     // The active tab's settings panel, which the gear toggles; switching
-    // tabs closes it, as the old app did.
+    // tabs closes it, as the old app did, and so does leaving the page.
     let settings_open = signal(false);
     let gear = element_ref();
     effect(move || {
         active_tab.get();
+        on_page.get();
         settings_open.set(false);
     });
     // The active tab's widget and the color it is linked to, when it is a
@@ -800,7 +815,7 @@ fn pane_view(
                     open: settings_open,
                     anchor: gear,
                 };
-                tab_content(tab, active_tab, &sessions, workspace, panel)
+                tab_content(tab, active_tab, on_page, &sessions, workspace, panel)
             },
         ))
         .child(tab_drag::drop_hint(move || {
@@ -825,6 +840,7 @@ fn pane_view(
         })
         .bg(theme::SURFACE)
         .element_ref(&frame)
+        .style_when(move || !on_page.get(), |s| s.hidden())
         .test_id(&format!("pane-{id}"))
         .child(header)
         .child(content)
@@ -920,17 +936,20 @@ fn tab_strip(
 }
 
 /// One tab's content: mounted while its pane is, hidden while another tab
-/// of the pane is active, and attached to its widget's session meanwhile.
+/// of the pane is active, and attached to its widget's session meanwhile. It
+/// shows while its tab is the active one and its pane is `on_page`.
 fn tab_content(
     tab: ReadSignal<Tab>,
     active_tab: Memo<usize>,
+    on_page: Memo<bool>,
     sessions: &Sessions,
     workspace: Signal<StoredWorkspace>,
     panel: SettingsPanel,
 ) -> View {
     // The row is keyed by widget, whose tab id and kind never change.
     let (tab_id, widget, kind) = tab.with_untracked(|tab| (tab.id, tab.widget, tab.kind()));
-    let shown = computed(move || active_tab.get() == tab_id);
+    let active = computed(move || active_tab.get() == tab_id);
+    let shown = computed(move || active.get() && on_page.get());
     let attached = sessions.attach(widget, shown);
     let body = match kind {
         Some(kind) => widgets::view(&attached, tab_handle(tab, kind, shown, workspace, panel)),
@@ -942,7 +961,7 @@ fn tab_content(
         .min_h(px(0.0))
         .flex_col()
         .test_id(&format!("widget-{widget}"))
-        .style_when(move || !shown.get(), |s| s.hidden())
+        .style_when(move || !active.get(), |s| s.hidden())
         .child(body)
 }
 
