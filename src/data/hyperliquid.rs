@@ -80,7 +80,7 @@ pub use signing::Network;
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, RateBudget, SharedSocket, SocketConfig,
-    SourceDetails, StatusBoard, platform_transport,
+    SocketProtocol, SourceDetails, StatusBoard, platform_transport,
 };
 
 /// The production API.
@@ -252,7 +252,10 @@ impl Hyperliquid {
         let socket = SharedSocket::with_transport(
             stream::Protocol,
             SocketConfig::new(config.socket_url()?),
-            config.transport.clone().unwrap_or_else(platform_transport),
+            config
+                .transport
+                .clone()
+                .unwrap_or_else(|| platform_transport(stream::Protocol::REPLACED_BY)),
             status,
             "hyperliquid.socket",
             "Hyperliquid realtime",

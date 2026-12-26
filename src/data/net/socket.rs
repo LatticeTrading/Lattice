@@ -20,6 +20,11 @@
 //! in a row is replaced. Events from a socket that was already replaced are
 //! ignored (each connection has a generation).
 //!
+//! Messages are handled on the interface's thread, in the order they came, a
+//! few milliseconds of them a turn, so a backlog holds up neither input nor
+//! frames. While a whole order book waits, a newer one takes its place
+//! ([`SocketProtocol::REPLACED_BY`]).
+//!
 //! Callbacks run after the socket's state is released, so a subscriber may
 //! subscribe, unsubscribe or drop its subscription from inside one. A
 //! callback that panics loses that one call: the panic is logged with its
@@ -34,6 +39,7 @@
 //! frames for another key of its channel and exchange arrive is reported as
 //! a likely alias ([`SocketProtocol::alias_scope`]).
 
+mod backlog;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(test)]
@@ -71,16 +77,19 @@ use super::{
     task::TaskHandle,
 };
 
+pub use backlog::ReplacedBy;
+
 /// The platform's WebSocket stack: tokio-tungstenite on desktop, the
 /// browser's WebSocket on the web. NSH 0.5 gives JS its sockets but not
 /// Rust components, so Lattice brings these two; both follow NSH's own
 /// transport contract ([`WebSocketTransport`]), so an NSH-provided stack
-/// can replace them without touching [`SharedSocket`].
-pub fn platform_transport() -> Arc<dyn WebSocketTransport> {
+/// can replace them without touching [`SharedSocket`]. `replaced_by` is the
+/// protocol's [`SocketProtocol::REPLACED_BY`].
+pub fn platform_transport(replaced_by: Option<ReplacedBy>) -> Arc<dyn WebSocketTransport> {
     #[cfg(not(target_arch = "wasm32"))]
-    let transport = native::NativeTransport;
+    let transport = native::NativeTransport { replaced_by };
     #[cfg(target_arch = "wasm32")]
-    let transport = web::BrowserTransport;
+    let transport = web::BrowserTransport { replaced_by };
     Arc::new(transport)
 }
 
@@ -92,6 +101,11 @@ pub trait SocketProtocol: 'static {
     /// What one data frame becomes. Every subscriber of its topic gets the
     /// same value by reference.
     type Message: 'static;
+    /// Which frames a newer one makes worthless: while two wait for which
+    /// this gives the same text, the older is dropped, unread by anybody.
+    /// Only for one that says all there is to say about its topic, that no
+    /// other builds on and that nobody counts. `None`: every frame is read.
+    const REPLACED_BY: Option<ReplacedBy> = None;
 
     /// The topic's identity. Equal keys share one server subscription, so
     /// the key must include everything that changes what the server sends.
@@ -283,7 +297,8 @@ impl<P: SocketProtocol> SharedSocket<P> {
         id: &'static str,
         label: &'static str,
     ) -> Self {
-        Self::with_transport(protocol, config, platform_transport(), status, id, label)
+        let transport = platform_transport(P::REPLACED_BY);
+        Self::with_transport(protocol, config, transport, status, id, label)
     }
 
     /// [`Self::new`] on another WebSocket stack.

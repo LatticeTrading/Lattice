@@ -59,8 +59,8 @@ pub use query::{Queries, QuerySpec, QueryState, Watch, WeakQueries};
 #[cfg(test)]
 pub(crate) use socket::ScriptedSocket;
 pub use socket::{
-    Inbound, Route, SharedSocket, SocketConfig, SocketProtocol, Subscription, TopicPhase,
-    WeakSocket, platform_transport,
+    Inbound, ReplacedBy, Route, SharedSocket, SocketConfig, SocketProtocol, Subscription,
+    TopicPhase, WeakSocket, platform_transport,
 };
 pub use status::{
     Alias, Failure, Feed, FeedState, Health, Link, LinkState, SourceDetails, SourceStatus,
