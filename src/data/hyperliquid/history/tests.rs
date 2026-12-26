@@ -544,7 +544,7 @@ fn what_a_stream_brings_meanwhile_is_taken_in() {
     bench.asked();
     // Trades come with the refresh's answer on its way, older than the
     // answer, in one millisecond with its newest, and newer.
-    bench.how(|how| how.delay = Duration::from_secs(20));
+    bench.how(|how| how.delay = Duration::from_secs(10));
     while bench.exchange.asked.lock().unwrap().is_empty() {
         bench.run(1_000);
     }

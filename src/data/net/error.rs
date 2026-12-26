@@ -37,6 +37,9 @@ pub struct ApiError {
     pub status: Option<u16>,
 }
 
+/// The code of an error status whose body the API's decoder does not read.
+pub(super) const HTTP_ERROR: &str = "HTTP_ERROR";
+
 /// The longest message kept, in characters.
 const MESSAGE_LIMIT: usize = 240;
 /// The longest code kept, in characters.
@@ -93,6 +96,23 @@ impl ApiError {
         Self {
             status,
             ..Self::new(ErrorKind::Api, code, message)
+        }
+    }
+}
+
+impl ApiError {
+    /// Whether the API said nothing at all: no connection, no answer in
+    /// time, or a gateway in front of it that could not reach it. It is
+    /// worth asking again soon; an API that answered with an error of its
+    /// own is likely to say the same.
+    pub fn is_outage(&self) -> bool {
+        match self.kind {
+            ErrorKind::Network | ErrorKind::Timeout => true,
+            // Without a code of the API's own, the gateway answered.
+            ErrorKind::Api => {
+                self.code == HTTP_ERROR && matches!(self.status, Some(502..=504 | 520..=527 | 530))
+            }
+            ErrorKind::InvalidRequest | ErrorKind::InvalidResponse | ErrorKind::Internal => false,
         }
     }
 }

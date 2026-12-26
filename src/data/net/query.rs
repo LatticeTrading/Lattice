@@ -45,6 +45,15 @@
 //! a request that says how to tell ([`QuerySpec::keep_equal`]): its
 //! watchers then keep the very value they have, now as old as the fetch.
 //!
+//! While the API says nothing at all ([`ApiError::is_outage`]: offline, or
+//! the API is down), one of the watched keys that failed knocks for all of
+//! them, about every [`OUTAGE_RETRY`]; the others keep to their own waits.
+//! Once the API answers one of them, or its socket says it is there
+//! ([`Queries::reachable`]), every key that was left without an answer is
+//! asked again at once, one after another ([`Turns`]), whatever its wait
+//! was. A key that only runs out of time while others are answered is not
+//! among them, or each answer would ask it again.
+//!
 //! A stream may bring a key's value too ([`Queries::supply`]): an API that
 //! both answers a request and pushes its answer as it changes (an account's
 //! open orders) is polled as the fallback and supplied as it happens. What
@@ -80,6 +89,7 @@ use super::{
     consumer::{Held, Holder},
     error::ApiError,
     guard::{contain, contained},
+    pace::{Turns, backoff, doubled, jittered},
     status::{
         Failure, Feed, FeedState, Health, SourceDetails, SourceStatus, StatusBoard, Subject,
         Transport, Unrouted,
@@ -98,8 +108,9 @@ type Same = fn(&dyn Any, &dyn Any) -> bool;
 const RETAIN: Duration = Duration::from_secs(10 * 60);
 /// Failed fetches of one key in a row after which the hub reports `Failing`.
 const FAILING_AFTER: u32 = 3;
-/// The first retry of a key that has never succeeded; it doubles from here.
-const FIRST_RETRY: Duration = Duration::from_secs(1);
+/// How often an API that does not answer is asked whether it does, by one of
+/// the keys that wait for it.
+const OUTAGE_RETRY: Duration = Duration::from_secs(8);
 
 /// One shareable request: its key, how to fetch it, and how fresh it must be.
 pub struct QuerySpec<T> {
@@ -419,6 +430,11 @@ struct Core {
     label: &'static str,
     next_watcher: Cell<u64>,
     last_failure: RefCell<Option<Failure>>,
+    /// When the API was last heard from: a reply, whatever it said, or its
+    /// socket.
+    heard_at: Cell<Option<Instant>>,
+    /// What an outage left unanswered goes out by.
+    turns: Turns,
     entries: RefCell<HashMap<String, Entry>>,
     /// What owns the states of the watches let go this turn.
     released: RefCell<Vec<Owner>>,
@@ -447,6 +463,16 @@ struct Entry {
     updated_at: Option<Instant>,
     updated_at_ms: Option<f64>,
     settled_at: Option<Instant>,
+    /// When the latest fetch went out.
+    asked_at: Option<Instant>,
+    /// When it is asked again after a failure, where that is not an
+    /// interval after it.
+    retry_at: Option<Instant>,
+    /// The latest fetch met an API that did not answer.
+    outage: bool,
+    /// And the API has not been heard from since it went out: it is asked
+    /// again as soon as it is.
+    unanswered: bool,
     /// Fetches settled so far; a waiter waits for the count to pass its own.
     settled: u64,
     failures: u32,
@@ -489,6 +515,10 @@ impl Entry {
             updated_at: None,
             updated_at_ms: None,
             settled_at: None,
+            asked_at: None,
+            retry_at: None,
+            outage: false,
+            unanswered: false,
             settled: 0,
             failures: 0,
             in_flight: None,
@@ -547,6 +577,29 @@ impl Entry {
         }
     }
 
+    /// How long after its latest failure it is asked again, where that is
+    /// sooner than its interval; `knocks`: it is the one that knocks for an
+    /// API that does not answer.
+    fn retry(&self, knocks: bool) -> Option<Duration> {
+        if self.data.is_some() && !self.partial {
+            return knocks.then(|| jittered(OUTAGE_RETRY));
+        }
+        // Nothing to show yet, or a part of it: sooner, backing off.
+        Some(if knocks {
+            backoff(self.failures, OUTAGE_RETRY)
+        } else {
+            doubled(self.failures)
+        })
+    }
+
+    /// The latest answer came: no wait but the interval's is left.
+    fn answered(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+        self.outage = false;
+        self.unanswered = false;
+    }
+
     fn demanded(&self) -> bool {
         !self.watchers.is_empty() || self.in_flight.is_some()
     }
@@ -580,6 +633,8 @@ impl Queries {
             label,
             next_watcher: Cell::new(0),
             last_failure: RefCell::new(None),
+            heard_at: Cell::new(None),
+            turns: Turns::default(),
             entries: RefCell::new(HashMap::new()),
             released: RefCell::new(Vec::new()),
             untidy: Cell::new(false),
@@ -725,6 +780,12 @@ impl Queries {
         self.0.fetch_now(key, urgency);
     }
 
+    /// The API is there, as something else than a request says (its socket
+    /// took a subscription): what an outage left unanswered is asked again.
+    pub fn reachable(&self) {
+        self.0.heard();
+    }
+
     /// Gives `key` the value `value`, as a fetch of it would have: what a
     /// stream of the same data brings. Its watchers get it, its error is
     /// cleared, its next poll is an interval from now, and a fetch of it in
@@ -748,7 +809,7 @@ impl Queries {
             entry.partial = false;
             entry.error = None;
             entry.failure = None;
-            entry.failures = 0;
+            entry.answered();
             entry.updated_at = Some(at);
             entry.updated_at_ms = Some(unix_ms());
             entry.settled_at = Some(at);
@@ -851,6 +912,7 @@ impl Core {
         entry.pace = pace.clone();
         let fetch = entry.fetch.clone();
         let (me, key, label) = (self.me.clone(), key.to_owned(), self.label);
+        entry.asked_at = Some(now());
         entry.in_flight = Some(TaskHandle::spawn(async move {
             // The fetch is the consumer's code: a panic in it settles this
             // fetch as failed instead of killing the task unsettled.
@@ -914,8 +976,22 @@ impl Core {
 
     fn settle(&self, key: &str, result: Result<Erased, ApiError>) {
         let replaced;
+        let outage = result.as_ref().is_err_and(ApiError::is_outage);
+        // A request refused before it was sent says nothing of the API.
+        let heard = match &result {
+            Ok(_) => true,
+            Err(error) => error.status.is_some() && !outage,
+        };
         let waiters = {
             let mut entries = self.entries.borrow_mut();
+            // Unless another key is about to, this one knocks.
+            let at = now();
+            let knocks = outage
+                && !entries.iter().any(|(other, entry)| {
+                    let soon = |retry: Instant| retry > at && retry <= at + OUTAGE_RETRY;
+                    let waits = entry.outage && entry.poller.is_some();
+                    waits && entry.retry_at.is_some_and(soon) && other != key
+                });
             let Some(entry) = entries.get_mut(key) else {
                 return;
             };
@@ -923,7 +999,6 @@ impl Core {
             // This task's own handle: the executor drops it after this poll.
             entry.in_flight = None;
             entry.settled += 1;
-            let at = now();
             match result {
                 // A value was supplied while this fetch was out: it is the
                 // newer one, whatever the fetch came back with.
@@ -934,7 +1009,7 @@ impl Core {
                     entry.partial = false;
                     entry.error = None;
                     entry.failure = None;
-                    entry.failures = 0;
+                    entry.answered();
                     entry.updated_at = Some(at);
                     entry.updated_at_ms = Some(unix_ms());
                 }
@@ -942,6 +1017,9 @@ impl Core {
                     log::debug!("{}: {key}: {error}", self.label);
                     entry.settled_at = Some(at);
                     entry.failures += 1;
+                    entry.outage = outage;
+                    entry.unanswered = outage && self.heard_at.get() <= entry.asked_at;
+                    entry.retry_at = entry.retry(knocks).map(|wait| at + wait);
                     let failure = Failure::from(&error);
                     *self.last_failure.borrow_mut() = Some(failure.clone());
                     entry.failure = Some(failure);
@@ -963,6 +1041,31 @@ impl Core {
         self.notify(key);
         self.publish();
         self.wake_tidy();
+        if heard {
+            self.heard();
+        }
+    }
+
+    /// The API was just heard from: every watched key it left unanswered is
+    /// asked again now, the ones with nothing to show first, each in its
+    /// turn.
+    fn heard(&self) {
+        self.heard_at.set(Some(now()));
+        let mut entries = self.entries.borrow_mut();
+        let mut waiting: Vec<(&String, &mut Entry)> = entries
+            .iter_mut()
+            .filter(|(_, entry)| entry.unanswered && entry.poller.is_some())
+            .collect();
+        waiting.sort_by(|(a, x), (b, y)| (x.data.is_some(), a).cmp(&(y.data.is_some(), b)));
+        let mut waits = Vec::with_capacity(waiting.len());
+        for (key, entry) in waiting {
+            entry.unanswered = false;
+            entry.retry_at = Some(self.turns.next());
+            // The one before it sleeps until the old time.
+            waits.extend(entry.poller.replace(self.poll(key.clone())));
+        }
+        drop(entries);
+        drop(waits);
     }
 
     /// Pushes `key`'s state to its watchers, dropping those whose owner is
@@ -1075,15 +1178,11 @@ impl Core {
         let entries = self.entries.borrow();
         let entry = entries.get(key)?;
         let interval = entry.interval()?;
-        Some(match entry.settled_at {
-            None => now(),
-            // Nothing to show yet: retry sooner, backing off to the interval.
-            Some(at) if (entry.data.is_none() || entry.partial) && entry.failures > 0 => {
-                let backoff = FIRST_RETRY.saturating_mul(1 << (entry.failures - 1).min(16));
-                at + backoff.min(interval)
-            }
-            Some(at) => at + interval,
-        })
+        let Some(settled_at) = entry.settled_at else {
+            return Some(now());
+        };
+        let due = settled_at + interval;
+        Some(entry.retry_at.map_or(due, |retry| retry.min(due)))
     }
 
     fn evict(&self) {
@@ -1447,5 +1546,128 @@ mod tests {
             nsh_testing::windowed_root::<Scenario>(),
             RETAIN * 2 + TURN * 10,
         );
+    }
+}
+
+#[cfg(test)]
+mod outage_tests {
+    use std::{
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        time::SystemTime,
+    };
+
+    use nsh_core::time::Clock;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    const EVERY: Duration = Duration::from_secs(5 * 60);
+
+    fn start(root: nsh_core::element::Root) -> Headless {
+        let mut config = EngineConfig::new(root);
+        config.clock = Clock::manual(SystemTime::now());
+        Headless::start(config).expect("the app starts")
+    }
+
+    fn secs(app: &mut Headless, secs: u64) {
+        app.run_for(Duration::from_secs(secs)).unwrap();
+    }
+
+    fn hub() -> Queries {
+        let hub = Queries::new(StatusBoard::new(), "test.queries", "Test requests");
+        // Lives as long as the app.
+        provide_context(hub.clone());
+        hub
+    }
+
+    static UP: AtomicBool = AtomicBool::new(false);
+    static KNOCKS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Ten requests of an API that answers while [`UP`], and a button that
+    /// says it was heard from.
+    #[component]
+    fn Ten() -> impl IntoElement {
+        let hub = hub();
+        let states: Vec<_> = (0..10)
+            .map(|at| {
+                let spec = QuerySpec::new(format!("key {at}"), || async {
+                    KNOCKS.fetch_add(1, Ordering::SeqCst);
+                    if UP.load(Ordering::SeqCst) {
+                        Ok(())
+                    } else {
+                        Err(ApiError::network("offline"))
+                    }
+                });
+                hub.watch(spec.refresh_every(EVERY)).release_on_cleanup()
+            })
+            .collect();
+        let answered = move || {
+            let have = states
+                .iter()
+                .filter(|state| state.with(|state| state.data.is_some()));
+            format!("{} answered", have.count())
+        };
+        view().child(text(answered)).child(
+            view()
+                .test_id("heard")
+                .on_press(move || hub.reachable())
+                .child(text("heard")),
+        )
+    }
+
+    #[test]
+    fn keys_an_outage_leaves_unanswered_knock_together_and_all_ask_once_one_is() {
+        let mut app = start(nsh_testing::windowed_root::<Ten>());
+        secs(&mut app, 300);
+        let knocks = KNOCKS.load(Ordering::SeqCst);
+        // Settled: a knock in about eight seconds, and what the ten ask at
+        // their own intervals.
+        secs(&mut app, 300);
+        let more = KNOCKS.load(Ordering::SeqCst) - knocks;
+        assert!((35..=65).contains(&more), "{more} knocks");
+
+        // Heard from, but still unable to answer: once more each, no loop.
+        let knocks = KNOCKS.load(Ordering::SeqCst);
+        app.press("id:heard").unwrap();
+        secs(&mut app, 2);
+        let more = KNOCKS.load(Ordering::SeqCst) - knocks;
+        assert!((10..=12).contains(&more), "{more} knocks");
+
+        UP.store(true, Ordering::SeqCst);
+        secs(&mut app, 12);
+        // The first answer had the rest asked at once.
+        assert!(app.shows("10 answered"));
+        let knocks = KNOCKS.load(Ordering::SeqCst);
+        secs(&mut app, 200);
+        assert_eq!(KNOCKS.load(Ordering::SeqCst), knocks);
+    }
+
+    static LATE: AtomicUsize = AtomicUsize::new(0);
+
+    /// One request that never answers in time beside one that always does.
+    #[component]
+    fn Late() -> impl IntoElement {
+        let hub = hub();
+        let late = QuerySpec::new("late", || async {
+            LATE.fetch_add(1, Ordering::SeqCst);
+            timer(Duration::from_secs(5)).await;
+            Err::<(), _>(ApiError::timeout(Duration::from_secs(5)))
+        });
+        let well = QuerySpec::new("well", || async { Ok(()) });
+        let _ = hub.watch(late.refresh_every(EVERY)).release_on_cleanup();
+        let _ = hub
+            .watch(well.refresh_every(Duration::from_secs(1)))
+            .release_on_cleanup();
+        text("both")
+    }
+
+    #[test]
+    fn a_key_that_alone_goes_unanswered_is_not_asked_at_every_other_answer() {
+        let mut app = start(nsh_testing::windowed_root::<Late>());
+        secs(&mut app, 120);
+        let asked = LATE.load(Ordering::SeqCst);
+        // Five seconds to run out of time and six to eight to wait.
+        assert!((8..=14).contains(&asked), "{asked} times");
     }
 }

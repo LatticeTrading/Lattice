@@ -7,7 +7,10 @@ use std::{rc::Rc, time::Duration};
 use nsh_core::{platform::HttpRequest, prelude::*};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{error::ApiError, task::deadline};
+use super::{
+    error::{ApiError, HTTP_ERROR},
+    task::deadline,
+};
 
 /// Reads an API's error body: given the status and the raw body, its
 /// `(code, message)` when the body is one of the API's error replies.
@@ -198,7 +201,7 @@ impl HttpClient {
         }
         let (code, message) = (options.decode_error)(status, &response.body).unwrap_or_else(|| {
             let text = format!("HTTP {status} {}", response.head.status_text);
-            ("HTTP_ERROR".to_owned(), text.trim().to_owned())
+            (HTTP_ERROR.to_owned(), text.trim().to_owned())
         });
         Err(ApiError::api(Some(status), code, message))
     }
