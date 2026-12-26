@@ -22,8 +22,9 @@
 //!   plot is resized. A hidden chart does none of it.
 //! - The viewport lives in the session, so a chart is where it was left
 //!   when its page shows again; it starts over when the market or the
-//!   timeframe changes. Panning near the oldest candle asks the feed for
-//!   the page before it.
+//!   timeframe changes. The slots it shows before the oldest candle, and
+//!   half a plot more, are filled as the feed gets them, whether or not the
+//!   user goes on moving it.
 //!
 //! Settings ([`ChartSettings`]: the market, the timeframe, the grid, the
 //! hovered bar's prices, the link color, its drawings, whether their

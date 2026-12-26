@@ -36,9 +36,9 @@ use crate::{
 
 /// The ticks a tick chart keeps (the old chart's bound).
 const MAX_TICKS: usize = 25_000;
-/// A page of older candles is asked for once the plot's left edge is
-/// within this share of its slots of the oldest bar (the old chart's).
-const OLDER_WITHIN: f64 = 0.25;
+/// How far left of the plot's left edge the series should reach, as a share
+/// of the slots across it: what is not there is asked for.
+const ROOM: f64 = 0.5;
 
 /// What the plot says about its data: in its middle while it has no bar,
 /// above its bars otherwise.
@@ -288,7 +288,7 @@ pub(crate) struct ChartSession {
     /// with the scene, when a bar or an indicator changed since.
     pub(super) indicators: Signal<Shared<Computed>>,
     pub(super) status: Signal<Status>,
-    /// A page of older candles is on its way.
+    /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
     source: Rc<RefCell<Option<Source>>>,
@@ -387,13 +387,8 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
-            // The plot's `moves` a page of older candles was last asked for
-            // at: they are asked for once per move of the viewport, as the
-            // old chart did, so a plot resting at the oldest bar does not
-            // page through a venue's whole history.
-            let asked = Rc::new(Cell::new(0_u64));
             scope.while_visible(move || {
-                let (source, appended, asked) = (source.clone(), appended.clone(), asked.clone());
+                let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let drawn = plot.clone();
                 plot.drive(move || {
@@ -441,11 +436,11 @@ impl ChartSession {
                         had || !computed.0.is_empty()
                     });
                     if let Some(feed) = source.candles() {
-                        let near_oldest = next.left <= (next.right - next.left) * OLDER_WITHIN;
-                        if next.bars > 0 && near_oldest && asked.get() != plot.moves() {
-                            asked.set(plot.moves());
-                            feed.load_older();
-                        }
+                        // The slots it has no bars for, and some beyond
+                        // them. Told at each frame: those it does not need
+                        // any more are not asked for any further.
+                        let slots = (next.right - next.left) * ROOM - next.left;
+                        feed.want_older(slots.ceil().max(0.0) as usize);
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
                     batch(|| {

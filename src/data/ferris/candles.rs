@@ -24,9 +24,9 @@
 //! The feed keeps the newest [`MAX_CANDLES`] bars in time order, one per
 //! open time. A live bar replaces the kept bar of its time; a fetched bar
 //! only fills a time nothing is kept for, since the kept one may be a newer
-//! update of the bar still forming. [`CandleFeed::load_older`] fetches the
-//! page before the oldest bar, one request at a time, until a page adds
-//! nothing older.
+//! update of the bar still forming. What is older than the oldest bar is
+//! asked for as far back as a lease says it has room for
+//! ([`CandleFeed::want_older`], [`older`]).
 //!
 //! A stream that was cut leaves bars out: the one forming then never got its
 //! last prints, and those that opened meanwhile never came. So the feed
@@ -48,15 +48,19 @@
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
 
+mod older;
+
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
 use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::{Value, json};
 
+pub(super) use self::older::History;
+use self::older::{Older, Want, pursue};
 use super::{
     Availability, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation,
     Requirement, RestTarget, Venue,
@@ -65,9 +69,6 @@ use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase, ba
 
 /// The bars a feed keeps (the old chart's and cache's bound).
 pub const MAX_CANDLES: usize = 25_000;
-/// The bars one page of older history asks for (the old
-/// `HISTORICAL_PAGE_SIZE`).
-pub const HISTORY_PAGE: u32 = 500;
 /// The newest bars a new feed asks for before the rest of its lookback.
 const RECENT: u32 = 500;
 /// The replies one range is asked for at most (the smallest cap seen, 200
@@ -241,17 +242,6 @@ pub fn decode(payload: &Value) -> Vec<Candle> {
         repeat
     });
     bars
-}
-
-/// Whether a page of older bars is wanted, on its way, or pointless.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Older {
-    #[default]
-    Idle,
-    Loading,
-    /// A page added nothing older (the venue's first bar, or the feed is
-    /// full).
-    Exhausted,
 }
 
 /// Which bars a feed is asking for.
@@ -457,6 +447,9 @@ impl State {
     fn trim(&mut self) {
         let extra = self.candles.len().saturating_sub(MAX_CANDLES);
         self.candles.drain(..extra);
+        if extra > 0 {
+            self.older.abandon();
+        }
     }
 }
 
@@ -474,8 +467,8 @@ struct Bars {
     /// The task that asks for what the feed lacks, and what it is at.
     asking: RefCell<Option<TaskHandle>>,
     work: Cell<Work>,
-    /// The request for the page before the oldest bar.
-    older: RefCell<Option<TaskHandle>>,
+    /// How far back each lease wants its bars.
+    wants: RefCell<Vec<Weak<Cell<f64>>>>,
 }
 
 /// What the task that asks for what a feed lacks is at.
@@ -499,7 +492,7 @@ impl Bars {
             subscription: RefCell::new(None),
             asking: RefCell::new(None),
             work: Cell::new(Work::Idle),
-            older: RefCell::new(None),
+            wants: RefCell::default(),
         }
     }
 
@@ -632,7 +625,11 @@ fn catch_up(feed: &Rc<Feed>) {
                 Lack::Since(since) => (since - step, asked.at + step),
                 Lack::Between(since, until) => (since, until),
             };
-            let fetched = fetch_range(&ferris, &market, timeframe, since, until, &label).await;
+            let fetched = {
+                // Older bars wait for these.
+                let _urgent = ferris.history.lanes.urgent(&market.exchange);
+                fetch_range(&ferris, &market, timeframe, since, until, &label).await
+            };
             let Some(feed) = weak.upgrade() else {
                 return;
             };
@@ -651,12 +648,7 @@ fn catch_up(feed: &Rc<Feed>) {
                 let wait = fetched.missing.map(|missing| {
                     failures += 1;
                     state.denied |= matches!(missing, Missing::Denied);
-                    let outage = matches!(missing, Missing::Failed { outage: true });
-                    match (outage, state.streaming) {
-                        (true, true) => backoff(failures, RETRY_STREAMING),
-                        (true, false) => backoff(failures + CUT_COUNTS, RETRY_LONG),
-                        (false, _) => backoff(failures, RETRY_LONG),
-                    }
+                    missing.wait(failures, state.streaming)
                 });
                 (wait, state.lack(now_secs(), step).is_none())
             };
@@ -665,6 +657,7 @@ fn catch_up(feed: &Rc<Feed>) {
             } else if wait.is_some() {
                 bars.work.set(Work::Waiting);
             }
+            pursue(&feed);
             feed.notify();
             if done {
                 return;
@@ -695,6 +688,7 @@ fn resume(feed: &Rc<Feed>) {
         bars.work.set(Work::Idle);
     }
     catch_up(feed);
+    older::resume(feed);
 }
 
 /// Takes in a live frame's bars.
@@ -794,6 +788,18 @@ enum Missing {
     Failed { outage: bool },
 }
 
+impl Missing {
+    /// How long after its `failures`th failure in a row to ask again, while
+    /// the feed's topic streams or not.
+    fn wait(&self, failures: u32, streaming: bool) -> Duration {
+        match (self, streaming) {
+            (Self::Failed { outage: true }, true) => backoff(failures, RETRY_STREAMING),
+            (Self::Failed { outage: true }, false) => backoff(failures + CUT_COUNTS, RETRY_LONG),
+            _ => backoff(failures, RETRY_LONG),
+        }
+    }
+}
+
 impl From<&ApiError> for Missing {
     fn from(error: &ApiError) -> Self {
         Self::Failed {
@@ -817,7 +823,7 @@ async fn fetch_range(
     let step = timeframe.seconds();
     let mut bars: Vec<Candle> = Vec::new();
     let (mut missing, mut capped) = (None, true);
-    let mut from = since;
+    let (mut from, mut held) = (since, None);
     for _ in 0..MAX_REPLIES {
         let reply = fetch(ferris, market, timeframe, from, until, label)
             .await
@@ -826,6 +832,10 @@ async fn fetch_range(
                 Vec::new()
             });
         let newest = reply.last().map(|bar| bar.time);
+        // More came after the reply before it: that was all one holds.
+        if let Some(held) = held.replace(reply.len()).filter(|_| !reply.is_empty()) {
+            ferris.history.held(&market.exchange, held);
+        }
         bars.extend(reply);
         // The forming bar may not be served yet, nor a quiet minute's.
         match newest.filter(|newest| *newest < until - 3.0 * step) {
@@ -935,7 +945,10 @@ impl Ferris {
             start,
             on_change,
         );
-        CandleFeed { lease }
+        let want: Want = Rc::new(Cell::new(f64::INFINITY));
+        let wants = &lease.state().wants;
+        wants.borrow_mut().push(Rc::downgrade(&want));
+        CandleFeed { lease, want }
     }
 }
 
@@ -944,6 +957,7 @@ impl Ferris {
 #[must_use = "dropping a candle feed releases it"]
 pub struct CandleFeed {
     lease: FeedLease<(MarketKey, Timeframe), Bars>,
+    want: Want,
 }
 
 impl CandleFeed {
@@ -996,57 +1010,33 @@ impl CandleFeed {
         self.state().failed
     }
 
-    /// A page of older bars is on its way.
+    /// Older bars are on their way.
     pub fn loading_older(&self) -> bool {
-        self.state().older == Older::Loading
+        self.state().older.asking()
     }
 
-    /// Asks for the page of bars before the oldest kept; `on_change` hears
-    /// when it has answered. Does nothing (false) while the first history
-    /// or another page is on its way, with no bar kept, or once a page
-    /// added nothing older. A failed page can be asked for again.
-    pub fn load_older(&self) -> bool {
-        let feed = self.lease.node();
-        let bars = feed.state();
-        let oldest = {
-            let mut state = bars.state.borrow_mut();
-            let Some(oldest) = state.candles.first().map(|bar| bar.time) else {
-                return false;
-            };
-            if state.loading || state.older != Older::Idle {
-                return false;
-            }
-            state.older = Older::Loading;
-            oldest
-        };
-        let (ferris, weak) = (bars.ferris.clone(), Rc::downgrade(feed));
-        let (market, timeframe, label) = (bars.market.clone(), bars.timeframe, bars.label());
-        let page = TaskHandle::spawn(async move {
-            let until = oldest - 1.0;
-            let since = until - timeframe.seconds() * f64::from(HISTORY_PAGE);
-            let fetched = fetch_range(&ferris, &market, timeframe, since, until, &label).await;
-            let Some(feed) = weak.upgrade() else {
-                return;
-            };
-            {
-                let mut state = feed.state().state.borrow_mut();
-                state.older = match fetched {
-                    Fetched {
-                        bars,
-                        missing: Some(_),
-                        ..
-                    } if bars.is_empty() => Older::Idle,
-                    Fetched { bars, .. } => {
-                        state.fill(bars, false);
-                        let older = state.candles.first().is_some_and(|bar| bar.time < oldest);
-                        if older { Older::Idle } else { Older::Exhausted }
-                    }
-                };
-            }
-            feed.notify();
-        });
-        *bars.older.borrow_mut() = Some(page);
-        true
+    /// Wants `slots` more bars before the oldest kept, instead of what it
+    /// wanted before: they are asked for until they are there, the venue has
+    /// no more or the feed is full ([`older`]), and `on_change` hears as they
+    /// come. What no lease wants any more is not asked for any further.
+    /// Before the first bar nothing is wanted: say it again once there are
+    /// some.
+    pub fn want_older(&self, slots: usize) {
+        let step = self.lease.state().timeframe.seconds();
+        let oldest = self.state().candles.first().map(|bar| bar.time);
+        let goal = oldest
+            .filter(|_| slots > 0)
+            .map_or(f64::INFINITY, |oldest| oldest - slots as f64 * step);
+        self.want.set(goal);
+        pursue(self.lease.node());
+    }
+}
+
+impl Drop for CandleFeed {
+    /// What it alone wanted is not asked for any further.
+    fn drop(&mut self) {
+        self.want.set(f64::INFINITY);
+        pursue(self.lease.node());
     }
 }
 

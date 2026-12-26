@@ -46,6 +46,7 @@ mod feed;
 mod guard;
 mod http;
 mod json;
+mod lanes;
 mod pace;
 mod query;
 mod socket;
@@ -59,6 +60,7 @@ pub use error::{ApiError, ErrorKind};
 pub use feed::{FeedHub, FeedHubs, FeedLease, FeedNode};
 pub use http::{ErrorDecoder, HttpClient, HttpOptions, Request};
 pub use json::{Figure, canonical_json};
+pub(crate) use lanes::Lanes;
 pub(crate) use pace::{Turns, backoff};
 pub use query::{Queries, QuerySpec, QueryState, Watch, WeakQueries};
 #[cfg(test)]
