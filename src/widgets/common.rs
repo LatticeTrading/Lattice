@@ -3,7 +3,8 @@
 //! the picker a badge opens to pick what a widget shows
 //! ([`search_picker`]), one of a few things its settings pick between,
 //! with the settings row, the bar's select and the badge over a plot that
-//! pick it ([`choice`]), double clicks, wheel steps, a canvas pen, the
+//! pick it ([`choice`]), double clicks, wheel steps, the frames a view that
+//! follows the pointer asks for ([`PointerFrames`]), a canvas pen, the
 //! strip under a widget that ends in the credit of an outside source of
 //! data ([`credit_strip`], [`source_credit`]), what the widgets that draw
 //! order books share ([`books`]), what the ones that plot a series over
@@ -50,6 +51,7 @@ mod number_field;
 pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
+mod pointer_frames;
 pub(crate) mod request;
 pub(crate) mod search_picker;
 mod source_credit;
@@ -67,6 +69,7 @@ pub(crate) use self::{
     market_tags::{market_tags, tag_segment, tag_text},
     number_field::number_field,
     pen::{FONT, Pen, SMALL_FONT, width_of},
+    pointer_frames::PointerFrames,
     source_credit::{credit_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
