@@ -298,6 +298,9 @@ struct Core {
     next_watcher: Cell<u64>,
     last_failure: RefCell<Option<Failure>>,
     entries: RefCell<HashMap<String, Entry>>,
+    /// How often the API was heard from, and who waits for the next time.
+    answers: Cell<u64>,
+    listening: RefCell<Vec<Waker>>,
 }
 
 struct Entry {
@@ -410,6 +413,8 @@ impl Queries {
             next_watcher: Cell::new(0),
             last_failure: RefCell::new(None),
             entries: RefCell::new(HashMap::new()),
+            answers: Cell::new(0),
+            listening: RefCell::default(),
         }));
         queries.0.publish();
         queries
@@ -553,6 +558,7 @@ impl Queries {
             entry.superseded = entry.in_flight.is_some();
             changed
         };
+        core.heard();
         core.notify(key);
         // A stream supplies often: the board hears of it only when it
         // changes what the hub reports.
@@ -560,6 +566,28 @@ impl Queries {
             core.publish();
         }
         true
+    }
+
+    /// How often the API was heard from so far: a request answered, or a
+    /// value its stream brought.
+    pub fn answers(&self) -> u64 {
+        self.0.answers.get()
+    }
+
+    /// Waits until the API was heard from more often than `seen`
+    /// ([`Self::answers`]).
+    pub async fn answered_since(&self, seen: u64) {
+        poll_fn(|cx| {
+            if self.answers() > seen {
+                return Poll::Ready(());
+            }
+            let mut listening = self.0.listening.borrow_mut();
+            if !listening.iter().any(|waker| waker.will_wake(cx.waker())) {
+                listening.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await;
     }
 
     /// The hub in full, as it stands now: its report, and every watched
@@ -650,7 +678,18 @@ impl Core {
         Some(target)
     }
 
+    /// The API was heard from: whoever waits for that goes on.
+    fn heard(&self) {
+        self.answers.set(self.answers.get() + 1);
+        for waker in self.listening.take() {
+            waker.wake();
+        }
+    }
+
     fn settle(&self, key: &str, result: Result<Erased, ApiError>) {
+        if result.is_ok() {
+            self.heard();
+        }
         let waiters = {
             let mut entries = self.entries.borrow_mut();
             let Some(entry) = entries.get_mut(key) else {
