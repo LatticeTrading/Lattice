@@ -65,7 +65,9 @@
 //! the main account's, and an order for one is the main account's), spot,
 //! orders that wait for a price and are no exit, exits that rest at a limit
 //! once triggered, adding margin to an isolated position, and cancelling
-//! everything at once.
+//! several orders at once: Lighter's own cancel of everything takes orders
+//! placed since the user looked too, and a batch of cancels is refused
+//! whole when one of them is, or when they pass what a minute allows.
 
 use std::{rc::Rc, time::Duration};
 
@@ -87,8 +89,8 @@ use crate::data::{
     net::{ApiError, ErrorKind, Pace, Queries, QuerySpec, Subject, Urgency},
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
-        CancelRequest, Doing, Exits, Following, Hears, Instrument, Instruments, OpenOrders,
-        OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
+        CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
+        OpenOrders, OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
@@ -752,6 +754,15 @@ impl TradingVenue for Lighter {
             this.refresh_after(&owner, None);
             made
         })
+    }
+
+    fn cancel_several(
+        &self,
+        _address: &str,
+        _cancels: &[CancelRequest],
+        _holds: Holds,
+    ) -> Option<DoingEach> {
+        None
     }
 
     fn set_leverage(&self, address: &str, instrument: &str, leverage: Leverage) -> Doing<()> {

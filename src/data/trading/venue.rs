@@ -36,7 +36,8 @@
 //! whoever asks: a margin report for trading
 //! ([`TradingVenue::margin_query`]), a leverage setting
 //! ([`TradingVenue::leverage_query`]), a stream of accounts
-//! ([`TradingVenue::follow`]), anything to sign or to keep. What an
+//! ([`TradingVenue::follow`]), a way to cancel several orders at once
+//! ([`TradingVenue::cancel_several`]), anything to sign or to keep. What an
 //! instrument is priced at is not a venue's to say at all: it is the
 //! prices' ([`crate::data::prices`]).
 //!
@@ -105,6 +106,16 @@ impl Pressed {
         )))
     }
 }
+
+/// Something a venue is doing to several orders: what became of each, in
+/// the order they were asked, once it has answered for all of them. Fewer
+/// than were asked when it stopped on the way ([`Holds`]): nothing was sent
+/// of the rest.
+pub type DoingEach = Pin<Box<dyn Future<Output = Vec<Result<(), ApiError>>>>>;
+
+/// Whether what is being done may go on: the account it is done for is
+/// still the connected wallet's. Asked before each request.
+pub type Holds = Rc<dyn Fn() -> bool>;
 
 /// What hears a followed account's events. It runs in the stream's own
 /// callback: it writes state and returns.
@@ -223,4 +234,16 @@ pub trait TradingVenue {
 
     /// Cancels an open order of the account at `address`.
     fn cancel(&self, address: &str, cancel: CancelRequest) -> Doing<()>;
+
+    /// Cancels `cancels`, open orders of the account at `address`, in as
+    /// few requests as the venue safely takes them, one after another, each
+    /// sent only while `holds`. An order refused keeps none of the others,
+    /// and none is sent twice. `None` for a venue that cancels one order a
+    /// request, which is then asked for each ([`Self::cancel`]).
+    fn cancel_several(
+        &self,
+        address: &str,
+        cancels: &[CancelRequest],
+        holds: Holds,
+    ) -> Option<DoingEach>;
 }

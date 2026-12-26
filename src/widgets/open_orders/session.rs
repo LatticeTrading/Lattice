@@ -227,8 +227,28 @@ pub(super) fn standing_line(standing: &Standing) -> Option<(Voice, String)> {
 }
 
 /// What cancelling every order came to: `done` of `total` were cancelled,
-/// and `failed` is the first that was not, with why.
-pub(super) fn cleared(done: usize, total: usize, failed: Option<String>) -> Said {
+/// `failed` is the first that was not, with why, and `unanswered` how many
+/// no answer came about, with why: those may be cancelled or not.
+pub(super) fn cleared(
+    done: usize,
+    total: usize,
+    failed: Option<String>,
+    unanswered: Option<(usize, String)>,
+) -> Said {
+    if let Some((count, why)) = unanswered {
+        let cancelled = match done {
+            0 => String::new(),
+            _ => format!("Cancelled {done} of {}. ", counted(total)),
+        };
+        let refused = failed.map_or_else(String::new, |why| format!(" Not cancelled: {why}"));
+        return Said {
+            text: format!(
+                "{cancelled}No answer for {} ({why}), which may still be open.{refused}",
+                counted(count)
+            ),
+            voice: Voice::Failed,
+        };
+    }
     match failed {
         None => Said {
             text: format!("Cancelled {}.", counted(done)),
@@ -451,9 +471,9 @@ impl OpenOrdersSession {
         });
     }
 
-    /// Cancels every order listed, one after another in the table's order.
-    /// With `confirm` the first press only asks again (the cell then reads
-    /// how many) and the second cancels them.
+    /// Cancels every order listed, in the table's order, an account's
+    /// together. With `confirm` the first press only asks again (the cell
+    /// then reads how many) and the second cancels them.
     pub(super) fn cancel_all(&self, confirm: bool) {
         if self.clearing.get_untracked() {
             return;
@@ -472,36 +492,42 @@ impl OpenOrdersSession {
         }
         self.armed.set(None);
         self.clearing.set(true);
-        let wanted: Vec<(Account, CancelRequest, String)> = rows
-            .0
-            .iter()
-            .map(|row| (row.account.clone(), row.request(), row.line.clone()))
-            .collect();
         let (trading, clearing, said) = (self.trading.clone(), self.clearing, self.said);
         self.tasks.spawn(async move {
-            let total = wanted.len();
+            // The rows as they were confirmed, whatever is listed since.
+            let rows = &*rows.0;
             let (mut done, mut failed) = (0, None);
-            for (account, request, line) in wanted {
+            let mut unanswered = None::<(usize, String)>;
+            for of_one in rows.chunk_by(|row, next| row.account == next.account) {
+                let requests = of_one.iter().map(Row::request).collect();
+                let came = trading.cancel_several(&of_one[0].account, requests).await;
+                let stopped = came.len() < of_one.len();
+                // One the exchange refuses (filled meanwhile) does not
+                // keep the rest.
+                for (row, came) in of_one.iter().zip(came) {
+                    match came {
+                        Ok(()) => done += 1,
+                        Err(error) if error.leaves_unknown() => {
+                            unanswered.get_or_insert((0, error.message)).0 += 1;
+                        }
+                        Err(error) => {
+                            failed
+                                .get_or_insert_with(|| format!("{}: {}", row.line, error.message));
+                        }
+                    }
+                }
                 // Another account in the wallet meanwhile: what is left is
                 // not its to cancel.
-                if !Self::own(&trading, &account) {
+                if stopped {
                     failed.get_or_insert_with(|| {
                         "The wallet's account changed before the rest were cancelled.".to_owned()
                     });
                     break;
                 }
-                // One the exchange refuses (filled meanwhile) does not
-                // keep the rest.
-                match trading.cancel(&account.venue, request).await {
-                    Ok(()) => done += 1,
-                    Err(error) => {
-                        failed.get_or_insert_with(|| format!("{line}: {}", error.message));
-                    }
-                }
             }
             // The session may be gone by now.
             clearing.try_set(false);
-            said.try_set(Some(cleared(done, total, failed)));
+            said.try_set(Some(cleared(done, rows.len(), failed, unanswered)));
         });
     }
 

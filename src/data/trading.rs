@@ -55,7 +55,7 @@ pub use model::{
     OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce,
 };
 pub(in crate::data) use venue::Pressed;
-pub use venue::{Doing, Following, Hears, TradingVenue};
+pub use venue::{Doing, DoingEach, Following, Hears, Holds, TradingVenue};
 
 use super::{
     Wallet,
@@ -83,21 +83,22 @@ struct Desk {
     enabling: RefCell<Option<TaskHandle>>,
 }
 
-/// `doing`, with a venue's refusal for asking too much of it said as what
-/// it means for an act: polls go on by themselves later, and an act does
-/// not.
+/// `error`, with a refusal of `venue`'s for asking too much of it said as
+/// what it means for an act: polls go on by themselves later, and an act
+/// does not.
+fn told_why(venue: &str, mut error: ApiError) -> ApiError {
+    if error.status == Some(429) {
+        error.message = format!(
+            "{venue} refused it: too much was asked of it from this connection in the last \
+             minute. It will not be sent again by itself."
+        );
+    }
+    error
+}
+
+/// `doing`, with why it failed as an act is told ([`told_why`]).
 fn told<T: 'static>(venue: &'static str, doing: Doing<T>) -> Doing<T> {
-    Box::pin(async move {
-        doing.await.map_err(|mut error| {
-            if error.status == Some(429) {
-                error.message = format!(
-                    "{venue} refused it: too much was asked of it from this connection in the \
-                     last minute. It will not be sent again by itself."
-                );
-            }
-            error
-        })
-    })
+    Box::pin(async move { doing.await.map_err(|error| told_why(venue, error)) })
 }
 
 /// An answer that is why nothing was sent.
@@ -292,6 +293,40 @@ impl Trading {
             Ok((venue, address)) => told(venue.name(), venue.cancel(&address, cancel)),
             Err(why) => refuse(why),
         }
+    }
+
+    /// Cancels `cancels`, open orders of `account`: at once where its venue
+    /// can, one after another otherwise. What became of each, in their
+    /// order; fewer than were asked when `account` stopped being the
+    /// connected wallet's on the way, which is looked at before each
+    /// request: nothing was sent of the rest.
+    pub async fn cancel_several(
+        &self,
+        account: &Account,
+        cancels: Vec<CancelRequest>,
+    ) -> Vec<Result<(), ApiError>> {
+        let holds: Holds = {
+            let (this, account) = (self.clone(), account.clone());
+            Rc::new(move || untracked(|| this.account(&account.venue)).as_ref() == Some(&account))
+        };
+        let at_once = self.venue(&account.venue).and_then(|venue| {
+            let cancelling = venue.cancel_several(&account.address, &cancels, holds.clone())?;
+            Some((venue.name(), cancelling))
+        });
+        if let Some((venue, cancelling)) = at_once {
+            let came = cancelling.await.into_iter();
+            return came
+                .map(|one| one.map_err(|error| told_why(venue, error)))
+                .collect();
+        }
+        let mut came = Vec::with_capacity(cancels.len());
+        for cancel in cancels {
+            if !holds() {
+                break;
+            }
+            came.push(self.cancel(&account.venue, cancel).await);
+        }
+        came
     }
 
     /// Sets how the connected account trades `instrument` on `venue`: its
