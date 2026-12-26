@@ -41,7 +41,8 @@
 //! widget shows ([`Plot::drive`]), the session makes the scene the view
 //! draws ([`Plot::frame`], [`Plot::show`]) at most once a frame, and at
 //! once when the viewport moves or the plot is resized. A hidden plot does
-//! none of it. The viewport lives in the session, so a plot is where it
+//! none of it. While it is panned, fitted prices that would move nothing by
+//! half a pixel stay as they show, and fit exactly once the pan rests. The viewport lives in the session, so a plot is where it
 //! was left when its page shows again.
 //!
 //! A widget that wants panes says how much of the plot's height each takes
@@ -67,11 +68,11 @@ mod viewport;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use nsh_core::prelude::*;
 
-use self::roll::Roll;
 /// The grid's rows, which a widget's tests read the lines it writes on.
 #[cfg(test)]
 pub(crate) use self::view::GRID_ROWS;
@@ -89,8 +90,12 @@ pub(crate) use self::{
     },
     viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };
+use self::{roll::Roll, scene::Onto};
 use super::Shared;
 use crate::data::ferris::Candle;
+
+/// How long after the last step of a pan its prices are fitted exactly.
+const REST: Duration = Duration::from_millis(100);
 
 /// A plot's state: where it looks, and the scene its view shows.
 pub(crate) struct Plot {
@@ -116,8 +121,15 @@ pub(crate) struct Plot {
     pixels: Rc<Cell<f32>>,
     /// The bars as they were last cut into what draws them.
     roll: Cell<Option<Roll>>,
-    /// How many times the user moved the viewport.
+    /// How many times the user moved the viewport, and had when the scene
+    /// was last made.
     moves: Cell<u64>,
+    drawn_at: Cell<u64>,
+    /// The scene last made shows a range near the one that fits
+    /// ([`Scene::is_held`]).
+    held: Rc<Cell<bool>>,
+    /// It fitted the prices, rather than showing the user's.
+    fitted: Cell<bool>,
     /// The series changed (or the widget asked) since the scene was made.
     dirty: Rc<Cell<bool>>,
     /// Bumped when `dirty` is set, so a visible plot schedules a frame.
@@ -152,6 +164,9 @@ impl Plot {
             pixels: Rc::new(Cell::new(1.0)),
             roll: Cell::new(None),
             moves: Cell::new(0),
+            drawn_at: Cell::new(0),
+            held: Rc::default(),
+            fitted: Cell::new(true),
             dirty,
             wake,
             mark,
@@ -206,15 +221,28 @@ impl Plot {
         let held = self.viewport.get_untracked().held(added, bars.len());
         let size = self.size.get_untracked();
         let look = Scene::look(bars.len(), added, &held, size.0, self.pixels.get());
-        let roll = match self.roll.get() {
-            Some(roll) => roll.followed(&look),
-            None => Roll::new(&look),
-        };
+        let before = self.roll.get();
+        let roll = before.map_or_else(|| Roll::new(&look), |roll| roll.followed(&look));
         self.roll.set(Some(roll));
-        (
-            held,
-            Scene::build_on(bars, drawn, &held, mode, size, roll, also),
-        )
+        // The bars at the edges change the fitted range at most steps of a
+        // pan, most often by less than can be seen, and another range draws
+        // everything again.
+        let panned = self.drawn_at.replace(self.moves.get()) != self.moves.get()
+            && before.is_some_and(|before| before.is_zoomed_as(&roll));
+        let shown = self.scene.with_untracked(|shown| {
+            let fitted = shown.0.bars > 0 && shown.0.height == size.1 && self.fitted.get();
+            (panned && fitted).then_some(shown.0.prices)
+        });
+        let onto = Onto {
+            size,
+            pixels: f64::from(size.1 * self.pixels.get()),
+            roll,
+            shown,
+        };
+        let scene = Scene::build_on(bars, drawn, &held, mode, onto, also);
+        self.held.set(scene.is_held(&held));
+        self.fitted.set(held.prices.is_none());
+        (held, scene)
     }
 
     /// Has the plot's area and its panes share `width` by `height` points:
@@ -324,13 +352,24 @@ impl Plot {
         // A drag, a zoom or a resize (the plot's, or a pane's), or a screen
         // of another scale: at once.
         let (viewport, size, panes) = (self.viewport, self.size, self.panes);
-        let pixels = self.pixels.clone();
+        let (pixels, held, mark) = (self.pixels.clone(), self.held.clone(), self.mark.clone());
         effect(move || {
             viewport.get();
             size.get();
             panes.with(|_| ());
             pixels.set(pixel_ratio());
             untracked(|| draw());
+            // Once the pan rests, exactly the prices that fit: this waits
+            // under the effect, so the next step of the pan ends it.
+            if held.get() {
+                let (held, mark) = (held.clone(), mark.clone());
+                spawn(async move {
+                    timer(REST).await;
+                    if held.get() {
+                        mark();
+                    }
+                });
+            }
         });
     }
 }

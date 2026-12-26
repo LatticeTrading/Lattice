@@ -97,6 +97,18 @@ pub(crate) struct Last {
     pub rising: bool,
 }
 
+/// Where a scene is drawn, and what its plot shows as it is made.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Onto {
+    /// The plot's width and height in points, and its height in device
+    /// pixels.
+    pub size: (f32, f32),
+    pub pixels: f64,
+    pub roll: Roll,
+    /// The fitted range it shows, while a pan may leave it so.
+    pub shown: Option<Prices>,
+}
+
 /// What decides where along a piece of the bars each of them is, wherever
 /// the plot looks ([`Scene::laid`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,7 +132,9 @@ pub(crate) struct Scene {
     pub right: f64,
     /// The bars merged into each bucket.
     pub bucket: usize,
-    /// The range the plot shows.
+    /// The range the plot shows: the user's, or the one that fits, or one
+    /// it showed that is less than half a pixel from it
+    /// ([`Self::is_held`]).
     pub prices: Prices,
     /// The range that fits the bars that show.
     pub fit: Prices,
@@ -158,10 +172,8 @@ impl Scene {
     /// What a plot of `width` by `height` points shows of `bars` through
     /// `view` the first time it looks at them.
     pub fn build(bars: &[Candle], view: &Viewport, mode: Mode, width: f32, height: f32) -> Self {
-        let roll = Roll::new(&Self::look(bars.len(), 0, view, width, 1.0));
-        Self::build_on(bars, None, view, mode, (width, height), roll, |_, _, _| {
-            None
-        })
+        let onto = Self::first(bars.len(), view, width, height);
+        Self::build_on(bars, None, view, mode, onto, |_, _, _| None)
     }
 
     /// [`Self::build_on`] for a plot that looks at `bars` for the first
@@ -176,8 +188,19 @@ impl Scene {
         height: f32,
         also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> Self {
-        let roll = Roll::new(&Self::look(bars.len(), 0, view, width, 1.0));
-        Self::build_on(bars, drawn, view, mode, (width, height), roll, also)
+        let onto = Self::first(bars.len(), view, width, height);
+        Self::build_on(bars, drawn, view, mode, onto, also)
+    }
+
+    /// A plot `width` by `height` points that looks at a series of `bars`
+    /// for the first time.
+    fn first(bars: usize, view: &Viewport, width: f32, height: f32) -> Onto {
+        Onto {
+            size: (width, height),
+            pixels: f64::from(height),
+            roll: Roll::new(&Self::look(bars, 0, view, width, 1.0)),
+            shown: None,
+        }
     }
 
     /// How a plot `width` points wide, of `pixels` device pixels a point,
@@ -194,10 +217,9 @@ impl Scene {
         }
     }
 
-    /// What a plot of `size` (its width and height) in points shows of
-    /// `bars` through `view`, cut as `roll` says, for a widget that may
-    /// draw more than the bars over them, or its bars another way than they
-    /// are.
+    /// What a plot shows of `bars` through `view`, drawn as `onto` says, for
+    /// a widget that may draw more than the bars over them, or its bars
+    /// another way than they are.
     ///
     /// - `drawn`, when given, is a bar for each of `bars` as it is drawn
     ///   (the Chart's Heikin-Ashi). The tiles and the fitted range are of
@@ -215,10 +237,15 @@ impl Scene {
         drawn: Option<&[Candle]>,
         view: &Viewport,
         mode: Mode,
-        (width, height): (f32, f32),
-        roll: Roll,
+        onto: Onto,
         also: impl FnOnce(usize, usize, (f64, f64)) -> Option<(f64, f64)>,
     ) -> Self {
+        let Onto {
+            size: (width, height),
+            pixels,
+            roll,
+            shown,
+        } = onto;
         let (left, right) = view.window(bars.len());
         let (width, height) = (width.max(1.0), height.max(1.0));
         let (pitch, capacity) = match mode {
@@ -286,6 +313,7 @@ impl Scene {
         let prices = view
             .prices
             .filter(|prices| prices.is_valid())
+            .or(shown.filter(|shown| shown.is_near(fit, pixels)))
             .unwrap_or(fit);
         let down = |price: f64| prices.fraction(price).clamp(-FAR, FAR) as f32;
 
@@ -422,6 +450,11 @@ impl Scene {
     pub fn slot_at(&self, x: f64) -> f64 {
         let x = x + self.rounding;
         self.left + x / f64::from(self.width) * (self.right - self.left)
+    }
+
+    /// Whether it shows a range that is near the one that fits, and not it.
+    pub fn is_held(&self, view: &Viewport) -> bool {
+        view.prices.is_none() && self.prices != self.fit
     }
 
     /// The tile numbered `number`, while the scene has it.

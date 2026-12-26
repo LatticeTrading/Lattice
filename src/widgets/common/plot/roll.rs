@@ -133,6 +133,11 @@ impl Roll {
         }
     }
 
+    /// Whether `other` is at the same zoom.
+    pub fn is_zoomed_as(&self, other: &Self) -> bool {
+        (self.pixels, self.slot) == (other.pixels, other.slot)
+    }
+
     /// The tiles under the plot, and the next one the way it last moved
     /// once it is near.
     pub fn tiles(&self) -> impl Iterator<Item = Stretch> + use<> {
