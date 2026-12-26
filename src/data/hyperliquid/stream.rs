@@ -39,7 +39,7 @@
 //!   has not spoken first ([`super::pricing`]).
 //!
 //! The server ends a connection it hears nothing from for a minute; the
-//! shared socket's keepalive pings every twenty seconds.
+//! shared socket pings it every twenty seconds at least.
 //!
 //! Checked 2026-11-22 against the live socket: the three subscriptions'
 //! acknowledgements and first frames for an account with orders and one

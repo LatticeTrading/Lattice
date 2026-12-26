@@ -14,11 +14,25 @@
 //!    socket closes.
 //!
 //! The connection reconnects with capped backoff and resubscribes every
-//! key on each new socket. While open it sends the protocol's ping every
-//! [`SocketConfig::keepalive_interval`]; any valid frame counts as an
-//! answer, and a socket that misses [`SocketConfig::max_missed_keepalives`]
-//! in a row is replaced. Events from a socket that was already replaced are
-//! ignored (each connection has a generation).
+//! key on each new socket. Events from a socket that was already replaced
+//! are ignored (each connection has a generation).
+//!
+//! A network can take a connection away without a word (Wi-Fi left behind,
+//! a laptop asleep), and what its topics last said must not pass for what
+//! is so now. So a connection that falls silent is asked, and one that does
+//! not answer is doubted (the [`watch`] module says when):
+//!
+//! - It is asked with the protocol's ping once nothing has arrived for
+//!   [`SocketConfig::silence`], less often on a connection whose topics are
+//!   quiet by nature, and at once when the device woke or its network came
+//!   back. Any valid frame is an answer.
+//! - Unanswered for longer than its own round trips explain, it is doubted:
+//!   its topics turn [`TopicPhase::Silent`], and another connection is
+//!   opened beside it, with the usual backoff.
+//! - Whichever speaks first is kept. A doubted connection that delivers a
+//!   frame goes on as if nothing had happened (TCP lost nothing), so a slow
+//!   link costs no topic its data; a new one that opens replaces it, its
+//!   topics turning [`TopicPhase::Connecting`] and subscribing afresh.
 //!
 //! Callbacks run after the socket's state is released, so a subscriber may
 //! subscribe, unsubscribe or drop its subscription from inside one. A
@@ -38,6 +52,9 @@
 mod native;
 #[cfg(test)]
 mod scripted;
+#[cfg(test)]
+mod tests;
+mod watch;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -71,6 +88,8 @@ use super::{
     task::TaskHandle,
 };
 
+use watch::{Pace, Watched};
+
 /// The platform's WebSocket stack: tokio-tungstenite on desktop, the
 /// browser's WebSocket on the web. NSH 0.5 gives JS its sockets but not
 /// Rust components, so Lattice brings these two; both follow NSH's own
@@ -102,7 +121,7 @@ pub trait SocketProtocol: 'static {
     fn subscribe_frame(&self, topic: &Self::Topic) -> String;
     fn unsubscribe_frame(&self, topic: &Self::Topic) -> String;
     /// The application-level keepalive frame; `None` for an API without one
-    /// (the socket then sends no pings and never misses one).
+    /// (the socket then asks nothing and is never doubted).
     fn ping_frame(&self) -> Option<String> {
         None
     }
@@ -179,7 +198,9 @@ pub enum Route {
 /// Where one topic is on the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TopicPhase {
-    /// Waiting for a socket: the first connection, or a reconnect.
+    /// Waiting for a socket: the first connection, or a reconnect. What was
+    /// sent between two connections is missed: a topic that was `Connecting`
+    /// and is subscribed again may have a gap.
     Connecting,
     /// Subscribe frame sent, no answer yet.
     Subscribing,
@@ -187,6 +208,10 @@ pub enum TopicPhase {
     Subscribed,
     /// Data is arriving.
     Live,
+    /// Its connection stopped answering: what it last said may no longer be
+    /// so. Back to what it was when the same connection speaks again, with
+    /// nothing missed; `Connecting` once it is given up.
+    Silent,
     /// The server refused or ended it.
     Failed,
 }
@@ -199,16 +224,27 @@ pub struct SocketConfig {
     /// Handshake headers. Desktop only: browsers cannot send them, so a
     /// browser socket with headers fails to connect.
     pub headers: Vec<(String, String)>,
-    /// The waits before reconnect attempts 1, 2, ...; the last repeats.
+    /// The most between the starts of an attempt and of reconnect attempts
+    /// 1, 2, ... after it; the last repeats. Each wait is a random half to
+    /// all of it, so clients a server lost together do not return together.
     pub reconnect_delays: Vec<Duration>,
-    /// How long a handshake may take before it counts as a failure.
+    /// How long a handshake may take at most before it counts as a failure.
+    /// Attempts to reconnect are given less, by how long the last handshake
+    /// took ([`Pace::handshake`]).
     pub connect_timeout: Duration,
-    /// How often the ping goes out while the socket is open.
+    /// How often the ping goes out while frames keep arriving: how the
+    /// round trip is known, and how the server hears from a client that
+    /// only reads.
     pub keepalive_interval: Duration,
-    /// How long after a ping some valid frame must arrive.
-    pub keepalive_timeout: Duration,
-    /// Unanswered keepalives in a row before the socket is replaced.
-    pub max_missed_keepalives: u32,
+    /// How long nothing arrives before a connection that was streaming is
+    /// asked. Each answer that is all there is to hear doubles it, up to
+    /// [`Self::quiet_interval`].
+    pub silence: Duration,
+    /// How often a connection whose topics have nothing to say is asked.
+    pub quiet_interval: Duration,
+    /// How long an answer may take at least and at most before the
+    /// connection is doubted; between the two, the round trip decides.
+    pub answer_within: [Duration; 2],
     /// How long a topic outlives its last subscriber.
     pub release_grace: Duration,
 }
@@ -218,13 +254,20 @@ impl SocketConfig {
         Self {
             url: url.into(),
             headers: Vec::new(),
-            reconnect_delays: [500, 1_000, 2_000, 4_000, 8_000]
+            // Slow to grow, so an outage of seconds, or of half a minute,
+            // ends soon after the network's return.
+            reconnect_delays: [500, 1_000, 1_000]
+                .into_iter()
+                .chain([2_000; 8])
+                .chain([4_000; 8])
+                .chain([8_000])
                 .map(Duration::from_millis)
-                .to_vec(),
+                .collect(),
             connect_timeout: Duration::from_secs(15),
             keepalive_interval: Duration::from_secs(20),
-            keepalive_timeout: Duration::from_secs(10),
-            max_missed_keepalives: 3,
+            silence: Duration::from_secs(2),
+            quiet_interval: Duration::from_secs(10),
+            answer_within: [2, 10].map(Duration::from_secs),
             release_grace: Duration::from_secs(2),
         }
     }
@@ -306,6 +349,7 @@ impl<P: SocketProtocol> SharedSocket<P> {
             state: RefCell::new(State::new()),
         }));
         socket.0.publish();
+        socket.0.follow_device();
         socket
     }
 
@@ -416,9 +460,16 @@ struct Core<P: SocketProtocol> {
 struct State<P: SocketProtocol> {
     topics: BTreeMap<String, Topic<P>>,
     next_subscriber: u64,
-    /// The current connection's; events of any other are ignored.
+    /// The current connection's; events of any other are ignored, but for
+    /// the doubted one's.
     generation: u64,
+    /// The newest connection's: a doubted connection taken back is current
+    /// again, and its number is not the newest.
+    newest: u64,
     link: Link,
+    /// The connection that stopped answering, while `link` works on another.
+    /// The server's subscriptions are still on it.
+    doubted: Option<Doubted>,
     /// Sockets told to close, kept until their close handshake finishes.
     closing: Vec<Closing>,
     /// Reconnect attempts since the last connection that delivered a frame.
@@ -427,10 +478,12 @@ struct State<P: SocketProtocol> {
     failures: u32,
     /// Whether the current connection has delivered a valid frame.
     proven: bool,
-    missed_keepalives: u32,
-    last_response: Option<Instant>,
-    /// When the keepalive whose answer has not come yet went out.
-    ping_sent: Option<Instant>,
+    /// When the current attempt to connect started.
+    attempted_at: Option<Instant>,
+    /// What the watch over the current connection goes by.
+    watched: Watched,
+    /// How long this server takes to answer.
+    pace: Pace,
     /// The current connection's last answered keepalive's round trip.
     latency: Option<Duration>,
     /// While retrying: when the next attempt is made.
@@ -466,11 +519,20 @@ enum Link {
     },
     Open {
         socket: Box<dyn WebSocketTask>,
-        _keepalive: Option<TaskHandle>,
+        _watch: Option<TaskHandle>,
     },
     Retrying {
         _timer: TaskHandle,
     },
+}
+
+/// A connection that did not answer in time, kept beside the attempts to
+/// replace it until one of them opens, it speaks or it closes.
+struct Doubted {
+    generation: u64,
+    socket: Box<dyn WebSocketTask>,
+    /// When its last frame arrived.
+    last_heard: Option<Instant>,
 }
 
 struct Closing {
@@ -485,6 +547,8 @@ struct Topic<P: SocketProtocol> {
     topic: P::Topic,
     subscribers: Vec<Subscriber<P::Message>>,
     phase: TopicPhase,
+    /// While [`TopicPhase::Silent`]: the phase it was in.
+    before_silence: Option<TopicPhase>,
     /// When it is unsubscribed, once its last subscriber has left.
     release_at: Option<Instant>,
     /// When its data last arrived, on any connection.
@@ -533,14 +597,16 @@ impl<P: SocketProtocol> State<P> {
             topics: BTreeMap::new(),
             next_subscriber: 0,
             generation: 0,
+            newest: 0,
             link: Link::Idle,
+            doubted: None,
             closing: Vec::new(),
             attempt: 0,
             failures: 0,
             proven: false,
-            missed_keepalives: 0,
-            last_response: None,
-            ping_sent: None,
+            attempted_at: None,
+            watched: Watched::default(),
+            pace: Pace::default(),
             latency: None,
             retry_at: None,
             unsubscribes: HashMap::new(),
@@ -553,11 +619,24 @@ impl<P: SocketProtocol> State<P> {
     }
 }
 
+/// The socket the server's subscriptions are on: the open one, or the
+/// doubted one, which takes frames as long as it is kept.
+fn reaching<'a>(
+    link: &'a mut Link,
+    doubted: &'a mut Option<Doubted>,
+) -> Option<&'a mut dyn WebSocketTask> {
+    match (link, doubted) {
+        (Link::Open { socket, .. }, _) | (_, Some(Doubted { socket, .. })) => Some(socket.as_mut()),
+        _ => None,
+    }
+}
+
 /// Moves `topic` to `phase`, queueing its subscribers' phase callbacks.
 fn set_phase<P: SocketProtocol>(topic: &mut Topic<P>, phase: TopicPhase, after: &mut After) {
     if topic.phase == phase {
         return;
     }
+    topic.before_silence = (phase == TopicPhase::Silent).then_some(topic.phase);
     topic.phase = phase;
     // A suspected alias is only evidence while the topic sits acknowledged.
     topic.alias = None;
@@ -607,13 +686,14 @@ impl<P: SocketProtocol> Core<P> {
                         topic,
                         subscribers: vec![subscriber],
                         phase: TopicPhase::Connecting,
+                        before_silence: None,
                         release_at: None,
                         last_data: None,
                         issue: None,
                         alias: None,
                     };
-                    if let Link::Open { socket, .. } = &mut state.link {
-                        entry.phase = self.send_subscribe(socket.as_mut(), &entry.topic);
+                    if let Some(socket) = reaching(&mut state.link, &mut state.doubted) {
+                        entry.phase = self.send_subscribe(socket, &entry.topic);
                     }
                     let (topic_key, phase) = (entry.key.clone(), entry.phase);
                     state.topics.insert(key.clone(), entry);
@@ -651,13 +731,10 @@ impl<P: SocketProtocol> Core<P> {
 
     /// Opens a new connection (a new generation).
     fn connect(&self, state: &mut State<P>, after: &mut After) {
-        state.generation += 1;
-        let generation = state.generation;
+        let generation = state.next_generation();
         state.proven = false;
-        state.missed_keepalives = 0;
-        state.ping_sent = None;
+        state.attempted_at = Some(now());
         state.retry_at = None;
-        state.unsubscribes.clear();
         let me = self.me.clone();
         let events: WebSocketEvents = Box::new(move |event| {
             if let Some(core) = me.upgrade() {
@@ -672,11 +749,13 @@ impl<P: SocketProtocol> Core<P> {
         match self.transport.connect(request, events) {
             Ok(socket) => {
                 let me = self.me.clone();
-                let limit = self.config.connect_timeout;
+                let limit = state
+                    .pace
+                    .handshake(state.attempt, self.config.connect_timeout);
                 let timeout = TaskHandle::spawn(async move {
                     timer(limit).await;
                     if let Some(core) = me.upgrade() {
-                        core.connect_timed_out(generation);
+                        core.connect_timed_out(generation, limit);
                     }
                 });
                 state.link = Link::Connecting {
@@ -688,38 +767,54 @@ impl<P: SocketProtocol> Core<P> {
         }
     }
 
-    /// The connection is gone: closed, failed, timed out or abandoned. Every
-    /// topic waits for the next one, which comes after the backoff.
+    /// The connection is gone: closed, failed or timed out. Every topic
+    /// waits for the next one, which comes after the backoff; a doubted
+    /// connection is still there, and its topics with it.
     fn lost(&self, state: &mut State<P>, failure: Failure, after: &mut After) {
         log::debug!("{}: {}: {}", self.label, failure.code, failure.message);
         state.link = Link::Idle;
         state.failures += 1;
         state.proven = false;
-        state.ping_sent = None;
-        state.latency = None;
         state.retry_at = None;
         state.last_failure = Some(failure);
         after.status = true;
-        // A topic past its last subscriber has nothing left to release.
-        state.topics.retain(|_, topic| topic.release_at.is_none());
-        for topic in state.topics.values_mut() {
-            set_phase(topic, TopicPhase::Connecting, after);
+        if state.doubted.is_none() {
+            state.latency = None;
+            // A topic past its last subscriber has nothing left to release.
+            state.topics.retain(|_, topic| topic.release_at.is_none());
+            for topic in state.topics.values_mut() {
+                set_phase(topic, TopicPhase::Connecting, after);
+            }
         }
         if state.topics.is_empty() {
             state.attempt = 0;
             return;
         }
+        self.reconnect(state);
+    }
+
+    /// Makes the next attempt to connect once the backoff allows it, which
+    /// counts from when the one before it started: an attempt that ran out
+    /// of time has waited already.
+    fn reconnect(&self, state: &mut State<P>) {
         let delays = &self.config.reconnect_delays;
-        let delay = delays
-            .get(state.attempt.min(delays.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(Duration::from_secs(1));
+        let within = |attempt: usize| {
+            delays
+                .get(attempt.min(delays.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(Duration::from_secs(1))
+                .mul_f64(watch::spread())
+        };
+        let at = now();
+        let soonest = at + within(0);
+        let due = state.attempted_at.unwrap_or(at) + within(state.attempt);
+        let due = due.max(soonest);
         state.attempt += 1;
-        state.retry_at = Some(now() + delay);
+        state.retry_at = Some(due);
         let (me, generation) = (self.me.clone(), state.generation);
         state.link = Link::Retrying {
             _timer: TaskHandle::spawn(async move {
-                timer(delay).await;
+                timer_until(due).await;
                 if let Some(core) = me.upgrade() {
                     core.retry(generation);
                 }
@@ -745,17 +840,14 @@ impl<P: SocketProtocol> Core<P> {
         self.finish(after);
     }
 
-    fn connect_timed_out(&self, generation: u64) {
+    fn connect_timed_out(&self, generation: u64, limit: Duration) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
             if state.generation != generation || !matches!(state.link, Link::Connecting { .. }) {
                 return;
             }
-            let message = format!(
-                "no handshake within {}s",
-                self.config.connect_timeout.as_secs()
-            );
+            let message = format!("no handshake within {}s", limit.as_secs());
             self.lost(
                 &mut state,
                 Failure::now("SOCKET_CONNECT_TIMEOUT", message),
@@ -769,7 +861,9 @@ impl<P: SocketProtocol> Core<P> {
     /// handshake in the background, as an earlier generation.
     fn disconnect(&self, state: &mut State<P>) {
         let generation = state.generation;
-        state.generation += 1;
+        state.next_generation();
+        // A doubted connection would not answer a close handshake.
+        state.doubted = None;
         if let Link::Open { mut socket, .. } | Link::Connecting { mut socket, .. } =
             std::mem::replace(&mut state.link, Link::Idle)
             && socket.close(1000, "no subscriptions").is_ok()
@@ -790,8 +884,6 @@ impl<P: SocketProtocol> Core<P> {
         state.attempt = 0;
         state.failures = 0;
         state.proven = false;
-        state.missed_keepalives = 0;
-        state.ping_sent = None;
         state.latency = None;
         state.retry_at = None;
         state.unsubscribes.clear();
@@ -814,8 +906,18 @@ impl<P: SocketProtocol> Core<P> {
 
     fn on_event(&self, generation: u64, event: WebSocketEvent) {
         if generation != self.state.borrow().generation {
-            if let WebSocketEvent::Close { .. } = event {
-                self.closed(generation);
+            match event {
+                WebSocketEvent::Message(frame) => {
+                    let decoded = self.protocol.decode(&frame, &|_| true);
+                    if !matches!(decoded, Inbound::Malformed) && self.believe(generation) {
+                        self.received(&frame);
+                    }
+                }
+                WebSocketEvent::Close { .. } => {
+                    self.doubted_closed(generation);
+                    self.closed(generation);
+                }
+                _ => {}
             }
             return;
         }
@@ -846,24 +948,28 @@ impl<P: SocketProtocol> Core<P> {
                     return;
                 }
             };
+            // The one it was opened beside has not spoken since.
+            state.doubted = None;
+            state.latency = None;
+            state.unsubscribes.clear();
             // The new socket holds no server subscriptions, so a topic in its
             // release grace has nothing to release.
             state.topics.retain(|_, topic| topic.release_at.is_none());
             for topic in state.topics.values_mut() {
                 topic.issue = None;
+                set_phase(topic, TopicPhase::Connecting, &mut after);
                 let phase = self.send_subscribe(socket.as_mut(), &topic.topic);
                 set_phase(topic, phase, &mut after);
             }
-            let keepalive = self
-                .protocol
-                .ping_frame()
-                .map(|_| self.keepalive(state.generation));
+            let at = now();
+            if let Some(attempted) = state.attempted_at {
+                state.pace.opened(at.saturating_duration_since(attempted));
+            }
+            state.watched = Watched::opened(at, self.config.silence);
             state.link = Link::Open {
                 socket,
-                _keepalive: keepalive,
+                _watch: self.watch(state.generation, false),
             };
-            state.last_response = Some(now());
-            state.missed_keepalives = 0;
             // Each connection's frames are their own evidence.
             state.unrouted = Unrouted::default();
             if state.topics.is_empty() {
@@ -889,7 +995,7 @@ impl<P: SocketProtocol> Core<P> {
             }
             let at = now();
             if !matches!(inbound, Inbound::Malformed) {
-                state.last_response = Some(at);
+                state.watched.last_heard = Some(at);
                 if !state.proven {
                     // A connection that delivers is a good one: backoff and
                     // failure count start over.
@@ -898,10 +1004,9 @@ impl<P: SocketProtocol> Core<P> {
                     state.attempt = 0;
                     after.status = true;
                 }
-                if state.missed_keepalives > 0 {
-                    state.missed_keepalives = 0;
-                    after.status = true;
-                }
+            }
+            if let Inbound::Data { .. } = inbound {
+                state.watched.streamed = true;
             }
             match inbound {
                 Inbound::Data { route, message } => match self.route(state, route) {
@@ -1004,8 +1109,11 @@ impl<P: SocketProtocol> Core<P> {
                 }
                 Inbound::Pong => {
                     // Read when the panel asks; a round trip is no news.
-                    if let Some(sent) = state.ping_sent.take() {
-                        state.latency = Some(at.saturating_duration_since(sent));
+                    if let Some(asked) = state.watched.pong_due.take() {
+                        let round_trip = at.saturating_duration_since(asked);
+                        state.latency = Some(round_trip);
+                        let [_, most] = self.config.answer_within;
+                        state.pace.answered(round_trip, most);
                     }
                     None
                 }
@@ -1156,89 +1264,6 @@ impl<P: SocketProtocol> Core<P> {
         self.finish(after);
     }
 
-    /// Pings every interval while connection `generation` is open; replaces
-    /// it once too many pings in a row go unanswered.
-    fn keepalive(&self, generation: u64) -> TaskHandle {
-        let me = self.me.clone();
-        let (interval, timeout) = (
-            self.config.keepalive_interval,
-            self.config.keepalive_timeout,
-        );
-        TaskHandle::spawn(async move {
-            loop {
-                timer(interval).await;
-                let Some(sent) = me.upgrade().and_then(|core| core.ping(generation)) else {
-                    return;
-                };
-                timer(timeout).await;
-                if !me
-                    .upgrade()
-                    .is_some_and(|core| core.check_keepalive(generation, sent))
-                {
-                    return;
-                }
-            }
-        })
-    }
-
-    /// Sends the ping; when it went out.
-    fn ping(&self, generation: u64) -> Option<Instant> {
-        let mut state = self.state.borrow_mut();
-        if state.generation != generation {
-            return None;
-        }
-        let Link::Open { socket, .. } = &mut state.link else {
-            return None;
-        };
-        socket
-            .send(WebSocketData::Text(self.protocol.ping_frame()?))
-            .ok()?;
-        let sent = now();
-        state.ping_sent = Some(sent);
-        Some(sent)
-    }
-
-    /// Whether the connection answered since the ping `sent`; false once the
-    /// keepalive should stop.
-    fn check_keepalive(&self, generation: u64, sent: Instant) -> bool {
-        let mut after = After::default();
-        let keep_going = {
-            let mut state = self.state.borrow_mut();
-            let state = &mut *state;
-            if state.generation != generation || !matches!(state.link, Link::Open { .. }) {
-                return false;
-            }
-            // Unrouted frames are counted silently; this is where a growing
-            // count reaches the status at the latest.
-            if state.unrouted.frames != state.reported_frames.get() {
-                after.status = true;
-            }
-            if state.last_response.is_some_and(|at| at >= sent) {
-                true
-            } else {
-                state.missed_keepalives += 1;
-                after.status = true;
-                let missed = state.missed_keepalives;
-                if missed < self.config.max_missed_keepalives {
-                    state.last_failure =
-                        Some(Failure::now("KEEPALIVE_TIMEOUT", "no reply to a keepalive"));
-                    true
-                } else {
-                    // A socket that stopped answering is replaced, not watched.
-                    let message = format!("no reply to {missed} keepalives; reconnecting");
-                    self.lost(
-                        state,
-                        Failure::now("KEEPALIVE_TIMEOUT", message),
-                        &mut after,
-                    );
-                    false
-                }
-            }
-        };
-        self.finish(after);
-        keep_going
-    }
-
     /// Starts the task that unsubscribes topics whose grace has run out.
     fn ensure_sweeper(&self, state: &mut State<P>) {
         if state.sweeper.is_some() {
@@ -1289,7 +1314,7 @@ impl<P: SocketProtocol> Core<P> {
                 let Some(topic) = state.topics.remove(&key) else {
                     continue;
                 };
-                if let Link::Open { socket, .. } = &mut state.link {
+                if let Some(socket) = reaching(&mut state.link, &mut state.doubted) {
                     let frame = WebSocketData::Text(self.protocol.unsubscribe_frame(&topic.topic));
                     if socket.send(frame).is_ok() {
                         self.unsubscribing(&mut state.unsubscribes, key, &topic.topic);
@@ -1391,13 +1416,18 @@ impl<P: SocketProtocol> Core<P> {
             .collect();
         let link = LinkDetails {
             state: match &state.link {
+                _ if state.doubted.is_some() => LinkState::Silent,
                 Link::Idle => LinkState::Idle,
                 Link::Connecting { .. } => LinkState::Connecting,
                 Link::Open { .. } => LinkState::Open,
                 Link::Retrying { .. } => LinkState::Retrying,
             },
             responsive: state.proven,
-            missed_keepalives: state.missed_keepalives,
+            silent_for: state
+                .doubted
+                .as_ref()
+                .and_then(|doubted| doubted.last_heard)
+                .map(|at| clock.saturating_duration_since(at)),
             latency: state.latency,
             retry_at_ms: state
                 .retry_at
@@ -1436,7 +1466,7 @@ impl<P: SocketProtocol> Core<P> {
         {
             Health::Failing
         } else if state.failures > 0
-            || state.missed_keepalives > 0
+            || state.doubted.is_some()
             || wanted.iter().any(|topic| topic.issue.is_some())
             // Subscribed, acknowledged, no data, and evidence of why.
             || !aliases.is_empty()
@@ -1458,6 +1488,7 @@ impl<P: SocketProtocol> Core<P> {
             format!("{count} {}", if count == 1 { one } else { many })
         };
         let summary = match &state.link {
+            _ if state.doubted.is_some() => "Not answering, reconnecting".to_owned(),
             Link::Idle => "Not connected".to_owned(),
             Link::Connecting { .. } => "Connecting".to_owned(),
             Link::Open { .. } => {
@@ -1522,12 +1553,12 @@ impl<P: SocketProtocol> Target for Core<P> {
                 return false;
             };
             // Not connected: the next socket subscribes afresh anyway.
-            if let Link::Open { socket, .. } = &mut state.link {
+            if let Some(socket) = reaching(&mut state.link, &mut state.doubted) {
                 let frame = WebSocketData::Text(self.protocol.unsubscribe_frame(&topic.topic));
                 if socket.send(frame).is_ok() {
                     self.unsubscribing(&mut state.unsubscribes, key.to_owned(), &topic.topic);
                 }
-                let phase = self.send_subscribe(socket.as_mut(), &topic.topic);
+                let phase = self.send_subscribe(socket, &topic.topic);
                 set_phase(topic, phase, &mut after);
             }
         }

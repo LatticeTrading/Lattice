@@ -1,6 +1,7 @@
 //! A WebSocket server that is not there, for tests: a transport whose
 //! connections open at once, answer what the app sends as the test's script
-//! says, and deliver whatever the test pushes.
+//! says, and deliver whatever the test pushes. The network to it can be
+//! taken away the ways networks go: refused, or without a word.
 //!
 //! The test (or a stub HTTP handler, on whatever thread) talks to it
 //! through channels; each connection is one engine task, which is where its
@@ -21,6 +22,7 @@ type Script = dyn Fn(&str) -> Vec<String> + Send + Sync;
 
 /// What reaches a connection's task.
 enum Frame {
+    Open,
     Message(String),
     Close(u16, String),
 }
@@ -34,14 +36,34 @@ struct Server {
     state: Mutex<State>,
 }
 
+/// The way between the app and the server.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Way {
+    #[default]
+    Clear,
+    /// Nothing passes, and nothing says so.
+    Lost,
+    /// Connections are refused.
+    Refused,
+}
+
 #[derive(Default)]
 struct State {
-    /// Every text frame the app sent, in order, over every connection.
-    sent: Vec<String>,
-    /// How many connections were made.
-    connections: usize,
-    /// The way to the connection that is open, if one is.
-    open: Option<mpsc::UnboundedSender<Frame>>,
+    way: Way,
+    /// Every text frame the app sent, in order, over every connection, with
+    /// the connection it was sent over.
+    sent: Vec<(usize, String)>,
+    /// Every connection made, in order.
+    connections: Vec<Line>,
+}
+
+/// The server's end of one connection.
+struct Line {
+    frames: mpsc::UnboundedSender<Frame>,
+    /// What is on its way while nothing passes.
+    held: Vec<Frame>,
+    /// Whether it is lost for good, whatever becomes of the way.
+    dead: bool,
 }
 
 impl ScriptedSocket {
@@ -58,26 +80,74 @@ impl ScriptedSocket {
         Arc::new(self.clone())
     }
 
-    /// Sends `frame` to the app over the open connection; with none open it
-    /// goes nowhere, as a server's would.
+    /// Sends `frame` to the app over the newest connection; with none open
+    /// it goes nowhere, as a server's would.
     pub(crate) fn push(&self, frame: impl Into<String>) {
-        self.0.deliver(Frame::Message(frame.into()));
+        self.push_on(self.connections(), frame);
     }
 
-    /// Ends the open connection as a network would: no close handshake.
+    /// Sends `frame` to the app over its connection number `connection`,
+    /// counted from 1.
+    pub(crate) fn push_on(&self, connection: usize, frame: impl Into<String>) {
+        self.0.deliver(connection, Frame::Message(frame.into()));
+    }
+
+    /// Ends the newest connection as a network would: no close handshake.
     pub(crate) fn sever(&self) {
-        self.0
-            .deliver(Frame::Close(1006, "the connection was lost".to_owned()));
+        self.sever_on(self.connections());
+    }
+
+    /// [`Self::sever`] of connection number `connection`.
+    pub(crate) fn sever_on(&self, connection: usize) {
+        self.0.deliver(
+            connection,
+            Frame::Close(1006, "the connection was lost".to_owned()),
+        );
+    }
+
+    /// Takes the network away without a word: nothing passes on any
+    /// connection, and one being made neither opens nor fails.
+    pub(crate) fn lose(&self) {
+        self.0.state().way = Way::Lost;
+    }
+
+    /// Refuses every connection from now on; those there are stay.
+    pub(crate) fn refuse(&self) {
+        self.0.state().way = Way::Refused;
+    }
+
+    /// Gives the network back, with what was held on its way. The
+    /// connections made before now that `survive` go on; else they are dead,
+    /// and nobody says so.
+    pub(crate) fn restore(&self, survive: bool) {
+        let mut state = self.0.state();
+        state.way = Way::Clear;
+        for line in &mut state.connections {
+            line.dead |= !survive;
+            for frame in std::mem::take(&mut line.held) {
+                if !line.dead {
+                    drop(line.frames.send(frame));
+                }
+            }
+        }
     }
 
     /// Every text frame the app sent so far, in order.
     pub(crate) fn sent(&self) -> Vec<String> {
-        self.0.state().sent.clone()
+        let state = self.0.state();
+        state.sent.iter().map(|(_, frame)| frame.clone()).collect()
+    }
+
+    /// The text frames the app sent over connection number `connection`.
+    pub(crate) fn sent_on(&self, connection: usize) -> Vec<String> {
+        let state = self.0.state();
+        let over = state.sent.iter().filter(|(at, _)| *at == connection);
+        over.map(|(_, frame)| frame.clone()).collect()
     }
 
     /// How many connections the app has made.
     pub(crate) fn connections(&self) -> usize {
-        self.0.state().connections
+        self.0.state().connections.len()
     }
 }
 
@@ -86,10 +156,23 @@ impl Server {
         self.state.lock().expect("no test panics holding it")
     }
 
-    fn deliver(&self, frame: Frame) {
-        if let Some(open) = &self.state().open {
+    fn deliver(&self, connection: usize, frame: Frame) {
+        let mut state = self.state();
+        let lost = state.way == Way::Lost;
+        let Some(line) = connection
+            .checked_sub(1)
+            .and_then(|at| state.connections.get_mut(at))
+        else {
+            return;
+        };
+        if line.dead {
+            return;
+        }
+        if lost {
+            line.held.push(frame);
+        } else {
             // A connection that ended since takes nothing.
-            drop(open.send(frame));
+            drop(line.frames.send(frame));
         }
     }
 }
@@ -101,17 +184,28 @@ impl WebSocketTransport for ScriptedSocket {
         mut events: WebSocketEvents,
     ) -> Result<Box<dyn WebSocketTask>, String> {
         let (frames, mut arriving) = mpsc::unbounded_channel();
-        {
+        let (number, way) = {
             let mut state = self.0.state();
-            state.connections += 1;
-            state.open = Some(frames.clone());
-        }
-        let task = TaskHandle::spawn(async move {
-            events(WebSocketEvent::Open {
-                protocol: String::new(),
+            state.connections.push(Line {
+                frames: frames.clone(),
+                held: Vec::new(),
+                dead: false,
             });
+            (state.connections.len(), state.way)
+        };
+        self.0.deliver(
+            number,
+            match way {
+                Way::Refused => Frame::Close(1006, "refused".to_owned()),
+                Way::Clear | Way::Lost => Frame::Open,
+            },
+        );
+        let task = TaskHandle::spawn(async move {
             while let Some(frame) = arriving.recv().await {
                 match frame {
+                    Frame::Open => events(WebSocketEvent::Open {
+                        protocol: String::new(),
+                    }),
                     Frame::Message(text) => {
                         events(WebSocketEvent::Message(WebSocketData::Text(text)));
                     }
@@ -128,6 +222,7 @@ impl WebSocketTransport for ScriptedSocket {
         });
         Ok(Box::new(Connection {
             server: self.0.clone(),
+            number,
             frames,
             _task: task,
         }))
@@ -137,6 +232,7 @@ impl WebSocketTransport for ScriptedSocket {
 /// One connection, as the app holds it. Dropping it ends its task.
 struct Connection {
     server: Arc<Server>,
+    number: usize,
     frames: mpsc::UnboundedSender<Frame>,
     _task: TaskHandle,
 }
@@ -147,9 +243,9 @@ impl WebSocketTask for Connection {
             return Ok(());
         };
         let answers = (self.server.script)(&text);
-        self.server.state().sent.push(text);
+        self.server.state().sent.push((self.number, text));
         for answer in answers {
-            drop(self.frames.send(Frame::Message(answer)));
+            self.server.deliver(self.number, Frame::Message(answer));
         }
         Ok(())
     }

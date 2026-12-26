@@ -25,10 +25,10 @@
 //! yet, the markets are asked for first, and a symbol Lighter lists no
 //! market for is followed with nothing ever said.
 //!
-//! While the topic is not live (the socket is reconnecting, or Lighter
-//! refused the subscription) what it last said is forgotten, and the holds
-//! are told there is no price: the last one heard is never said to be the
-//! price now.
+//! While the topic is not live (the socket is reconnecting or stopped
+//! answering, or Lighter refused the subscription) the holds are told there
+//! is no price: what it last said is never said to be the price now. It is
+//! again when the same connection goes on ([`LastSaid`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -43,8 +43,8 @@ use super::{
     stream::{Protocol, Topic},
 };
 use crate::data::{
-    net::{FeedLease, FeedNode, Figure, Pace, Subscription, TaskHandle, TopicPhase, WeakSocket},
-    prices::{HearsPrice, PriceFeed, PriceKind, PriceSource},
+    net::{FeedLease, FeedNode, Figure, Pace, Subscription, TaskHandle, WeakSocket},
+    prices::{HearsPrice, LastSaid, PriceFeed, PriceKind, PriceSource},
 };
 
 /// One market's prices: its topic, what it last said and who hears it.
@@ -149,6 +149,8 @@ fn subscribe(socket: &WeakSocket<Protocol>, node: &Rc<Node>, id: u64, symbol: &s
         return;
     };
     let (heard, phased): (Weak<Node>, Weak<Node>) = (Rc::downgrade(node), Rc::downgrade(node));
+    let said = Rc::new(LastSaid::default());
+    let last = said.clone();
     // Asked for on behalf of the feed's holds, whenever it comes to be.
     let subscription = node.scope(|| {
         socket.subscribe_with_phase(
@@ -156,16 +158,13 @@ fn subscribe(socket: &WeakSocket<Protocol>, node: &Rc<Node>, id: u64, symbol: &s
             move |frame: &Value| {
                 if let Some(node) = heard.upgrade() {
                     let (mark, mid) = prices_of(frame);
+                    said.keep((mark, mid));
                     node.state().heard(mark, mid);
                 }
             },
             move |phase| {
-                // It says nothing now: what it last said is not the price
-                // any more.
-                if matches!(phase, TopicPhase::Connecting | TopicPhase::Failed)
-                    && let Some(node) = phased.upgrade()
-                {
-                    node.state().heard(None, None);
+                if let (Some((mark, mid)), Some(node)) = (last.after(phase), phased.upgrade()) {
+                    node.state().heard(mark, mid);
                 }
             },
         )

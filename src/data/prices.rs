@@ -19,7 +19,9 @@
 //! [`DataServices`](super::DataServices) lists it among the prices'. No
 //! widget changes.
 
-use std::{any::Any, rc::Rc};
+use std::{any::Any, cell::Cell, rc::Rc};
+
+use super::net::TopicPhase;
 
 /// Which of an instrument's prices is followed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -57,6 +59,36 @@ impl PriceKind {
 /// stopped, when the last price heard is no longer the price. It runs in
 /// the stream's own callback: it writes state and returns.
 pub type HearsPrice = Rc<dyn Fn(Option<f64>)>;
+
+/// What a price topic last said, for as long as that may be the price: what
+/// a source keeps to say it again when a connection that had stopped
+/// answering turns out to have been there all along. A topic that speaks
+/// only when its price changes would else leave it unsaid until then.
+#[derive(Default)]
+pub(super) struct LastSaid<T>(Cell<T>);
+
+impl<T: Copy + Default> LastSaid<T> {
+    /// Keeps `said`, the topic's newest.
+    pub fn keep(&self, said: T) {
+        self.0.set(said);
+    }
+
+    /// What is to be heard of the topic now that it is in `phase`: nothing
+    /// (`T`'s default) while its connection is in doubt, and for good once
+    /// that is gone or the topic is refused; what it last said when it goes
+    /// on. `None` when the phase changes nothing.
+    pub fn after(&self, phase: TopicPhase) -> Option<T> {
+        match phase {
+            TopicPhase::Silent => Some(T::default()),
+            TopicPhase::Connecting | TopicPhase::Failed => {
+                self.0.set(T::default());
+                Some(T::default())
+            }
+            TopicPhase::Subscribed | TopicPhase::Live => Some(self.0.get()),
+            TopicPhase::Subscribing => None,
+        }
+    }
+}
 
 /// A hold on an instrument's price followed live ([`Prices::follow`]).
 /// Dropping it lets go; the last hold of an instrument ends its stream.
@@ -116,5 +148,27 @@ impl Prices {
     ) -> Option<PriceFeed> {
         let source = self.0.iter().find(|source| source.venue() == venue)?;
         source.follow_price(instrument, kind, Rc::new(hears))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_last_said_is_the_price_again_only_when_its_connection_goes_on() {
+        let said = LastSaid::default();
+        said.keep(Some(61_000.0));
+        assert_eq!(said.after(TopicPhase::Silent), Some(None));
+        assert_eq!(said.after(TopicPhase::Live), Some(Some(61_000.0)));
+
+        // Its connection is given up: a new one has to say it afresh.
+        for gone in [TopicPhase::Connecting, TopicPhase::Failed] {
+            said.keep(Some(61_000.0));
+            assert_eq!(said.after(TopicPhase::Silent), Some(None));
+            assert_eq!(said.after(gone), Some(None));
+            assert_eq!(said.after(TopicPhase::Subscribing), None);
+            assert_eq!(said.after(TopicPhase::Subscribed), Some(None));
+        }
     }
 }
