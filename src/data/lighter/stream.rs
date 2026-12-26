@@ -33,7 +33,7 @@
 //!   first time and after a reconnect.
 //!
 //! The server ends a connection it has heard nothing from for two minutes;
-//! the shared socket's keepalive pings every twenty seconds, and each ping
+//! the shared socket pings it every twenty seconds at least, and each ping
 //! is answered.
 //!
 //! The socket is opened as a reading one (`?readonly=true`): nothing is

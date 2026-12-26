@@ -11,8 +11,9 @@
 //!   on the server, later ones share it, the last one leaving unsubscribes
 //!   (after a short grace, so a re-render does not churn), and the socket
 //!   closes when no topic is left. It reconnects with capped backoff,
-//!   resubscribes everything on reconnect, and replaces a socket that stops
-//!   answering its keepalive. The API's wire format is a [`SocketProtocol`].
+//!   resubscribes everything on reconnect, and asks a socket that falls
+//!   silent, replacing one that does not answer. The API's wire format is a
+//!   [`SocketProtocol`].
 //! - [`Queries`]: shared, keyed requests. However many consumers watch a
 //!   key, one request is in flight; a watched key is refetched on its
 //!   interval and the value is kept for the next consumer.

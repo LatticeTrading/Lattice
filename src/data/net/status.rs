@@ -30,8 +30,8 @@ pub enum Health {
     /// Data is wanted but nothing has confirmed it yet: connecting, or a
     /// first request in flight.
     Pending,
-    /// Working, with problems: a failure or two, a reconnect, a missed
-    /// keepalive, a warning from the server.
+    /// Working, with problems: a failure or two, a reconnect, a connection
+    /// that stopped answering, a warning from the server.
     Degraded,
     /// Repeated failures: data is not arriving.
     Failing,
@@ -88,7 +88,7 @@ pub struct SourceStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unrouted {
     /// How many arrived. Counted per frame but reported with the source's
-    /// next status, at the latest its next keepalive check, never a status
+    /// next status, at the latest its next answered ping, never a status
     /// per frame.
     pub frames: u64,
     /// What they were for, first seen first, at most 8: the topic key they
@@ -199,12 +199,12 @@ pub struct Link {
     pub state: LinkState,
     /// Whether this connection has delivered a valid frame.
     pub responsive: bool,
-    /// Keepalives in a row that got no answer.
-    pub missed_keepalives: u32,
-    /// The last answered keepalive's round trip.
+    /// While [`LinkState::Silent`]: how long nothing has arrived.
+    pub silent_for: Option<Duration>,
+    /// The last answered ping's round trip.
     pub latency: Option<Duration>,
-    /// While [`LinkState::Retrying`]: when the next attempt is made, in
-    /// Unix milliseconds.
+    /// While an attempt to connect is waited for: when it is made, in Unix
+    /// milliseconds.
     pub retry_at_ms: Option<f64>,
     /// Reconnect attempts since the last connection that delivered a frame.
     pub attempt: usize,
@@ -216,6 +216,9 @@ pub enum LinkState {
     Idle,
     Connecting,
     Open,
+    /// Open, but it stopped answering: another is being opened beside it,
+    /// and the first of the two to speak is kept.
+    Silent,
     /// Waiting out the backoff before the next attempt.
     Retrying,
 }
