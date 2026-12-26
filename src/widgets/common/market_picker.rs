@@ -3,8 +3,10 @@
 //! one hands its [`MarketSelection`] to the caller and closes the picker.
 //!
 //! - Data: the app's market directory ([`crate::data::Markets`]), which it
-//!   holds a lease on while it is open. The Everything Bar holds one for as
-//!   long as the app runs, so the picker opens on markets already there;
+//!   offers ([`crate::data::markets::MarketsLease::offer`]) while it is
+//!   open. The Everything Bar holds a lease for as long as the app runs, so
+//!   the picker opens on markets already there, and any listed since come as
+//!   the catalogs asked again answer;
 //!   on its own (a test) it starts the directory and exchanges show as
 //!   their catalogs arrive. One that fails says so above the results, with
 //!   Retry.
@@ -155,7 +157,7 @@ impl MarketPicker {
         let every_exchange = exchange.is_none();
 
         // Held while the picker is in the view.
-        let directory = markets.lease().release_on_cleanup();
+        let directory = markets.lease().offer().release_on_cleanup();
         let listing = computed(move || {
             directory.with(|directory| {
                 Shared(Rc::new(Listing::new(

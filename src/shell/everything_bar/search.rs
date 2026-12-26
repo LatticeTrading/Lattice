@@ -20,8 +20,11 @@
 //! Data: the app's market directory ([`crate::data::Markets`]). The bar
 //! holds a lease on it for as long as it lives, so the catalogs are there
 //! before the field is first focused (Hyperliquid's alone takes 10-18s) and
-//! every market picker opens on them. The volumes the results are ranked by
-//! are polled only while the dropdown is open.
+//! every market picker opens on them. They are kept, not refreshed, until
+//! the dropdown opens: it shows them at once and offers them
+//! ([`crate::data::markets::MarketsLease::offer`]), so a market listed since
+//! is found as its catalog, asked again, answers. The volumes the results
+//! are ranked by are polled only while the dropdown is open.
 //!
 //! The dropdown is an overlay below the field (`ui::floating_panel` says
 //! why it must be one). Its rows are the old search result's blocks: 34pt,
@@ -122,8 +125,8 @@ pub(super) fn search(workspace: Signal<StoredWorkspace>) -> View {
     // anyone searches, and for every market picker.
     let markets = DataServices::try_get().map(|services| {
         let markets = services.markets;
-        let directory = markets.lease().release_on_cleanup();
-        (markets, directory)
+        markets.lease().release_on_cleanup();
+        markets
     });
 
     let link_button = ui::link_button(
@@ -241,13 +244,9 @@ pub(super) fn search(workspace: Signal<StoredWorkspace>) -> View {
 /// The dropdown, below the field and as wide, however narrow the window
 /// makes it (a result's pair gives way first): what it has to say, then the
 /// results.
-fn dropdown(
-    search: Search,
-    markets: Option<(Markets, Memo<Shared<Directory>>)>,
-    enter: Enter,
-) -> Overlay {
+fn dropdown(search: Search, markets: Option<Markets>, enter: Enter) -> Overlay {
     let body = match markets {
-        Some((markets, directory)) => results(search, markets, directory, enter),
+        Some(markets) => results(search, markets, enter),
         None => message(|| "Market data is unavailable.".to_owned()),
     };
     overlay()
@@ -380,16 +379,13 @@ fn failures(directory: Memo<Shared<Directory>>, markets: Markets) -> View {
 }
 
 /// The results for what is typed, and what a pick does. Made each time the
-/// dropdown opens: the volumes are polled, and Up, Down and Enter are the
-/// list's, only while it shows.
-fn results(
-    search: Search,
-    markets: Markets,
-    directory: Memo<Shared<Directory>>,
-    enter: Enter,
-) -> View {
+/// dropdown opens: the markets are offered, the volumes are polled, and Up,
+/// Down and Enter are the list's, only while it shows.
+fn results(search: Search, markets: Markets, enter: Enter) -> View {
     let query = search.query;
-    let volumes = markets.lease().rank().release_on_cleanup();
+    let lease = markets.lease();
+    let volumes = lease.rank().release_on_cleanup();
+    let directory = lease.offer().release_on_cleanup();
     // What the list is ranked by: the volumes as they were when the search
     // last changed, or since completed. A mere refresh of them never moves
     // the rows under the pointer.

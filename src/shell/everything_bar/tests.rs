@@ -1,6 +1,7 @@
 use std::{
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use super::*;
@@ -19,7 +20,7 @@ use crate::{
         hyperliquid::{HyperliquidConfig, signing},
         wallet::{Event, Reach, WalletConfig, testing::StandIn},
     },
-    widgets::WidgetKind,
+    widgets::{WidgetKind, common::ferris_bench},
 };
 
 const CODE: &str = "id:layout-code";
@@ -534,7 +535,7 @@ fn the_connection_panel_lists_what_the_widgets_stream_and_poll() {
     app.wait_for(&format!("{CONNECTIONS} >> text:Capabilities"))
         .unwrap();
     assert!(panel_shows(&app, "What each exchange supports · every 5m"));
-    assert!(panel_shows(&app, "Market catalog · every 1m"));
+    assert!(panel_shows(&app, "Market catalog · every 45m"));
     let polled = app
         .screen()
         .count(&format!("{CONNECTIONS} >> text:Market directory"))
@@ -604,6 +605,44 @@ fn the_connection_panel_previews_under_the_pointer_and_stays_when_pressed() {
 
 const SEARCH: &str = "id:symbol-search";
 const RESULTS: &str = "id:symbol-results";
+
+#[test]
+fn a_market_listed_since_the_catalogs_came_is_found_by_searching_for_it() {
+    let listed = Arc::new(Mutex::new(false));
+    let since = listed.clone();
+    let capabilities =
+        json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("hyperliquid")] });
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
+                let catalog = request.url.ends_with("/v1/fetchMarkets");
+                if !catalog || !*since.lock().unwrap() {
+                    return stub_ferris(request, reply);
+                }
+                ferris_bench::answer(
+                    reply,
+                    200,
+                    &json!([stub_market("bybit", "NEWCOIN", "USDT", "perp")]),
+                );
+            })),
+        ),
+    ];
+    let (mut app, _) = ferris_bench::start_manual(nsh_testing::windowed_root::<Shell>(), routes);
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.run_for(Duration::from_secs(5 * 60)).unwrap();
+    *listed.lock().unwrap() = true;
+    app.run_for(Duration::from_secs(5 * 60)).unwrap();
+    app.type_text(SEARCH, "newcoin").unwrap();
+    app.wait_for(&format!("{RESULTS} >> text:NEWCOIN/USDT"))
+        .unwrap();
+}
 
 #[test]
 fn the_results_are_as_wide_as_the_field_in_a_narrow_window() {

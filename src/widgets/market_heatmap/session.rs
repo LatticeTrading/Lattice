@@ -117,6 +117,7 @@ impl Heatmap {
     ) -> Self {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
+        let markets = markets.clone();
         let directory = markets.lease();
         let listing = directory.directory();
         let feeds = signal(Vec::<Feed>::new());
@@ -218,7 +219,7 @@ impl Heatmap {
                 universe.set(Shared::new(Universe::build(snaps, unix_ms())));
             });
             let sized = computed(move || settings.with(|s| (s.measure(), s.count())));
-            let day_ago = day_ago.clone();
+            let (day_ago, markets) = (day_ago.clone(), markets.clone());
             effect(move || {
                 let universe = universe.get();
                 let (measure, count) = sized.get();
@@ -234,6 +235,11 @@ impl Heatmap {
                 let asks = next.wanted();
                 if wanted.with_untracked(|wanted| *wanted.0 != asks) {
                     wanted.set(Shared::new(asks));
+                }
+                // One the catalog does not list cannot be linked, nor its
+                // candles asked for: it may be newer than the catalog.
+                if next.cells.iter().any(|cell| cell.market.is_none()) {
+                    untracked(|| shown.with(|(exchange, _)| markets.seek(exchange)));
                 }
                 board.set(Shared::new(next));
             });

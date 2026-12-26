@@ -28,7 +28,9 @@
 //!   it traded at 24 hours ago, against what its statistics say it trades
 //!   at now. Those requests are shared and started a few at a time.
 //! - A tile's market is found in the app's market directory by the catalog
-//!   id its statistics carry: that is how its candles are asked for.
+//!   id its statistics carry: that is how its candles are asked for. One
+//!   shown that the directory does not list yet has its exchange's catalogs
+//!   asked again ([`Markets::seek`](crate::data::Markets::seek)).
 //!
 //! [`treemap`] is the layout alone, [`view`] draws the tiles and the
 //! readout, and the pane's gear opens the settings ([`panel`]:

@@ -1,7 +1,10 @@
 use std::{
     rc::Rc,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::{
@@ -31,7 +34,7 @@ use crate::{
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
-    widgets::{Category, WidgetKind, WidgetSettings, picker::Picker},
+    widgets::{Category, WidgetKind, WidgetSettings, common::ferris_bench, picker::Picker},
 };
 
 #[test]
@@ -859,4 +862,43 @@ fn the_table_shows_the_best_pair_of_each_asset_and_follows_its_settings() {
     app.press("id:funding-arb-venue-hyperliquid").unwrap();
     app.wait_for("id:funding-arb-row-ETH").unwrap();
     assert!(app.shows("+27.98%"));
+}
+
+#[test]
+fn a_picked_leg_newer_than_its_catalog_has_the_catalog_asked_again() {
+    let capabilities = stub_capabilities();
+    let listed = AtomicBool::new(false);
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
+                let of_bybit = matches!(&request.body, HttpBody::Bytes(bytes)
+                    if serde_json::from_slice::<Value>(bytes)
+                        .is_ok_and(|body| body["exchange"] == "bybit"));
+                // Its first catalog is from before it listed ETH.
+                if of_bybit
+                    && request.url.ends_with("/v1/fetchMarkets")
+                    && !listed.swap(true, Ordering::Relaxed)
+                {
+                    let markets = json!([market_row("bybit", "BTC", "USDT", "perp")]);
+                    return ferris_bench::answer(reply, 200, &markets);
+                }
+                stub_ferris(request, reply);
+            })),
+        ),
+    ];
+    let (mut app, _) = ferris_bench::start_manual(nsh_testing::windowed_root::<Harness>(), routes);
+    app.wait_for("id:funding-arb-row-ETH").unwrap();
+    app.press("id:funding-arb-row-ETH").unwrap();
+    app.wait_for("id:funding-arb-picked").unwrap();
+    app.run_for(Duration::from_secs(20)).unwrap();
+    assert!(app.shows("PERP USDC-M") && !app.shows("PERP USDT-M"));
+    app.run_for(Duration::from_secs(100)).unwrap();
+    assert!(app.shows("PERP USDC-M") && app.shows("PERP USDT-M"));
 }
