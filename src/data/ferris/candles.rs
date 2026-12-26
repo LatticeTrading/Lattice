@@ -75,10 +75,15 @@ const RECENT: u32 = 500;
 const MAX_REPLIES: usize = 8;
 /// The longest wait between two tries for what a feed lacks: while its topic
 /// streams and the request got no answer (the API is there, so this is a
-/// blip), and otherwise (the socket coming back asks again at once, and an
-/// answer that was an error is likely to be the same next time).
+/// blip), and otherwise (an answer that was an error is likely to be the
+/// same next time).
 const RETRY_STREAMING: Duration = Duration::from_secs(30);
-const RETRY_CUT: Duration = Duration::from_secs(5 * 60);
+const RETRY_LONG: Duration = Duration::from_secs(5 * 60);
+/// The failures a request with no answer counts for more while the topic
+/// does not stream: the first wait is then a minute. Nobody is likely to be
+/// there, and the stream coming back asks at once; this is for a network
+/// that lets requests through and no socket.
+const CUT_COUNTS: u32 = 6;
 
 /// A bar's length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -646,11 +651,11 @@ fn catch_up(feed: &Rc<Feed>) {
                 let wait = fetched.missing.map(|missing| {
                     failures += 1;
                     state.denied |= matches!(missing, Missing::Denied);
-                    let blip = matches!(missing, Missing::Failed { outage: true });
-                    if blip && state.streaming {
-                        RETRY_STREAMING
-                    } else {
-                        RETRY_CUT
+                    let outage = matches!(missing, Missing::Failed { outage: true });
+                    match (outage, state.streaming) {
+                        (true, true) => backoff(failures, RETRY_STREAMING),
+                        (true, false) => backoff(failures + CUT_COUNTS, RETRY_LONG),
+                        (false, _) => backoff(failures, RETRY_LONG),
                     }
                 });
                 (wait, state.lack(now_secs(), step).is_none())
@@ -665,8 +670,8 @@ fn catch_up(feed: &Rc<Feed>) {
                 return;
             }
             drop(feed);
-            if let Some(cap) = wait {
-                timer(backoff(failures, cap)).await;
+            if let Some(wait) = wait {
+                timer(wait).await;
             }
         }
     });

@@ -383,9 +383,13 @@ fn bars(from: i64, to: i64, but: &[(i64, f64)]) -> String {
 fn an_app_started_offline_is_whole_soon_after_the_network_is_back() {
     let (mut app, server) = start(1, Server::go_offline);
     secs(&mut app, 150);
-    // Asked again and again meanwhile, and not often.
+    // Asked again and again meanwhile whether it is there, and not often;
+    // a chart asks hardly at all, for the stream tells it when to.
     let asked = server.api().asked("capabilities").len();
-    assert!((10..=45).contains(&asked), "{asked} times");
+    assert!((15..=35).contains(&asked), "{asked} times");
+    let asked = server.api().asked("fetchOHLCV").len();
+    assert!((2..=3).contains(&asked), "{asked} times");
+    assert_eq!(server.api().asked("fetchTrades").len(), 1);
     shows(
         &app,
         "loading false failed true denied false catching up false known false charts 0",
