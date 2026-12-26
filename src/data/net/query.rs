@@ -473,7 +473,7 @@ impl<T: 'static> Watch<T> {
         if let Some(core) = self.lease.hub.upgrade()
             && !core.settled_within(&self.lease.key, age)
         {
-            core.fetch_now(&self.lease.key, Urgency::Poll);
+            core.fetch_now(&self.lease.key, Urgency::LEAST);
         }
     }
 
