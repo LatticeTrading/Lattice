@@ -83,15 +83,16 @@ pub mod trades;
 pub mod universe;
 mod venues;
 
-use std::{rc::Rc, time::Duration};
+use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 
+use nsh_core::websocket::WebSocketTransport;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use candles::{Candle, CandleFeed, Timeframe};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
-    Features, LiquidationSource, Product, Requirement,
+    Features, LiquidationSource, Product, Requirement, UpdateMode,
 };
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
@@ -101,14 +102,14 @@ pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
-pub use protocol::{ALL_MARKETS, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
+pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;
 pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket,
-    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase,
+    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, platform_transport,
 };
 
 /// The production API.
@@ -117,7 +118,7 @@ pub const PRODUCTION_HTTP: &str = "https://api.latticeterminal.com";
 pub const PRODUCTION_WS: &str = "wss://api.latticeterminal.com/v1/ws";
 
 /// Where Ferris is and how long to wait for it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FerrisConfig {
     /// The HTTP origin.
     pub http_base: String,
@@ -125,6 +126,24 @@ pub struct FerrisConfig {
     pub ws_url: String,
     /// The default deadline for one request (headers and body).
     pub request_timeout: Duration,
+    /// The WebSocket stack: the platform's, unless a test gives its own.
+    pub(crate) transport: Option<Arc<dyn WebSocketTransport>>,
+}
+
+impl fmt::Debug for FerrisConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let transport = if self.transport.is_some() {
+            "given"
+        } else {
+            "platform"
+        };
+        f.debug_struct("FerrisConfig")
+            .field("http_base", &self.http_base)
+            .field("ws_url", &self.ws_url)
+            .field("request_timeout", &self.request_timeout)
+            .field("transport", &transport)
+            .finish()
+    }
 }
 
 impl FerrisConfig {
@@ -133,6 +152,7 @@ impl FerrisConfig {
             http_base: PRODUCTION_HTTP.to_owned(),
             ws_url: PRODUCTION_WS.to_owned(),
             request_timeout: Duration::from_secs(15),
+            transport: None,
         }
     }
 
@@ -206,6 +226,8 @@ pub struct Ferris {
     config: Rc<FerrisConfig>,
     http: HttpClient,
     socket: SharedSocket<FerrisProtocol>,
+    /// Shared with the socket's protocol.
+    books: BookChanges,
     queries: Queries,
     feeds: FeedHubs,
 }
@@ -230,9 +252,11 @@ impl Ferris {
                 "the Ferris WebSocket URL must be ws: or wss:",
             ));
         }
-        let socket = SharedSocket::new(
-            FerrisProtocol,
+        let books = BookChanges::default();
+        let socket = SharedSocket::with_transport(
+            FerrisProtocol::new(books.clone()),
             SocketConfig::new(ws.as_str()),
+            config.transport.clone().unwrap_or_else(platform_transport),
             status,
             "ferris.socket",
             "Ferris realtime",
@@ -242,6 +266,7 @@ impl Ferris {
             config: Rc::new(config),
             http,
             socket,
+            books,
             queries,
             feeds: FeedHubs::default(),
         })
@@ -331,6 +356,11 @@ impl Ferris {
             let (http, path) = (http.clone(), path.clone());
             async move { read(&http.get::<Value>(&path?).await?) }
         })
+    }
+
+    /// Whose books Ferris sends as changes.
+    pub(super) fn book_changes(&self) -> &BookChanges {
+        &self.books
     }
 
     /// Subscribes to a live topic on the shared socket.

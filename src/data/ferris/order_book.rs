@@ -6,9 +6,14 @@
 //! The first lease starts it: it subscribes to the market's `orderbook`
 //! topic (the depth among its params, as `levels`), then asks
 //! `fetchOrderBook` for the book as it stands, so a quiet market shows at
-//! once. Every live frame is the whole book at that depth, so the newest
-//! one replaces what is kept; the snapshot only counts while no live frame
-//! has come (it is the older of the two once one has). Later leases of the
+//! once. A live frame is the whole book at that depth, or, where Ferris
+//! offers it, what changed since the frame before ([`changes`]); either way
+//! the newest book replaces what is kept. The snapshot only counts while no
+//! live frame has come (it is the older of the two once one has). A delta
+//! that does not fit the book it should apply to changes nothing: the topic
+//! is asked for afresh, which starts with a whole book. A book that comes
+//! seconds after the venue made it says so in the topic's status
+//! ([`delay`]), since it looks as live as any. Later leases of the
 //! same market and depth share it: one topic, one snapshot, one book. The
 //! last lease dropping ends it. The sharing, leases and listeners are the
 //! generic [`FeedHub`](crate::data::net::FeedHub)'s; this module is the
@@ -23,17 +28,27 @@
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
 
+mod changes;
+mod delay;
+#[cfg(test)]
+mod feed_tests;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
-use nsh_core::time::unix_ms;
+use nsh_core::time::{now, unix_ms};
 use serde_json::{Map, Value, json};
 
+use self::{
+    changes::{Base, Reading},
+    delay::Delay,
+};
 use super::{
-    Availability, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation,
-    Requirement, RestTarget, Venue,
+    Availability, BookChanges, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey,
+    MarketSelection, Operation, Requirement, RestTarget, Venue,
 };
 use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase};
 
@@ -135,11 +150,7 @@ impl OrderBook {
     /// unreadable time is `now`. `None` when the payload has neither side,
     /// so a frame that is no book never empties the one kept.
     pub fn from_value(payload: &Value, now: f64) -> Option<Self> {
-        let record = payload.as_object()?;
-        let record = ["data", "orderBook"]
-            .into_iter()
-            .find_map(|name| record.get(name).and_then(Value::as_object))
-            .unwrap_or(record);
+        let record = record_of(payload)?;
         let levels = |name: &str| record.get(name).and_then(Value::as_array);
         let (bids, asks) = (levels("bids"), levels("asks"));
         if bids.is_none() && asks.is_none() {
@@ -150,9 +161,7 @@ impl OrderBook {
                 .map(|levels| levels.iter().filter_map(level).collect())
                 .unwrap_or_default()
         };
-        let timestamp = number(record.get("timestamp"))
-            .filter(|at| *at != 0.0)
-            .unwrap_or(now);
+        let timestamp = stamped(record).unwrap_or(now);
         Some(Self {
             bids: side(read(bids), true),
             asks: side(read(asks), false),
@@ -180,6 +189,20 @@ impl OrderBook {
             (bid, ask) => bid.or(ask),
         }
     }
+}
+
+/// The book in `payload`: itself, or what is under its `data` or `orderBook`.
+fn record_of(payload: &Value) -> Option<&Map<String, Value>> {
+    let record = payload.as_object()?;
+    ["data", "orderBook"]
+        .into_iter()
+        .find_map(|name| record.get(name).and_then(Value::as_object))
+        .or(Some(record))
+}
+
+/// When the venue made the book in `record`; none when it does not say.
+fn stamped(record: &Map<String, Value>) -> Option<f64> {
+    number(record.get("timestamp")).filter(|at| *at != 0.0)
 }
 
 /// A finite number from a JSON number or decimal text.
@@ -219,6 +242,12 @@ fn side(mut levels: Vec<(f64, f64)>, bids: bool) -> Vec<BookLevel> {
     } else {
         levels.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
+    summed(levels)
+}
+
+/// Levels given from their side's best price outward, each with its total
+/// and the running amount through it.
+fn summed(levels: Vec<(f64, f64)>) -> Vec<BookLevel> {
     let mut cumulative = 0.0;
     levels
         .into_iter()
@@ -298,6 +327,19 @@ struct State {
     /// (as live frames of Extended's markets often are); a book that says
     /// so keeps this one.
     liquidity: Option<Liquidity>,
+    /// What the next delta applies to; none before a whole live book, and
+    /// from a server that sends whole books only.
+    base: Option<Base>,
+    /// A whole book is on its way (the topic was asked for afresh, by this
+    /// feed or another, or on a new connection): the deltas before it belong
+    /// to a book that is gone.
+    restarting: bool,
+    /// The topic was asked for again as changes, once Ferris was known to
+    /// offer them.
+    upgraded: bool,
+    delay: Delay,
+    /// How far the newest live book is behind, as the topic's status has it.
+    behind: Option<Duration>,
 }
 
 /// A market's feed at one depth, shared by its leases.
@@ -327,6 +369,11 @@ impl Book {
                 live: false,
                 failed: false,
                 liquidity: None,
+                base: None,
+                restarting: false,
+                upgraded: false,
+                delay: Delay::default(),
+                behind: None,
             }),
             subscription: RefCell::new(None),
             snapshot: RefCell::new(None),
@@ -370,7 +417,7 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
             }
         };
         if let Some(feed) = weak.upgrade() {
-            receive(&feed, &payload, false);
+            take_snapshot(&feed, &payload);
         }
     });
     *book.snapshot.borrow_mut() = Some(task);
@@ -383,18 +430,26 @@ fn subscribe(ferris: &Ferris, feed: &Rc<Feed>) {
     let label = book.label();
     match topic(&book.market, book.levels, book.native.get()) {
         Ok(topic) => {
-            book.state.borrow_mut().failed = false;
+            {
+                let mut state = book.state.borrow_mut();
+                state.failed = false;
+                // Another topic's.
+                state.base = None;
+            }
+            let changes = ferris.book_changes().clone();
             let (on_data, on_phase) = (Rc::downgrade(feed), Rc::downgrade(feed));
+            let known = Rc::new((topic.clone(), changes));
+            let heard = known.clone();
             let subscription = ferris.subscribe_with_phase(
                 topic,
                 move |push: &FerrisPush| {
                     if let Some(feed) = on_data.upgrade() {
-                        receive(&feed, push.data(), true);
+                        receive(&feed, push, &known.0, &known.1);
                     }
                 },
                 move |phase| {
                     if let Some(feed) = on_phase.upgrade() {
-                        phase_changed(&feed, phase);
+                        phase_changed(&feed, phase, &heard.0, &heard.1);
                     }
                 },
             );
@@ -407,25 +462,106 @@ fn subscribe(ferris: &Ferris, feed: &Rc<Feed>) {
     }
 }
 
-/// Takes in a live frame's book, or the snapshot (`live: false`) while no
-/// live frame has come. A snapshot after a live frame still says what the
-/// market's liquidity is.
-fn receive(feed: &Feed, payload: &Value, live: bool) {
-    {
+/// Takes in a live frame of `topic`: a whole book, or what changed in the one
+/// kept.
+fn receive(feed: &Feed, push: &FerrisPush, topic: &FerrisTopic, changes: &BookChanges) {
+    let envelope = push.envelope();
+    let mode = envelope.get("mode").and_then(Value::as_str);
+    let restart = {
         let mut state = feed.state().state.borrow_mut();
-        let Some(mut book) = OrderBook::from_value(payload, unix_ms()) else {
-            return;
+        let state = &mut *state;
+        let reading = if mode == Some("delta") {
+            let changed = state
+                .base
+                .as_ref()
+                .and_then(|base| Reading::changed(envelope, push.data(), base, unix_ms()));
+            if changed.is_none() {
+                if state.restarting {
+                    return;
+                }
+                log::warn!(
+                    "Order book: {} got changes to a book it does not have; asking for it afresh",
+                    feed.state().label()
+                );
+            }
+            changed
+        } else {
+            match Reading::whole(envelope, push.data(), unix_ms()) {
+                None => return,
+                whole => whole,
+            }
         };
+        match reading {
+            None => true,
+            Some(reading) => {
+                state.take(reading);
+                // Asked for while Ferris was known not to offer changes. Once:
+                // a server that offers them and sends none is taken as it is.
+                let upgrade = mode.is_none() && !state.upgraded && changes.offered(topic);
+                state.upgraded |= upgrade;
+                upgrade
+            }
+        }
+    };
+    if restart {
+        // Outside the borrow: it tells the topic's subscribers its phase.
+        if let Some(subscription) = &*feed.state().subscription.borrow() {
+            subscription.resubscribe();
+        }
+        // The subscribe that made it may still be running.
+        feed.state().state.borrow_mut().restarting = true;
+    }
+    if let Some(subscription) = &*feed.state().subscription.borrow() {
+        subscription.set_behind(feed.state().state.borrow().behind);
+    }
+    if !(restart && mode == Some("delta")) {
+        feed.notify();
+    }
+}
+
+impl State {
+    /// Keeps a live frame's book.
+    fn take(&mut self, reading: Reading) {
+        let said = reading.said();
+        let timestamp = reading.timestamp;
+        let mut book = reading.book;
+        self.note_liquidity(&mut book);
+        let book = Rc::new(book);
+        self.base = Reading::base(&book, said);
+        self.book = Some(book);
+        self.restarting = false;
+        self.behind = timestamp.and_then(|at| self.delay.behind(at, now()));
+        // Only live data says the topic streams; a snapshot does not.
+        self.live = true;
+        self.failed = false;
+    }
+
+    /// Remembers what `book` says its liquidity is, or gives it the last
+    /// that was known. Says what it said, if it knew.
+    fn note_liquidity(&mut self, book: &mut OrderBook) -> Option<Liquidity> {
         let known = book
             .traits
             .liquidity
             .filter(|kind| *kind != Liquidity::Unknown);
         if known.is_some() {
-            state.liquidity = known;
+            self.liquidity = known;
         } else if book.traits.liquidity.is_some() {
-            book.traits.liquidity = state.liquidity.or(book.traits.liquidity);
+            book.traits.liquidity = self.liquidity.or(book.traits.liquidity);
         }
-        if !live && state.live {
+        known
+    }
+}
+
+/// Takes in the snapshot, while no live frame has come. After one it still
+/// says what the market's liquidity is.
+fn take_snapshot(feed: &Feed, payload: &Value) {
+    {
+        let mut state = feed.state().state.borrow_mut();
+        let Some(mut book) = OrderBook::from_value(payload, unix_ms()) else {
+            return;
+        };
+        let known = state.note_liquidity(&mut book);
+        if state.live {
             let Some(kept) = state.book.as_mut() else {
                 return;
             };
@@ -433,21 +569,26 @@ fn receive(feed: &Feed, payload: &Value, live: bool) {
                 return;
             }
             Rc::make_mut(kept).traits.liquidity = known;
-            drop(state);
-            feed.notify();
-            return;
+        } else {
+            state.book = Some(Rc::new(book));
         }
-        if live {
-            // Only live data says the topic streams; a snapshot does not.
-            state.live = true;
-            state.failed = false;
-        }
-        state.book = Some(Rc::new(book));
     }
     feed.notify();
 }
 
-fn phase_changed(feed: &Feed, phase: TopicPhase) {
+/// Hears the phase of `topic`. One refused before any frame of it came may
+/// have been refused for being asked for as changes, by a server that does not
+/// know them: it is asked for once more without.
+fn phase_changed(feed: &Feed, phase: TopicPhase, topic: &FerrisTopic, changes: &BookChanges) {
+    if phase == TopicPhase::Failed && feed.state().state.borrow().restarting {
+        // None while the subscribe that says so is still running.
+        if let Some(subscription) = &*feed.state().subscription.borrow()
+            && changes.refuse(topic)
+        {
+            subscription.resubscribe();
+            return;
+        }
+    }
     let changed = {
         let mut state = feed.state().state.borrow_mut();
         let failed = match phase {
@@ -455,6 +596,15 @@ fn phase_changed(feed: &Feed, phase: TopicPhase) {
             TopicPhase::Subscribed | TopicPhase::Live => false,
             _ => state.failed,
         };
+        if matches!(phase, TopicPhase::Connecting | TopicPhase::Subscribing) {
+            // What comes next starts with a whole book.
+            state.base = None;
+            state.restarting = true;
+            state.behind = None;
+        }
+        if phase == TopicPhase::Connecting {
+            state.delay.reset();
+        }
         std::mem::replace(&mut state.failed, failed) != failed
     };
     if changed {

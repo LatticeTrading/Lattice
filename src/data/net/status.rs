@@ -179,6 +179,9 @@ pub enum FeedState {
         /// The key its data most likely arrives under instead (see
         /// [`Alias`]).
         alias: Option<String>,
+        /// How far its data is behind its source, where its consumer can
+        /// tell and it is.
+        behind: Option<Duration>,
     },
     /// A watched request.
     Request {

@@ -7,6 +7,7 @@
 //! {"op":"subscribe","channel":"liquidations","exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}
 //! {"op":"subscribe","channel":"liquidations","exchange":"binance","params":{}}
 //! {"op":"subscribe","channel":"marketstats","exchange":"binance","params":{},"marketIds":null,"fields":["funding"]}
+//! {"op":"subscribe","channel":"orderbook","exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"levels":200},"mode":"delta"}
 //! {"op":"unsubscribe", ...the same members...}
 //! {"op":"ping"}
 //! ```
@@ -20,6 +21,11 @@
 //! `message` and, when about one, the `topic`; `marketstats` envelopes
 //! (snapshot or delta of a statistics projection). Market data frames name
 //! their `channel` and echo the `topic` with the `data`.
+//!
+//! An `orderbook` topic asked for with `"mode":"delta"` ([`BookChanges`])
+//! gets frames with a `mode` and a `revision` beside the `data`: the whole
+//! book first (`snapshot`), then what changed in it (`delta`, with the
+//! `previousRevision` it applies to). The order book feed puts them together.
 //!
 //! A frame is routed by the key of the topic it echoes, computed exactly as
 //! for the subscription: exchange lower-cased, symbol as requested, params
@@ -35,10 +41,13 @@
 //! which: the socket is given them all and marks the first still waiting
 //! ([`Inbound::AcknowledgedOne`]), each of them getting one in its turn.
 
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
 use serde_json::{Map, Value, json};
 
 use nsh_core::websocket::WebSocketData;
 
+use super::Capabilities;
 use crate::data::net::{ApiError, Inbound, Route, SocketProtocol, Subject, canonical_json};
 
 /// A market data channel.
@@ -259,7 +268,7 @@ impl FerrisTopic {
         }
     }
 
-    fn frame(&self, op: &str) -> String {
+    fn frame(&self, op: &str) -> Value {
         match self {
             Self::Market {
                 channel,
@@ -298,7 +307,6 @@ impl FerrisTopic {
                 "fields": fields,
             }),
         }
-        .to_string()
     }
 }
 
@@ -375,14 +383,87 @@ impl FerrisPush {
 
     /// The whole frame. A statistics envelope's members (`mode`,
     /// `generation`, `revision`, `previousRevision`, `markets`, `updates`,
-    /// `removedMarketIds`) are read from here.
+    /// `removedMarketIds`) are read from here, and an order book's `mode` and
+    /// revisions.
     pub fn envelope(&self) -> &Value {
         &self.envelope
     }
 }
 
+/// Which `orderbook` topics are asked for as changes (`"mode":"delta"`),
+/// which is no part of a topic's key: the server names the topic without it.
+///
+/// Every one is, until the capabilities have answered, so the first book of a
+/// start needs no second request; after that, those of the exchanges they
+/// offer it for. A server that does not know the member ignores it and sends
+/// whole books; one that refuses the topic is asked for it without. Cloning
+/// is cheap: every clone is the same knowledge.
+#[derive(Clone, Default)]
+pub struct BookChanges(Rc<RefCell<Offer>>);
+
+enum Offer {
+    /// The capabilities have not answered: the topics refused meanwhile, by
+    /// their key.
+    Unknown { refused: BTreeSet<String> },
+    /// The exchanges it is offered for.
+    Known { exchanges: BTreeSet<String> },
+}
+
+impl Default for Offer {
+    fn default() -> Self {
+        Self::Unknown {
+            refused: BTreeSet::new(),
+        }
+    }
+}
+
+impl BookChanges {
+    /// Takes in what the capabilities say now.
+    pub(super) fn learn(&self, capabilities: &Capabilities) {
+        let exchanges = capabilities
+            .exchanges
+            .iter()
+            .filter(|exchange| exchange.book_changes())
+            .map(|exchange| exchange.exchange.trim().to_ascii_lowercase())
+            .collect();
+        *self.0.borrow_mut() = Offer::Known { exchanges };
+    }
+
+    /// Whether `topic` is asked for as changes now.
+    pub(super) fn asks(&self, topic: &FerrisTopic) -> bool {
+        topic.channel() == Channel::OrderBook.as_str()
+            && match &*self.0.borrow() {
+                Offer::Unknown { refused } => !refused.contains(&topic.key()),
+                Offer::Known { exchanges } => exchanges.contains(topic.exchange()),
+            }
+    }
+
+    /// Whether the capabilities are known to offer `topic` as changes.
+    pub(super) fn offered(&self, topic: &FerrisTopic) -> bool {
+        matches!(&*self.0.borrow(), Offer::Known { .. }) && self.asks(topic)
+    }
+
+    /// The server refused `topic`. True if it may have been for being asked
+    /// for as changes, which nothing says it knows: it is not, from now on.
+    pub(super) fn refuse(&self, topic: &FerrisTopic) -> bool {
+        match &mut *self.0.borrow_mut() {
+            Offer::Unknown { refused } => refused.insert(topic.key()),
+            Offer::Known { .. } => false,
+        }
+    }
+}
+
 /// The Ferris wire format for [`crate::data::net::SharedSocket`].
-pub struct FerrisProtocol;
+#[derive(Default)]
+pub struct FerrisProtocol {
+    books: BookChanges,
+}
+
+impl FerrisProtocol {
+    pub fn new(books: BookChanges) -> Self {
+        Self { books }
+    }
+}
 
 impl SocketProtocol for FerrisProtocol {
     type Topic = FerrisTopic;
@@ -397,11 +478,15 @@ impl SocketProtocol for FerrisProtocol {
     }
 
     fn subscribe_frame(&self, topic: &FerrisTopic) -> String {
-        topic.frame("subscribe")
+        let mut frame = topic.frame("subscribe");
+        if self.books.asks(topic) {
+            frame["mode"] = json!("delta");
+        }
+        frame.to_string()
     }
 
     fn unsubscribe_frame(&self, topic: &FerrisTopic) -> String {
-        topic.frame("unsubscribe")
+        topic.frame("unsubscribe").to_string()
     }
 
     fn ping_frame(&self) -> Option<String> {
@@ -543,7 +628,7 @@ mod tests {
 
     fn decoded(frame: &Value, known: &[&str]) -> Inbound<FerrisPush> {
         let known = |key: &str| known.contains(&key);
-        FerrisProtocol.decode(&WebSocketData::Text(frame.to_string()), &known)
+        FerrisProtocol::default().decode(&WebSocketData::Text(frame.to_string()), &known)
     }
 
     #[test]
@@ -559,7 +644,7 @@ mod tests {
             market.key(),
             r#"liquidations:bybit:BTC/USDT:USDT:{"category":"linear"}"#
         );
-        let frame: Value = serde_json::from_str(&market.frame("subscribe")).unwrap();
+        let frame = market.frame("subscribe");
         assert_eq!(
             frame,
             json!({
@@ -572,7 +657,7 @@ mod tests {
         // names the topic `*` (as production acknowledged it, 2026-12-10).
         let all = FerrisTopic::all_markets(Channel::Liquidations, "binance", Value::Null).unwrap();
         assert_eq!(all.key(), "liquidations:binance:*:{}");
-        let frame: Value = serde_json::from_str(&all.frame("unsubscribe")).unwrap();
+        let frame = all.frame("unsubscribe");
         assert_eq!(
             frame,
             json!({
