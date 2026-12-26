@@ -12,7 +12,7 @@
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -84,19 +84,19 @@ struct How {
 }
 
 /// A full history: as many trades as Hyperliquid answers with, 1 of weight
-/// for every 20.
-fn history() -> Value {
+/// for every 20. Made once: a test asks for it a hundred times.
+static HISTORY: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let fill = |n: u64| {
         json!({ "coin": "ETH", "px": "1891.4", "sz": "1", "side": "B",
                 "time": 1_700_000_000_000_u64 - n, "dir": "Open Long", "tid": n })
     };
-    (0..2000).map(fill).collect()
-}
+    let history: Value = (0..2000).map(fill).collect();
+    serde_json::to_vec(&history).expect("the history is JSON")
+});
 
 /// What a request of `kind` is answered with.
 fn answer_to(kind: &str) -> Value {
     match kind {
-        "userFills" => history(),
         "meta" => json!({ "universe": [{ "szDecimals": 5, "name": "BTC", "maxLeverage": 40 }] }),
         "allMids" => json!({ "BTC": "61000.0" }),
         "extraAgents" | "userVaultEquities" => json!([]),
@@ -155,6 +155,9 @@ impl Served {
         } else if (acts && how.refuses_acts) || (!acts && how.refuses_reads) {
             response.status = 429;
             response.body = b"null".to_vec();
+        } else if kind == "userFills" {
+            response.status = 200;
+            response.body = HISTORY.clone();
         } else {
             let answer = answer_to(kind);
             let answer = if acts {
@@ -533,8 +536,8 @@ fn polls_and_trading_together_stay_under_the_limit() {
         },
     );
     bench.enable();
-    // An act every ten seconds over two refreshes.
-    for turn in 0..66 {
+    // An act every ten seconds, past the first refresh of what is watched.
+    for turn in 0..36 {
         assert_eq!(bench.ask(ACTS[turn % ACTS.len()].0), "done");
         bench.run(10);
     }

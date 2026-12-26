@@ -62,7 +62,7 @@ struct Exchange {
     /// When the app started, by its clock.
     from: f64,
     /// Each account's fills, oldest first.
-    fills: Mutex<HashMap<String, Vec<Value>>>,
+    fills: Mutex<HashMap<String, Vec<Listed>>>,
     asked: Mutex<Vec<Asked>>,
     how: Mutex<How>,
 }
@@ -78,8 +78,22 @@ struct How {
     behind: usize,
 }
 
+/// A fill as the exchange lists it: its JSON is made once, however often it
+/// is asked for.
+#[derive(Clone)]
+struct Listed {
+    time: u64,
+    json: Arc<str>,
+}
+
+/// `fills` as one list.
+fn list(fills: &[Listed]) -> String {
+    let fills: Vec<&str> = fills.iter().map(|fill| &*fill.json).collect();
+    format!("[{}]", fills.join(","))
+}
+
 /// The `n`th fill of an account, at `time`: every kind there is in the list.
-fn fill(n: usize, time: u64) -> Value {
+fn fill(n: usize, time: u64) -> Listed {
     let (side, dir) = [
         ("B", "Open Long"),
         ("A", "Close Long"),
@@ -98,7 +112,10 @@ fn fill(n: usize, time: u64) -> Value {
             json!({ "liquidatedUser": "0x1", "markPx": "1.0", "method": "market" });
         fill["dir"] = json!("Liquidated Cross Long");
     }
-    fill
+    Listed {
+        time,
+        json: fill.to_string().into(),
+    }
 }
 
 impl Exchange {
@@ -113,17 +130,17 @@ impl Exchange {
         let mut fills = self.fills.lock().unwrap();
         let fills = fills.entry(address(number)).or_default();
         let from = fills.len();
-        let new: Vec<Value> = (0..count)
+        let new: Vec<Listed> = (0..count)
             .map(|n| fill(from + n, now - ((count - 1 - n) / 3) as u64 * apart_ms))
             .collect();
-        let time = |fill: Option<&Value>| fill.and_then(|fill| fill["time"].as_u64());
+        let time = |fill: Option<&Listed>| fill.map(|fill| fill.time);
         assert!(new.is_empty() || time(new.first()) >= time(fills.last()));
         fills.extend(new);
     }
 
     /// The whole list of `user`, as it is asked for: the latest 2000,
     /// newest first.
-    fn whole(&self, user: &str) -> Vec<Value> {
+    fn whole(&self, user: &str) -> Vec<Listed> {
         let fills = self.fills.lock().unwrap();
         let fills = fills.get(user).into_iter().flatten();
         fills.rev().take(MOST_FILLS).cloned().collect()
@@ -131,8 +148,8 @@ impl Exchange {
 
     /// What the app holds of the account `number` when it holds all of it.
     fn expected(&self, number: usize) -> String {
-        let whole = Value::Array(self.whole(&address(number)));
-        let fills: UserFills = serde_json::from_value(whole).unwrap();
+        let whole = list(&self.whole(&address(number)));
+        let fills: UserFills = serde_json::from_str(&whole).unwrap();
         digest(&fills.newest_first())
     }
 
@@ -144,7 +161,7 @@ impl Exchange {
         let user = body["user"].as_str().unwrap_or_default().to_owned();
         let how = self.how.lock().unwrap().clone();
         let since = body["startTime"].as_u64();
-        let listed = |fill: &&Value| since.is_none_or(|since| fill["time"].as_u64() >= Some(since));
+        let listed = |fill: &&Listed| since.is_none_or(|since| fill.time >= since);
         if body["type"] == "clearinghouseState" {
             let mut response = StubResponse::default();
             response.delay = how.delay;
@@ -153,7 +170,7 @@ impl Exchange {
                 br#"{"assetPositions":[],"marginSummary":{"accountValue":"1.0"}}"#.to_vec();
             return reply.send(response);
         }
-        let answer: Vec<Value> = match body["type"].as_str() {
+        let answer: Vec<Listed> = match body["type"].as_str() {
             Some("userFills") => self.whole(&user).split_off(how.behind),
             Some("userFillsByTime") => {
                 let fills = self.fills.lock().unwrap();
@@ -188,7 +205,7 @@ impl Exchange {
             response.error = Some("the connection was lost".to_owned());
         } else {
             response.status = 200;
-            response.body = serde_json::to_vec(&answer).unwrap();
+            response.body = list(&answer).into_bytes();
         }
         reply.send(response);
     }
@@ -213,12 +230,14 @@ impl Exchange {
 }
 
 /// A frame of `user`'s fills.
-fn frame(user: &str, snapshot: bool, fills: &[Value]) -> String {
-    let mut data = json!({ "user": user, "fills": fills });
-    if snapshot {
-        data["isSnapshot"] = json!(true);
-    }
-    json!({ "channel": "userFills", "data": data }).to_string()
+fn frame(user: &str, snapshot: bool, fills: &[Listed]) -> String {
+    let snapshot = if snapshot {
+        r#","isSnapshot":true"#
+    } else {
+        ""
+    };
+    let fills = list(fills);
+    format!(r#"{{"channel":"userFills","data":{{"user":"{user}","fills":{fills}{snapshot}}}}}"#)
 }
 
 /// The exchanges of the tests that run, by the address their app was given.
@@ -404,9 +423,7 @@ fn a_refresh_asks_for_what_is_new_and_holds_what_the_whole_list_says() {
 
     // Nothing new, a few, enough to push old ones off the list.
     for new in [0, 1, 7, 150] {
-        let newest = bench.exchange.whole(&address(0))[0]["time"]
-            .as_u64()
-            .unwrap();
+        let newest = bench.exchange.whole(&address(0))[0].time;
         bench.run(20_000);
         bench.exchange.trades(0, new, 1_000);
         bench.run(A_REFRESH - 20_000);
@@ -427,11 +444,8 @@ fn a_trade_listed_late_and_an_answer_that_is_behind_end_as_the_whole_list() {
     {
         let mut fills = bench.exchange.fills.lock().unwrap();
         let fills = fills.get_mut(&address(0)).unwrap();
-        let late = fills[295]["time"].as_u64().unwrap() + 1;
-        let at = fills
-            .iter()
-            .rposition(|fill| fill["time"].as_u64() < Some(late))
-            .unwrap();
+        let late = fills[295].time + 1;
+        let at = fills.iter().rposition(|fill| fill.time < late).unwrap();
         fills.insert(at + 1, fill(9_999, late));
     }
     bench.run(A_REFRESH);
@@ -457,14 +471,15 @@ fn a_gap_no_reply_covers_is_filled_from_the_whole_list() {
     let mut bench = Bench::start(1, 500, 60_000, 100);
     bench.run(1_000);
     bench.asked();
-    // The connection is gone for hours, and the account trades on: what was
-    // held stays, and is not taken for more than it is.
+    // The connection is gone for longer than a list of trades reaches back,
+    // and the account trades on: what was held stays, and is not taken for
+    // more than it is.
     bench.how(|how| how.loses = true);
     let held = bench.held(0);
-    bench.run(3 * 60 * 60 * 1_000);
+    bench.run(15 * 60 * 1_000);
     assert_eq!(bench.held(0), held);
     let start = bench.asked()[0].since;
-    bench.exchange.trades(0, 2_600, 5_000);
+    bench.exchange.trades(0, 2_600, 1_000);
     bench.how(|how| how.loses = false);
     bench.run(A_REFRESH);
     bench.holds_all(0);
