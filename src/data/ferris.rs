@@ -246,7 +246,8 @@ pub struct Ferris {
     /// What candles older than a chart's oldest are asked for by.
     history: Rc<candles::History>,
     /// What the app's next run may show again: the capabilities, the market
-    /// catalogs and closed candles, nothing else.
+    /// catalogs and closed candles, nothing else; and whether this run's
+    /// line was quick.
     shelf: Shelf,
     /// The task that reads how quick the last run's line was.
     _recalling: Rc<TaskHandle>,
