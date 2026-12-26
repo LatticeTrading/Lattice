@@ -132,6 +132,7 @@ pub(super) fn history_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_made.get(), |s| s.hidden())
@@ -228,6 +229,7 @@ fn table(rows: Signal<Shared<Vec<Row>>>, empty: View) -> View {
     let prefs = clock_prefs();
     let columns = Columns {
         columns: &Column::ALL,
+        shows: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| COLUMNS.to_owned()),
@@ -256,9 +258,12 @@ fn table(rows: Signal<Shared<Vec<Row>>>, empty: View) -> View {
         row_height: ROW_HEIGHT,
         title_height: TITLE_HEIGHT,
         empty,
-        ends: None,
+        above: None,
+        below: None,
+        untitled: false,
     }
     .view()
+    .font_weight(FontWeight::MEDIUM)
 }
 
 /// What every cell of the table is: as high as its row, its content in the

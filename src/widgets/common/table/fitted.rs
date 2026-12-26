@@ -15,7 +15,8 @@
 //!   typed in them, wherever it goes. Rows that come or go above the ones in
 //!   view leave those where they are ([`RowScroll::keep_up`]).
 //! - The rows scroll as every list here does ([`RowScroll`]), under titles
-//!   that stay, or with what else the table scrolls ([`Ends`]). The keyboard
+//!   that stay, or with what else the table scrolls ([`Above`],
+//!   [`Fitted::below`]). The keyboard
 //!   focus moving to a row that is not in view brings it there.
 //!
 //! One grid holding every row's cells is what this must not be. NSH makes
@@ -45,6 +46,9 @@ pub(crate) fn breadth(text: &str, size: f32) -> f32 {
 /// column `C` is made from a row `R`.
 pub(crate) struct Columns<C: 'static, R: 'static> {
     pub columns: &'static [C],
+    /// Whether a column shows (tracked), when not every one always does. One
+    /// that does not has no place in the template.
+    pub shows: Option<Rc<dyn Fn(C) -> bool>>,
     pub rows: Memo<Shared<Vec<R>>>,
     /// What tells a row apart.
     pub key: fn(&R) -> Rc<str>,
@@ -64,6 +68,7 @@ impl<C, R> Clone for Columns<C, R> {
     fn clone(&self) -> Self {
         Self {
             columns: self.columns,
+            shows: self.shows.clone(),
             rows: self.rows,
             key: self.key,
             template: self.template.clone(),
@@ -77,14 +82,6 @@ impl<C, R> Clone for Columns<C, R> {
 /// The columns' widths, as laid out.
 #[derive(Clone, Copy)]
 pub(crate) struct Widths(Signal<Vec<f32>>);
-
-impl Widths {
-    /// `cell` as wide as the column at `at`.
-    fn sized(self, cell: View, at: usize) -> View {
-        let width = move || self.0.with(|widths| widths.get(at).copied());
-        cell.flex_none().w(move || px(width().unwrap_or_default()))
-    }
-}
 
 /// `row`, made anew when it becomes another one (another key).
 fn one<R: Clone + PartialEq + 'static>(
@@ -119,7 +116,7 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
                     widest.map(|(_, row)| row.clone())
                 })
             });
-            view()
+            let measured = view()
                 .h(px(0.0))
                 .overflow_hidden()
                 .flex_col()
@@ -134,7 +131,8 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
                     move || widest.get(),
                     self.key,
                     move |row| cell(column, row),
-                ))
+                ));
+            self.shown(measured, column)
         });
         let template = self.template.clone();
         let ruler = view()
@@ -152,29 +150,41 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
     /// The titles, side by side.
     pub fn titles(&self, widths: Widths) -> View {
         let titles = self.columns.iter().enumerate();
-        view()
-            .flex_none()
-            .flex_row()
-            .children(titles.map(|(at, &column)| widths.sized((self.title)(column), at)))
+        view().flex_none().flex_row().children(
+            titles.map(|(at, &column)| self.placed((self.title)(column), at, column, widths)),
+        )
     }
 
     /// `row`'s cells, side by side.
     pub fn line(&self, row: ReadSignal<R>, widths: Widths) -> View {
         let cells = self.columns.iter().enumerate();
-        view()
-            .flex_row()
-            .children(cells.map(|(at, &column)| widths.sized((self.cell)(column, row), at)))
+        view().flex_row().children(
+            cells.map(|(at, &column)| self.placed((self.cell)(column, row), at, column, widths)),
+        )
+    }
+
+    /// `cell` as wide as its column, the one at `at`, while that shows.
+    fn placed(&self, cell: View, at: usize, column: C, widths: Widths) -> View {
+        let width = move || widths.0.with(|widths| widths.get(at).copied());
+        self.shown(cell, column)
+            .flex_none()
+            .w(move || px(width().unwrap_or_default()))
+    }
+
+    /// `cell`, there while `column` shows.
+    fn shown(&self, cell: View, column: C) -> View {
+        match self.shows.clone() {
+            Some(shows) => cell.style_when(move || !shows(column), |s| s.hidden()),
+            None => cell,
+        }
     }
 }
 
-/// What a table scrolls with its rows.
-pub(crate) struct Ends {
-    /// What sizes the parts over the rows as wide as they are.
+/// What a table has over its titles, which then scroll with the rows.
+pub(crate) struct Above {
+    /// What sizes its parts, as wide as the rows are.
     pub ruler: View,
-    /// Over the titles, which then scroll too.
-    pub above: View,
-    /// Under the rows.
-    pub below: View,
+    pub parts: View,
 }
 
 /// A table as its view shows it.
@@ -191,9 +201,14 @@ pub(crate) struct Fitted<C: 'static, R: 'static> {
     /// Every row's height, and the titles', each with the line under it.
     pub row_height: f32,
     pub title_height: f32,
-    /// What the rows' place says with no row to show.
+    /// What the rows' place says with no row to show; with something
+    /// `below` them, what is always between the two, and hides itself.
     pub empty: View,
-    pub ends: Option<Ends>,
+    pub above: Option<Above>,
+    /// What scrolls under the rows.
+    pub below: Option<View>,
+    /// Whether the titles go while there is no row.
+    pub untitled: bool,
 }
 
 impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
@@ -208,7 +223,9 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
             row_height,
             title_height,
             empty,
-            ends,
+            above,
+            below,
+            untitled,
         } = self;
         let (rows, key) = (columns.rows, columns.key);
         let list = element_ref();
@@ -261,44 +278,52 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
             .min_h(px(0.0))
             .w_full()
             .label(label);
-        let titles = columns.titles(widths);
-        let viewport = signal(Size::new(px(0.0), px(0.0)));
-        let body = view()
-            .flex_none()
-            .min_w(move || px(viewport.get().width.0))
-            .h(move || px(viewport.get().height.0))
-            .flex_col()
-            .font_weight(FontWeight::MEDIUM)
-            .on_touch(move |event: &TouchEvent| {
-                pressed.set(matches!(event.phase, TouchPhase::Start | TouchPhase::Move));
-            })
-            .child(ruler);
-        let (body, top) = match ends {
-            None => {
-                let body = body.test_id(&id).child(titles).child(lines.empty(empty));
-                (body, title_height)
-            }
-            Some(ends) => {
-                let above =
-                    view()
-                        .flex_col()
-                        .on_layout(move |bounds: &Bounds<Points>| {
-                            vertical.header(bounds.size.height.0);
-                        })
-                        .child(ends.above)
-                        .child(titles.style_when(
-                            move || rows.with(|rows| rows.0.is_empty()),
-                            |s| s.hidden(),
-                        ));
-                let below = view()
+        let titles = columns.titles(widths).style_when(
+            move || untitled && rows.with(|rows| rows.0.is_empty()),
+            |s| s.hidden(),
+        );
+        let lines = match below {
+            None => lines.empty(empty),
+            Some(below) => lines.footer(
+                view()
                     .flex_col()
                     .on_layout(move |bounds: &Bounds<Points>| {
                         vertical.footer(bounds.size.height.0);
                     })
                     .child(empty)
-                    .child(ends.below);
-                let lines = lines.test_id(&id).header(above).footer(below);
-                (body.child(ends.ruler).child(lines), 0.0)
+                    .child(below),
+            ),
+        };
+        let viewport = signal(Size::new(px(0.0), px(0.0)));
+        // The rulers alone say how wide the table is: what is as wide as they
+        // came to be lies over them, or it would hold them at that when the
+        // pane narrows or the widest cell goes.
+        let body = view()
+            .relative()
+            .flex_none()
+            .min_w(move || px(viewport.get().width.0))
+            .h(move || px(viewport.get().height.0))
+            .flex_col()
+            .on_touch(move |event: &TouchEvent| {
+                pressed.set(matches!(event.phase, TouchPhase::Start | TouchPhase::Move));
+            })
+            .child(ruler);
+        let content = view().absolute().inset_0().flex_col();
+        let (body, top) = match above {
+            None => {
+                let content = content.test_id(&id).child(titles).child(lines);
+                (body.child(content), title_height)
+            }
+            Some(above) => {
+                let header = view()
+                    .flex_col()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        vertical.header(bounds.size.height.0);
+                    })
+                    .child(above.parts)
+                    .child(titles);
+                let lines = lines.test_id(&id).header(header);
+                (body.child(above.ruler).child(content.child(lines)), 0.0)
             }
         };
         pane(body, viewport, vertical, scrollbar, top)
@@ -360,6 +385,7 @@ mod tests {
         let presses = arrive.clone();
         let columns = Columns {
             columns: &[Of::Name, Of::Note, Of::Cancel],
+            shows: None,
             rows: computed(move || lines.get()),
             key: |line: &Line| line.id.to_string().into(),
             template: Rc::new(|| "minmax(max-content,2fr) minmax(max-content,1fr) 30px".to_owned()),
@@ -410,7 +436,9 @@ mod tests {
             row_height: HEIGHT,
             title_height: HEIGHT,
             empty: view().child(text("No lines")),
-            ends: None,
+            above: None,
+            below: None,
+            untitled: false,
         };
         let does = |name: &'static str, act: Rc<dyn Fn()>| {
             ui::button(name, Tone::Normal).on_press(move || act())
@@ -422,7 +450,14 @@ mod tests {
                 .flex_row()
                 .child(does(
                     "rename",
-                    Rc::new(move || change(|lines| lines[900].name = "a long name ".repeat(8))),
+                    Rc::new(move || {
+                        change(|lines| {
+                            let short = line(900).name;
+                            let long = "a long name ".repeat(8);
+                            let name = &mut lines[900].name;
+                            *name = if *name == short { long } else { short };
+                        })
+                    }),
                 ))
                 .child(does("one arrives", arrive))
                 .child(does(
@@ -517,13 +552,37 @@ mod tests {
         let (first, last) = (before[0], before[1]);
         assert!((last.0.0 + last.1.0 - first.0.0 - 800.0).abs() < 0.5);
 
+        // They follow the pane as it narrows and widens.
+        let whole = |app: &Headless| {
+            let [first, last] = [0, 1].map(|at| columns(app, 999)[at]);
+            last.0.0 + last.1.0 - first.0.0
+        };
+        let resize = |app: &mut Headless, width: f32| {
+            app.set_viewport(Size::new(px(width), px(700.0))).unwrap();
+            app.settle();
+        };
+        for width in [500.0, 1000.0, 500.0] {
+            resize(&mut app, width);
+            assert!((whole(&app) - width).abs() < 0.5, "{width}");
+        }
+
         // A row that is not made has a say: one wider than the room it would
-        // be given.
-        let narrow = columns(&app, 999)[0].1;
+        // be given makes the table wider than the pane.
+        let narrow = columns(&app, 999);
         app.press("rename").unwrap();
         app.settle();
         assert!(found(&app, "cancel-900").is_none());
-        assert!(columns(&app, 999)[0].1 > narrow);
+        let wide = whole(&app);
+        assert!(wide > 600.0, "{wide}");
+        // A pane with room for all of it is filled, and one without scrolls.
+        resize(&mut app, 1600.0);
+        assert!((whole(&app) - 1600.0).abs() < 0.5);
+        resize(&mut app, 500.0);
+        assert!((whole(&app) - wide).abs() < 0.5);
+        // The widest cell goes: the table is the pane's again.
+        app.press("rename").unwrap();
+        app.settle();
+        assert_eq!(columns(&app, 999), narrow);
     }
 
     #[test]

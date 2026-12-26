@@ -2,11 +2,12 @@
 //! data services whose Hyperliquid is the test's stub network, and that
 //! stub's replies.
 //!
-//! The stubbed Hyperliquid knows three addresses: [`USER`], an account with
+//! The stubbed Hyperliquid knows five addresses: [`USER`], an account with
 //! two positions, three tokens, a history, staked HYPE, a vault share and
 //! a fee tier; [`IDLE`], one that never traded; and [`LIMITED`], whose
-//! every request is refused with a `429`. The tokens' prices are the same
-//! for every account. A fourth, [`SLOW`], is answered [`SLOW_FOR`] late.
+//! every request is refused with a `429`. A fourth, [`CROWD`], holds more
+//! of everything than a pane shows. The tokens' prices are the same for
+//! every account. A fifth, [`SLOW`], is answered [`SLOW_FOR`] late.
 //!
 //! The stubbed Lighter ([`LIGHTER`]) knows one address, [`TRADER`], which
 //! holds a main account, a sub-account that began ten days ago and a pool
@@ -65,8 +66,8 @@ pub(crate) const SLOW: &str = "0x00000000000000000000000000000000000000cc";
 /// How long [`SLOW`]'s replies take: less than a request's deadline.
 pub(crate) const SLOW_FOR: Duration = Duration::from_secs(10);
 /// An account with [`CROWD_OF`] positions, named `C0` on, the first worth
-/// the most and the nearest its liquidation, and as many trades, the first
-/// the latest.
+/// the most and the nearest its liquidation, as many trades, the first the
+/// latest, and as many tokens with no price.
 pub(crate) const CROWD: &str = "0x00000000000000000000000000000000000000dd";
 const CROWD_OF: usize = 60;
 /// An account whose requests Hyperliquid refuses, and Lighter.
@@ -401,6 +402,15 @@ fn crowd_state() -> Value {
     })
 }
 
+/// [`CROWD`]'s tokens.
+fn crowd_tokens() -> Value {
+    let held = (0..CROWD_OF).map(|n| {
+        json!({ "coin": format!("C{n}"), "token": 1000 + n, "hold": "0.0", "total": "10.0",
+                "entryNtl": "5.0" })
+    });
+    json!({ "balances": held.collect::<Vec<_>>() })
+}
+
 /// [`CROWD`]'s trades.
 fn crowd_fills() -> Value {
     let made = (0..CROWD_OF).map(|n| {
@@ -580,6 +590,7 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
         "clearinghouseState" if user == CROWD => crowd_state(),
         "clearinghouseState" => empty_state(),
         "spotClearinghouseState" if known => spot_state(),
+        "spotClearinghouseState" if user == CROWD => crowd_tokens(),
         "spotClearinghouseState" => json!({ "balances": [] }),
         "portfolio" if known => portfolio(),
         "portfolio" => empty_portfolio(),

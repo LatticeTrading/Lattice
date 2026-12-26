@@ -5,6 +5,7 @@ use std::{
 };
 
 use nsh_core::{
+    element::Root,
     platform::{Idiom, Os},
     prelude::*,
 };
@@ -28,6 +29,7 @@ use crate::{
     layout,
     shell::clock::Clock,
     storage::StoredWorkspace,
+    ui,
     widgets::{WidgetKind, WidgetSettings, picker::Picker},
 };
 
@@ -356,6 +358,32 @@ const FERRIS: &str = "https://ferris.test";
 /// them.
 #[component]
 fn Harness() -> impl IntoElement {
+    watching(&[
+        perp("hyperliquid", "ETH", "USDC"),
+        perp("bybit", "BTC", "USDT"),
+    ])
+}
+
+/// One watching sixty of Bybit's perpetuals, once it is opened.
+#[component]
+fn Crowded() -> impl IntoElement {
+    let opened = signal(false);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            ui::button("Open it", ui::Tone::Normal)
+                .h(px(30.0))
+                .flex_none()
+                .on_press(move || opened.set(true)),
+        )
+        .child(dynamic(move || {
+            let markets = (0..60).map(|n| perp("bybit", &format!("C{n:02}"), "USDT"));
+            opened.get().then(|| watching(&markets.collect::<Vec<_>>()))
+        }))
+}
+
+fn watching(markets: &[MarketSelection]) -> View {
     let services = DataServices::provide_with(FerrisConfig {
         http_base: FERRIS.to_owned(),
         ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -369,11 +397,7 @@ fn Harness() -> impl IntoElement {
         .into_iter()
         .next()
         .expect("the widget just added");
-    let markets = [
-        perp("hyperliquid", "ETH", "USDC"),
-        perp("bybit", "BTC", "USDT"),
-    ];
-    let settings = WidgetSettings::read(WidgetKind::FundingRates, saved(&markets));
+    let settings = WidgetSettings::read(WidgetKind::FundingRates, saved(markets));
     assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
     let workspace = signal(workspace);
     let picker = Picker::new();
@@ -430,8 +454,8 @@ fn span(app: &Headless, test_id: &str) -> (f32, f32) {
     (node.bounds.origin.x.0, node.bounds.size.width.0)
 }
 
-#[test]
-fn the_table_shows_the_watched_markets_and_edits_them() {
+/// `root` running in a wide window against the stubbed Ferris.
+fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
     let capabilities =
         json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("hyperliquid")] });
     let mut discovered = StubResponse::default();
@@ -447,13 +471,46 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
             StubRoute::Handler(Arc::new(stub_ferris)),
         ),
     ]));
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    let mut config = EngineConfig::new(root);
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.storage = Some(MemoryStorage::new([]));
     config.network = Some(network.clone());
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    (Headless::start(config).unwrap(), network)
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Crowded>());
+    // As a desktop runs it: a scroll view makes what it holds as it comes
+    // near.
+    app.engine().control().set_content_culling(true);
+    app.wait_for("Open it").unwrap();
+    app.press("Open it").unwrap();
+    app.wait_for("C00/USDT").unwrap();
+    assert!(app.shows("Pair") && !app.shows("C59/USDT"));
+    app.wheel("id:funding-rates", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59/USDT").unwrap();
+    // The titles stay, and "Add pair" ends the rows.
+    assert!(app.shows("Pair") && app.shows("Add pair") && !app.shows("C00/USDT"));
+    app.press("label:Remove pair: Bybit C59/USDT").unwrap();
+    app.wait_for_gone("C59/USDT", WAIT).unwrap();
+    assert!(app.shows("C58/USDT"));
+
+    // Another column makes the table again.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:funding-rates-settings").unwrap();
+    app.press("label:Show 8H").unwrap();
+    app.wait_for("8H").unwrap();
+    // Where it was, at its end.
+    assert!(app.shows("C58/USDT") && !app.shows("C00/USDT"));
+}
+
+#[test]
+fn the_table_shows_the_watched_markets_and_edits_them() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Harness>());
 
     // Both markets' rates arrive: the default columns, Bybit before
     // Hyperliquid.

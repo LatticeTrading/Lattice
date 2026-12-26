@@ -31,6 +31,10 @@ impl PairKey {
         let id = market.market_id.as_deref().unwrap_or_default();
         Self(format!("{}\n{id}", market.exchange.trim().to_ascii_lowercase()).into())
     }
+
+    pub fn text(&self) -> Rc<str> {
+        self.0.clone()
+    }
 }
 
 /// Whether the widget can watch `market`: a perpetual the catalog issued

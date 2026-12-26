@@ -15,8 +15,9 @@
 //!   its table ([`frame`], with its [`bar`]).
 //!
 //! The widgets that list an account's own (the Positions, the Open Orders,
-//! the Trade History and the Risk Monitor) have rows made of more than text
-//! and columns as wide as what they hold: their tables are [`fitted`]'s.
+//! the Trade History and the Risk Monitor) and the Funding Rates have rows
+//! made of more than text and columns as wide as what they hold: their
+//! tables are [`fitted`]'s.
 
 pub(crate) mod fitted;
 mod order;
