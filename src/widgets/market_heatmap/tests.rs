@@ -1,13 +1,17 @@
 use std::{
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::{
     platform::{Idiom, Os},
     prelude::*,
+    time::Clock as EngineClock,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
@@ -1071,4 +1075,71 @@ fn a_map_of_an_exchange_whose_statistics_carry_the_change_asks_for_no_candles() 
             .is_some_and(|symbol| symbol.starts_with("SOL")),
         "{hours:?}"
     );
+}
+
+#[test]
+fn a_market_newer_than_the_catalog_has_the_catalog_asked_again() {
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&capabilities()).expect("the capabilities are JSON");
+    let clock = EngineClock::manual(SystemTime::now());
+    let listed = AtomicBool::new(false);
+    let network = Arc::new(
+        StubNetwork::new([
+            (
+                format!("GET {FERRIS}/v1/capabilities"),
+                StubRoute::Response(discovered),
+            ),
+            (
+                format!("POST {FERRIS}/v1/*"),
+                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
+                    let asked = body(&request);
+                    let catalog = request.url.ends_with("/v1/fetchMarkets");
+                    if !catalog || asked["exchange"] != "bybit" {
+                        return stub_ferris(request, reply);
+                    }
+                    // The first catalog is from before SOL was listed.
+                    let bases: &[&str] = if listed.swap(true, Ordering::Relaxed) {
+                        &["BTC", "ETH", "DOGE", "SOL"]
+                    } else {
+                        &["BTC", "ETH", "DOGE"]
+                    };
+                    let rows: Vec<Value> = bases
+                        .iter()
+                        .map(|base| catalog_row("bybit", base, "USDT", "perp"))
+                        .collect();
+                    let mut response = StubResponse::default();
+                    response.status = 200;
+                    response.body = serde_json::to_vec(&rows).expect("the answer is JSON");
+                    reply.send(response);
+                })),
+            ),
+        ])
+        .with_clock(clock.clone()),
+    );
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network.clone());
+    config.clock = clock;
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+
+    // The statistics show SOL, the catalog does not list it yet.
+    app.run_for(Duration::from_secs(30)).unwrap();
+    let sol = |app: &Headless, tags: &str| {
+        let label =
+            format!("label:SOL/USDT {tags}, 0.00% in 24 hours, volume $500.0M, open interest —");
+        app.screen().matches(&label).unwrap()
+    };
+    assert!(!sol(&app, "PERP USDT-M"));
+    // Found by the poll after the catalog is a minute old, far sooner than
+    // a catalog nobody misses anything in is asked for.
+    app.run_for(Duration::from_secs(60)).unwrap();
+    assert!(sol(&app, "PERP USDT-M"));
+    let catalogs = network.requests().into_iter().filter(|request| {
+        request.url.ends_with("/v1/fetchMarkets") && body(request)["exchange"] == "bybit"
+    });
+    assert_eq!(catalogs.count(), 2);
 }

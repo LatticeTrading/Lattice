@@ -28,6 +28,16 @@
 //! interval). An unwatched value is kept for ten minutes, so the next
 //! widget to ask gets it immediately.
 //!
+//! A key's interval is the shortest its watchers ask for, and follows them
+//! as they come and go: what is refetched rarely while it is only kept is
+//! refetched often while somebody looks at it, and at once when they begin
+//! to and it is older than they accept. One refetched rarely says how soon
+//! a failed fetch of it is asked again ([`QuerySpec::retry_within`]).
+//!
+//! A fetch that brings what a key already holds changes the value only for
+//! a request that says how to tell ([`QuerySpec::keep_equal`]): its
+//! watchers then keep the very value they have, now as old as the fetch.
+//!
 //! A stream may bring a key's value too ([`Queries::supply`]): an API that
 //! both answers a request and pushes its answer as it changes (an account's
 //! open orders) is polled as the fallback and supplied as it happens. What
@@ -74,6 +84,8 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 type Erased = Rc<dyn Any>;
 type Fetcher = Rc<dyn Fn(Pace) -> BoxFuture<Result<Erased, ApiError>>>;
 type Push = Rc<dyn Fn(&Snapshot) -> bool>;
+/// Whether two values of one key are equal.
+type Same = fn(&dyn Any, &dyn Any) -> bool;
 
 /// How long a value nobody watches is kept for the next consumer.
 const RETAIN: Duration = Duration::from_secs(10 * 60);
@@ -87,9 +99,11 @@ pub struct QuerySpec<T> {
     key: String,
     fetch: Rc<dyn Fn(Pace) -> BoxFuture<Result<T, ApiError>>>,
     refresh: Option<Duration>,
+    retry: Option<Duration>,
     fresh_for: Option<Duration>,
     urgency: Urgency,
     takes_in_supplies: bool,
+    same: Option<Same>,
     subject: Option<Subject>,
 }
 
@@ -99,9 +113,11 @@ impl<T> Clone for QuerySpec<T> {
             key: self.key.clone(),
             fetch: self.fetch.clone(),
             refresh: self.refresh,
+            retry: self.retry,
             fresh_for: self.fresh_for,
             urgency: self.urgency,
             takes_in_supplies: self.takes_in_supplies,
+            same: self.same,
             subject: self.subject.clone(),
         }
     }
@@ -131,9 +147,11 @@ impl<T: 'static> QuerySpec<T> {
             key: key.into(),
             fetch: Rc::new(move |pace| Box::pin(fetch(pace))),
             refresh: None,
+            retry: None,
             fresh_for: None,
             urgency: Urgency::default(),
             takes_in_supplies: false,
+            same: None,
             subject: None,
         }
     }
@@ -143,6 +161,32 @@ impl<T: 'static> QuerySpec<T> {
     #[must_use]
     pub fn refresh_every(mut self, interval: Duration) -> Self {
         self.refresh = Some(interval);
+        self
+    }
+
+    /// Refetches at least this often while its latest fetch failed: for a
+    /// refresh interval too long to wait out after a failure. Without it: the
+    /// refresh interval.
+    #[must_use]
+    pub fn retry_within(mut self, interval: Duration) -> Self {
+        self.retry = Some(interval);
+        self
+    }
+
+    /// Keeps the value held when a fetch brings one equal to it, so nothing
+    /// that follows the value runs again: for a request asked again that
+    /// mostly answers the same, whose values compare for less than they
+    /// cost whoever follows them.
+    #[must_use]
+    pub fn keep_equal(mut self) -> Self
+    where
+        T: PartialEq,
+    {
+        self.same = Some(|held, new| {
+            held.downcast_ref::<T>()
+                .zip(new.downcast_ref::<T>())
+                .is_some_and(|(held, new)| held == new)
+        });
         self
     }
 
@@ -318,6 +362,16 @@ impl<T: 'static> Watch<T> {
         }
     }
 
+    /// Fetches now, unless a fetch is already in flight or one was answered
+    /// or failed within `age`.
+    pub fn refresh_older_than(&self, age: Duration) {
+        if let Some(core) = self.lease.hub.upgrade()
+            && !core.settled_within(&self.lease.key, age)
+        {
+            core.fetch_now(&self.lease.key, Urgency::Poll);
+        }
+    }
+
     /// Keeps watching until the current owner (a widget) is cleaned up, and
     /// gives the state signal to read meanwhile.
     pub fn release_on_cleanup(self) -> ReadSignal<QueryState<T>> {
@@ -357,6 +411,8 @@ struct Core {
 
 struct Entry {
     fetch: Fetcher,
+    /// Tells a value equal to the one held, which is then kept.
+    same: Option<Same>,
     /// What the connection panel calls it.
     subject: Subject,
     data: Option<Erased>,
@@ -389,6 +445,9 @@ struct Watcher {
     id: u64,
     refresh: Option<Duration>,
     urgency: Urgency,
+    /// How often it asks for it while the latest fetch failed, when that is
+    /// sooner.
+    retry: Option<Duration>,
     /// Writes the watcher's signal; false once its owner is gone.
     push: Push,
     /// Who watches.
@@ -399,6 +458,7 @@ impl Entry {
     fn new<T: 'static>(spec: &QuerySpec<T>) -> Self {
         Self {
             fetch: spec.erased(),
+            same: spec.same,
             subject: spec.named(),
             data: None,
             partial: false,
@@ -434,11 +494,18 @@ impl Entry {
         self.data.is_some() && !self.partial && self.updated_at.is_some_and(|at| at + age > now)
     }
 
-    /// The shortest interval any watcher asked for.
+    /// The shortest interval any watcher asked for, as the latest fetch
+    /// went.
     fn interval(&self) -> Option<Duration> {
+        let failing = self.failures > 0;
         self.watchers
             .iter()
-            .filter_map(|watcher| watcher.refresh)
+            .filter_map(|watcher| {
+                let retry = watcher.retry.filter(|_| failing);
+                watcher
+                    .refresh
+                    .map(|refresh| retry.map_or(refresh, |retry| retry.min(refresh)))
+            })
             .min()
     }
 
@@ -446,6 +513,17 @@ impl Entry {
     fn urgency(&self) -> Urgency {
         let asked = self.watchers.iter().map(|watcher| watcher.urgency);
         asked.max().unwrap_or_default()
+    }
+
+    /// Holds `value`, or goes on holding one equal to it.
+    fn hold(&mut self, value: Erased) {
+        let kept = self
+            .same
+            .zip(self.data.as_deref())
+            .is_some_and(|(same, held)| same(held, &*value));
+        if !kept {
+            self.data = Some(value);
+        }
     }
 
     fn demanded(&self) -> bool {
@@ -500,14 +578,17 @@ impl Queries {
             Rc::new(move |snapshot| state.try_set(QueryState::of(snapshot, &key)))
         };
         let holder = Holder::current();
+        let replaced;
         let (snapshot, started, pace) = {
             let mut entries = core.entries.borrow_mut();
             let entry = entries
                 .entry(spec.key.clone())
                 .or_insert_with(|| Entry::new(&spec));
+            let before = entry.interval();
             entry.watchers.push(Watcher {
                 id,
                 refresh: spec.refresh,
+                retry: spec.retry,
                 urgency: spec.urgency,
                 push,
                 holder,
@@ -517,11 +598,10 @@ impl Queries {
             if started {
                 core.start_fetch(&spec.key, entry, spec.urgency);
             }
-            if entry.interval().is_some() && entry.poller.is_none() {
-                entry.poller = Some(core.poll(spec.key.clone()));
-            }
+            replaced = core.follow_interval(&spec.key, entry, before);
             (entry.snapshot(), started, entry.pace.clone())
         };
+        drop(replaced);
         // One in flight already goes as fast as this watcher needs it.
         pace.raise(spec.urgency);
         if started {
@@ -636,7 +716,7 @@ impl Queries {
             // What the hub's health is read from.
             let changed = entry.failures > 0 || entry.data.is_none();
             let at = now();
-            entry.data = Some(Rc::new(value) as Erased);
+            entry.hold(Rc::new(value));
             entry.partial = false;
             entry.error = None;
             entry.failure = None;
@@ -780,12 +860,38 @@ impl Core {
         Some(target)
     }
 
+    /// Whether a fetch of `key` was answered or failed within `age`.
+    fn settled_within(&self, key: &str, age: Duration) -> bool {
+        let entries = self.entries.borrow();
+        let settled = entries.get(key).and_then(|entry| entry.settled_at);
+        settled.is_some_and(|at| at + age > now())
+    }
+
+    /// Has `entry`, which was polled every `before`, polled as it is now
+    /// asked for: a poll already waiting waits no longer than a new, shorter
+    /// interval. The wait given up, to drop once the entries are let go.
+    fn follow_interval(
+        &self,
+        key: &str,
+        entry: &mut Entry,
+        before: Option<Duration>,
+    ) -> Option<TaskHandle> {
+        let interval = entry.interval()?;
+        let waits_longer = before.is_none_or(|before| interval < before);
+        if entry.poller.is_some() && !waits_longer {
+            return None;
+        }
+        entry.poller.replace(self.poll(key.to_owned()))
+    }
+
     fn settle(&self, key: &str, result: Result<Erased, ApiError>) {
+        let replaced;
         let waiters = {
             let mut entries = self.entries.borrow_mut();
             let Some(entry) = entries.get_mut(key) else {
                 return;
             };
+            let before = entry.interval();
             // This task's own handle: the executor drops it after this poll.
             entry.in_flight = None;
             entry.settled += 1;
@@ -796,7 +902,7 @@ impl Core {
                 _ if std::mem::take(&mut entry.superseded) && !entry.takes_in_supplies => {}
                 Ok(value) => {
                     entry.settled_at = Some(at);
-                    entry.data = Some(value);
+                    entry.hold(value);
                     entry.partial = false;
                     entry.error = None;
                     entry.failure = None;
@@ -814,11 +920,14 @@ impl Core {
                     entry.error = Some(error);
                 }
             }
+            // Failing, it may be asked for sooner than it was.
+            replaced = self.follow_interval(key, entry, before);
             if !entry.demanded() {
                 entry.idle_since = Some(at);
             }
             std::mem::take(&mut entry.waiters)
         };
+        drop(replaced);
         for waiter in waiters {
             waiter.wake();
         }

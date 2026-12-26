@@ -5,10 +5,16 @@
 //!
 //! - The [`Directory`]: the capabilities say which exchanges list markets
 //!   and which catalog scopes to ask for ([`catalog_scopes`]); each scope is
-//!   the shared catalog query ([`Ferris::catalog_query`]), refreshed every
-//!   minute while the directory is leased. Exchanges appear as their
-//!   catalogs arrive, in the old app's order; one that fails says so and
-//!   keeps the markets it had.
+//!   a shared catalog query, kept while the directory is leased
+//!   ([`Ferris::resting_catalog_query`]: asked again rarely) and refreshed
+//!   every minute while something offers markets to pick
+//!   ([`MarketsLease::offer`], [`Ferris::catalog_query`]). Whoever begins to
+//!   offer them shows the ones held at once, and has any older than a
+//!   minute asked again. Exchanges appear as their catalogs arrive, in the
+//!   old app's order; one that fails says so and keeps the markets it had.
+//!   Whoever comes by a market the directory does not list yet (statistics
+//!   are polled far more often) has its exchange asked again
+//!   ([`Markets::seek`]).
 //! - The [`Volumes`]: each perpetual's estimated 24h USD volume, from the
 //!   statistics of every perpetual scope ([`stats_scopes`], the queries the
 //!   Market Screener polls, so a screener in the workspace shares them)
@@ -32,8 +38,8 @@ use super::{
     Keyed, Shared,
     ferris::{
         Capabilities, Catalog, CatalogMarket, CatalogScope, Ferris, MarketStatsScope, Product,
-        StatsFieldName, StatsSnapshot, SymbolQuery, VENUES, Venue, catalog_scopes, merge_catalogs,
-        stats_scopes,
+        StatsFieldName, StatsSnapshot, SymbolQuery, VENUES, Venue, catalog, catalog_scopes,
+        merge_catalogs, stats_scopes,
         universe::{FeedSnap, Universe},
     },
     net::{ApiError, Consumer, QueryState, Watch},
@@ -114,6 +120,16 @@ impl Directory {
             None => self.error.is_none(),
             Some(_) => self.exchanges.iter().any(|listed| listed.loading),
         }
+    }
+
+    /// The market of `exchange` the catalog gave the id `market_id`, once its
+    /// catalog has arrived.
+    pub fn market(&self, exchange: &str, market_id: &str) -> Option<&Rc<CatalogMarket>> {
+        self.exchanges
+            .iter()
+            .filter(|listed| listed.exchange == exchange)
+            .flat_map(|listed| &listed.markets)
+            .find(|market| market.selection.market_id.as_deref() == Some(market_id))
     }
 
     /// No market has arrived.
@@ -433,13 +449,17 @@ fn same<T>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
 }
 
 type Catalogs = Rc<Keyed<String, (CatalogScope, Watch<Catalog>)>>;
+/// The second watches of the catalogs, while something offers their markets.
+type Offered = Rc<Keyed<String, Watch<Catalog>>>;
 type Statistics = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>>;
 
 /// The directory once something leased it: its watches and what they got,
 /// all made under the data services' owner.
 struct Running {
-    /// How many leases hold the directory, and how many of them rank.
+    /// How many leases hold the directory, how many of them offer its
+    /// markets, and how many rank.
     held: Signal<usize>,
+    offering: Signal<usize>,
     ranked: Signal<usize>,
     capabilities: Watch<Capabilities>,
     catalogs: Catalogs,
@@ -453,8 +473,10 @@ impl Running {
     fn start(ferris: &Ferris) -> Self {
         let owner = Owner::current();
         let held = signal(0_usize);
+        let offering = signal(0_usize);
         let ranked = signal(0_usize);
         let wanted = computed(move || held.get() > 0);
+        let offered = computed(move || offering.get() > 0);
         let ranking = computed(move || ranked.get() > 0);
         // Kept while the services live: one small request every few minutes.
         let capabilities = DIRECTORY.scope(|| ferris.watch_capabilities());
@@ -464,30 +486,41 @@ impl Running {
         let discovery_error = computed(move || discovery.with(|state| state.error.clone()));
 
         let catalogs = Catalogs::default();
+        let refreshed = Offered::default();
         let catalog_feeds = signal(Vec::<CatalogFeed>::new());
         {
             let (ferris, catalogs) = (ferris.clone(), catalogs.clone());
             effect(move || {
-                let (document, wanted) = (document.get(), wanted.get());
+                let (document, wanted, offered) = (document.get(), wanted.get(), offered.get());
                 untracked(|| {
                     let scopes = match (&document, wanted) {
                         (Some(document), true) => catalog_scopes(&document.0, None, |_, _| true),
                         _ => Vec::new(),
                     };
+                    let watch =
+                        |spec| owner.run(|| DIRECTORY.scope(|| ferris.queries().watch(spec)));
                     // Scopes no longer called for are let go.
                     catalogs.follow(
-                        scopes.into_iter().map(|scope| (scope.key.clone(), scope)),
-                        |(held, _), scope| {
-                            *held = scope.clone();
+                        scopes
+                            .iter()
+                            .enumerate()
+                            .map(|(place, scope)| (scope.key.clone(), (place, scope))),
+                        |(held, _), (_, scope)| {
+                            held.clone_from(scope);
                             true
                         },
-                        |scope| {
-                            let watch = owner.run(|| {
-                                DIRECTORY
-                                    .scope(|| ferris.queries().watch(ferris.catalog_query(scope)))
-                            });
-                            (scope.clone(), watch)
+                        |&(place, scope)| {
+                            let spec = ferris.resting_catalog_query(scope, place);
+                            (scope.clone(), watch(spec))
                         },
+                    );
+                    // Whose value is the first watch's: only the request's
+                    // interval, and how old it may be, change.
+                    let offered: &[CatalogScope] = if offered { &scopes } else { &[] };
+                    refreshed.follow(
+                        offered.iter().map(|scope| (scope.key.clone(), scope)),
+                        |_, _| true,
+                        |scope| watch(ferris.catalog_query(scope)),
                     );
                     catalog_feeds.set(catalogs.with(|held| {
                         held.iter()
@@ -590,6 +623,7 @@ impl Running {
 
         Self {
             held,
+            offering,
             ranked,
             capabilities,
             catalogs,
@@ -597,6 +631,18 @@ impl Running {
             directory,
             volumes,
         }
+    }
+
+    /// Asks `exchange`'s catalogs again, but those that settled within the
+    /// time one is fresh.
+    fn seek(&self, exchange: &str) {
+        self.catalogs.with(|held| {
+            for (_, (scope, watch)) in held {
+                if scope.exchange == exchange {
+                    watch.refresh_older_than(catalog::REFRESH);
+                }
+            }
+        });
     }
 
     /// Asks again for what failed.
@@ -672,11 +718,21 @@ impl Markets {
             .get_or_init(|| core.owner.run(|| Running::start(&core.ferris)))
     }
 
-    /// A hold on the directory: its catalogs are asked for and refreshed
-    /// while any lease lives.
+    /// A hold on the directory: its catalogs are asked for and kept while
+    /// any lease lives. One that offers its markets to pick says so
+    /// ([`MarketsLease::offer`]).
     pub fn lease(&self) -> MarketsLease {
         hold(self.running().held);
         MarketsLease(self.clone())
+    }
+
+    /// A market of `exchange` is shown that the directory does not list: it
+    /// may be newer than the exchange's catalogs, which are asked for again
+    /// unless they were within the last minute.
+    pub fn seek(&self, exchange: &str) {
+        if let Some(running) = self.0.running.get() {
+            running.seek(exchange);
+        }
     }
 
     /// Asks again for what could not load (the capabilities, catalogs,
@@ -698,6 +754,13 @@ impl MarketsLease {
     /// while the lease is held).
     pub fn directory(&self) -> Memo<Shared<Directory>> {
         self.0.running().directory
+    }
+
+    /// Also offers the markets to pick: while the returned lease lives, which
+    /// holds the directory too, no catalog is older than a minute or so.
+    pub fn offer(&self) -> OfferLease {
+        hold(self.0.running().offering);
+        OfferLease(self.0.lease())
     }
 
     /// Also ranks: the perpetuals' statistics are polled while the returned
@@ -722,6 +785,27 @@ impl MarketsLease {
 impl Drop for MarketsLease {
     fn drop(&mut self) {
         release(self.0.running().held);
+    }
+}
+
+/// One consumer's offer of the markets (see [`MarketsLease::offer`]).
+/// Dropping it ends the demand for fresh ones.
+#[must_use = "dropping a lease stops the refreshing"]
+pub struct OfferLease(MarketsLease);
+
+impl OfferLease {
+    /// Offers until the current owner (a view) is cleaned up, and gives the
+    /// directory to read meanwhile.
+    pub fn release_on_cleanup(self) -> Memo<Shared<Directory>> {
+        let directory = self.0.directory();
+        cleanup(move || drop(self));
+        directory
+    }
+}
+
+impl Drop for OfferLease {
+    fn drop(&mut self) {
+        release(self.0.0.running().offering);
     }
 }
 
@@ -757,10 +841,17 @@ impl Drop for RankLease {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use nsh_engine::{HttpBody, HttpRequest};
+    use nsh_testing::{Headless, StubReply, StubRoute};
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::data::ferris::catalog;
+    use crate::widgets::common::ferris_bench::{self, FERRIS};
 
     /// A catalog row; its id is what its volume is filed under.
     fn row(exchange: &str, base: &str, quote: &str, kind: &str) -> Value {
@@ -1013,5 +1104,288 @@ mod tests {
             listed(&directory.search(&none, "btc usdc")),
             ["bybit BTC/USDC PERP", "hyperliquid BTC/USDC PERP"]
         );
+    }
+
+    /// What the stubbed Ferris lists, how it answers, and what it was asked.
+    #[derive(Default)]
+    struct Backend {
+        /// The bases of each exchange's perpetuals.
+        bases: HashMap<&'static str, Vec<&'static str>>,
+        /// Catalogs are not answered but kept here, until the test sends them.
+        slow: bool,
+        owed: Vec<Box<dyn FnOnce() + Send>>,
+        /// The status catalogs are answered with, when not their markets.
+        broken: Option<u16>,
+        /// The exchanges whose catalogs were asked for, in order.
+        asked: Vec<String>,
+    }
+
+    /// The exchanges the stubbed Ferris has, a catalog each.
+    const EXCHANGES: [&str; 3] = ["bybit", "hyperliquid", "apex"];
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// The directory held as the bar holds it, with how often what follows
+    /// it ran; offered from when "Look" is pressed to the next time.
+    #[component]
+    fn Bar() -> impl IntoElement {
+        let markets = ferris_bench::services().markets;
+        let directory = markets.lease().release_on_cleanup();
+        let looking = signal(false);
+        let runs = Rc::new(std::cell::Cell::new(0));
+        let sought = markets.clone();
+        let pairs = |directory: &Shared<Directory>| {
+            let listed = directory
+                .0
+                .exchanges
+                .iter()
+                .flat_map(|listed| &listed.markets);
+            listed
+                .map(|market| format!("{} {}", market.selection.exchange, market.selection.base))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        view()
+            .child(text(move || {
+                directory.with(|_| runs.set(runs.get() + 1));
+                format!("Runs {}", runs.get())
+            }))
+            .child(button("Look").on_press(move || looking.update(|looking| *looking = !*looking)))
+            .child(button("Seek").on_press(move || sought.seek("bybit")))
+            .child(dynamic(move || {
+                looking.get().then(|| {
+                    let directory = markets.lease().offer().release_on_cleanup();
+                    text(move || format!("Offers {}", directory.with(pairs)))
+                })
+            }))
+    }
+
+    fn button(label: &'static str) -> View {
+        view()
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .size(px(20.0))
+    }
+
+    /// The [`Bar`] over a stubbed Ferris that lists one perpetual on each
+    /// exchange, on a manual clock, once its catalogs arrived.
+    fn started() -> (Headless, Arc<Mutex<Backend>>) {
+        let (app, backend) = started_over(Backend {
+            bases: HashMap::from(EXCHANGES.map(|exchange| (exchange, vec!["BTC"]))),
+            ..Backend::default()
+        });
+        assert_eq!(take(&backend), EXCHANGES);
+        (app, backend)
+    }
+
+    fn started_over(backend: Backend) -> (Headless, Arc<Mutex<Backend>>) {
+        let backend = Arc::new(Mutex::new(backend));
+        let capabilities = json!({ "exchanges": EXCHANGES.map(|exchange| json!({
+            "exchange": exchange,
+            "features": { "fetchMarkets": {
+                "state": "supported",
+                "supportedProducts": ["perp"],
+            } },
+        })) });
+        let answering = backend.clone();
+        let routes = vec![
+            (
+                format!("GET {FERRIS}/v1/capabilities"),
+                StubRoute::Handler(Arc::new(move |_, reply| {
+                    ferris_bench::answer(reply, 200, &capabilities);
+                })),
+            ),
+            (
+                format!("POST {FERRIS}/v1/fetchMarkets"),
+                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
+                    catalog_answer(&answering, &request, reply);
+                })),
+            ),
+        ];
+        let (mut app, _) = ferris_bench::start_manual(nsh_testing::windowed_root::<Bar>(), routes);
+        app.run_for(Duration::from_secs(1)).unwrap();
+        (app, backend)
+    }
+
+    fn catalog_answer(backend: &Mutex<Backend>, request: &HttpRequest, reply: StubReply) {
+        let HttpBody::Bytes(body) = &request.body else {
+            panic!("a catalog request has a body");
+        };
+        let body: Value = serde_json::from_slice(body).unwrap();
+        let exchange = body["exchange"].as_str().unwrap();
+        let mut backend = backend.lock().unwrap();
+        backend.asked.push(exchange.to_owned());
+        let bases = backend.bases.get(exchange).cloned().unwrap_or_default();
+        // As Ferris stamps every reply, whatever it lists.
+        let answer = json!({
+            "timestamp": backend.asked.len(),
+            "markets": bases.iter().map(|base| row(exchange, base, "USDT", "perp")).collect::<Vec<_>>(),
+        });
+        let (status, answer) = match backend.broken {
+            Some(status) => (
+                status,
+                json!({ "error": { "code": "DOWN", "message": "down" } }),
+            ),
+            None => (200, answer),
+        };
+        let send = move || ferris_bench::answer(reply, status, &answer);
+        if backend.slow {
+            backend.owed.push(Box::new(send));
+        } else {
+            send();
+        }
+    }
+
+    /// What was asked since it was last taken.
+    fn take(backend: &Mutex<Backend>) -> Vec<String> {
+        std::mem::take(&mut backend.lock().unwrap().asked)
+    }
+
+    /// How many catalogs were asked for in each of the next `minutes`.
+    fn by_minute(app: &mut Headless, backend: &Mutex<Backend>, minutes: usize) -> Vec<usize> {
+        (0..minutes)
+            .map(|_| {
+                app.run_for(MINUTE).unwrap();
+                take(backend).len()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catalogs_nobody_looks_at_are_asked_for_rarely_and_one_after_another() {
+        let (mut app, backend) = started();
+        assert_eq!(by_minute(&mut app, &backend, 44), [0; 44]);
+        // Each a minute after the one before, then as long again.
+        assert_eq!(by_minute(&mut app, &backend, 5), [1, 1, 1, 0, 0]);
+        assert_eq!(by_minute(&mut app, &backend, 40), [0; 40]);
+        assert_eq!(by_minute(&mut app, &backend, 6).iter().sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn looking_shows_what_is_there_and_what_was_listed_since_once_it_answers() {
+        let (mut app, backend) = started();
+        app.run_for(5 * MINUTE).unwrap();
+        assert!(take(&backend).is_empty());
+        {
+            let mut backend = backend.lock().unwrap();
+            backend.bases.insert("bybit", vec!["BTC", "NEW"]);
+            backend.slow = true;
+        }
+        app.press("label:Look").unwrap();
+        app.run_for(Duration::from_secs(1)).unwrap();
+        // Shown at once, and asked again behind it.
+        assert!(app.shows("Offers bybit BTC, hyperliquid BTC, apex BTC"));
+        assert_eq!(take(&backend).len(), 3);
+        let owed = {
+            let mut backend = backend.lock().unwrap();
+            backend.slow = false;
+            std::mem::take(&mut backend.owed)
+        };
+        for send in owed {
+            send();
+        }
+        app.run_for(Duration::from_secs(1)).unwrap();
+        assert!(app.shows("Offers bybit BTC, bybit NEW, hyperliquid BTC, apex BTC"));
+
+        // Every minute while they are offered; not once they are not.
+        assert_eq!(by_minute(&mut app, &backend, 3), [3; 3]);
+        app.press("label:Look").unwrap();
+        assert_eq!(by_minute(&mut app, &backend, 44), [0; 44]);
+        assert_eq!(by_minute(&mut app, &backend, 4).iter().sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn looking_again_within_a_minute_asks_for_nothing_new() {
+        let (mut app, backend) = started();
+        app.run_for(5 * MINUTE).unwrap();
+        for (wait, asked) in [(20, 3), (40, 0), (20, 3)] {
+            app.press("label:Look").unwrap();
+            app.run_for(Duration::from_secs(1)).unwrap();
+            assert_eq!(take(&backend).len(), asked);
+            app.press("label:Look").unwrap();
+            app.run_for(Duration::from_secs(wait)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reply_that_lists_the_same_markets_changes_nothing() {
+        let (mut app, backend) = started();
+        app.press("label:Look").unwrap();
+        app.run_for(Duration::from_secs(1)).unwrap();
+        let runs = |app: &Headless| {
+            (0..100)
+                .find(|runs| app.shows(&format!("Runs {runs}")))
+                .expect("how often it ran")
+        };
+        let before = runs(&app);
+        assert_eq!(by_minute(&mut app, &backend, 3), [3; 3]);
+        assert_eq!(runs(&app), before);
+        // Every member a widget keeps of a market counts, not its names alone.
+        backend.lock().unwrap().bases.insert("apex", vec!["ETH"]);
+        app.run_for(MINUTE).unwrap();
+        assert!(runs(&app) > before);
+        assert!(app.shows("Offers bybit BTC, hyperliquid BTC, apex ETH"));
+        let parsed = |settle: &str| {
+            let mut row = row("bybit", "BTC", "USDT", "perp");
+            row["settle"] = json!(settle);
+            catalog::parse(&json!([row]), "bybit").unwrap()
+        };
+        assert!(parsed("USDT") == parsed("USDT") && parsed("USDT") != parsed("USDC"));
+    }
+
+    #[test]
+    fn a_refresh_that_fails_keeps_the_markets_and_is_asked_again_within_a_minute() {
+        let (mut app, backend) = started();
+        app.run_for(44 * MINUTE).unwrap();
+        take(&backend);
+        backend.lock().unwrap().broken = Some(503);
+        // Each from when it was due.
+        assert_eq!(by_minute(&mut app, &backend, 5), [1, 2, 3, 3, 3]);
+        app.press("label:Look").unwrap();
+        app.run_for(Duration::from_secs(1)).unwrap();
+        assert!(app.shows("Offers bybit BTC, hyperliquid BTC, apex BTC"));
+        app.press("label:Look").unwrap();
+        backend.lock().unwrap().broken = None;
+        app.run_for(2 * MINUTE).unwrap();
+        take(&backend);
+        assert_eq!(by_minute(&mut app, &backend, 42), [0; 42]);
+    }
+
+    #[test]
+    fn catalogs_that_never_answered_are_retried_as_often_as_offered_ones() {
+        let (mut app, backend) = started_over(Backend {
+            broken: Some(503),
+            bases: HashMap::from([("bybit", vec!["BTC"])]),
+            ..Backend::default()
+        });
+        app.run_for(4 * MINUTE).unwrap();
+        take(&backend);
+        // Backed off to a minute, not to the time a catalog held rests for.
+        assert_eq!(by_minute(&mut app, &backend, 3), [3; 3]);
+        backend.lock().unwrap().broken = None;
+        app.run_for(MINUTE).unwrap();
+        take(&backend);
+        assert_eq!(by_minute(&mut app, &backend, 40), [0; 40]);
+    }
+
+    #[test]
+    fn a_market_not_listed_yet_has_its_exchange_alone_asked_once_a_minute() {
+        let (mut app, backend) = started();
+        app.press("label:Seek").unwrap();
+        app.run_for(5 * MINUTE).unwrap();
+        // Its catalog was seconds old.
+        assert!(take(&backend).is_empty());
+        for asked in [1, 0] {
+            app.press("label:Seek").unwrap();
+            app.run_for(Duration::from_secs(20)).unwrap();
+            assert_eq!(take(&backend), vec!["bybit"; asked]);
+        }
+        // One that fails is asked again as any that does, though nobody
+        // seeks it any more.
+        backend.lock().unwrap().broken = Some(503);
+        app.run_for(MINUTE).unwrap();
+        app.press("label:Seek").unwrap();
+        app.run_for(Duration::from_secs(1)).unwrap();
+        assert_eq!(take(&backend), ["bybit"]);
+        assert_eq!(by_minute(&mut app, &backend, 3), [1, 1, 1]);
     }
 }

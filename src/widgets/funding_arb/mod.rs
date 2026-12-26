@@ -33,7 +33,9 @@
 //!   the hundred best, and the picked asset's whether it is among them or
 //!   not. A hidden widget makes none.
 //! - A leg's market is found in the app's market directory by the catalog
-//!   id its statistics carry.
+//!   id its statistics carry. A picked pair's leg that the directory does
+//!   not list yet has its exchange's catalogs asked again
+//!   ([`Markets::seek`](crate::data::Markets::seek)).
 //!
 //! Settings ([`FundingArbSettings`]: the fee, the holding period, the
 //! exchanges left out, the assets shown) are saved in its tab record; the
