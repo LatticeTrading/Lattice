@@ -22,9 +22,14 @@
 //! feature supports, for the products a caller can use;
 //! [`super::Ferris::catalog_query`] is a scope's shared request (key
 //! `ferris:fetchMarkets:` plus its canonical body), refreshed every minute
-//! while watched (the old cache went stale after 60s). A reply becomes a
-//! [`Catalog`]: its active, routable markets as selections
-//! ([`MarketSelection::from_catalog`]), each once.
+//! while markets are offered from it (the old cache went stale after 60s).
+//! While it is only kept for whoever offers them next, it is
+//! [`super::Ferris::resting_catalog_query`]: the same request, asked again
+//! after three quarters of an hour or more, since exchanges list a few
+//! markets a week and whoever looks has it asked again at once. A reply
+//! becomes a [`Catalog`]: its active, routable markets as selections
+//! ([`MarketSelection::from_catalog`]), each once. One that lists the
+//! markets already held changes nothing.
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
@@ -36,8 +41,16 @@ use super::{
 };
 use crate::data::net::{ApiError, QuerySpec, Subject, canonical_json};
 
-/// How long a catalog is fresh, and how often a watched one is refetched.
-const REFRESH: Duration = Duration::from_secs(60);
+/// How long a catalog is fresh for whoever offers its markets, and how often
+/// it is refetched meanwhile; and how soon one that failed is asked again,
+/// offered or not.
+pub const REFRESH: Duration = Duration::from_secs(60);
+/// How long the first of the catalogs kept, but offered by nobody, waits to
+/// be refetched; each other waits [`REST_STEP`] longer than the one before
+/// it. All of them are asked for together when the app starts and whenever
+/// somebody looks: apart like this, they are not again.
+const REST: Duration = Duration::from_secs(45 * 60);
+const REST_STEP: Duration = Duration::from_secs(60);
 
 /// One catalog request: an exchange and the params of one of its listing
 /// profiles, with the products it lists.
@@ -77,8 +90,8 @@ impl CatalogScope {
 }
 
 impl Ferris {
-    /// The market catalog of `scope`: one shared request per scope,
-    /// refetched every minute while watched.
+    /// The market catalog of `scope`, to offer its markets: one shared
+    /// request per scope, refetched every minute while watched.
     pub fn catalog_query(&self, scope: &CatalogScope) -> QuerySpec<Catalog> {
         let exchange = scope.exchange.clone();
         self.post_query(
@@ -94,6 +107,17 @@ impl Ferris {
             name: "All markets".to_owned(),
             detail: described(["Market catalog".to_owned(), params_label(&scope.params)]),
         })
+        .keep_equal()
+    }
+
+    /// The same request while the catalog is only kept, the `place`th of
+    /// those that are: refetched rarely, one catalog after another, though a
+    /// failed one is asked again as soon as an offered one.
+    pub fn resting_catalog_query(&self, scope: &CatalogScope, place: usize) -> QuerySpec<Catalog> {
+        let steps = u32::try_from(place).unwrap_or(u32::MAX);
+        self.catalog_query(scope)
+            .refresh_every(REST.saturating_add(REST_STEP.saturating_mul(steps)))
+            .retry_within(REFRESH)
     }
 }
 
@@ -143,7 +167,7 @@ pub fn catalog_scopes(
 }
 
 /// One scope's markets, as the reply listed them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Catalog {
     pub markets: Vec<Rc<CatalogMarket>>,
 }
@@ -169,6 +193,13 @@ pub struct CatalogMarket {
     /// Where it sorts: the old app's `compareDisplayMarkets` (base, quote,
     /// type, detail, venue symbol), each ignoring case.
     order: [String; 5],
+}
+
+/// By the selection, which everything else is worked out from.
+impl PartialEq for CatalogMarket {
+    fn eq(&self, other: &Self) -> bool {
+        self.selection == other.selection
+    }
 }
 
 impl CatalogMarket {
