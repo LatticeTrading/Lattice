@@ -10,6 +10,12 @@
 //! what they show ([`Patch`]), so a move draws only those. The pointer's
 //! line goes over the plot's own lines and under its text, so those lines
 //! are patches too ([`lines`]), under the pointer's.
+//!
+//! In a browser it is the moving that costs: whatever moves over the page,
+//! a plain line too and by its place or a transform, has Chrome work out
+//! its layers again every frame, 4 to 10 times what drawing on a canvas
+//! that stays does. There the pointer's canvases cover the plot and stay
+//! ([`PLOT_WIDE`], [`following`]).
 
 use nsh_core::{
     canvas::{CanvasTextBaseline, Drawing},
@@ -49,6 +55,10 @@ pub(crate) struct Drawn {
 /// drawn between pixels, and its text blurred.
 const PATCH_STEP: f64 = 4.0;
 
+/// Whether what follows the pointer is on canvases that cover the plot and
+/// stay where they are, instead of ones no bigger than it that move.
+pub(crate) const PLOT_WIDE: bool = cfg!(target_arch = "wasm32");
+
 /// A part of a plot drawn on a canvas of its own, no bigger than it: where
 /// that is, in points from the plot's top left, and the drawing, from the
 /// patch's own.
@@ -62,14 +72,31 @@ pub(crate) struct Patch {
 }
 
 impl Patch {
-    /// What `paint` draws between `left`, `top`, `right` and `bottom`, in
-    /// the plot's own points, with an overlay's pen ([`overlay_pen`]).
-    pub fn new([left, top, right, bottom]: [f64; 4], paint: impl FnOnce(&mut Pen)) -> Self {
+    /// What `paint` draws in `area` (left, top, right and bottom), in the
+    /// plot's own points, with an overlay's pen ([`overlay_pen`]).
+    pub fn new(area: [f64; 4], paint: impl FnOnce(&mut Pen)) -> Self {
+        Self::drawn(area, false, paint)
+    }
+
+    /// [`Self::new`] for what follows the pointer: what [`following`] shows.
+    pub fn following(area: [f64; 4], paint: impl FnOnce(&mut Pen)) -> Self {
+        Self::drawn(area, PLOT_WIDE, paint)
+    }
+
+    /// The patch, its drawing from the plot's top left when it is for a
+    /// canvas as wide as the plot, and from its own when it is not.
+    fn drawn(
+        [left, top, right, bottom]: [f64; 4],
+        plot_wide: bool,
+        paint: impl FnOnce(&mut Pen),
+    ) -> Self {
         let before = |edge: f64| (edge / PATCH_STEP).floor() * PATCH_STEP;
         let after = |edge: f64| (edge / PATCH_STEP).ceil() * PATCH_STEP;
         let (x, y) = (before(left), before(top));
         let mut pen = overlay_pen();
-        pen.with(|painter| painter.translate(-x as f32, -y as f32));
+        if !plot_wide {
+            pen.with(|painter| painter.translate(-x as f32, -y as f32));
+        }
         paint(&mut pen);
         Self {
             left: x,
@@ -93,12 +120,7 @@ pub(crate) fn overlay_pen() -> Pen {
 /// The canvas of `shown`, where it says; nothing while there is none. It
 /// is drawn again only when what is on it changes, not when it moves.
 pub(crate) fn patch(shown: Memo<Option<Patch>>) -> CanvasView {
-    let drawing = computed(move || {
-        shown.with(|patch| {
-            let patch = patch.as_ref();
-            patch.map_or_else(Drawing::default, |patch| patch.drawing.clone())
-        })
-    });
+    let drawing = drawing(shown);
     let edge = move |read: fn(&Patch) -> f64| {
         move || px(shown.with(|patch| patch.as_ref().map_or(0.0, read)) as f32)
     };
@@ -108,6 +130,38 @@ pub(crate) fn patch(shown: Memo<Option<Patch>>) -> CanvasView {
         .top(edge(|patch| patch.top))
         .w(edge(|patch| patch.width))
         .h(edge(|patch| patch.height))
+}
+
+/// The canvas of what follows the pointer ([`Patch::following`]).
+pub(crate) fn following(shown: Memo<Option<Patch>>) -> CanvasView {
+    if !PLOT_WIDE {
+        return patch(shown);
+    }
+    let drawing = drawing(shown);
+    // None of the plot's size is kept while there is nothing to show.
+    let side = move || {
+        relative(if shown.with(Option::is_some) {
+            1.0
+        } else {
+            0.0
+        })
+    };
+    canvas(move || Painter::from(drawing.get()))
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w(side)
+        .h(side)
+}
+
+/// What is drawn on `shown`'s canvas.
+fn drawing(shown: Memo<Option<Patch>>) -> Memo<Drawing> {
+    computed(move || {
+        shown.with(|patch| {
+            let patch = patch.as_ref();
+            patch.map_or_else(Drawing::default, |patch| patch.drawing.clone())
+        })
+    })
 }
 
 /// The plot's own lines, where an overlay placed them.
@@ -177,5 +231,19 @@ mod tests {
         let moved = Patch::new([14.5, 7.0, 25.0, 12.25], |pen| pen.text("here", 15.0, 9.0));
         assert_eq!((moved.left, moved.top), (12.0, 4.0));
         assert_eq!((moved.width, moved.height), (patch.width, patch.height));
+    }
+
+    #[test]
+    fn a_plot_wide_canvas_has_the_patch_where_the_plot_does() {
+        let area = [10.5, 3.0, 21.0, 8.25];
+        let small = Patch::drawn(area, false, |pen| pen.text("here", 11.0, 5.0));
+        let wide = Patch::drawn(area, true, |pen| pen.text("here", 11.0, 5.0));
+        // The same place either way, which the depth chart's band goes by.
+        assert_eq!((wide.left, wide.top), (small.left, small.top));
+        assert_eq!((wide.width, wide.height), (small.width, small.height));
+        // The canvas starts at the plot's corner, so nothing is shifted.
+        let record = Record::of(&wide.drawing);
+        let here = record.find("here");
+        assert_eq!((here.x, here.y, here.origin), (11.0, 5.0, (0.0, 0.0)));
     }
 }
