@@ -86,7 +86,7 @@ pub use signing::Network;
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, RateBudget, SharedSocket, SocketConfig,
-    SourceDetails, StatusBoard, platform_transport,
+    SourceDetails, StatusBoard,
 };
 
 /// The production API.
@@ -266,8 +266,8 @@ impl Hyperliquid {
             },
         )?;
         let socket = |config_of: SocketConfig, id, label| {
-            let transport = config.transport.clone().unwrap_or_else(platform_transport);
-            SharedSocket::with_transport(stream::Protocol, config_of, transport, status, id, label)
+            let transport = config.transport.clone();
+            SharedSocket::new(stream::Protocol, config_of, transport, status, id, label)
         };
         let live = SocketConfig::new(config.socket_url()?);
         let pages = SocketConfig {

@@ -91,7 +91,7 @@ pub use tx::Network;
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, RateBudget, SharedSocket, SocketConfig,
-    SourceDetails, StatusBoard, WeakQueries, platform_transport,
+    SourceDetails, StatusBoard, WeakQueries,
 };
 
 /// The production API (Lighter's mainnet).
@@ -300,10 +300,10 @@ impl Lighter {
             },
         )?;
         let keys = Rc::<key::Keys>::default();
-        let socket = SharedSocket::with_transport(
+        let socket = SharedSocket::new(
             stream::Protocol { keys: keys.clone() },
             SocketConfig::new(config.socket_url()?),
-            config.transport.clone().unwrap_or_else(platform_transport),
+            config.transport.clone(),
             status,
             "lighter.socket",
             "Lighter realtime",

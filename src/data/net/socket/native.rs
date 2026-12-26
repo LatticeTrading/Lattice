@@ -2,18 +2,30 @@
 //! system's certificate store (webpki roots on Android), the stack nsh-core
 //! uses for its own native sockets. Each
 //! socket is one engine task; the engine polls tasks inside its tokio
-//! runtime, so tokio's networking works there and wakes the engine.
+//! runtime, so tokio's networking works there and wakes the engine. That is
+//! the interface's thread, so a task gives it back every few milliseconds
+//! ([`Slice`]), however many messages are waiting.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::{Future, poll_fn},
+    pin::pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
-use nsh_core::websocket::{
-    WebSocketData, WebSocketEvent, WebSocketEvents, WebSocketRequest, WebSocketTask,
-    WebSocketTransport,
+use nsh_core::{
+    prelude::timer,
+    time::{Instant, now},
+    websocket::{
+        WebSocketData, WebSocketEvent, WebSocketEvents, WebSocketRequest, WebSocketTask,
+        WebSocketTransport,
+    },
 };
-use tokio::sync::mpsc;
+use tokio::{net::TcpStream, sync::mpsc};
 use tokio_tungstenite::{
-    Connector,
+    Connector, MaybeTlsStream, WebSocketStream,
     tungstenite::{
         self, Message,
         client::IntoClientRequest,
@@ -22,6 +34,7 @@ use tokio_tungstenite::{
     },
 };
 
+use super::backlog::{Arrived, Backlog, ReplacedBy};
 use crate::data::net::task::{TaskHandle, deadline};
 
 /// A backstop for the handshake; [`super::SocketConfig::connect_timeout`]
@@ -32,7 +45,21 @@ const ABNORMAL: u16 = 1006;
 /// The close code of a close frame without one.
 const NO_STATUS: u16 = 1005;
 
-pub(super) struct NativeTransport;
+/// How long a socket's messages may keep the thread in one turn.
+const SHARE: Duration = Duration::from_millis(4);
+/// How long the thread is left to others then. Any wait ends the turn; it is
+/// only not so short that it is over before it is waited for.
+const PAUSE: Duration = Duration::from_micros(200);
+
+/// How many messages are read ahead of one that a newer may replace, and for
+/// how long at a time. What is not read waits in the kernel, which slows the
+/// server down.
+const READ_AHEAD: usize = 256;
+const READING: Duration = Duration::from_millis(2);
+
+pub(super) struct NativeTransport {
+    pub(super) replaced_by: Option<ReplacedBy>,
+}
 
 impl WebSocketTransport for NativeTransport {
     fn connect(
@@ -60,7 +87,7 @@ impl WebSocketTransport for NativeTransport {
         }
         let tls = tls_config()?;
         let (commands, receiver) = mpsc::unbounded_channel();
-        let task = TaskHandle::spawn(drive(handshake, tls, receiver, events));
+        let task = TaskHandle::spawn(drive(handshake, tls, receiver, events, self.replaced_by));
         Ok(Box::new(NativeSocket {
             commands,
             _task: task,
@@ -112,6 +139,7 @@ async fn drive(
     tls: Arc<rustls::ClientConfig>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut events: WebSocketEvents,
+    replaced_by: Option<ReplacedBy>,
 ) {
     let abnormal = |reason: &str| WebSocketEvent::Close {
         code: ABNORMAL,
@@ -150,13 +178,26 @@ async fn drive(
             return;
         }
     };
+    let mut incoming = Incoming {
+        backlog: Backlog::new(replaced_by),
+        ended: false,
+    };
+    let mut slice = Slice::new();
     loop {
-        tokio::select! {
-            biased;
-            command = commands.recv() => match command {
+        let step = slice.wait(async {
+            tokio::select! {
+                biased;
+                command = commands.recv() => Step::Command(command),
+                item = poll_fn(|cx| incoming.poll_next(&mut socket, cx)) => Step::Incoming(item),
+            }
+        });
+        match step.await {
+            Step::Command(command) => match command {
                 Some(Command::Send(message)) => {
                     if let Err(error) = socket.send(message).await {
-                        events(WebSocketEvent::Error(format!("WebSocket write failed: {error}")));
+                        events(WebSocketEvent::Error(format!(
+                            "WebSocket write failed: {error}"
+                        )));
                         events(abnormal("write failed"));
                         return;
                     }
@@ -175,12 +216,16 @@ async fn drive(
                 // The handle dropped: nobody is listening.
                 None => return,
             },
-            incoming = socket.next() => match incoming {
+            Step::Incoming(item) => match item {
                 Some(Ok(Message::Text(text))) => {
-                    events(WebSocketEvent::Message(WebSocketData::Text(text.as_str().to_owned())));
+                    events(WebSocketEvent::Message(WebSocketData::Text(
+                        text.as_str().to_owned(),
+                    )));
                 }
                 Some(Ok(Message::Binary(bytes))) => {
-                    events(WebSocketEvent::Message(WebSocketData::Bytes(bytes.to_vec())));
+                    events(WebSocketEvent::Message(WebSocketData::Bytes(
+                        bytes.to_vec(),
+                    )));
                 }
                 // Sends the pong tungstenite queued.
                 Some(Ok(Message::Ping(_))) => {
@@ -191,16 +236,26 @@ async fn drive(
                     let (code, reason) = frame.map_or((NO_STATUS, String::new()), |frame| {
                         (u16::from(frame.code), frame.reason.as_str().to_owned())
                     });
-                    events(WebSocketEvent::Close { code, reason, was_clean: true });
+                    events(WebSocketEvent::Close {
+                        code,
+                        reason,
+                        was_clean: true,
+                    });
                     return;
                 }
                 Some(Ok(_)) => {}
                 Some(Err(tungstenite::Error::ConnectionClosed)) => {
-                    events(WebSocketEvent::Close { code: 1000, reason: String::new(), was_clean: true });
+                    events(WebSocketEvent::Close {
+                        code: 1000,
+                        reason: String::new(),
+                        was_clean: true,
+                    });
                     return;
                 }
                 Some(Err(error)) => {
-                    events(WebSocketEvent::Error(format!("WebSocket read failed: {error}")));
+                    events(WebSocketEvent::Error(format!(
+                        "WebSocket read failed: {error}"
+                    )));
                     events(abnormal("read failed"));
                     return;
                 }
@@ -208,7 +263,100 @@ async fn drive(
                     events(abnormal("connection ended without a close frame"));
                     return;
                 }
+            },
+        }
+        slice.give_way().await;
+    }
+}
+
+enum Step {
+    Command(Option<Command>),
+    Incoming(Item),
+}
+
+/// What reading the socket gives; `None`: it has ended.
+type Item = Option<Result<Message, tungstenite::Error>>;
+
+impl Arrived for Item {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Some(Ok(Message::Text(text))) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// The socket's messages. Before one is handed on that a newer may replace,
+/// those that are here already are read, in case it is among them.
+struct Incoming {
+    backlog: Backlog<Item>,
+    /// Nothing is read after a close frame, an error or the end.
+    ended: bool,
+}
+
+impl Incoming {
+    fn poll_next(
+        &mut self,
+        socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Item> {
+        let mut until = None;
+        while !self.ended
+            && (self.backlog.len() == 0
+                || self.backlog.next_may_be_replaced()
+                    && self.backlog.len() < READ_AHEAD
+                    && now() < *until.get_or_insert_with(|| now() + READING))
+            && let Poll::Ready(item) = socket.poll_next_unpin(cx)
+        {
+            self.ended = !matches!(&item, Some(Ok(message)) if !message.is_close());
+            self.backlog.push(item);
+        }
+        self.backlog.pop().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+/// How much of its [`SHARE`] a socket's task has used. NSH polls a task for as
+/// long as it goes on, and what a task wakes itself for runs in the same turn;
+/// a timer fires once a turn, so waiting for one lets input and frames in.
+struct Slice {
+    used: Duration,
+    since: Instant,
+}
+
+impl Slice {
+    fn new() -> Self {
+        Self {
+            used: Duration::ZERO,
+            since: now(),
+        }
+    }
+
+    /// Awaits `future`. The time it waits is time others had: it counts back.
+    async fn wait<F: Future>(&mut self, future: F) -> F::Output {
+        let mut future = pin!(future);
+        let mut left = None;
+        poll_fn(|cx| {
+            if let Some(left) = left.take() {
+                self.since = now();
+                let away = self.since.saturating_duration_since(left);
+                self.used = self.used.saturating_sub(away);
             }
+            let polled = future.as_mut().poll(cx);
+            if polled.is_pending() {
+                let at = now();
+                self.used += at.saturating_duration_since(self.since);
+                left = Some(at);
+            }
+            polled
+        })
+        .await
+    }
+
+    /// Ends the turn if the share is used up. To be awaited after each message.
+    async fn give_way(&mut self) {
+        if self.used + now().saturating_duration_since(self.since) >= SHARE {
+            timer(PAUSE).await;
+            *self = Self::new();
         }
     }
 }
@@ -239,3 +387,6 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     ));
     Ok(Arc::new(builder.with_no_client_auth()))
 }
+
+#[cfg(test)]
+mod tests;

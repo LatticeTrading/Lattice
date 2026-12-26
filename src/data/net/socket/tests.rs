@@ -102,10 +102,10 @@ fn Reader() -> impl IntoElement {
     let id = Storage::get_item(RENDEZVOUS).expect("the test names its desk");
     let desk = DESKS.lock().unwrap().as_ref().unwrap()[&id].clone();
     let board = StatusBoard::new();
-    let socket = SharedSocket::with_transport(
+    let socket = SharedSocket::new(
         Words,
         SocketConfig::new("wss://words.test"),
-        desk.server.transport(),
+        Some(desk.server.transport()),
         board,
         "words",
         "Words",

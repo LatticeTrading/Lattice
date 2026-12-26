@@ -111,7 +111,7 @@ pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket,
-    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, Turns, platform_transport,
+    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, Turns,
 };
 
 /// The production API.
@@ -260,10 +260,10 @@ impl Ferris {
             ));
         }
         let books = BookChanges::default();
-        let socket = SharedSocket::with_transport(
+        let socket = SharedSocket::new(
             FerrisProtocol::new(books.clone()),
             SocketConfig::new(ws.as_str()),
-            config.transport.clone().unwrap_or_else(platform_transport),
+            config.transport.clone(),
             status,
             "ferris.socket",
             "Ferris realtime",

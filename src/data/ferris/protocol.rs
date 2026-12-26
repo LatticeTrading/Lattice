@@ -48,7 +48,9 @@ use serde_json::{Map, Value, json};
 use nsh_core::websocket::WebSocketData;
 
 use super::Capabilities;
-use crate::data::net::{ApiError, Inbound, Route, SocketProtocol, Subject, canonical_json};
+use crate::data::net::{
+    ApiError, Inbound, ReplacedBy, Route, SocketProtocol, Subject, canonical_json,
+};
 
 /// A market data channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -468,6 +470,7 @@ impl FerrisProtocol {
 impl SocketProtocol for FerrisProtocol {
     type Topic = FerrisTopic;
     type Message = FerrisPush;
+    const REPLACED_BY: Option<ReplacedBy> = Some(whole_book);
 
     fn key(&self, topic: &FerrisTopic) -> String {
         topic.key()
@@ -555,6 +558,21 @@ impl SocketProtocol for FerrisProtocol {
     }
 }
 
+/// The topic of a frame with a whole order book, which a newer book of the
+/// topic replaces: `{"type":"orderbook","topic":{..},"data":{..}}`. Not one
+/// sent in changes (`mode` stands between the two), which the next change
+/// builds on; and not one of a single level, whose every price the Premium /
+/// Arb Chart draws.
+fn whole_book(frame: &str) -> Option<&str> {
+    let rest = frame.strip_prefix(r#"{"type":"orderbook","topic":"#)?;
+    let (topic, _) = rest.split_once(r#","data":{"#)?;
+    let single = [r#""levels":1,"#, r#""levels":1}"#];
+    (topic.ends_with('}')
+        && !topic.contains(r#","mode":"#)
+        && !single.iter().any(|levels| topic.contains(levels)))
+    .then_some(topic)
+}
+
 fn data(channel: &str, key: Option<String>, frame: Map<String, Value>) -> Inbound<FerrisPush> {
     Inbound::Data {
         route: key.map_or_else(|| Route::Channel(channel.to_owned()), Route::Topic),
@@ -629,6 +647,41 @@ mod tests {
     fn decoded(frame: &Value, known: &[&str]) -> Inbound<FerrisPush> {
         let known = |key: &str| known.contains(&key);
         FerrisProtocol::default().decode(&WebSocketData::Text(frame.to_string()), &known)
+    }
+
+    #[test]
+    fn only_a_whole_book_of_more_than_one_level_is_replaced_by_a_newer_one() {
+        let frame = |kind: &str, params: &str, between: &str| {
+            format!(
+                r#"{{"type":"{kind}","topic":{{"exchange":"bybit","symbol":"BTC/USDT:USDT","params":{params}}}{between},"data":{{"bids":[[1.0,2.0]],"asks":[]}}}}"#
+            )
+        };
+        let deep = r#"{"category":"linear","levels":1000}"#;
+        let book = frame("orderbook", deep, "");
+        let topic = whole_book(&book).expect("a whole book");
+        assert_eq!(
+            serde_json::from_str::<Value>(topic).unwrap()["params"]["levels"],
+            1000
+        );
+        assert!(whole_book(&frame("orderbook", "{}", "")).is_some());
+        // Another market's book is another topic.
+        assert_ne!(whole_book(&book.replace("BTC", "ETH")), Some(topic));
+        for kept in [
+            frame("trades", deep, ""),
+            frame("ohlcv", deep, ""),
+            // The Premium / Arb Chart draws every price of these.
+            frame("orderbook", r#"{"levels":1}"#, ""),
+            frame("orderbook", r#"{"levels":1,"type":"perp"}"#, ""),
+            // A later change builds on these.
+            frame("orderbook", deep, r#","mode":"snapshot","revision":1"#),
+            frame(
+                "orderbook",
+                deep,
+                r#","mode":"delta","previousRevision":1,"revision":2"#,
+            ),
+        ] {
+            assert_eq!(whole_book(&kept), None, "{kept}");
+        }
     }
 
     #[test]
