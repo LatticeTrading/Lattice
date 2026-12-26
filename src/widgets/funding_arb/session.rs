@@ -181,6 +181,7 @@ impl Arb {
     ) -> Self {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
+        let markets = markets.clone();
         let directory = markets.lease();
         let listing = directory.directory();
         let feeds = signal(Vec::<Feed>::new());
@@ -212,6 +213,7 @@ impl Arb {
 
         let board = signal(Shared::new(Board::default()));
         scope.while_visible(move || {
+            let markets = markets.clone();
             let inputs = computed(move || {
                 feeds.with(|feeds| {
                     feeds
@@ -252,6 +254,21 @@ impl Arb {
                 let next = shaped.with(|(cost, assets, selected)| {
                     board_of(&snaps, unix_ms(), *cost, assets, selected.as_deref())
                 });
+                // A leg read out that the catalogs do not list has no market
+                // to link: it may be newer than its exchange's.
+                untracked(|| {
+                    for leg in next
+                        .selected
+                        .iter()
+                        .flat_map(|pair| [&pair.long, &pair.short])
+                    {
+                        if listing.with(|listing| {
+                            listing.0.market(&leg.exchange, &leg.market_id).is_none()
+                        }) {
+                            markets.seek(&leg.exchange);
+                        }
+                    }
+                });
                 // Only what changed: a refresh that brings the same rates
                 // sets nothing.
                 if board.with_untracked(|board| *board.0 != next) {
@@ -277,11 +294,7 @@ impl Arb {
         self.listing.with(|directory| {
             directory
                 .0
-                .exchanges
-                .iter()
-                .filter(|listed| listed.exchange == leg.exchange)
-                .flat_map(|listed| &listed.markets)
-                .find(|market| market.selection.market_id.as_deref() == Some(&leg.market_id))
+                .market(&leg.exchange, &leg.market_id)
                 .map(|market| Rc::new(market.selection.clone()))
         })
     }
