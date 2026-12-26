@@ -41,7 +41,7 @@ use super::{
 use crate::{
     shell::clock::{self, Clock, ClockPrefs},
     theme, ui,
-    widgets::common::{CLICK_SLOP, Clicks, Shared, wheel_factor, wheel_steps},
+    widgets::common::{CLICK_SLOP, Clicks, PointerFrames, Shared, wheel_factor, wheel_steps},
 };
 
 /// The plot's insets (the old chart's paddings).
@@ -842,6 +842,9 @@ fn plot_surface(
     let (grabs, moved, left) = (pointer.clone(), pointer.clone(), pointer.clone());
     let (pressed, dragged) = (pointer.clone(), pointer.clone());
     let (released, terminated) = (pointer.clone(), pointer);
+    // The crosshair follows the pointer, pressed or not.
+    let frames = PointerFrames::default();
+    let follows = frames.clone();
     view()
         .absolute()
         .left(px(LEFT))
@@ -857,6 +860,7 @@ fn plot_surface(
         .test_id(&format!("{id}-plot"))
         .on_mouse_move(move |event: &MouseEvent| {
             let at = (event.position.x.0, event.position.y.0);
+            frames.moved(at);
             hover.set(Some(at));
             if let Some(pointer) = &moved
                 && event.pressed_button.is_none()
@@ -895,6 +899,7 @@ fn plot_surface(
         })
         .on_responder_move(move |event: &ResponderEvent| {
             let at = (event.location.x.0, event.location.y.0);
+            follows.moved(at);
             hover.set(Some(at));
             if takes.get() {
                 if let Some(pointer) = &dragged {

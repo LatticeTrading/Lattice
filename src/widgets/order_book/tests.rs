@@ -1,10 +1,6 @@
-use std::{
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{rc::Rc, sync::Arc};
 
 use nsh_core::{
-    MountItem,
     platform::{Idiom, Os},
     prelude::*,
     shader::ShaderLayer,
@@ -33,7 +29,10 @@ use crate::{
         common::{
             books::{
                 BookLayout, BookSettings, Grouping, Layer, Logo, Pair, Side, UNAVAILABLE, WAITING,
-                testing::{FERRIS, Record, Ruled, book, colors, palette, same, side, stub_book},
+                testing::{
+                    Canvases, FERRIS, Record, Ruled, book, colors, palette, same, side, stub_book,
+                    stub_books,
+                },
             },
             gpu_bench::{CLEAR, GREEN, RED, drawn, pixel},
         },
@@ -1071,10 +1070,15 @@ fn the_gpu_draws_bars_where_the_frame_puts_them() {
     assert_eq!(pixel(&across, 87, 0), RED);
 }
 
-/// The overlay of `frame`, with the pointer where `pointer` says.
+/// All that is drawn over the bars of `frame`, with the pointer where
+/// `pointer` says.
 fn overlaid(frame: &Frame, pointer: Option<(f64, f64)>) -> (Record, Vec<Logo>) {
-    let drawn = overlay::draw(frame, pointer, &colors(), false);
-    (Record::of(&drawn.painter.finish()), drawn.logos)
+    let drawn = overlay::draw(frame, &colors());
+    let line = pointer.and_then(|at| overlay::pointer_line(frame, at, &colors()));
+    let shown = pointer.and_then(|at| overlay::level_box(frame, at, &colors()));
+    let record =
+        Record::of(&drawn.painter.finish()).over(drawn.lines.iter().chain(&line).chain(&shown));
+    (record, drawn.logos)
 }
 
 /// The old overlay tests' configuration: the primary book alone, a row
@@ -1136,8 +1140,7 @@ fn the_overlay_writes_prices_totals_and_running_amounts() {
 fn without_a_shader_the_overlay_draws_the_bars() {
     for layout in LAYOUTS {
         let frame = four_rows(layout, true);
-        let drawn = overlay::draw(&frame, None, &colors(), true);
-        let record = Record::of(&drawn.painter.finish());
+        let record = Record::of(&overlay::depth_bars(&frame, &colors()).finish());
         // Each level's bar where the frame puts it, in its side's color at
         // the bars' opacity, before anything else is drawn.
         let faded = |color: Hsla| Hsla {
@@ -1521,43 +1524,10 @@ fn an_order_book_shows_its_book_and_follows_its_settings() {
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).unwrap();
-    // What the overlay wrote last, and the uniforms of every tile drawn.
-    let written = Arc::new(Mutex::new(Vec::<String>::new()));
-    let layers = Arc::new(Mutex::new(Vec::<Vec<f32>>::new()));
-    {
-        let (written, layers) = (written.clone(), layers.clone());
-        app.observe(move |_, batch| {
-            for item in &batch.items {
-                match item {
-                    MountItem::Canvas { drawing, .. } => {
-                        let record = Record::of(drawing);
-                        if !record.texts.is_empty() {
-                            *written.lock().unwrap() =
-                                record.words().into_iter().map(str::to_owned).collect();
-                        }
-                    }
-                    MountItem::Shader {
-                        layer: Some(layer), ..
-                    } => {
-                        let words = layer.uniforms.iter().map(|word| f32::from_bits(*word));
-                        layers.lock().unwrap().push(words.collect());
-                    }
-                    _ => {}
-                }
-            }
-        });
-    }
-    let writes = {
-        let written = written.clone();
-        move |text: &str| written.lock().unwrap().iter().any(|word| word == text)
-    };
-    let newest = |word: usize| {
-        layers
-            .lock()
-            .unwrap()
-            .last()
-            .map(|words: &Vec<f32>| words[word])
-    };
+    // What the canvases say, and the uniforms of every tile drawn.
+    let canvases = Canvases::of(&mut app);
+    let writes = |text: &str| canvases.writes(text);
+    let newest = |word: usize| canvases.uniform(word);
 
     // Bybit's BTC/USDT by default, 200 levels a side.
     app.wait_for("BTC/USDT").unwrap();
@@ -1620,6 +1590,55 @@ fn an_order_book_shows_its_book_and_follows_its_settings() {
     app.press_key("Escape").unwrap();
     app.wait_for_gone("Search for symbol", WAIT).unwrap();
     assert!(app.shows("BTC/USDT"));
+}
+
+#[test]
+fn only_what_follows_the_pointer_is_drawn_as_it_moves() {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {FERRIS}/v1/fetchOrderBook"),
+        StubRoute::Handler(Arc::new(stub_books)),
+    )]));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+    let canvases = Canvases::of(&mut app);
+    // Rows of 10, so that the pointer in the plot's middle is on one.
+    app.wait_until("the book", WAIT, |_| canvases.writes("100.250"))
+        .unwrap();
+    app.press("Group").unwrap();
+    app.press("10").unwrap();
+    app.wait_until("grouped rows", WAIT, |_| canvases.writes("110.000"))
+        .unwrap();
+
+    // The pointer comes: its box shows, and the ladder is not drawn again.
+    let ladder = canvases.drawn("110.000");
+    app.hover("id:order-book-plot").unwrap();
+    app.wait_until("the pointer's box", WAIT, |_| {
+        canvases.writes("Price level")
+    })
+    .unwrap();
+    assert!(canvases.writes("2 BTC") && canvases.writes("200 USDT"));
+    assert_eq!(canvases.drawn("110.000"), ladder);
+
+    // Another book under the resting pointer: the box has its amounts.
+    app.press("Depth").unwrap();
+    app.press("50").unwrap();
+    app.wait_until("the new book's amounts", WAIT, |_| {
+        canvases.writes("20 BTC")
+    })
+    .unwrap();
+    assert!(!canvases.writes("2 BTC"));
+
+    // It leaves: the box goes, and the ladder is not drawn for it.
+    let ladder = canvases.drawn("90.000");
+    app.hover("Widget settings").unwrap();
+    app.wait_until("no box", WAIT, |_| !canvases.writes("Price level"))
+        .unwrap();
+    assert_eq!(canvases.drawn("90.000"), ladder);
 }
 
 /// Answers `fetchOrderBook` as Ferris does for a market whose contracts it

@@ -1,7 +1,7 @@
 //! The order book's view: the top bar (the old `WebGLOrderBookTopBar`),
 //! the notices of indicative books, and the plot: depth bars on shader
-//! tiles ([`super::shader`]), everything written and ruled over them on
-//! one canvas ([`super::overlay`]), and the pointer's handling (the old
+//! tiles ([`super::shader`]), everything written and ruled over them
+//! ([`super::overlay`]), and the pointer's handling (the old
 //! `WebGLOrderBookRenderer`'s).
 //!
 //! The top bar is the one every widget that draws order books has
@@ -33,7 +33,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Clicks, Shared,
+            Clicks, PointerFrames, Shared,
             books::{self, BookLayout, BookSettings, Colors, Layer, Pair, Palette},
         },
     },
@@ -133,19 +133,36 @@ fn center_select(tab: TabContext<OrderBookSettings>, layers: Memo<Vec<Layer>>) -
     )
 }
 
-/// The plot: the depth bars' tiles, the overlay's canvas and logos over
-/// them, and the surface that takes the pointer.
+/// The plot: the depth bars' tiles, the plot's lines and the pointer's
+/// over them, the overlay's canvas, the pointer's box and the logos over
+/// those, and the surface that takes the pointer.
 fn plot(session: Rc<OrderBookSession>, tab: TabContext<OrderBookSettings>) -> View {
     let (frame, size) = (session.frame, session.size);
     // Where the pointer is over the plot, in points from its top left.
-    let pointer = signal(None::<(f32, f32)>);
-    // Where no shader can draw the bars, the canvas does.
+    let pointer = signal(None::<(f64, f64)>);
+    // Where no shader can draw the bars, a canvas does.
     let compiled = shader::program().is_some();
-    let drawn = computed(move || {
-        let at = pointer.get().map(|(x, y)| (f64::from(x), f64::from(y)));
+    let bars = move || {
+        if compiled && shaders_available() {
+            return Painter::new();
+        }
         let colors = Colors::themed();
-        let bars = !(compiled && shaders_available());
-        frame.with(|frame| Shared::new(overlay::draw(&frame.0, at, &colors, bars)))
+        frame.with(|frame| overlay::depth_bars(&frame.0, &colors))
+    };
+    let drawn = computed(move || {
+        let colors = Colors::themed();
+        frame.with(|frame| Shared::new(overlay::draw(&frame.0, &colors)))
+    });
+    // What follows the pointer, and the book under it while it rests.
+    let line = computed(move || {
+        let at = pointer.get()?;
+        let colors = Colors::themed();
+        frame.with(|frame| overlay::pointer_line(&frame.0, at, &colors))
+    });
+    let level = computed(move || {
+        let at = pointer.get()?;
+        let colors = Colors::themed();
+        frame.with(|frame| overlay::level_box(&frame.0, at, &colors))
     });
     view()
         .flex_1()
@@ -161,20 +178,24 @@ fn plot(session: Rc<OrderBookSession>, tab: TabContext<OrderBookSettings>) -> Vi
             ));
         })
         .child(tiles(frame))
+        .child(canvas(bars).absolute().size_full())
+        .child(books::lines(drawn))
+        .child(books::patch(line).test_id("order-book-pointer"))
         .child(
             canvas(move || drawn.with(|drawn| drawn.0.painter.clone()))
                 .absolute()
                 .size_full()
                 .test_id("order-book-overlay"),
         )
+        .child(books::patch(level).test_id("order-book-level"))
         .children(books::logos(LOGOS, drawn))
         .child(surface(session, tab, pointer))
 }
 
 /// The depth bars: one shader view per tile of the frame, one after
 /// another along the ladder. On a machine without a GPU, or in a build
-/// without NSH's shader renderer, they draw nothing and are hidden: the
-/// overlay draws the bars then (where the old widget said "WebGL2 is
+/// without NSH's shader renderer, they draw nothing and are hidden: a
+/// canvas draws the bars then (where the old widget said "WebGL2 is
 /// required").
 fn tiles(frame: Signal<Shared<Frame>>) -> View {
     let area = view()
@@ -257,20 +278,24 @@ fn wheel_rows(event: &WheelEvent, travel: &Cell<f32>) -> f64 {
 fn surface(
     session: Rc<OrderBookSession>,
     tab: TabContext<OrderBookSettings>,
-    pointer: Signal<Option<(f32, f32)>>,
+    pointer: Signal<Option<(f64, f64)>>,
 ) -> View {
     let saved = tab.settings;
     let clicks = Clicks::default();
     let travel = Cell::new(0.0_f32);
+    let frames = PointerFrames::default();
+    let follow = move |at: Point<Points>| {
+        frames.moved((at.x.0, at.y.0));
+        pointer.set(Some((at.x.0.into(), at.y.0.into())));
+    };
+    let dragged = follow.clone();
     let (wheel, release) = (session.clone(), session);
     view()
         .absolute()
         .size_full()
         .label("Order book ladder")
         .test_id("order-book-plot")
-        .on_mouse_move(move |event: &MouseEvent| {
-            pointer.set(Some((event.position.x.0, event.position.y.0)));
-        })
+        .on_mouse_move(move |event: &MouseEvent| follow(event.position))
         .on_mouse_leave(move |_: &MouseEvent| pointer.set(None))
         .on_wheel(move |event: &WheelEvent| {
             let rows = wheel_rows(event, &travel);
@@ -281,9 +306,7 @@ fn surface(
         })
         .claim_touches(TouchClaim::on_start())
         .keep_touches(true)
-        .on_responder_move(move |event: &ResponderEvent| {
-            pointer.set(Some((event.location.x.0, event.location.y.0)));
-        })
+        .on_responder_move(move |event: &ResponderEvent| dragged(event.location))
         .on_responder_release(move |event: &ResponderEvent| {
             let on_prices = release.frame.with_untracked(|frame| {
                 let frame = &frame.0;

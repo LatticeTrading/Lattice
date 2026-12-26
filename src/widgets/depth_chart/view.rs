@@ -1,8 +1,8 @@
 //! The depth chart's view: the top bar and the notices of indicative
 //! books that every widget drawing order books has ([`books`]), and the
 //! plot: the curves on shader tiles ([`super::shader`]), everything
-//! written and ruled over them on one canvas ([`super::overlay`]), and the
-//! pointer's handling.
+//! written and ruled over them ([`super::overlay`]), and the pointer's
+//! handling.
 //!
 //! The top bar's selects are Pairs (how two books are drawn together,
 //! while two are drawn), Group and Depth.
@@ -27,7 +27,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Clicks, Shared,
+            Clicks, PointerFrames, Shared,
             books::{self, BookSettings, Colors, Layer, Pair, Palette},
             wheel_factor, wheel_steps,
         },
@@ -117,19 +117,40 @@ fn blend_select(tab: TabContext<DepthChartSettings>, layers: Memo<Vec<Layer>>) -
         .child(select)
 }
 
-/// The plot: the curves' tiles, the overlay's canvas and logos over them,
+/// The plot: the curves' tiles, the plot's lines and the pointer's over
+/// them, the overlay's canvas, the pointer's box and the logos over those,
 /// and the surface that takes the pointer.
 fn plot(session: Rc<DepthChartSession>) -> View {
     let (frame, size) = (session.frame, session.size);
     // Where the pointer is over the plot, in points from its top left.
-    let pointer = signal(None::<(f32, f32)>);
-    // Where no shader can draw the curves, the canvas does.
+    let pointer = signal(None::<(f64, f64)>);
+    // Where no shader can draw the curves, a canvas does.
     let compiled = shader::program().is_some();
-    let drawn = computed(move || {
-        let at = pointer.get().map(|(x, y)| (f64::from(x), f64::from(y)));
+    let curves = move || {
+        if compiled && shaders_available() {
+            return Painter::new();
+        }
         let colors = Colors::themed();
-        let areas = !(compiled && shaders_available());
-        frame.with(|frame| Shared::new(overlay::draw(&frame.0, at, &colors, areas)))
+        frame.with(|frame| overlay::curves(&frame.0, &colors))
+    };
+    let drawn = computed(move || {
+        let colors = Colors::themed();
+        frame.with(|frame| Shared::new(overlay::draw(&frame.0, &colors)))
+    });
+    // What follows the pointer, and the books under it while it rests.
+    let reach = computed(move || {
+        let at = pointer.get()?;
+        let colors = Colors::themed();
+        frame.with(|frame| overlay::pointer_reach(&frame.0, at, &colors))
+    });
+    let line = computed(move || reach.with(|reach| Some(reach.as_ref()?.line.clone())));
+    let mirror = computed(move || reach.with(|reach| reach.as_ref()?.mirror.clone()));
+    let band = computed(move || reach.with(|reach| reach.as_ref()?.band));
+    let edge = move |edge: usize| move || px(band.get().map_or(0.0, |band| band[edge]) as f32);
+    let holds = computed(move || {
+        let at = pointer.get()?;
+        let colors = Colors::themed();
+        frame.with(|frame| overlay::pointer_box(&frame.0, at, &colors))
     });
     view()
         .flex_1()
@@ -145,19 +166,33 @@ fn plot(session: Rc<DepthChartSession>) -> View {
             ));
         })
         .child(tiles(frame))
+        .child(canvas(curves).absolute().size_full())
+        .child(books::lines(drawn))
+        .child(
+            view()
+                .absolute()
+                .left(edge(0))
+                .top(edge(1))
+                .w(edge(2))
+                .h(edge(3))
+                .bg(move || overlay::band_color(&Colors::themed())),
+        )
+        .child(books::patch(mirror))
+        .child(books::patch(line).test_id("depth-chart-pointer"))
         .child(
             canvas(move || drawn.with(|drawn| drawn.0.painter.clone()))
                 .absolute()
                 .size_full()
                 .test_id("depth-chart-overlay"),
         )
+        .child(books::patch(holds).test_id("depth-chart-box"))
         .children(books::logos(LOGOS, drawn))
         .child(surface(session, pointer))
 }
 
 /// The curves: one shader view per tile of the frame, one after another
 /// along the prices. On a machine without a GPU, or in a build without
-/// NSH's shader renderer, they draw nothing and are hidden: the overlay
+/// NSH's shader renderer, they draw nothing and are hidden: a canvas
 /// draws the curves then.
 fn tiles(frame: Signal<Shared<Frame>>) -> View {
     let edge = move |read: fn(&Frame) -> f64| move || px(frame.with(|frame| read(&frame.0) as f32));
@@ -214,8 +249,14 @@ fn tiles(frame: Signal<Shared<Frame>>) -> View {
 
 /// The surface over the plot: the pointer's lines and box, zooming the
 /// window, and fitting it again.
-fn surface(session: Rc<DepthChartSession>, pointer: Signal<Option<(f32, f32)>>) -> View {
+fn surface(session: Rc<DepthChartSession>, pointer: Signal<Option<(f64, f64)>>) -> View {
     let clicks = Clicks::default();
+    let frames = PointerFrames::default();
+    let follow = move |at: Point<Points>| {
+        frames.moved((at.x.0, at.y.0));
+        pointer.set(Some((at.x.0.into(), at.y.0.into())));
+    };
+    let dragged = follow.clone();
     let (wheel, release) = (session.clone(), session);
     view()
         .absolute()
@@ -223,9 +264,7 @@ fn surface(session: Rc<DepthChartSession>, pointer: Signal<Option<(f32, f32)>>) 
         .cursor(Cursor::Crosshair)
         .label("Depth chart plot")
         .test_id("depth-chart-plot")
-        .on_mouse_move(move |event: &MouseEvent| {
-            pointer.set(Some((event.position.x.0, event.position.y.0)));
-        })
+        .on_mouse_move(move |event: &MouseEvent| follow(event.position))
         .on_mouse_leave(move |_: &MouseEvent| pointer.set(None))
         .on_wheel(move |event: &WheelEvent| {
             let steps = wheel_steps(event);
@@ -235,9 +274,7 @@ fn surface(session: Rc<DepthChartSession>, pointer: Signal<Option<(f32, f32)>>) 
         })
         .claim_touches(TouchClaim::on_start())
         .keep_touches(true)
-        .on_responder_move(move |event: &ResponderEvent| {
-            pointer.set(Some((event.location.x.0, event.location.y.0)));
-        })
+        .on_responder_move(move |event: &ResponderEvent| dragged(event.location))
         .on_responder_release(move |event: &ResponderEvent| {
             if clicks.doubled(event) {
                 release.fit();
