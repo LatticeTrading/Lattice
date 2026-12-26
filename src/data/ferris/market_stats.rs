@@ -26,6 +26,7 @@ use serde_json::{Map, Value};
 use super::{
     Capabilities, CapabilityState, ExchangeCapabilities, Ferris, Operation, Product, Venue,
     protocol::{described, params_label},
+    universe::KeptPart,
 };
 use crate::data::net::{QuerySpec, Subject, canonical_json};
 
@@ -434,6 +435,9 @@ pub struct StatsSnapshot {
     pub timestamp: f64,
     pub markets: Vec<StatsMarket>,
     pub coverage: Coverage,
+    /// What the universes of it share.
+    #[serde(skip)]
+    pub(super) part: KeptPart,
 }
 
 /// How complete a snapshot is.
