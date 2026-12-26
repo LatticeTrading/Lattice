@@ -78,13 +78,22 @@ impl Api {
             *left = left.saturating_sub(1);
             fails
         });
+        let body = body_of(request);
+        let ms = |name: &str| body[name].as_i64().unwrap_or(0) - START * 1_000;
+        // The range's second part: it begins well after the start.
+        let second = operation == "fetchOHLCV" && ms("since") > 59_000_000;
+        let fails = fails
+            || second
+                && self.failing.get_mut("second").is_some_and(|left| {
+                    let fails = *left > 0;
+                    *left = left.saturating_sub(1);
+                    fails
+                });
         if self.offline || fails {
             let mut response = StubResponse::default();
             response.error = Some("offline".to_owned());
             return reply.send(response);
         }
-        let body = body_of(request);
-        let ms = |name: &str| body[name].as_i64().unwrap_or(0) - START * 1_000;
         let said = match operation {
             "capabilities" => json!({ "exchanges": self.ohlcv.map(|state| json!({
                 "exchange": "bybit",
@@ -508,6 +517,47 @@ fn a_bar_that_closed_as_the_stream_came_back_gets_its_end() {
     secs(&mut app, 2);
     shows(&app, &bars(-6, 1, &[(0, 0.75), (1, 1.5)]));
     assert_eq!(server.api().asked("fetchOHLCV").len(), before + 1);
+}
+
+#[test]
+fn a_machine_whose_clock_is_behind_asks_no_more_often() {
+    let (mut app, server) = start(1, |_| ());
+    secs(&mut app, 1);
+    server.api().newest = 9;
+    server.stream_bar(5, 5.5, 3.0);
+    secs(&mut app, 1);
+    let before = server.api().asked("fetchOHLCV").len();
+    // The venue is minutes ahead of this machine.
+    server.socket.sever();
+    secs(&mut app, 3);
+    server.api().bars.insert(5, (5.75, 4.0));
+    server.stream_bar(9, 9.5, 2.0);
+    secs(&mut app, 20);
+    shows(&app, &bars(2, 9, &[(5, 5.75), (9, 9.5)]));
+    assert_eq!(server.api().asked("fetchOHLCV").len(), before + 1);
+}
+
+#[test]
+fn what_came_of_a_long_gap_is_kept_and_the_rest_asked_for_again() {
+    let (mut app, server) = start(1, |_| ());
+    secs(&mut app, 1);
+    server.stream_bar(0, 0.5, 3.0);
+    let before = server.api().asked("fetchOHLCV").len();
+    server.go_offline();
+    app.fast_forward(Duration::from_secs(1_500 * 60)).unwrap();
+    {
+        let mut api = server.api();
+        api.newest = 1_500;
+        api.bars.insert(0, (0.75, 9.0));
+        // A reply holds a thousand bars: the second one fails.
+        api.failing.insert("second", 1);
+    }
+    server.come_back();
+    secs(&mut app, 12);
+    shows(&app, &bars(1_493, 1_500, &[]));
+    // The history's 1600, and every bar of the gap.
+    shows(&app, "3100 kept");
+    assert_eq!(server.api().asked("fetchOHLCV").len(), before + 3);
 }
 
 #[test]
