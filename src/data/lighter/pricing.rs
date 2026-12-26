@@ -43,7 +43,7 @@ use super::{
     stream::{Protocol, Topic},
 };
 use crate::data::{
-    net::{FeedLease, FeedNode, Figure, Subscription, TaskHandle, TopicPhase, WeakSocket},
+    net::{FeedLease, FeedNode, Figure, Pace, Subscription, TaskHandle, TopicPhase, WeakSocket},
     prices::{HearsPrice, PriceFeed, PriceKind, PriceSource},
 };
 
@@ -222,7 +222,7 @@ impl Lighter {
         }
         let (this, node_weak, symbol) = (self.clone(), Rc::downgrade(node), symbol.to_owned());
         let task = TaskHandle::spawn(async move {
-            let listed = this.markets().await;
+            let listed = this.markets(&Pace::default()).await;
             // The client is not held past the asking: the feed holds this
             // task, and the client the feed's hub.
             drop(this);

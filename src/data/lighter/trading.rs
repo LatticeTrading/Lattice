@@ -45,6 +45,14 @@
 //!   not set to cross. The setting is read from the account's entry for the
 //!   market, which it has whether it holds any or not, and from the
 //!   market's own start for one it never traded.
+//! - Nothing here waits for the client's budget, which the app's polls may
+//!   have spent: a transaction, and what it is read from first (the
+//!   markets, the book, the key's nonce, the position an exit is for), go
+//!   at once. One that all the same had to wait too long (for those, or for
+//!   the transactions before it) is not sent ([`Pressed`]), but for a
+//!   cancel, which is never too late to want. What a transaction changed,
+//!   and what a trading widget watches, is read ahead of the polls
+//!   ([`Urgency::Trading`]).
 //! - Lighter takes a transaction before it runs it: the answer says it was
 //!   taken, not what became of it ([`Placed::Accepted`]). What it changed is
 //!   asked for a moment later (the account's open orders and its accounts),
@@ -76,15 +84,17 @@ use super::{
     tx::{Grouping, Order, OrderType, Standing, Transaction, register_message},
 };
 use crate::data::{
-    net::{ApiError, ErrorKind, Queries, QuerySpec, Subject},
+    net::{ApiError, ErrorKind, Pace, Queries, QuerySpec, Subject, Urgency},
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
         CancelRequest, Doing, Exits, Following, Hears, Instrument, Instruments, OpenOrders,
-        OrderKind, OrderRequest, Placed, Side, TimeInForce, TradingVenue,
+        OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
 
+/// What the exchange is called.
+const NAME: &str = "Lighter";
 /// How often the markets are asked for again while watched: listings change
 /// by the day.
 const MARKETS_REFRESH: Duration = Duration::from_secs(10 * 60);
@@ -285,10 +295,10 @@ impl Lighter {
     /// cannot wait for it ([`Directory`](super::markets::Directory)).
     fn markets_query(&self) -> QuerySpec<Markets> {
         let api = self.api.clone();
-        QuerySpec::new("markets", move || {
+        QuerySpec::paced("markets", move |pace| {
             let api = api.clone();
             async move {
-                let reply: MarketsReply = api.get(&Request::Markets).await?;
+                let reply: MarketsReply = api.get(&Request::Markets, &pace).await?;
                 let markets = Markets::from(reply);
                 api.directory.read(&Rc::new(markets.clone()));
                 Ok(markets)
@@ -299,8 +309,8 @@ impl Lighter {
     }
 
     /// What Lighter trades, no older than a listing may be.
-    pub(super) async fn markets(&self) -> Result<Rc<Markets>, ApiError> {
-        self.queries.get(self.markets_query()).await
+    pub(super) async fn markets(&self, pace: &Pace) -> Result<Rc<Markets>, ApiError> {
+        self.queries.get_at(self.markets_query(), pace).await
     }
 
     /// The API keys Lighter lists for `account`: the index and the public
@@ -337,7 +347,8 @@ impl Lighter {
     /// orders only it can read.
     fn take_up(&self, owner: &str, key: ApiKey) {
         self.keys.hold(owner, key);
-        self.queries.refresh(&orders_key(owner));
+        self.queries
+            .refresh_at(&orders_key(owner), Urgency::Trading);
     }
 
     /// Takes up the key kept for `owner` from an earlier run, once Lighter
@@ -379,8 +390,14 @@ impl Lighter {
     }
 
     /// Signs `transaction` as `address`'s key and posts it, after the
-    /// transactions before it. `Ok` is Lighter having taken it.
-    async fn act(&self, address: &str, transaction: Transaction) -> Result<(), ApiError> {
+    /// transactions before it: unless that took too long since it was
+    /// `pressed`, where that matters. `Ok` is Lighter having taken it.
+    async fn act(
+        &self,
+        address: &str,
+        transaction: Transaction,
+        pressed: Option<Pressed>,
+    ) -> Result<(), ApiError> {
         let not_enabled = || refused("Enable trading on Lighter for this account first.");
         let _turn = self.keys.turn().await;
         let (account, key_index) = self.keys.signer(address).ok_or_else(not_enabled)?;
@@ -394,6 +411,9 @@ impl Lighter {
                 self.api.get_now::<NextNonce>(&request).await?.nonce
             }
         };
+        if let Some(pressed) = pressed {
+            pressed.in_time(NAME)?;
+        }
         let expires_at = now_ms() + TRANSACTION_LIFE;
         let signed = self
             .keys
@@ -422,7 +442,7 @@ impl TradingVenue for Lighter {
     }
 
     fn name(&self) -> &'static str {
-        "Lighter"
+        NAME
     }
 
     fn enabling_note(&self) -> &'static str {
@@ -438,17 +458,18 @@ impl TradingVenue for Lighter {
 
     fn instruments_query(&self) -> QuerySpec<Instruments> {
         let this = self.downgrade();
-        QuerySpec::new("instruments", move || {
+        QuerySpec::paced("instruments", move |pace| {
             let this = this.clone();
-            async move { Ok(this.upgrade()?.markets().await?.instruments()) }
+            async move { Ok(this.upgrade()?.markets(&pace).await?.instruments()) }
         })
+        .urgency(Urgency::Trading)
         .refresh_every(MARKETS_REFRESH)
         .subject(subject("Perpetuals", "Instruments"))
     }
 
     fn open_orders_query(&self, address: &str) -> QuerySpec<OpenOrders> {
         let (this, user) = (self.downgrade(), address.to_owned());
-        QuerySpec::new(orders_key(address), move || {
+        QuerySpec::paced(orders_key(address), move |pace| {
             let (this, user) = (this.clone(), user.clone());
             async move {
                 let this = this.upgrade()?;
@@ -461,7 +482,7 @@ impl TradingVenue for Lighter {
                 let request = Request::ActiveOrders {
                     account_index: account,
                 };
-                let reply: ActiveOrdersReply = this.api.get_as(&request, &token).await?;
+                let reply: ActiveOrdersReply = this.api.get_as(&request, &token, &pace).await?;
                 let active = Active::from(reply);
                 let listed = active.listed(&this.api.directory);
                 // What the stream's changes are applied to from here on.
@@ -470,6 +491,7 @@ impl TradingVenue for Lighter {
             }
         })
         .refresh_every(ORDERS_REFRESH)
+        .urgency(Urgency::Trading)
         .subject(subject(&short_address(address), "Open orders"))
     }
 
@@ -477,7 +499,7 @@ impl TradingVenue for Lighter {
         // The portfolio's request, key and all, refetched sooner: a
         // request is refetched as often as its keenest watcher asks.
         <Self as AccountSource>::margin_query(self, address)
-            .map(|spec| spec.refresh_every(MARGIN_REFRESH))
+            .map(|spec| spec.refresh_every(MARGIN_REFRESH).urgency(Urgency::Trading))
     }
 
     fn leverage_query(
@@ -486,26 +508,29 @@ impl TradingVenue for Lighter {
         instrument: &str,
     ) -> Option<QuerySpec<Option<Leverage>>> {
         let (this, user, symbol) = (self.downgrade(), address.to_owned(), instrument.to_owned());
-        let query = QuerySpec::new(leverage_key(address, instrument), move || {
+        let query = QuerySpec::paced(leverage_key(address, instrument), move |pace| {
             let (this, user, symbol) = (this.clone(), user.clone(), symbol.clone());
             async move {
                 let this = this.upgrade()?;
-                let markets = this.markets().await?;
+                let markets = this.markets(&pace).await?;
                 let Some(market) = markets.find(&symbol) else {
                     return Ok(None);
                 };
                 // Its own setting, or the market's start for an account
                 // that never traded it.
-                let accounts = this.accounts(&user).await?;
+                let accounts = this.accounts(&user, &pace).await?;
                 Ok(accounts
                     .setting(&market.symbol)
                     .or_else(|| market.default_setting()))
             }
         });
-        Some(query.refresh_every(LEVERAGE_REFRESH).subject(subject(
-            &short_address(address),
-            &format!("{instrument} leverage"),
-        )))
+        let named = subject(&short_address(address), &format!("{instrument} leverage"));
+        Some(
+            query
+                .refresh_every(LEVERAGE_REFRESH)
+                .urgency(Urgency::Trading)
+                .subject(named),
+        )
     }
 
     fn nearest_price(&self, instrument: &Instrument, price: f64) -> Option<f64> {
@@ -525,12 +550,16 @@ impl TradingVenue for Lighter {
             if this.resume_key(&owner).await? {
                 return Ok(());
             }
-            let account = this.accounts(&owner).await?.trading().ok_or_else(|| {
-                refused(
-                    "This wallet has no Lighter account yet. Deposit on Lighter first, then \
+            let account = this
+                .accounts(&owner, &Pace::of(Urgency::Now))
+                .await?
+                .trading()
+                .ok_or_else(|| {
+                    refused(
+                        "This wallet has no Lighter account yet. Deposit on Lighter first, then \
                      enable trading here.",
-                )
-            })?;
+                    )
+                })?;
             let index = this.index_for(&owner, account).await?;
             let key = ApiKey::random(account, index)
                 .map_err(|error| ApiError::new(ErrorKind::Internal, "NO_KEY", error))?;
@@ -622,10 +651,10 @@ impl TradingVenue for Lighter {
     }
 
     fn place(&self, address: &str, order: OrderRequest) -> Doing<Placed> {
-        let (this, address) = (self.clone(), address.to_owned());
+        let (this, address, pressed) = (self.clone(), address.to_owned(), Pressed::now());
         Box::pin(async move {
             let owner = owner(&address)?;
-            let markets = this.markets().await?;
+            let markets = this.markets(&Pace::of(Urgency::Now)).await?;
             let market = listed(&markets, &order.instrument)?;
             let base_amount = market.size_units(order.size)?;
             let buys = order.side == Side::Buy;
@@ -691,7 +720,9 @@ impl TradingVenue for Lighter {
                 expires_at,
             };
             let exits = exit_orders(order.exits, !buys, market, resting)?;
-            let made = this.act(&owner, placing(placed, exits)).await;
+            let made = this
+                .act(&owner, placing(placed, exits), Some(pressed))
+                .await;
             // Whatever it said: one it did not answer may have been taken.
             this.refresh_after(&owner, None);
             made.map(|()| Placed::Accepted)
@@ -706,7 +737,7 @@ impl TradingVenue for Lighter {
                 .id
                 .parse()
                 .map_err(|_| refused("This order has no Lighter index."))?;
-            let markets = this.markets().await?;
+            let markets = this.markets(&Pace::of(Urgency::Now)).await?;
             let market = markets.find(&cancel.instrument).ok_or_else(|| {
                 refused(format!(
                     "{} is not a market Lattice trades on Lighter.",
@@ -717,7 +748,7 @@ impl TradingVenue for Lighter {
                 market: market.id,
                 order,
             };
-            let made = this.act(&owner, cancelling).await;
+            let made = this.act(&owner, cancelling, None).await;
             this.refresh_after(&owner, None);
             made
         })
@@ -725,9 +756,10 @@ impl TradingVenue for Lighter {
 
     fn set_leverage(&self, address: &str, instrument: &str, leverage: Leverage) -> Doing<()> {
         let (this, address, instrument) = (self.clone(), address.to_owned(), instrument.to_owned());
+        let pressed = Pressed::now();
         Box::pin(async move {
             let owner = owner(&address)?;
-            let markets = this.markets().await?;
+            let markets = this.markets(&Pace::of(Urgency::Now)).await?;
             let market = listed(&markets, &instrument)?;
             let margin_fraction = margin_fraction(leverage.value, market)?;
             let isolated = leverage.mode == MarginMode::Isolated;
@@ -742,7 +774,7 @@ impl TradingVenue for Lighter {
                 margin_fraction,
                 isolated,
             };
-            let made = this.act(&owner, setting).await;
+            let made = this.act(&owner, setting, Some(pressed)).await;
             this.refresh_after(&owner, Some(leverage_key(&owner, &instrument)));
             made
         })
@@ -750,16 +782,18 @@ impl TradingVenue for Lighter {
 
     fn protect(&self, address: &str, instrument: &str, exits: Exits) -> Doing<()> {
         let (this, address, instrument) = (self.clone(), address.to_owned(), instrument.to_owned());
+        let pressed = Pressed::now();
         Box::pin(async move {
             let owner = owner(&address)?;
             if exits.is_empty() {
                 return Err(refused("Enter a take profit or a stop loss."));
             }
-            let markets = this.markets().await?;
+            let markets = this.markets(&Pace::of(Urgency::Now)).await?;
             let market = listed(&markets, &instrument)?;
             let account = AccountSource::margin_query(&this, &owner)
                 .ok_or_else(|| refused("Lighter reports no positions."))?;
-            let account = this.queries.get(account.fresh_for(POSITION_FRESH)).await?;
+            let account = account.fresh_for(POSITION_FRESH).urgency(Urgency::Now);
+            let account = this.queries.get(account).await?;
             let position = account
                 .positions
                 .iter()
@@ -781,7 +815,7 @@ impl TradingVenue for Lighter {
             let Some(protecting) = protecting(orders) else {
                 return Err(refused("Enter a take profit or a stop loss."));
             };
-            let made = this.act(&owner, protecting).await;
+            let made = this.act(&owner, protecting, Some(pressed)).await;
             this.refresh_after(&owner, None);
             made
         })

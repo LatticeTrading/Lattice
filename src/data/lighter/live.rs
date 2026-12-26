@@ -57,7 +57,7 @@ use super::{
     trading::orders_key,
 };
 use crate::data::{
-    net::{FeedLease, FeedNode, Queries, Subscription, TaskHandle, WeakQueries},
+    net::{FeedLease, FeedNode, Pace, Queries, Subscription, TaskHandle, Urgency, WeakQueries},
     portfolio::{Fill, Fills},
     trading::{AccountEvent, Hears},
 };
@@ -255,8 +255,10 @@ impl Lighter {
         let socket = self.socket.downgrade();
         let task = TaskHandle::spawn(async move {
             let mut wait = FIRST_RETRY;
+            // The account that trades: ahead of what is only watched.
+            let pace = Pace::of(Urgency::Trading);
             let account = loop {
-                match accounts_of(&reach.api, &reach.queries, &reach.user).await {
+                match accounts_of(&reach.api, &reach.queries, &reach.user, &pace).await {
                     Ok(accounts) => break accounts.trading(),
                     Err(error) => {
                         log::warn!(

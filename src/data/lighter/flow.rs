@@ -13,14 +13,14 @@
 //! its stub by an id the test puts in its storage ([`RENDEZVOUS`]).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use alloy::primitives::{Address, Signature, hex};
@@ -29,6 +29,7 @@ use nsh_core::{
     platform::{Idiom, Os},
     prelude::*,
     storage::Storage,
+    time::Clock,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
@@ -45,7 +46,7 @@ use crate::{
         ferris::FerrisConfig,
         hyperliquid::HyperliquidConfig,
         net::{QueryState, ScriptedSocket, Watch},
-        portfolio::{Leverage, MarginAccount, MarginMode},
+        portfolio::{Account, Leverage, MarginAccount, MarginMode},
         trading::{
             AccountEvent, CancelRequest, Doing, Exits, Following, OpenOrders, OrderKind,
             OrderRequest, Side, TimeInForce, TradingVenue,
@@ -489,6 +490,26 @@ fn Desk() -> impl IntoElement {
     harness(false)
 }
 
+/// How many addresses' trades [`Beside`] watches: more than the minute has
+/// requests for, at two each.
+const BESIDE: u64 = 40;
+
+/// [`harness`], beside the trades of [`BESIDE`] other addresses.
+#[component]
+fn Beside() -> impl IntoElement {
+    let desk = harness(true);
+    let portfolio = DataServices::get().portfolio.clone();
+    for number in 0..BESIDE {
+        let account = Account {
+            venue: VENUE.to_owned(),
+            address: format!("0x{number:040x}"),
+        };
+        let watch = portfolio.watch_fills(&account);
+        watch.expect("it reports trades").release_on_cleanup();
+    }
+    desk
+}
+
 /// [`harness`], watching the account's margin too, as a widget that trades
 /// does.
 #[component]
@@ -570,12 +591,18 @@ fn harness(margined: bool) -> impl IntoElement {
     // How many times they were read: each answer, and each time the stream
     // or a transaction had them read again.
     let reads = signal(0_u32);
-    let last_read = Cell::new(None::<f64>);
+    let last_read = RefCell::new(None::<Rc<OpenOrders>>);
     effect(move || {
-        let read_at = orders
+        let read = orders
             .get()
-            .and_then(|state| state.with(|state| state.updated_at_ms));
-        if read_at.is_some() && last_read.replace(read_at) != read_at {
+            .and_then(|state| state.with(|state| state.data.clone()));
+        // Told apart by what was read, not by when: two reads may land
+        // within a millisecond.
+        let last = last_read.replace(read.clone());
+        let same = last
+            .zip(read.clone())
+            .is_some_and(|(a, b)| Rc::ptr_eq(&a, &b));
+        if read.is_some() && !same {
             untracked(|| reads.set(reads.get_untracked() + 1));
         }
     });
@@ -594,12 +621,18 @@ fn harness(margined: bool) -> impl IntoElement {
         });
     }
     let margin_reads = signal(0_u32);
-    let last_margin = Cell::new(None::<f64>);
+    let last_margin = RefCell::new(None::<Rc<MarginAccount>>);
     effect(move || {
-        let read_at = margin
+        let read = margin
             .get()
-            .and_then(|state| state.with(|state| state.updated_at_ms));
-        if read_at.is_some() && last_margin.replace(read_at) != read_at {
+            .and_then(|state| state.with(|state| state.data.clone()));
+        // Told apart by what was read, not by when: two reads may land
+        // within a millisecond.
+        let last = last_margin.replace(read.clone());
+        let same = last
+            .zip(read.clone())
+            .is_some_and(|(a, b)| Rc::ptr_eq(&a, &b));
+        if read.is_some() && !same {
             untracked(|| margin_reads.set(margin_reads.get_untracked() + 1));
         }
     });
@@ -774,9 +807,19 @@ impl Bench {
     }
 
     /// The app rooted at `root` over `stub` and storage that holds `saved`.
-    fn start_rooted(root: Root, stub: &Stub, mut saved: BTreeMap<String, String>) -> Self {
+    fn start_rooted(root: Root, stub: &Stub, saved: BTreeMap<String, String>) -> Self {
+        Self::start_on(root, stub, saved, Clock::system())
+    }
+
+    /// [`Self::start_rooted`] on `clock`.
+    fn start_on(
+        root: Root,
+        stub: &Stub,
+        mut saved: BTreeMap<String, String>,
+        clock: Clock,
+    ) -> Self {
         let (asked, sent) = (stub.clone(), stub.clone());
-        let network = Arc::new(StubNetwork::new([
+        let network = StubNetwork::new([
             (
                 format!("GET {LIGHTER}/api/v1/*"),
                 StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
@@ -789,13 +832,20 @@ impl Bench {
                     stub_send(&sent, &request, reply);
                 })),
             ),
-        ]));
+        ]);
+        // On a clock the test moves, what is answered later is later by it.
+        let network = Arc::new(if clock.is_manual() {
+            network.with_clock(clock.clone())
+        } else {
+            network
+        });
         saved.insert(RENDEZVOUS.to_owned(), stub.id.clone());
         let storage = MemoryStorage::new(saved);
         let mut config = EngineConfig::new(root);
         config.viewport = Size::new(px(1280.0), px(800.0));
         config.storage = Some(storage.clone());
         config.network = Some(network.clone());
+        config.clock = clock;
         config.environment.os = Os::Windows;
         config.environment.idiom = Idiom::Desktop;
         Self {
@@ -1533,4 +1583,53 @@ fn the_trade_panel_trades_on_lighter() {
     assert_eq!(stub.taken(15)[0]["Index"], 281_474_976_710_001_u64);
     let key = bench.key();
     assert!(signed_by(&key, 14, &placed[0]) && signed_by(&key, 15, &stub.taken(15)[0]));
+}
+
+#[test]
+fn what_the_user_does_leaves_at_once_with_the_minute_spent() {
+    let clock = Clock::manual(SystemTime::now());
+    let from = clock.unix_ms();
+    let mut bench = Bench::start_on(
+        nsh_testing::windowed_root::<Beside>(),
+        &Stub::new(),
+        BTreeMap::new(),
+        clock.clone(),
+    );
+    bench.app.wait_for("account none").unwrap();
+    // The polls' minute is spent, on whose accounts the addresses hold.
+    assert_eq!(bench.count("account?"), 30);
+    bench.connect();
+    bench.app.press("enable trading").unwrap();
+    bench.app.wait_for("lighter is Ready").unwrap();
+    bench.app.wait_for("orders read: 2").unwrap();
+
+    // Each reads the markets, and what else it needs, and is sent: none
+    // waits for the minute, nor for an address that does. What it changed
+    // is read again a moment later, ahead of them too.
+    let reads = bench.reads();
+    for act in [
+        "buy with exits",
+        "close at market",
+        "protect the position",
+        "set the leverage",
+        "cancel the first",
+    ] {
+        let sent = bench.count("POST");
+        let said = bench.ask(act);
+        assert!(
+            !said.contains("refused") && !said.contains("failed"),
+            "{act}: {said}"
+        );
+        assert_eq!(bench.count("POST"), sent + 1, "{act} is sent once");
+        if act == "buy with exits" {
+            bench.settle(reads);
+        }
+    }
+    let took = clock.unix_ms() - from;
+    assert!(took < 20_000.0, "{took} ms");
+    assert_eq!(
+        bench.count("account?by=l1_address&value=0x000"),
+        30,
+        "polls wait"
+    );
 }

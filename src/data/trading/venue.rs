@@ -5,7 +5,11 @@
 //! Reading is shared requests, as everywhere ([`QuerySpec`]s in the
 //! venue's own hub: one request however many widgets watch). Acting is a
 //! future the venue makes ([`Doing`]): it resolves once the venue has
-//! answered, with what the venue said.
+//! answered, with what the venue said. An act is sent when it is asked for
+//! or not at all: neither it nor what it is read from first waits for what
+//! the app polls ([`Urgency::Now`](crate::data::net::Urgency::Now)), it is
+//! sent once, whatever becomes of the answer, and an order whose reads took
+//! too long is refused instead of sent ([`Pressed`]).
 //!
 //! How an account allows trading differs by exchange, and is the venue's
 //! own business behind [`TradingVenue::enable`]: Hyperliquid has the
@@ -60,6 +64,8 @@
 
 use std::{any::Any, future::Future, pin::Pin, rc::Rc};
 
+use nsh_core::time::unix_ms;
+
 use super::model::{
     AccountEvent, CancelRequest, Exits, Instrument, Instruments, OpenOrders, OrderRequest, Placed,
 };
@@ -72,6 +78,33 @@ use crate::data::{
 /// Something a venue is doing: the venue's answer, once it has one.
 /// Dropping it abandons the wait, not what was already sent.
 pub type Doing<T> = Pin<Box<dyn Future<Output = Result<T, ApiError>>>>;
+
+/// How long after it was asked for an order may still be sent: enough for
+/// what it is read from over a slow connection, and too short for the
+/// market it was meant for to be another one.
+const SENT_WITHIN_MS: f64 = 5_000.0;
+
+/// When an act was asked for. A venue takes it as it is asked and looks at
+/// it again with everything read and nothing left but to send: by the
+/// clock on the wall, which goes on while the machine sleeps.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::data) struct Pressed(f64);
+
+impl Pressed {
+    pub fn now() -> Self {
+        Self(unix_ms())
+    }
+
+    /// Refuses what was asked for too long ago to be sent to `venue` now.
+    pub fn in_time(self, venue: &str) -> Result<(), ApiError> {
+        if unix_ms() - self.0 <= SENT_WITHIN_MS {
+            return Ok(());
+        }
+        Err(ApiError::invalid_request(format!(
+            "{venue} took too long to say what this needs first, so nothing was sent. Try again."
+        )))
+    }
+}
 
 /// What hears a followed account's events. It runs in the stream's own
 /// callback: it writes state and returns.

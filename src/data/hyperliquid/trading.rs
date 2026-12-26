@@ -46,6 +46,13 @@
 //! - What an action changed is asked for at once: the account's open
 //!   orders and its perpetuals account, so every widget watching them
 //!   shows it.
+//! - Nothing here waits for the client's budget, which the app's polls may
+//!   have spent: an action, and what it is read from first (the universe,
+//!   the mid prices, the position an exit is for, the agents an account
+//!   lists), go at once ([`Urgency::Now`]). One whose reads took too long
+//!   all the same is not sent ([`Pressed`]), but for a cancel, which is
+//!   never too late to want. What an action changed, and what a trading
+//!   widget watches, is read ahead of the polls ([`Urgency::Trading`]).
 //! - An account is followed live ([`TradingVenue::follow`], [`super::live`]):
 //!   what the market does to it (an order filled, one cancelled elsewhere)
 //!   arrives over the WebSocket as it happens, and the polls below are what
@@ -58,7 +65,7 @@
 //! app's own for the agent (it lasts until it is disabled here or retired
 //! on Hyperliquid).
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use alloy::{primitives::Address, signers::Signer};
 use nsh_core::time::unix_ms;
@@ -76,15 +83,17 @@ use super::{
     signing,
 };
 use crate::data::{
-    net::{ApiError, ErrorKind, Queries, QuerySpec, Subject},
+    net::{ApiError, ErrorKind, Pace, Queries, QuerySpec, Subject, Urgency},
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
         CancelRequest, Doing, Exits, Following, Hears, Instrument, Instruments, OpenOrders,
-        OrderKind, OrderRequest, Placed, Side, TimeInForce, TradingVenue,
+        OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
 
+/// What the exchange is called.
+const NAME: &str = "Hyperliquid";
 /// What Hyperliquid lists the app's agent under. An account has one agent
 /// of a name: approving another retires the one before.
 const AGENT_NAME: &str = "Lattice";
@@ -361,6 +370,13 @@ impl Hyperliquid {
         )
     }
 
+    /// The universe, for an action that names its asset by it: at once,
+    /// when none as fresh as a listing need be is held.
+    async fn instruments(&self) -> Result<Rc<Instruments>, ApiError> {
+        let query = self.instruments_query().urgency(Urgency::Now);
+        self.queries.get(query).await
+    }
+
     /// Signs `action` as `owner`'s agent and posts it: what Hyperliquid
     /// made of it.
     async fn act(&self, owner: Address, action: Packed) -> Result<Value, ApiError> {
@@ -385,7 +401,7 @@ impl Hyperliquid {
         let request = Info::ExtraAgents {
             user: format!("{owner:#x}"),
         };
-        let listed: ExtraAgents = self.api.info(&request).await?;
+        let listed: ExtraAgents = self.api.info(&request, &Pace::of(Urgency::Now)).await?;
         if listed.holds(key.address(), unix_ms()) {
             self.agents.approve(owner, key);
             Ok(true)
@@ -409,7 +425,7 @@ impl Hyperliquid {
             },
             Info::ClearinghouseState { user, dex: None },
         ] {
-            self.queries.refresh(&changed.key());
+            self.queries.refresh_at(&changed.key(), Urgency::Trading);
         }
     }
 
@@ -421,7 +437,7 @@ impl Hyperliquid {
             Info::FrontendOpenOrders { user: user.clone() },
             Info::ClearinghouseState { user, dex: None },
         ] {
-            self.queries.refresh(&changed.key());
+            self.queries.refresh_at(&changed.key(), Urgency::Trading);
         }
     }
 }
@@ -432,7 +448,7 @@ impl TradingVenue for Hyperliquid {
     }
 
     fn name(&self) -> &'static str {
-        "Hyperliquid"
+        NAME
     }
 
     fn enabling_note(&self) -> &'static str {
@@ -452,6 +468,7 @@ impl TradingVenue for Hyperliquid {
             subject("Perpetuals", "Markets"),
             |meta: Meta| meta.into(),
         )
+        .urgency(Urgency::Trading)
     }
 
     fn open_orders_query(&self, address: &str) -> QuerySpec<OpenOrders> {
@@ -464,13 +481,14 @@ impl TradingVenue for Hyperliquid {
             subject(&short_address(address), "Open orders"),
             |orders: FrontendOpenOrders| orders.into(),
         )
+        .urgency(Urgency::Trading)
     }
 
     fn margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>> {
         // The portfolio's request, key and all, refetched sooner: a
         // request is refetched as often as its keenest watcher asks.
         <Self as AccountSource>::margin_query(self, address)
-            .map(|spec| spec.refresh_every(MARGIN_REFRESH))
+            .map(|spec| spec.refresh_every(MARGIN_REFRESH).urgency(Urgency::Trading))
     }
 
     fn leverage_query(
@@ -482,12 +500,13 @@ impl TradingVenue for Hyperliquid {
             user: address.to_owned(),
             coin: instrument.to_owned(),
         };
-        Some(self.info_query(
+        let query = self.info_query(
             request,
             LEVERAGE_REFRESH,
             subject(&short_address(address), &format!("{instrument} leverage")),
             |setting: ActiveAssetData| setting.into(),
-        ))
+        );
+        Some(query.urgency(Urgency::Trading))
     }
 
     fn nearest_price(&self, instrument: &Instrument, price: f64) -> Option<f64> {
@@ -559,10 +578,10 @@ impl TradingVenue for Hyperliquid {
     }
 
     fn place(&self, address: &str, order: OrderRequest) -> Doing<Placed> {
-        let (this, address) = (self.clone(), address.to_owned());
+        let (this, address, pressed) = (self.clone(), address.to_owned(), Pressed::now());
         Box::pin(async move {
             let owner = owner(&address)?;
-            let instruments = this.queries.get(this.instruments_query()).await?;
+            let instruments = this.instruments().await?;
             let (asset, instrument) = listed(&instruments, &order.instrument)?;
             let size = size_text(order.size, instrument)?;
             let buy = order.side == Side::Buy;
@@ -576,7 +595,7 @@ impl TradingVenue for Hyperliquid {
                 OrderKind::Market { slippage } => {
                     let mids = this
                         .queries
-                        .get(this.mids_query().fresh_for(MID_FRESH))
+                        .get(this.mids_query().fresh_for(MID_FRESH).urgency(Urgency::Now))
                         .await?;
                     let mid = mids.of(&instrument.symbol).ok_or_else(|| {
                         refused(format!("{} has no mid price now.", instrument.symbol))
@@ -612,6 +631,7 @@ impl TradingVenue for Hyperliquid {
                 Grouping::Apart
             };
             let action = exchange::orders_action(&orders, grouping);
+            pressed.in_time(NAME)?;
             let made = this.act(owner, action).await;
             // Whatever it said: an order refused in part may have traded.
             this.refresh_account(owner);
@@ -627,7 +647,7 @@ impl TradingVenue for Hyperliquid {
                 .id
                 .parse()
                 .map_err(|_| refused("This order has no Hyperliquid id."))?;
-            let instruments = this.queries.get(this.instruments_query()).await?;
+            let instruments = this.instruments().await?;
             let (asset, _) = asset(&instruments, &cancel.instrument).ok_or_else(|| {
                 refused(format!(
                     "{} is not a market Lattice trades on Hyperliquid yet.",
@@ -642,9 +662,10 @@ impl TradingVenue for Hyperliquid {
 
     fn set_leverage(&self, address: &str, instrument: &str, leverage: Leverage) -> Doing<()> {
         let (this, address, instrument) = (self.clone(), address.to_owned(), instrument.to_owned());
+        let pressed = Pressed::now();
         Box::pin(async move {
             let owner = owner(&address)?;
-            let instruments = this.queries.get(this.instruments_query()).await?;
+            let instruments = this.instruments().await?;
             let (asset, instrument) = listed(&instruments, &instrument)?;
             let times = whole_leverage(leverage.value, instrument)?;
             let cross = leverage.mode == MarginMode::Cross;
@@ -655,6 +676,7 @@ impl TradingVenue for Hyperliquid {
                 )));
             }
             let action = exchange::leverage_action(asset, cross, times);
+            pressed.in_time(NAME)?;
             let made = this.act(owner, action).await;
             this.refresh_setting(owner, &instrument.symbol);
             made.map(|_| ())
@@ -663,16 +685,18 @@ impl TradingVenue for Hyperliquid {
 
     fn protect(&self, address: &str, instrument: &str, exits: Exits) -> Doing<()> {
         let (this, address, instrument) = (self.clone(), address.to_owned(), instrument.to_owned());
+        let pressed = Pressed::now();
         Box::pin(async move {
             let owner = owner(&address)?;
             if exits.is_empty() {
                 return Err(refused("Enter a take profit or a stop loss."));
             }
-            let instruments = this.queries.get(this.instruments_query()).await?;
+            let instruments = this.instruments().await?;
             let (asset, instrument) = listed(&instruments, &instrument)?;
             let account = AccountSource::margin_query(&this, &address)
                 .ok_or_else(|| refused("Hyperliquid reports no positions."))?;
-            let account = this.queries.get(account.fresh_for(POSITION_FRESH)).await?;
+            let account = account.fresh_for(POSITION_FRESH).urgency(Urgency::Now);
+            let account = this.queries.get(account).await?;
             let position = account
                 .positions
                 .iter()
@@ -693,6 +717,7 @@ impl TradingVenue for Hyperliquid {
             // No size of their own: they take the position's.
             let orders = exit_orders(exits, !long, "0", asset, instrument)?;
             let action = exchange::orders_action(&orders, Grouping::PositionExits);
+            pressed.in_time(NAME)?;
             let made = this.act(owner, action).await;
             this.refresh_account(owner);
             exchange::exits_placed(&made?)

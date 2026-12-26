@@ -11,6 +11,11 @@
 //! - [`Queries::get`] awaits the value once: a fresh cached value at once,
 //!   else the request in flight, else a new one.
 //!
+//! A fetch that waits for its API's [`RateBudget`](super::RateBudget) waits
+//! as long as the keenest of those who want its value may
+//! ([`QuerySpec::urgency`]): when somebody more urgent comes to want a value
+//! whose fetch is still waiting, that fetch is hurried, not asked twice.
+//!
 //! A failed fetch keeps the previous value and reports its error beside it.
 //! A key that has never succeeded retries sooner (1s, doubling up to its
 //! interval). An unwatched value is kept for ten minutes, so the next
@@ -47,6 +52,7 @@ use nsh_core::{
 };
 
 use super::{
+    budget::{Pace, PaceWatch, Urgency},
     consumer::{Held, Holder},
     error::ApiError,
     guard::{contain, contained},
@@ -59,7 +65,7 @@ use super::{
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 type Erased = Rc<dyn Any>;
-type Fetcher = Rc<dyn Fn() -> BoxFuture<Result<Erased, ApiError>>>;
+type Fetcher = Rc<dyn Fn(Pace) -> BoxFuture<Result<Erased, ApiError>>>;
 type Push = Rc<dyn Fn(&Snapshot) -> bool>;
 
 /// How long a value nobody watches is kept for the next consumer.
@@ -72,9 +78,10 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 /// One shareable request: its key, how to fetch it, and how fresh it must be.
 pub struct QuerySpec<T> {
     key: String,
-    fetch: Rc<dyn Fn() -> BoxFuture<Result<T, ApiError>>>,
+    fetch: Rc<dyn Fn(Pace) -> BoxFuture<Result<T, ApiError>>>,
     refresh: Option<Duration>,
     fresh_for: Option<Duration>,
+    urgency: Urgency,
     subject: Option<Subject>,
 }
 
@@ -85,6 +92,7 @@ impl<T> Clone for QuerySpec<T> {
             fetch: self.fetch.clone(),
             refresh: self.refresh,
             fresh_for: self.fresh_for,
+            urgency: self.urgency,
             subject: self.subject.clone(),
         }
     }
@@ -99,11 +107,23 @@ impl<T: 'static> QuerySpec<T> {
         F: Fn() -> Fut + 'static,
         Fut: Future<Output = Result<T, ApiError>> + 'static,
     {
+        Self::paced(key, move |_| fetch())
+    }
+
+    /// [`Self::new`] for a request that spends from a budget: `fetch` is
+    /// given how urgent its value is, which may rise while it waits
+    /// ([`RateBudget::spend_at`](super::RateBudget::spend_at)).
+    pub fn paced<F, Fut>(key: impl Into<String>, fetch: F) -> Self
+    where
+        F: Fn(Pace) -> Fut + 'static,
+        Fut: Future<Output = Result<T, ApiError>> + 'static,
+    {
         Self {
             key: key.into(),
-            fetch: Rc::new(move || Box::pin(fetch())),
+            fetch: Rc::new(move |pace| Box::pin(fetch(pace))),
             refresh: None,
             fresh_for: None,
+            urgency: Urgency::default(),
             subject: None,
         }
     }
@@ -121,6 +141,14 @@ impl<T: 'static> QuerySpec<T> {
     #[must_use]
     pub fn fresh_for(mut self, age: Duration) -> Self {
         self.fresh_for = Some(age);
+        self
+    }
+
+    /// How urgent the value is to who asks with this spec; a poll's
+    /// urgency without it.
+    #[must_use]
+    pub fn urgency(mut self, urgency: Urgency) -> Self {
+        self.urgency = urgency;
         self
     }
 
@@ -149,8 +177,8 @@ impl<T: 'static> QuerySpec<T> {
 
     fn erased(&self) -> Fetcher {
         let fetch = self.fetch.clone();
-        Rc::new(move || {
-            let pending = fetch();
+        Rc::new(move |pace| {
+            let pending = fetch(pace);
             Box::pin(async move { pending.await.map(|value| Rc::new(value) as Erased) })
         })
     }
@@ -259,7 +287,7 @@ impl<T: 'static> Watch<T> {
     /// Fetches now, unless a fetch is already in flight.
     pub fn refresh(&self) {
         if let Some(core) = self.lease.hub.upgrade() {
-            core.fetch_now(&self.lease.key);
+            core.fetch_now(&self.lease.key, Urgency::default());
         }
     }
 
@@ -315,6 +343,8 @@ struct Entry {
     settled: u64,
     failures: u32,
     in_flight: Option<TaskHandle>,
+    /// How urgent the fetch in flight is, or the last one was.
+    pace: Pace,
     /// Whether a value was supplied while the fetch in flight was out: what
     /// the fetch brings is then the older of the two, and is dropped.
     superseded: bool,
@@ -327,6 +357,7 @@ struct Entry {
 struct Watcher {
     id: u64,
     refresh: Option<Duration>,
+    urgency: Urgency,
     /// Writes the watcher's signal; false once its owner is gone.
     push: Push,
     /// Who watches.
@@ -347,6 +378,7 @@ impl Entry {
             settled: 0,
             failures: 0,
             in_flight: None,
+            pace: Pace::default(),
             superseded: false,
             waiters: Vec::new(),
             watchers: Vec::new(),
@@ -374,6 +406,12 @@ impl Entry {
             .iter()
             .filter_map(|watcher| watcher.refresh)
             .min()
+    }
+
+    /// The most any watcher asked for.
+    fn urgency(&self) -> Urgency {
+        let asked = self.watchers.iter().map(|watcher| watcher.urgency);
+        asked.max().unwrap_or_default()
     }
 
     fn demanded(&self) -> bool {
@@ -428,7 +466,7 @@ impl Queries {
             Rc::new(move |snapshot| state.try_set(QueryState::of(snapshot, &key)))
         };
         let holder = Holder::current();
-        let (snapshot, started) = {
+        let (snapshot, started, pace) = {
             let mut entries = core.entries.borrow_mut();
             let entry = entries
                 .entry(spec.key.clone())
@@ -436,19 +474,22 @@ impl Queries {
             entry.watchers.push(Watcher {
                 id,
                 refresh: spec.refresh,
+                urgency: spec.urgency,
                 push,
                 holder,
             });
             entry.idle_since = None;
             let started = entry.in_flight.is_none() && !entry.is_fresh(spec.freshness(), now());
             if started {
-                core.start_fetch(&spec.key, entry);
+                core.start_fetch(&spec.key, entry, spec.urgency);
             }
             if entry.interval().is_some() && entry.poller.is_none() {
                 entry.poller = Some(core.poll(spec.key.clone()));
             }
-            (entry.snapshot(), started)
+            (entry.snapshot(), started, entry.pace.clone())
         };
+        // One in flight already goes as fast as this watcher needs it.
+        pace.raise(spec.urgency);
         if started {
             core.notify(&spec.key);
         } else {
@@ -468,6 +509,18 @@ impl Queries {
     /// `spec`'s value: a fresh cached one at once, else the result of the
     /// fetch in flight, else of a new one.
     pub async fn get<T: 'static>(&self, spec: QuerySpec<T>) -> Result<Rc<T>, ApiError> {
+        let pace = Pace::of(spec.urgency);
+        self.get_at(spec, &pace).await
+    }
+
+    /// [`Self::get`] as urgently as `pace` says, whatever the spec does:
+    /// what a query's own fetch asks for another request with, which then
+    /// is hurried whenever that query is.
+    pub async fn get_at<T: 'static>(
+        &self,
+        spec: QuerySpec<T>,
+        pace: &Pace,
+    ) -> Result<Rc<T>, ApiError> {
         let core = &self.0;
         core.evict();
         let (target, started) = {
@@ -482,7 +535,7 @@ impl Queries {
             }
             let started = entry.in_flight.is_none();
             if started {
-                core.start_fetch(&spec.key, entry);
+                core.start_fetch(&spec.key, entry, pace.urgency());
             }
             (entry.settled + 1, started)
         };
@@ -491,7 +544,7 @@ impl Queries {
             core.publish();
         }
         let me = Rc::downgrade(core);
-        settled(&me, &spec.key, target).await;
+        settled(&me, &spec.key, target, pace).await;
         let gone = || ApiError::network("the data services shut down");
         let core = me.upgrade().ok_or_else(gone)?;
         let entries = core.entries.borrow();
@@ -521,7 +574,13 @@ impl Queries {
 
     /// Fetches `key` now, unless a fetch is already in flight.
     pub fn refresh(&self, key: &str) {
-        self.0.fetch_now(key);
+        self.0.fetch_now(key, Urgency::default());
+    }
+
+    /// [`Self::refresh`] at least as urgently as `urgency`; a fetch that
+    /// is in flight already is hurried to it.
+    pub fn refresh_at(&self, key: &str, urgency: Urgency) {
+        self.0.fetch_now(key, urgency);
     }
 
     /// Gives `key` the value `value`, as a fetch of it would have: what a
@@ -611,13 +670,17 @@ impl Queries {
 }
 
 impl Core {
-    fn start_fetch(&self, key: &str, entry: &mut Entry) {
+    /// Starts a fetch of `key` as urgent as `urgency`, or as its keenest
+    /// watcher needs it.
+    fn start_fetch(&self, key: &str, entry: &mut Entry, urgency: Urgency) {
+        let pace = Pace::of(urgency.max(entry.urgency()));
+        entry.pace = pace.clone();
         let fetch = entry.fetch.clone();
         let (me, key, label) = (self.me.clone(), key.to_owned(), self.label);
         entry.in_flight = Some(TaskHandle::spawn(async move {
             // The fetch is the consumer's code: a panic in it settles this
             // fetch as failed instead of killing the task unsettled.
-            let result = match contain(|| fetch()) {
+            let result = match contain(|| fetch(pace)) {
                 Ok(pending) => contained(pending).await,
                 Err(panic) => Err(panic),
             }
@@ -631,18 +694,19 @@ impl Core {
         }));
     }
 
-    /// Starts a fetch of `key` unless one is in flight; the settle count to
-    /// wait for.
-    fn fetch_now(&self, key: &str) -> Option<u64> {
-        let (target, started) = {
+    /// Starts a fetch of `key` unless one is in flight, which is hurried to
+    /// `urgency`; the settle count to wait for.
+    fn fetch_now(&self, key: &str, urgency: Urgency) -> Option<u64> {
+        let (target, started, pace) = {
             let mut entries = self.entries.borrow_mut();
             let entry = entries.get_mut(key)?;
             let started = entry.in_flight.is_none();
             if started {
-                self.start_fetch(key, entry);
+                self.start_fetch(key, entry, urgency);
             }
-            (entry.settled + 1, started)
+            (entry.settled + 1, started, entry.pace.clone())
         };
+        pace.raise(urgency);
         if started {
             self.notify(key);
             self.publish();
@@ -768,12 +832,12 @@ impl Core {
                         Some(next) if next > now() => continue,
                         Some(_) => {}
                     }
-                    let Some(target) = core.fetch_now(&key) else {
+                    let Some(target) = core.fetch_now(&key, Urgency::default()) else {
                         return;
                     };
                     target
                 };
-                settled(&me, &key, target).await;
+                settled(&me, &key, target, &Pace::default()).await;
             }
         })
     }
@@ -846,12 +910,23 @@ impl Core {
 }
 
 /// Waits until `key` has settled `target` fetches, or its fetch was
-/// abandoned, or the key or hub is gone.
-async fn settled(me: &Weak<Core>, key: &str, target: u64) {
+/// abandoned, or the key or hub is gone. While it waits the fetch is at
+/// least as urgent as `pace`.
+async fn settled(me: &Weak<Core>, key: &str, target: u64, pace: &Pace) {
+    let raised = PaceWatch::new(pace);
     poll_fn(|cx| {
         let Some(core) = me.upgrade() else {
             return Poll::Ready(());
         };
+        raised.wake_in(cx);
+        let fetching = core
+            .entries
+            .borrow()
+            .get(key)
+            .map(|entry| entry.pace.clone());
+        if let Some(fetching) = fetching {
+            fetching.raise(pace.urgency());
+        }
         let mut entries = core.entries.borrow_mut();
         match entries.get_mut(key) {
             Some(entry) if entry.settled < target && entry.in_flight.is_some() => {

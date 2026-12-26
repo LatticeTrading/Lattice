@@ -54,6 +54,7 @@ pub use model::{
     Access, AccountEvent, CancelRequest, Exits, Instrument, Instruments, MARKET_SLIPPAGE,
     OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce,
 };
+pub(in crate::data) use venue::Pressed;
 pub use venue::{Doing, Following, Hears, TradingVenue};
 
 use super::{
@@ -80,6 +81,23 @@ struct Desk {
     /// The enabling, while the wallet's user is asked, or the resuming,
     /// while the venue is.
     enabling: RefCell<Option<TaskHandle>>,
+}
+
+/// `doing`, with a venue's refusal for asking too much of it said as what
+/// it means for an act: polls go on by themselves later, and an act does
+/// not.
+fn told<T: 'static>(venue: &'static str, doing: Doing<T>) -> Doing<T> {
+    Box::pin(async move {
+        doing.await.map_err(|mut error| {
+            if error.status == Some(429) {
+                error.message = format!(
+                    "{venue} refused it: too much was asked of it from this connection in the \
+                     last minute. It will not be sent again by itself."
+                );
+            }
+            error
+        })
+    })
 }
 
 /// An answer that is why nothing was sent.
@@ -263,7 +281,7 @@ impl Trading {
     /// Places `order` on `venue` for the connected account.
     pub fn place(&self, venue: &str, order: OrderRequest) -> Doing<Placed> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.place(&address, order),
+            Ok((venue, address)) => told(venue.name(), venue.place(&address, order)),
             Err(why) => refuse(why),
         }
     }
@@ -271,7 +289,7 @@ impl Trading {
     /// Cancels an open order of the connected account on `venue`.
     pub fn cancel(&self, venue: &str, cancel: CancelRequest) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.cancel(&address, cancel),
+            Ok((venue, address)) => told(venue.name(), venue.cancel(&address, cancel)),
             Err(why) => refuse(why),
         }
     }
@@ -280,7 +298,10 @@ impl Trading {
     /// leverage and its margin mode.
     pub fn set_leverage(&self, venue: &str, instrument: &str, leverage: Leverage) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.set_leverage(&address, instrument, leverage),
+            Ok((venue, address)) => told(
+                venue.name(),
+                venue.set_leverage(&address, instrument, leverage),
+            ),
             Err(why) => refuse(why),
         }
     }
@@ -289,7 +310,7 @@ impl Trading {
     /// holds in `instrument` on `venue`.
     pub fn protect(&self, venue: &str, instrument: &str, exits: Exits) -> Doing<()> {
         match self.acting(venue) {
-            Ok((venue, address)) => venue.protect(&address, instrument, exits),
+            Ok((venue, address)) => told(venue.name(), venue.protect(&address, instrument, exits)),
             Err(why) => refuse(why),
         }
     }

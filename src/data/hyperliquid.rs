@@ -31,7 +31,10 @@
 //!   weight a minute over REST. Every request spends its weight from one
 //!   [`RateBudget`] first and waits while the minute is spent
 //!   ([`HyperliquidConfig::weight_per_minute`]); a `429` all the same
-//!   spends what is left, so nothing more goes out for a minute.
+//!   spends all of it, so no poll goes out for a minute. What the user does
+//!   (an action, and what it cannot be sent without) is counted and never
+//!   waits, and what trading shows of the account has [`TRADING_RESERVE`]
+//!   that no poll spends.
 //! - Requests are shared and polled through one [`Queries`] hub, which
 //!   reports to the status board as `hyperliquid.queries`.
 //! - What it reports of an account, each from one request: its perpetuals
@@ -55,6 +58,8 @@ mod agent;
 mod exchange;
 mod fees;
 mod fills;
+#[cfg(test)]
+mod flow;
 mod info;
 mod leverage;
 mod live;
@@ -87,6 +92,14 @@ use super::net::{
 pub const PRODUCTION_HTTP: &str = "https://api.hyperliquid.xyz";
 /// The weight Hyperliquid allows one IP address a minute over REST.
 pub const WEIGHT_LIMIT: u32 = 1200;
+/// The weight kept for trading on top of what polls may spend
+/// ([`HyperliquidConfig::weight_per_minute`]). A Trade Panel with its
+/// stream silent polls 94 a minute (open orders 60, its asset's setting 20,
+/// the account 12, the listing 2), and what an action changed is read again
+/// for 22: this is that and four actions a minute, their outcomes shown at
+/// once whatever the polls have spent. With it the app plans two thirds of
+/// [`WEIGHT_LIMIT`] at most: an action, which weighs 1, always has room.
+const TRADING_RESERVE: u32 = 200;
 /// The window Hyperliquid counts weight in.
 const WEIGHT_WINDOW: Duration = Duration::from_secs(60);
 
@@ -101,7 +114,7 @@ pub struct HyperliquidConfig {
     pub ws_url: Option<String>,
     /// The deadline for one request (headers and body).
     pub request_timeout: Duration,
-    /// The weight the app spends a minute at most. Half of
+    /// The weight the app's polls spend a minute at most. Half of
     /// [`WEIGHT_LIMIT`] by default: the limit is the address's, which
     /// Hyperliquid's own site and anything else the user runs spend from
     /// too.
@@ -260,7 +273,11 @@ impl Hyperliquid {
         Ok(Self {
             api: Api {
                 http,
-                budget: RateBudget::new(config.weight_per_minute, WEIGHT_WINDOW),
+                budget: RateBudget::reserving(
+                    config.weight_per_minute,
+                    TRADING_RESERVE,
+                    WEIGHT_WINDOW,
+                ),
             },
             queries: Queries::new(status, "hyperliquid.queries", "Hyperliquid requests"),
             network: Network::of(&config.http_base),

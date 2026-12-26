@@ -5,19 +5,23 @@
 //! limit ([`super::WEIGHT_LIMIT`] a minute): 2 for the two account states
 //! and the mid prices, 20 for every other documented request. A request spends its weight from
 //! the client's budget before it is sent, waiting while the minute is
-//! spent; Hyperliquid refusing one all the same (`429`) spends what is left
+//! spent unless an order needs it ([`Urgency::Now`]); Hyperliquid refusing one all the same (`429`) spends what is left
 //! of the minute and fails the request as `RATE_LIMITED`, which its query
 //! retries once the budget has room.
+//!
+//! [`Urgency::Now`]: crate::data::net::Urgency::Now
 
 use std::{rc::Rc, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Api, Hyperliquid};
-use crate::data::net::{ApiError, QuerySpec, Subject, canonical_json};
+use crate::data::net::{ApiError, Pace, QuerySpec, Subject, canonical_json};
 
 /// The endpoint every [`Info`] request is posted to.
 const PATH: &str = "/info";
+/// The most fills [`Info::UserFills`] is answered with.
+pub(super) const MOST_FILLS: usize = 2000;
 
 /// One request of the info endpoint, which serializes as its body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -45,7 +49,7 @@ pub enum Info {
     /// What a user pays to trade: its rates, the fee schedule and its
     /// daily volume.
     UserFees { user: String },
-    /// A user's latest fills, newest first (2000 at most).
+    /// A user's latest fills, newest first ([`MOST_FILLS`] at most).
     UserFills {
         user: String,
         /// Whether the fills one order made at one time come as one.
@@ -100,6 +104,15 @@ impl Info {
         }
     }
 
+    /// The most [`Self::item_weight`] can be: a list request answered with
+    /// as many items as it returns.
+    pub fn most_item_weight(&self) -> u32 {
+        match self {
+            Self::UserFills { .. } => self.item_weight(MOST_FILLS),
+            _ => 0,
+        }
+    }
+
     /// What tells the request apart in the query hub: the endpoint and its
     /// body, members in one order.
     pub fn key(&self) -> String {
@@ -109,11 +122,36 @@ impl Info {
 }
 
 impl Api {
-    /// Posts `request` once the budget has room for its weight, and reads
-    /// the reply as `T`.
-    pub(super) async fn info<T: DeserializeOwned>(&self, request: &Info) -> Result<T, ApiError> {
-        self.budget.spend(request.weight()).await?;
-        self.limited(self.http.post(PATH, request).await)
+    /// Posts `request` once the budget has room for its weight, which it
+    /// waits for as long as `pace` says, and reads the reply as `T`.
+    pub(super) async fn info<T: DeserializeOwned>(
+        &self,
+        request: &Info,
+        pace: &Pace,
+    ) -> Result<T, ApiError> {
+        self.info_list(request, pace, |_| 0).await
+    }
+
+    /// [`Self::info`] for a request Hyperliquid also charges per item
+    /// returned ([`Info::item_weight`]): `items` counts a reply's. The most
+    /// they may weigh is held from before the request is sent, so that many
+    /// sent at once cannot come to more than the budget together.
+    async fn info_list<T: DeserializeOwned>(
+        &self,
+        request: &Info,
+        pace: &Pace,
+        items: impl Fn(&T) -> usize,
+    ) -> Result<T, ApiError> {
+        self.budget.spend_at(request.weight(), pace).await?;
+        let held = self.budget.hold(request.most_item_weight());
+        let reply = self.http.post(PATH, request).await;
+        // One that failed returned nothing to charge for.
+        held.settle(
+            reply
+                .as_ref()
+                .map_or(0, |reply| request.item_weight(items(reply))),
+        );
+        self.limited(reply)
     }
 }
 
@@ -137,8 +175,7 @@ impl Hyperliquid {
     }
 
     /// [`Self::info_query`] for a request Hyperliquid also charges per item
-    /// returned ([`Info::item_weight`]): `items` counts a reply's, and what
-    /// they weigh is charged to the budget once it has arrived.
+    /// returned ([`Info::item_weight`]): `items` counts a reply's.
     pub(super) fn info_list_query<R, T>(
         &self,
         request: Info,
@@ -154,12 +191,13 @@ impl Hyperliquid {
         let api = self.api.clone();
         let key = request.key();
         let (items, decode) = (Rc::new(items), Rc::new(decode));
-        QuerySpec::new(key, move || {
+        QuerySpec::paced(key, move |pace| {
             let (api, request) = (api.clone(), request.clone());
             let (items, decode) = (items.clone(), decode.clone());
             async move {
-                let reply = api.info::<R>(&request).await?;
-                api.budget.charge(request.item_weight(items(&reply)));
+                let reply = api
+                    .info_list::<R>(&request, &pace, |reply| items(reply))
+                    .await?;
                 Ok(decode(reply))
             }
         })

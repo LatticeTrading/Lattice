@@ -4,9 +4,10 @@
 //! - The body is the action, the nonce its signature was made with, the
 //!   signature, and the vault it is for (none here): [`Api::exchange`].
 //! - An action weighs 1 of the address's limit ([`super::WEIGHT_LIMIT`]),
-//!   and 1 more for every 40 orders or cancels in it; every action here
-//!   holds three at most. It is spent from the client's budget as an info request's
-//!   weight is, and a `429` handled the same way.
+//!   and 1 more for every 40 orders or cancels in it. It is counted
+//!   against the client's budget and sent at once, whatever the polls have
+//!   spent: the budget never holds an action back to be sent later. A `429`
+//!   quiets the polls and fails the action, which is not sent again.
 //! - The reply says `ok` with what the action made, or `err` with why not
 //!   in words, under a 200 either way; an order or a cancel that the
 //!   exchange took and then refused says so in its own status
@@ -43,8 +44,9 @@ use crate::data::{
 
 /// The endpoint every action is posted to.
 const PATH: &str = "/exchange";
-/// What an action of one order or cancel costs of the address's limit.
-const WEIGHT: u32 = 1;
+/// How many orders or cancels of one action cost 1 of the address's limit
+/// more than the 1 every action does.
+const BATCH: usize = 40;
 /// The code of what Hyperliquid answered and would not do.
 const REJECTED: &str = "REJECTED";
 
@@ -77,9 +79,22 @@ fn rejected(said: &Value) -> ApiError {
     ApiError::api(Some(200), REJECTED, said)
 }
 
+/// What `action` costs of the address's limit.
+fn weight(action: &Packed) -> u32 {
+    let Packed::Map(members) = action else {
+        return 1;
+    };
+    let batched = members.iter().find_map(|(name, value)| match value {
+        Packed::List(items) if matches!(*name, "orders" | "cancels") => Some(items.len()),
+        _ => None,
+    });
+    let more = batched.unwrap_or(0) / BATCH;
+    u32::try_from(more).unwrap_or(u32::MAX).saturating_add(1)
+}
+
 impl Api {
-    /// Posts `action` with the `signature` made of it at `nonce`, once the
-    /// budget has room, and gives what Hyperliquid made of it (the reply's
+    /// Posts `action` with the `signature` made of it at `nonce`, at once
+    /// and once, and gives what Hyperliquid made of it (the reply's
     /// `response`).
     pub(super) async fn exchange(
         &self,
@@ -87,7 +102,7 @@ impl Api {
         nonce: u64,
         signature: &Signature,
     ) -> Result<Value, ApiError> {
-        self.budget.spend(WEIGHT).await?;
+        self.budget.charge(weight(action));
         let posted = Posted {
             action,
             nonce,
@@ -646,5 +661,19 @@ mod tests {
             gone.message,
             "Order was never placed, already canceled, or filled."
         );
+    }
+
+    #[test]
+    fn an_action_weighs_one_and_one_more_for_every_forty_in_it() {
+        assert_eq!(weight(&leverage_action(1, true, 5)), 1);
+        assert_eq!(weight(&cancel_action(1, 7)), 1);
+        let batch = |count: usize| {
+            let order = sdk_order(TimeInForce::GoodTilCancelled);
+            let orders: Vec<WireOrder> = std::iter::repeat_with(|| order.clone())
+                .take(count)
+                .collect();
+            weight(&orders_action(&orders, Grouping::Apart))
+        };
+        assert_eq!([batch(1), batch(39), batch(40), batch(80)], [1, 1, 2, 3]);
     }
 }
