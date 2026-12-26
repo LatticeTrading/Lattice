@@ -171,6 +171,7 @@ pub(super) fn orders_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_open.get(), |s| s.hidden())
@@ -450,6 +451,7 @@ fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
     let session = session.clone();
     let columns = Columns {
         columns: &Column::ALL,
+        shows: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| format!("{COLUMNS} {CANCEL_WIDTH}px")),
@@ -472,10 +474,15 @@ fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
         row_height: ROW_HEIGHT,
         title_height: TITLE_HEIGHT,
         empty,
-        ends: None,
+        above: None,
+        below: None,
+        untitled: false,
     };
     // One selection across the table, as a page's.
-    table.view().selectable(true)
+    table
+        .view()
+        .font_weight(FontWeight::MEDIUM)
+        .selectable(true)
 }
 
 /// What every cell of the table is: as high as its row, its content in the
