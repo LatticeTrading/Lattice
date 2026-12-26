@@ -2,9 +2,14 @@
 //! writes them and as the portfolio reads them ([`Fills`]).
 //!
 //! - The reply is a page, newest first (`{ "data": [...], "hasMore" }`);
-//!   one request asks for the latest [`FILLS_LIMIT`](super::info::FILLS_LIMIT),
-//!   the most TxFlow returns at once. Each row is one fill of one order
-//!   against one other: TxFlow does not add an order's fills together.
+//!   the latest [`FILLS_LIMIT`], the most TxFlow returns at once, are held.
+//!   Each row is one fill of one order against one other: TxFlow does not
+//!   add an order's fills together.
+//! - An account's newest [`FIRST_PAGE`] are asked for first, which a moment
+//!   brings, then all of them if there are more. After that a refresh asks
+//!   for those since the newest known and joins them to what is held
+//!   ([`joined`]). A reply is capped at the newest of what is asked for, so
+//!   one that is full is all there is to hold.
 //! - `side` is `B` (bid: a buy) or `A` (ask: a sell); whether it took
 //!   liquidity is `tradeSide` (`Taker`, `Maker`), not `crossed`, which
 //!   TxFlow leaves `null`.
@@ -17,18 +22,27 @@
 //!   reads as no closed profit and loss at all.
 //! - A fill with no price, size or time is left out.
 
+use std::{cell::Cell, rc::Rc};
+
 use serde::Deserialize;
 
+use super::{Api, Info, TxFlow, info::FILLS_LIMIT};
 use crate::data::{
-    net::Figure,
-    portfolio::{Fill, Fills, TradeSide},
+    net::{ApiError, Figure, QuerySpec, WeakQueries},
+    portfolio::{Fill, Fills, TradeSide, joined, since},
 };
+
+/// How many trades are asked for first of an account with none to show.
+const FIRST_PAGE: u32 = 100;
 
 /// The reply to [`Info::UserFills`](super::Info): one page.
 #[derive(Debug, Deserialize)]
 pub(super) struct UserFills {
     #[serde(default)]
     data: Vec<UserFill>,
+    /// Whether there are older ones.
+    #[serde(default, rename = "hasMore")]
+    pub(super) has_more: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,10 +124,80 @@ impl UserFill {
 }
 
 impl From<UserFills> for Fills {
-    fn from(UserFills { data }: UserFills) -> Self {
+    fn from(UserFills { data, .. }: UserFills) -> Self {
         let mut fills: Vec<Fill> = data.into_iter().filter_map(UserFill::fill).collect();
         fills.sort_by(|a, b| b.time_ms.total_cmp(&a.time_ms));
         Self(fills)
+    }
+}
+
+/// One account's history, as its request fetches it.
+#[derive(Clone)]
+struct History {
+    api: Api,
+    queries: WeakQueries,
+    user: String,
+    /// The time of the newest trade a reply that left none out has reached.
+    known: Rc<Cell<Option<f64>>>,
+}
+
+impl History {
+    /// The request for the newest `limit` trades, or those of them since
+    /// `start_time_ms`.
+    fn request(&self, limit: u32, start_time_ms: Option<u64>) -> Info {
+        Info::UserFills {
+            user: self.user.clone(),
+            limit,
+            start_time_ms,
+        }
+    }
+
+    /// The request for all of them, whose key the history goes by.
+    fn whole(&self) -> Info {
+        self.request(FILLS_LIMIT, None)
+    }
+
+    /// The latest trades, with what is held taken in.
+    async fn latest(self) -> Result<Fills, ApiError> {
+        let key = self.whole().key();
+        let held = || self.queries.upgrade()?.cached::<Fills>(&key);
+        let mut reply: UserFills = match (self.known.get(), held()) {
+            (Some(known), Some(_)) => {
+                let new = self.request(FILLS_LIMIT, Some(since(known)));
+                self.api.info(&new).await?
+            }
+            (_, None) => self.api.info(&self.request(FIRST_PAGE, None)).await?,
+            // A part of it came, and the rest did not.
+            (None, Some(_)) => self.api.info(&self.whole()).await?,
+        };
+        if held().is_none() && reply.has_more {
+            if let Some(queries) = self.queries.upgrade() {
+                queries.supply_part(&key, Fills::from(reply));
+            }
+            reply = self.api.info(&self.whole()).await?;
+        }
+        let Fills(reply) = reply.into();
+        // An answer from a copy that is behind takes nothing back.
+        let newest = reply.first().map(|fill| fill.time_ms);
+        if newest > self.known.get() {
+            self.known.set(newest);
+        }
+        let held = held().unwrap_or_default();
+        Ok(Fills(joined(&held.0, reply, FILLS_LIMIT as usize)))
+    }
+}
+
+impl TxFlow {
+    /// The request for `user`'s latest trades: all of them once, then what
+    /// is new.
+    pub(super) fn history_query(&self, user: &str) -> QuerySpec<Fills> {
+        let history = History {
+            api: self.api.clone(),
+            queries: self.queries.downgrade(),
+            user: user.to_owned(),
+            known: Rc::default(),
+        };
+        QuerySpec::new(history.whole().key(), move || history.clone().latest())
     }
 }
 

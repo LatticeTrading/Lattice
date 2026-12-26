@@ -24,8 +24,6 @@ use nsh_core::time::unix_ms;
 use super::{
     Info, OverviewPeriod, TxFlow,
     fees::{FEES_ASSET, UserFees},
-    fills::UserFills,
-    info::FILLS_LIMIT,
     performance::Overview,
     perps::ClearinghouseState,
     vaults::UserVaultEquities,
@@ -164,16 +162,8 @@ impl AccountSource for TxFlow {
     }
 
     fn fills_query(&self, address: &str) -> Option<QuerySpec<Fills>> {
-        let request = Info::UserFills {
-            user: address.to_owned(),
-            limit: FILLS_LIMIT,
-        };
-        Some(self.info_query(
-            request,
-            REFRESH,
-            subject(address, "Trades"),
-            |reply: UserFills| reply.into(),
-        ))
+        let query = self.history_query(address).refresh_every(REFRESH);
+        Some(query.subject(subject(address, "Trades")))
     }
 }
 

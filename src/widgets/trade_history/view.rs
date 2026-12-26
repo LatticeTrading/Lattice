@@ -2,7 +2,8 @@
 //! accounts' strip, what could not be read, the form while no account is
 //! set: [`account_frame`]) around its totals and its table.
 //!
-//! - The totals: how many trades are listed and since when, then their
+//! - The totals: how many trades are listed and since when, and whether
+//!   older ones are still loading, which the rest will then count; then their
 //!   volume, the fees paid and the profit and loss they closed (green above
 //!   zero, red below), side by side.
 //! - The table is one grid, a row per trade under titles that stay at the
@@ -164,7 +165,7 @@ fn summary(totals: Signal<Totals>) -> View {
                 .since_ms
                 .map(|since| format!(" since {}", when(since, prefs())))
                 .unwrap_or_default();
-            if totals.count > totals.listed {
+            let listed = if totals.count > totals.listed {
                 format!(
                     "Latest {} of {} trades{since}",
                     totals.listed,
@@ -172,6 +173,11 @@ fn summary(totals: Signal<Totals>) -> View {
                 )
             } else {
                 format!("{} trades{since}", totals.count)
+            };
+            if totals.filling {
+                format!("{listed} (loading older trades…)")
+            } else {
+                listed
             }
         })
     };

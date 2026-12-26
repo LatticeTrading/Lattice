@@ -891,7 +891,8 @@ fn txflow_fees(daily: &str) -> Value {
 
 /// Answers the stubbed TxFlow's info requests, wrapped as TxFlow wraps
 /// them (but for the history's). It knows [`USER`]; any other address is
-/// an empty account, and [`LIMITED`]'s requests are refused.
+/// an empty account, but that [`SLOW`] traded, of which all but the first
+/// page takes [`SLOW_FOR`]; and [`LIMITED`]'s requests are refused.
 fn stub_txflow(request: HttpRequest, reply: StubReply) {
     let body: Value = match &request.body {
         HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
@@ -920,6 +921,24 @@ fn stub_txflow(request: HttpRequest, reply: StubReply) {
             "time": 1_710_364_000_000_u64
         }),
         "userFills" if known => txflow_fills(),
+        "userFills" if user == SLOW => {
+            let mut page = txflow_fills();
+            if body["limit"] == 100 {
+                page["hasMore"] = json!(true);
+            } else if body["startTimeMs"].is_null() {
+                response.delay = SLOW_FOR;
+                page["data"]
+                    .as_array_mut()
+                    .expect("it lists trades")
+                    .push(json!({
+                        "coin": "SOL", "px": "150.0", "sz": "2", "side": "B",
+                        "time": 1_710_000_000_000_u64, "startPosition": "0", "dir": "Buy",
+                        "closedPnl": "0", "fee": "0.1", "tid": 90, "feeToken": "USDC",
+                        "tradeSide": "Taker"
+                    }));
+            }
+            page
+        }
         "userFills" => json!({ "data": [], "hasMore": false, "total": 0 }),
         "userFees" => txflow_fees(if known { "6000000.0" } else { "0" }),
         "uservaultequities" if known => json!([

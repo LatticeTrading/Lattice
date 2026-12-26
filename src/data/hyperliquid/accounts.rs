@@ -15,7 +15,8 @@
 //!   account's reports spend 84 every five minutes (about 17 a minute), and
 //!   the token prices, one request for every account, 20 more. Its trades
 //!   weigh 20 and 1 more for every 20 returned: up to 120 for the 2000
-//!   Hyperliquid returns at most.
+//!   Hyperliquid returns at most, once, and then what is new
+//!   ([`super::history`]).
 //! - What a position's instrument is priced at between two reports is
 //!   followed over the WebSocket ([`super::pricing`]), which costs none of
 //!   that weight.
@@ -25,7 +26,6 @@ use std::time::Duration;
 use super::{
     Hyperliquid, Info,
     fees::UserFees,
-    fills::UserFills,
     performance::PortfolioReply,
     perps::ClearinghouseState,
     prices::SpotMetaAndAssetCtxs,
@@ -175,17 +175,8 @@ impl AccountSource for Hyperliquid {
     }
 
     fn fills_query(&self, address: &str) -> Option<QuerySpec<Fills>> {
-        let request = Info::UserFills {
-            user: address.to_owned(),
-            aggregate_by_time: true,
-        };
-        Some(self.info_list_query(
-            request,
-            REFRESH,
-            subject(address, "Trades"),
-            |reply: &UserFills| reply.0.len(),
-            |reply: UserFills| reply.into(),
-        ))
+        let query = self.history_query(address).refresh_every(REFRESH);
+        Some(query.subject(subject(address, "Trades")))
     }
 }
 

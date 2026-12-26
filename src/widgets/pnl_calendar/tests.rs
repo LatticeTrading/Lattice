@@ -412,6 +412,20 @@ fn a_page_lays_a_month_out_and_says_how_far_back_it_reaches() {
     assert_eq!(page.summary.best, Some((day(2025, 3, 10), 200.0)));
     let april = Page::of(Some(&both), true, month(2025, 4), later, true);
     assert_eq!(april.note, None);
+
+    // While older trades are on their way, no month they may be of reads as
+    // final or as empty, and one after them does.
+    let mut filling = both;
+    filling.filling = true;
+    for unfinished in [month(2025, 3), month(2025, 1)] {
+        let page = Page::of(Some(&filling), false, unfinished, today, true);
+        assert_eq!(
+            page.note.unwrap().text,
+            "Older trades are still loading: Mar 10 2025 and the days before it are not complete."
+        );
+    }
+    let april = Page::of(Some(&filling), false, month(2025, 4), later, true);
+    assert_eq!(april.note, None);
 }
 
 #[test]
@@ -697,7 +711,7 @@ fn a_txflow_address_has_its_days_from_its_trades() {
     // The latest trades, once, and nothing else.
     assert_eq!(
         asked_txflow(&network),
-        [json!({ "type": "userFills", "user": USER, "limit": 2000 })]
+        [json!({ "type": "userFills", "user": USER, "limit": 100 })]
     );
     assert!(asked(&network).is_empty() && asked_lighter(&network).is_empty());
 }

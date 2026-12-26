@@ -202,6 +202,9 @@ pub(super) struct Ledger {
     /// reported: the latest of the accounts' oldest. Between [`Self::first`]
     /// and it, some accounts' trades are missing.
     pub whole_from: Option<Day>,
+    /// Whether older trades of an account are still on their way: the days
+    /// up to [`Self::whole_from`] may yet change.
+    pub filling: bool,
 }
 
 impl Ledger {
@@ -437,8 +440,8 @@ impl Page {
 }
 
 /// What there is to say of `month` in `ledger`: that nothing was traded,
-/// in it or at all, and how far back the trades are reported, when the
-/// month reaches further.
+/// in it or at all, and how far back the trades are reported (or loaded so
+/// far), when the month reaches further.
 fn note(ledger: &Ledger, settled: bool, month: Month, several: bool) -> Option<Note> {
     let Some(first) = ledger.first else {
         // Accounts still on their way may have some.
@@ -456,10 +459,18 @@ fn note(ledger: &Ledger, settled: bool, month: Month, several: bool) -> Option<N
     };
     let empty = ledger.of_month(month).next().is_none();
     let mut said = Vec::new();
-    if empty {
+    let loading = ledger
+        .whole_from
+        .filter(|from| ledger.filling && month.first() <= *from);
+    if empty && loading.is_none() {
         said.push(format!("No trades in {}.", month.title()));
     }
-    if month <= Month::of(first) {
+    if let Some(whole_from) = loading {
+        said.push(format!(
+            "Older trades are still loading: {} and the days before it are not complete.",
+            date(whole_from)
+        ));
+    } else if month <= Month::of(first) {
         // An exchange returns an account's latest trades, not all of them.
         said.push(format!(
             "No trades are reported before {}: an exchange returns only an account's latest.",

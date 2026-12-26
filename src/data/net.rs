@@ -68,6 +68,5 @@ pub use status::{
     Alias, Failure, Feed, FeedState, Health, Link, LinkState, SourceDetails, SourceStatus,
     StatusBoard, Subject, Transport, Unrouted,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use task::deadline;
 pub(crate) use task::{TaskHandle, TaskSet};
