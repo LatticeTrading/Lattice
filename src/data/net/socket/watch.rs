@@ -168,6 +168,14 @@ impl<P: SocketProtocol> State<P> {
         self.generation
     }
 
+    /// Whether `generation` is the connection the link is at. A doubted one is
+    /// not, though its number stands until the next attempt to connect.
+    pub(super) fn is_current(&self, generation: u64) -> bool {
+        let doubted = self.doubted.as_ref();
+        self.generation == generation
+            && doubted.is_none_or(|doubted| doubted.generation != generation)
+    }
+
     /// Whether connection `generation` is the current one, and open.
     fn is_open(&self, generation: u64) -> bool {
         self.generation == generation && matches!(self.link, Link::Open { .. })

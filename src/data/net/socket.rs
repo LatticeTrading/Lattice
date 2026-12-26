@@ -905,7 +905,7 @@ impl<P: SocketProtocol> Core<P> {
     }
 
     fn on_event(&self, generation: u64, event: WebSocketEvent) {
-        if generation != self.state.borrow().generation {
+        if !self.state.borrow().is_current(generation) {
             match event {
                 WebSocketEvent::Message(frame) => {
                     let decoded = self.protocol.decode(&frame, &|_| true);
