@@ -26,7 +26,14 @@
 //! A failed fetch keeps the previous value and reports its error beside it.
 //! A key that has never succeeded retries sooner (1s, doubling up to its
 //! interval). An unwatched value is kept for ten minutes, so the next
-//! widget to ask gets it immediately.
+//! widget to ask gets it immediately; then the hub drops it, whether or not
+//! anything asks of it meanwhile.
+//!
+//! A released watch keeps nothing: its state goes with it, not with the
+//! owner it was made under, which may live as long as the app (the market
+//! directory watches the statistics anew each time a search opens). It goes
+//! on the engine's next turn and without a notification, so what still
+//! reads it while the turn that let it go settles reads what it last had.
 //!
 //! A key's interval is the shortest its watchers ask for, and follows them
 //! as they come and go: what is refetched rarely while it is only kept is
@@ -57,9 +64,9 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     future::{Future, poll_fn},
-    pin::Pin,
+    pin::{Pin, pin},
     rc::{Rc, Weak},
-    task::{Poll, Waker},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -350,7 +357,10 @@ pub struct Watch<T> {
 }
 
 impl<T: 'static> Watch<T> {
-    /// The key's state, a signal the watching owner owns.
+    /// The key's state, a signal that ends with the watch, or with the
+    /// watching owner if that goes first. It may be read until the end of
+    /// the turn the watch is let go in, and never after: whoever holds it
+    /// takes the next watch's in the same turn.
     pub fn state(&self) -> ReadSignal<QueryState<T>> {
         self.state
     }
@@ -385,12 +395,15 @@ struct Lease {
     key: String,
     id: u64,
     hub: Weak<Core>,
+    /// What owns the watch's state, and nothing else.
+    state: Owner,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Some(core) = self.hub.upgrade() {
             core.unwatch(&self.key, self.id);
+            core.let_go(self.state);
         }
     }
 }
@@ -407,6 +420,14 @@ struct Core {
     next_watcher: Cell<u64>,
     last_failure: RefCell<Option<Failure>>,
     entries: RefCell<HashMap<String, Entry>>,
+    /// What owns the states of the watches let go this turn.
+    released: RefCell<Vec<Owner>>,
+    /// Whether [`tidy`] has something to look at: a watch was let go, or a
+    /// key is no longer wanted.
+    untidy: Cell<bool>,
+    /// [`tidy`], while it waits.
+    waiting: RefCell<Option<Waker>>,
+    tidying: RefCell<Option<TaskHandle>>,
 }
 
 struct Entry {
@@ -560,7 +581,13 @@ impl Queries {
             next_watcher: Cell::new(0),
             last_failure: RefCell::new(None),
             entries: RefCell::new(HashMap::new()),
+            released: RefCell::new(Vec::new()),
+            untidy: Cell::new(false),
+            waiting: RefCell::new(None),
+            tidying: RefCell::new(None),
         }));
+        let tidying = TaskHandle::spawn(tidy(Rc::downgrade(&queries.0)));
+        *queries.0.tidying.borrow_mut() = Some(tidying);
         queries.0.publish();
         queries
     }
@@ -572,7 +599,7 @@ impl Queries {
         core.evict();
         let id = core.next_watcher.get() + 1;
         core.next_watcher.set(id);
-        let state = signal(QueryState::<T>::default());
+        let (owner, state) = own_state::<T>();
         let push: Push = {
             let key = spec.key.clone();
             Rc::new(move |snapshot| state.try_set(QueryState::of(snapshot, &key)))
@@ -616,6 +643,7 @@ impl Queries {
                 key: spec.key,
                 id,
                 hub: Rc::downgrade(core),
+                state: owner,
             },
         }
     }
@@ -924,6 +952,7 @@ impl Core {
             replaced = self.follow_interval(key, entry, before);
             if !entry.demanded() {
                 entry.idle_since = Some(at);
+                self.untidy.set(true);
             }
             std::mem::take(&mut entry.waiters)
         };
@@ -933,6 +962,7 @@ impl Core {
         }
         self.notify(key);
         self.publish();
+        self.wake_tidy();
     }
 
     /// Pushes `key`'s state to its watchers, dropping those whose owner is
@@ -981,11 +1011,34 @@ impl Core {
                     entry.in_flight = None;
                 }
                 entry.idle_since = Some(now());
+                self.untidy.set(true);
             }
             removed
         };
         drop(removed);
         self.publish();
+        self.wake_tidy();
+    }
+
+    /// Lets the state `owner` owns go on the engine's next turn, unless it
+    /// went with the owner it was made under.
+    fn let_go(&self, owner: Owner) {
+        if owner.is_live() {
+            self.released.borrow_mut().push(owner);
+            self.untidy.set(true);
+            self.wake_tidy();
+        }
+    }
+
+    /// Has [`tidy`] look again, when there is something for it.
+    fn wake_tidy(&self) {
+        if !self.untidy.get() {
+            return;
+        }
+        let waiting = self.waiting.borrow_mut().take();
+        if let Some(task) = waiting {
+            task.wake();
+        }
     }
 
     /// The task that refetches `key` on its interval while watched.
@@ -1045,6 +1098,25 @@ impl Core {
         drop(evicted);
     }
 
+    /// When the next unwatched value has been kept long enough.
+    fn next_eviction(&self) -> Option<Instant> {
+        let entries = self.entries.borrow();
+        let idle = entries
+            .values()
+            .filter(|entry| !entry.demanded() && entry.waiters.is_empty());
+        let oldest = idle.filter_map(|entry| entry.idle_since).min()?;
+        Some(oldest + RETAIN)
+    }
+
+    /// Whether there is something to tidy; `cx` hears when there is.
+    fn poll_untidy(&self, cx: &Context<'_>) -> Poll<()> {
+        if self.untidy.replace(false) {
+            return Poll::Ready(());
+        }
+        *self.waiting.borrow_mut() = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
     fn publish(&self) {
         let status = self.describe();
         self.status.publish(status);
@@ -1085,6 +1157,46 @@ impl Core {
     }
 }
 
+/// A state for one watch, and what owns it: a memo that only makes the state,
+/// since a memo is an owner of its own that also goes with the current one.
+fn own_state<T: 'static>() -> (Owner, Signal<QueryState<T>>) {
+    let make = || (Owner::current(), signal(QueryState::default()));
+    // Under an owner that is gone the memo never runs, and a state made
+    // there is gone too.
+    computed(make).try_get().unwrap_or_else(make)
+}
+
+/// Lets go of what a hub no longer needs, for as long as the hub lives: the
+/// states of the watches released in the last turn, whose readers have moved
+/// on by now, and the values nobody has watched for [`RETAIN`]. It sleeps
+/// until the first of those is due, and with none until it is woken.
+async fn tidy(me: Weak<Core>) {
+    loop {
+        let next = {
+            let Some(core) = me.upgrade() else {
+                return;
+            };
+            let released = std::mem::take(&mut *core.released.borrow_mut());
+            for state in released {
+                state.dispose();
+            }
+            core.evict();
+            core.next_eviction()
+        };
+        let mut due = pin!(async move {
+            match next {
+                Some(at) => timer_until(at).await,
+                None => std::future::pending().await,
+            }
+        });
+        poll_fn(|cx| match me.upgrade() {
+            Some(core) if core.poll_untidy(cx).is_pending() => due.as_mut().poll(cx),
+            _ => Poll::Ready(()),
+        })
+        .await;
+    }
+}
+
 /// Waits until `key` has settled `target` fetches, or its fetch was
 /// abandoned, or the key or hub is gone. While it waits the fetch is at
 /// least as urgent as `pace`.
@@ -1119,4 +1231,221 @@ async fn settled(me: &Weak<Core>, key: &str, target: u64, pace: &Pace) {
         }
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use nsh_core::time::Clock;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::{Headless, MemoryStorage};
+
+    use super::*;
+
+    const KEY: &str = "statistics";
+    /// Long enough for the engine's next turn.
+    const TURN: Duration = Duration::from_millis(10);
+
+    /// A hub, and a key of it whose fetch never answers: what it holds is
+    /// what a test supplies.
+    fn hub() -> Queries {
+        Queries::new(StatusBoard::new(), "test.queries", "Test requests")
+    }
+
+    fn watch(queries: &Queries) -> Watch<u32> {
+        queries.watch(QuerySpec::new(KEY, std::future::pending))
+    }
+
+    /// Gives the key `value`, and says whether it is still kept.
+    fn give(queries: &Queries, value: u32) -> Weak<u32> {
+        queries.supply(KEY, value);
+        let kept = queries.cached::<u32>(KEY).map(|kept| Rc::downgrade(&kept));
+        kept.unwrap_or_default()
+    }
+
+    fn alive(value: &Weak<u32>) -> bool {
+        value.strong_count() > 0
+    }
+
+    /// Counts the runs of a reader of `state` under the current owner, and
+    /// what it read last.
+    fn reader(state: ReadSignal<QueryState<u32>>) -> Rc<Cell<(u32, Option<u32>)>> {
+        let seen = Rc::new(Cell::new((0, None)));
+        let read = seen.clone();
+        effect(move || {
+            let value = state.with(|state| state.data.as_deref().copied());
+            read.set((read.get().0 + 1, value));
+        });
+        seen
+    }
+
+    /// Runs `scenario` in the app, and shows what it ends with.
+    fn play(scenario: impl Future<Output = String> + 'static) -> impl IntoElement {
+        let said = signal("playing".to_owned());
+        spawn(async move { said.set(scenario.await) });
+        text(move || said.get())
+    }
+
+    /// Plays the scenario `root` shows for `time` on a clock that moves only
+    /// so far, to its end.
+    fn plays(root: nsh_core::element::Root, time: Duration) {
+        let mut config = EngineConfig::new(root);
+        config.storage = Some(MemoryStorage::new([]));
+        config.clock = Clock::manual(SystemTime::now());
+        let mut app = Headless::start(config).expect("the app starts");
+        app.run_for(time).expect("the clock moves");
+        app.wait_for("as it should").expect("the scenario held");
+    }
+
+    /// Ends a scenario: `held` is what must hold, each with what it is.
+    fn verdict(held: &[(bool, &str)]) -> String {
+        match held.iter().find(|(held, _)| !held) {
+            Some((_, what)) => format!("not so: {what}"),
+            None => "as it should".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_released_watch_keeps_no_value_whoever_owns_it() {
+        #[component]
+        fn Scenario() -> impl IntoElement {
+            // The scenario's owner lives as long as the app, as the market
+            // directory's does.
+            let owner = Owner::current();
+            play(async move {
+                let queries = hub();
+                let mut old = Vec::new();
+                for value in 0..3 {
+                    let watch = owner.run(|| watch(&queries));
+                    old.push(give(&queries, value));
+                    drop(watch);
+                    timer(TURN).await;
+                }
+                let kept: Vec<bool> = old.iter().map(alive).collect();
+                verdict(&[
+                    (!kept[0] && !kept[1], "a released watch keeps nothing"),
+                    (kept[2], "the hub keeps the last value"),
+                ])
+            })
+        }
+        plays(nsh_testing::windowed_root::<Scenario>(), TURN * 10);
+    }
+
+    #[test]
+    fn a_watch_whose_owner_ended_keeps_no_value_either() {
+        #[component]
+        fn Scenario() -> impl IntoElement {
+            play(async move {
+                let queries = hub();
+                let (owner, held) = nsh_core::element::create_root(|| watch(&queries));
+                let first = give(&queries, 1);
+                owner.dispose();
+                let second = give(&queries, 2);
+                let gone = !alive(&first);
+                drop(held);
+                timer(TURN).await;
+                verdict(&[
+                    (gone, "its value goes with its owner"),
+                    (alive(&second), "the hub keeps the last value"),
+                ])
+            })
+        }
+        plays(nsh_testing::windowed_root::<Scenario>(), TURN * 10);
+    }
+
+    #[test]
+    fn a_reader_of_a_released_watch_hears_nothing_and_reads_on_for_the_turn() {
+        #[component]
+        fn Scenario() -> impl IntoElement {
+            let owner = Owner::current();
+            play(async move {
+                let queries = hub();
+                let watch = owner.run(|| watch(&queries));
+                give(&queries, 7);
+                let state = watch.state();
+                let seen = owner.run(|| reader(state));
+                let before = seen.get();
+                drop(watch);
+                let still = state.with_untracked(|state| state.data.as_deref().copied());
+                timer(TURN).await;
+                give(&queries, 8);
+                timer(TURN).await;
+                verdict(&[
+                    (before == (1, Some(7)), "the reader read the value once"),
+                    (still == Some(7), "the state reads on for the turn"),
+                    (seen.get() == before, "the reader never ran again"),
+                    (state.try_get().is_none(), "the state is gone after it"),
+                ])
+            })
+        }
+        plays(nsh_testing::windowed_root::<Scenario>(), TURN * 10);
+    }
+
+    #[test]
+    fn a_watcher_that_leaves_takes_nothing_from_the_one_that_stays() {
+        #[component]
+        fn Scenario() -> impl IntoElement {
+            let owner = Owner::current();
+            play(async move {
+                let queries = hub();
+                let (leaves, stays) = owner.run(|| (watch(&queries), watch(&queries)));
+                give(&queries, 1);
+                let (left, stayed) = owner.run(|| (reader(leaves.state()), reader(stays.state())));
+                drop(leaves);
+                timer(TURN).await;
+                let between = stayed.get();
+                give(&queries, 2);
+                // Watched, a value stays however long nothing new comes.
+                timer(RETAIN * 2).await;
+                verdict(&[
+                    (
+                        left.get() == (1, Some(1)),
+                        "the one that left heard nothing",
+                    ),
+                    (between == (1, Some(1)), "the other did not hear it leave"),
+                    (stayed.get() == (2, Some(2)), "and hears what comes next"),
+                    (queries.cached::<u32>(KEY).is_some(), "the value is kept"),
+                ])
+            })
+        }
+        plays(
+            nsh_testing::windowed_root::<Scenario>(),
+            RETAIN * 2 + TURN * 10,
+        );
+    }
+
+    #[test]
+    fn an_unwatched_value_goes_after_ten_minutes_with_nothing_asked_meanwhile() {
+        #[component]
+        fn Scenario() -> impl IntoElement {
+            let owner = Owner::current();
+            play(async move {
+                let queries = hub();
+                let first = owner.run(|| watch(&queries));
+                let value = give(&queries, 1);
+                drop(first);
+                timer(RETAIN - TURN).await;
+                let kept = alive(&value);
+                // Watched again in time, it is kept anew from its release.
+                let again = owner.run(|| watch(&queries));
+                timer(TURN * 2).await;
+                let watched = alive(&value);
+                drop(again);
+                timer(RETAIN - TURN).await;
+                let renewed = alive(&value);
+                timer(TURN * 2).await;
+                verdict(&[
+                    (kept, "it is kept for the next widget"),
+                    (watched, "a watched value does not go"),
+                    (renewed, "its ten minutes start over"),
+                    (!alive(&value), "then it goes, by itself"),
+                ])
+            })
+        }
+        plays(
+            nsh_testing::windowed_root::<Scenario>(),
+            RETAIN * 2 + TURN * 10,
+        );
+    }
 }
