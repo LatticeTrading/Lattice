@@ -1,10 +1,9 @@
 //! The plot's GPU program: one WGSL fragment shader that draws a tile of
-//! the plot ([`super::scene::Tile`]): the grid, then candles (whole, a
-//! rising one's body an outline, or as bars with a tick at the open and
-//! one at the close) or a line (one color, with the area under it filled
-//! or not, or two about a baseline, with its area filled or not).
-//! The old `WebGLGeometryRenderer`, and the grid of its
-//! `ChartOverlayRenderer`.
+//! the bars ([`super::scene::Tile`]): candles (whole, a rising one's body an
+//! outline, or as bars with a tick at the open and one at the close) or a
+//! line (one color, with the area under it filled or not, or two about a
+//! baseline, with its area filled or not). The old
+//! `WebGLGeometryRenderer`.
 //!
 //! NSH runs it through its shader view (`nsh_core::shader`): with wgpu
 //! (WebGPU's implementation over Direct3D 12, Vulkan and Metal) on desktop,
@@ -16,10 +15,11 @@
 //! constant time. Drawing costs the same for 24 candles and for 2,000.
 //!
 //! A tile is drawn again only when its uniforms change (a bar of its own,
-//! a pan, a zoom, the price range, a theme). The crosshair, the newest
-//! price's mark and every label are ordinary views over the tiles, so
-//! moving the pointer costs no GPU frame, and a trade that moves only the
-//! newest bar draws only the tile it is in.
+//! a zoom, the price range, a theme): a pan moves its view
+//! ([`super::roll`]). The grid under the tiles, the crosshair, the newest
+//! price's mark and every label are ordinary views, so moving the pointer
+//! costs no GPU frame, and a trade that moves only the newest bar draws
+//! only the tile it is in.
 
 use std::cell::OnceCell;
 
@@ -30,33 +30,26 @@ use crate::theme;
 
 /// The vectors of the uniform array.
 const SLOTS: usize = 256;
-/// The vectors before the prices: the view, the plot, four colors and the
-/// baseline.
-const HEAD: usize = 7;
+/// The vectors before the prices: the view, how it is drawn and four
+/// colors.
+const HEAD: usize = 6;
 /// The candles a tile can hold: a vector each (open, high, low, close).
 pub(super) const CANDLE_CAPACITY: usize = SLOTS - HEAD;
 /// The points of a line a tile can hold: four closes a vector.
 pub(super) const LINE_CAPACITY: usize = (SLOTS - HEAD) * 4;
 
-/// How many columns and rows the grid divides the plot into (the old
-/// overlay's).
-const GRID_COLUMNS: f32 = 7.0;
-pub(crate) const GRID_ROWS: f32 = 6.0;
-
 /// The program. `d[0]` is the view (the slot at the tile's left edge
 /// counted from its first value, the slots across the tile, how many
 /// values it has, 0 for candles, 1 for a line, 2 for a signed line, 3 for
-/// a signed area); `d[1]` the plot (the
-/// tile's left edge and the plot's width in points, the grid's columns and
-/// rows, none for no grid); `d[2]` to `d[5]` the colors of rising and
-/// falling candles, the line and the grid; `d[6].x` the baseline a signed
-/// line is colored about, as a fraction down the plot, and `d[6].y` how
-/// else the candles or the line are drawn (candles: 1 hollow, 2 as bars;
-/// a line: 1 with the area under it filled).
+/// a signed area); `d[1].x` the baseline a signed line is colored about, as
+/// a fraction down the plot, and `d[1].y` how else the candles or the line
+/// are drawn (candles: 1 hollow, 2 as bars; a line: 1 with the area under
+/// it filled); `d[2]` to `d[5]` the colors of rising and falling candles,
+/// the line and the baseline.
 const SOURCE: &str = r"
 struct Uniforms { d: array<vec4f, 256> }
 
-const HEAD: i32 = 7;
+const HEAD: i32 = 6;
 
 // `rgb` at `alpha` over `under` (straight alpha, as NSH takes colors).
 fn over(under: vec4f, rgb: vec3f, alpha: f32) -> vec4f {
@@ -89,23 +82,9 @@ fn segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 
 fn shade(uv: vec2f) -> vec4f {
     let view = uniforms.d[0];
-    let plot = uniforms.d[1];
     let size = nsh.size * nsh.scale;
     let p = uv * size;
     var color = vec4f(0.0);
-
-    if (plot.z > 0.5 && plot.w > 0.5) {
-        let grid = uniforms.d[5];
-        let x = plot.x * nsh.scale + p.x;
-        let width = plot.y * nsh.scale;
-        let column = width / plot.z;
-        let row = size.y / plot.w;
-        let cover = max(
-            hairline(x, round(x / column) * column, width),
-            hairline(p.y, round(p.y / row) * row, size.y),
-        );
-        color = over(color, grid.rgb, grid.a * cover);
-    }
 
     let pitch = size.x / max(view.y, 1e-6);
     let slot = view.x + p.x / pitch;
@@ -138,7 +117,7 @@ fn shade(uv: vec2f) -> vec4f {
             let low = max(round(c.z), high + 1.0);
             let wick = step(abs(dx), 0.25) * step(high, p.y) * step(p.y, low);
             var cover = max(body, wick);
-            let look = uniforms.d[6].y;
+            let look = uniforms.d[1].y;
             if (look > 1.5) {
                 // Bars: the wick, a tick left of it on the body's row
                 // at the open and one right of it on its row at the
@@ -168,7 +147,7 @@ fn shade(uv: vec2f) -> vec4f {
         }
     } else {
         var stroke = uniforms.d[4];
-        let base = uniforms.d[6].x * size.y;
+        let base = uniforms.d[1].x * size.y;
         if (view.w > 1.5) {
             // Above the baseline (further up) rising, below it falling.
             if (p.y > base) {
@@ -194,7 +173,7 @@ fn shade(uv: vec2f) -> vec4f {
                 let grid = uniforms.d[5];
                 color = over(color, grid.rgb, min(grid.a * 2.0, 1.0) * hairline(p.y, base, size.y));
             }
-        } else if (uniforms.d[6].y > 0.5) {
+        } else if (uniforms.d[1].y > 0.5) {
             // The area under the line, down to the plot's bottom, fainter
             // the lower on the plot (by the row alone, so that a dip in
             // the line leaves no streak under it).
@@ -251,28 +230,29 @@ pub(super) struct Palette {
     pub falling: UniformValue,
     /// A line's stroke (a tick chart's, a spread's).
     pub line: UniformValue,
+    /// The baseline's, twice as strong.
     pub grid: UniformValue,
 }
 
 impl Palette {
     /// The old chart's colors in the theme now (tracked: what reads them
     /// runs again when the theme changes): buy and sell for candles, amber
-    /// for ticks, the border at 40% for the grid.
+    /// for ticks, the grid's for a baseline.
     pub fn themed() -> Self {
         let color = |role: theme::Role| UniformValue::from(nsh_core::element::color(role.get()));
         Self {
             rising: color(theme::BID),
             falling: color(theme::ASK),
             line: color(theme::WARNING),
-            grid: color(theme::BORDER.opacity(0.4)),
+            grid: color(super::view::GRID),
         }
     }
 }
 
 /// The program's uniform `d` for tile `tile` of `scene` in `palette`'s
-/// colors, with the grid drawn or not.
-pub(super) fn uniforms(scene: &Scene, tile: &Tile, grid: bool, palette: &Palette) -> UniformValue {
-    // How it is drawn, and how else within that (`d[6].y`).
+/// colors.
+pub(super) fn uniforms(scene: &Scene, tile: &Tile, palette: &Palette) -> UniformValue {
+    // How it is drawn, and how else within that (`d[1].y`).
     let (mode, look) = match scene.mode {
         Mode::Candles => (0.0, 0.0),
         Mode::Hollow => (0.0, 1.0),
@@ -284,20 +264,14 @@ pub(super) fn uniforms(scene: &Scene, tile: &Tile, grid: bool, palette: &Palette
     };
     // As far off the plot as the scene draws a price at most.
     let baseline = scene.prices.fraction(scene.baseline).clamp(-64.0, 64.0) as f32;
-    let (columns, rows) = if grid {
-        (GRID_COLUMNS, GRID_ROWS)
-    } else {
-        (0.0, 0.0)
-    };
     let mut slots: Vec<UniformValue> = Vec::with_capacity(HEAD + tile.values.len().div_ceil(4));
     slots.push([tile.first, tile.per, tile.count as f32, mode].into());
-    slots.push([tile.left, scene.width, columns, rows].into());
+    slots.push([baseline, look, 0.0, 0.0].into());
     slots.extend([
         palette.rising.clone(),
         palette.falling.clone(),
         palette.line.clone(),
         palette.grid.clone(),
-        [baseline, look, 0.0, 0.0].into(),
     ]);
     debug_assert_eq!(slots.len(), HEAD);
     slots.extend(tile.values.chunks(4).map(|chunk| {
