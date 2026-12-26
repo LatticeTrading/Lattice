@@ -30,6 +30,9 @@
 //! becomes a [`Catalog`]: its active, routable markets as selections
 //! ([`MarketSelection::from_catalog`]), each once. One that lists the
 //! markets already held changes nothing.
+//!
+//! A catalog is kept for the app's next run, as its selections. One kept no
+//! longer ago than the request's interval is not asked for at the launch.
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
@@ -39,7 +42,7 @@ use super::{
     Availability, Capabilities, Ferris, MarketSelection, MarketType, Operation, Product, Venue,
     protocol::{described, params_label},
 };
-use crate::data::net::{ApiError, QuerySpec, Subject, canonical_json};
+use crate::data::net::{ApiError, Kept, QuerySpec, Subject, canonical_json};
 
 /// How long a catalog is fresh for whoever offers its markets, and how often
 /// it is refetched meanwhile; and how soon one that failed is asked again,
@@ -108,6 +111,18 @@ impl Ferris {
             detail: described(["Market catalog".to_owned(), params_label(&scope.params)]),
         })
         .keep_equal()
+        .kept_on(
+            &self.shelf,
+            self.shelved(&scope.key),
+            Kept {
+                write,
+                read,
+                make: |markets| Catalog {
+                    markets: markets.into_iter().map(Rc::new).collect(),
+                },
+                for_its_interval: true,
+            },
+        )
     }
 
     /// The same request while the catalog is only kept, the `place`th of
@@ -264,6 +279,24 @@ pub(crate) fn parse(payload: &Value, exchange: &str) -> Result<Catalog, ApiError
     })
 }
 
+/// `catalog` as it is kept for the next run: its selections, in order.
+fn write(catalog: &Catalog) -> Option<Vec<u8>> {
+    let markets = catalog.markets.iter().map(|market| &market.selection);
+    serde_json::to_vec(&markets.collect::<Vec<_>>()).ok()
+}
+
+/// The markets [`write`] kept, those that can be streamed.
+fn read(bytes: &[u8]) -> Option<Vec<CatalogMarket>> {
+    let rows: Vec<Value> = serde_json::from_slice(bytes).ok()?;
+    let markets = rows.iter().filter_map(MarketSelection::from_value);
+    Some(
+        markets
+            .filter(MarketSelection::is_routable)
+            .map(CatalogMarket::new)
+            .collect(),
+    )
+}
+
 /// The markets of `catalogs` (one exchange's scopes) as one list, each
 /// once, in the old app's order: base, quote, type, detail, venue symbol.
 pub fn merge<'a>(
@@ -330,5 +363,57 @@ impl SymbolQuery {
         } else {
             85
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_catalog_kept_for_the_next_run_reads_as_the_one_it_was() {
+        let row = |base: &str, kind: &str, more: Value| {
+            let mut row = json!({
+                "symbol": format!("{base}/USDT:USDT"), "base": base, "quote": "USDT",
+                "settle": "USDT", "type": kind, "active": true, "marketId": base,
+                "info": { "exchangeSymbol": format!("{base}USDT") },
+            });
+            for (name, value) in more.as_object().unwrap() {
+                row[name] = value.clone();
+            }
+            row
+        };
+        let rows = json!([
+            row(
+                "eth",
+                "perp",
+                json!({ "dex": "xyz", "contractType": "linear" })
+            ),
+            row("BTC", "perp", json!({})),
+            row(
+                "BTC",
+                "spot",
+                json!({ "symbol": "BTC/USDT", "settle": null })
+            ),
+            row(
+                "SOL",
+                "future",
+                json!({
+                    "symbol": "SOL/USDT:USDT-270326", "expiryDatetime": "2027-03-26T08:00:00Z",
+                })
+            ),
+        ]);
+        for exchange in ["bybit", "hyperliquid", "kucoin"] {
+            let catalog = parse(&rows, exchange).unwrap();
+            assert!(catalog.markets.len() >= 3, "{exchange}");
+            let kept = read(&write(&catalog).unwrap()).unwrap();
+            // In the same order, found and told apart by the same words.
+            assert_eq!(kept.len(), catalog.markets.len());
+            for (kept, market) in kept.iter().zip(&catalog.markets) {
+                assert_eq!(format!("{kept:?}"), format!("{market:?}"));
+            }
+        }
+        assert!(read(b"[{\"exchange\": 5}]").is_some_and(|markets| markets.is_empty()));
+        assert!(read(b"[{").is_none());
     }
 }

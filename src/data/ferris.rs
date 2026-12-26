@@ -110,7 +110,7 @@ pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
-    ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket,
+    ApiError, FeedHubs, HttpClient, HttpOptions, Queries, QuerySpec, Request, SharedSocket, Shelf,
     SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, Turns,
 };
 
@@ -237,6 +237,9 @@ pub struct Ferris {
     catching_up: Rc<Turns>,
     /// What candles older than a chart's oldest are asked for by.
     history: Rc<candles::History>,
+    /// What the app's next run may show again: the capabilities, the market
+    /// catalogs and closed candles, nothing else.
+    shelf: Shelf,
 }
 
 impl Ferris {
@@ -278,11 +281,18 @@ impl Ferris {
             feeds: FeedHubs::default(),
             catching_up: Rc::default(),
             history: Rc::default(),
+            shelf: Shelf::open(),
         })
     }
 
     pub fn config(&self) -> &FerrisConfig {
         &self.config
+    }
+
+    /// What `key` goes by on the shelf: another server's answers are not
+    /// this one's.
+    fn shelved(&self, key: &str) -> String {
+        format!("{} {key}", self.http.origin())
     }
 
     /// The HTTP client, for an endpoint without an [`Operation`].

@@ -19,7 +19,9 @@
 //! ([`indicators::legend`]) and in their panes
 //! ([`indicators::pane_legends`]) and, while the toolbar is closed and the plot
 //! is all of the chart, the badge that opens it
-//! ([`drawings::toolbar_badge`]).
+//! ([`drawings::toolbar_badge`]). While the plot shows the app's last run's
+//! candles it is dimmed, and a note over it says that they are not live
+//! ([`not_live`]).
 
 use std::rc::Rc;
 
@@ -29,7 +31,7 @@ use super::{
     ChartSettings, badges,
     drawings::{self, Editor},
     fast, indicators,
-    session::ChartSession,
+    session::{ChartSession, Status},
     settings::Interval,
     style, timeframe,
 };
@@ -107,10 +109,17 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .min_w(px(0.0))
         .relative()
         .flex_col()
-        .child(paned_view(&session.plot, look, over, {
-            let tab = tab.clone();
-            move |pane, share| indicators::resize(&tab, pane, share)
-        }))
+        .child(
+            paned_view(&session.plot, look, over, {
+                let tab = tab.clone();
+                move |pane, share| indicators::resize(&tab, pane, share)
+            })
+            .style_when(
+                move || status.get().not_live().is_some(),
+                |s| s.opacity(DIMMED),
+            ),
+        )
+        .child(not_live(status))
         .child(indicators::legend(session, tab, pick))
         .child(indicators::pane_legends(session, tab, pick))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
@@ -137,6 +146,39 @@ fn heading(settings: &ChartSettings) -> String {
         market.symbol,
         exchanges::display_name(&market.exchange)
     )
+}
+
+/// How opaque the plot is while none of its bars is the market now.
+const DIMMED: f32 = 0.45;
+
+/// The note over the dimmed plot that its bars are the app's last run's
+/// ([`Status::not_live`](super::session::Status::not_live)), above the time
+/// axis, where nothing else is written.
+fn not_live(status: Signal<Status>) -> View {
+    let note = move || status.get().not_live();
+    view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(40.0))
+        .items_center()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .style_when(move || note().is_none(), |s| s.hidden())
+        .child(
+            view()
+                .px(px(10.0))
+                .py(px(4.0))
+                .bg(theme::SURFACE)
+                .border_1()
+                .border_color(theme::WARNING)
+                .child(
+                    text(move || note().unwrap_or_default())
+                        .test_id("chart-not-live")
+                        .number_of_lines(1)
+                        .text_size(px(12.0))
+                        .text_color(theme::WARNING),
+                ),
+        )
 }
 
 /// "Loading older candles..." under the header and the indicators' rows

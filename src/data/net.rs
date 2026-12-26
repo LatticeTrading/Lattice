@@ -20,6 +20,9 @@
 //! - [`FeedHub`]: shared live feeds, one per key (a market's trades),
 //!   started by the first lease and ended by the last; [`FeedHubs`] holds
 //!   one hub per feed type.
+//! - [`Shelf`]: what may be shown again at the next launch, kept on disk (in
+//!   the browser's cache on the web): never anything that could be taken for
+//!   the market as it is now.
 //! - [`RateBudget`]: what an API lets one client ask of it in a window of
 //!   time, spent before each request of an API the app asks directly (an
 //!   exchange's own), so the user's limit there is kept by the user's app.
@@ -49,6 +52,7 @@ mod json;
 mod lanes;
 mod pace;
 mod query;
+mod shelf;
 mod socket;
 mod status;
 mod task;
@@ -62,7 +66,8 @@ pub use http::{ErrorDecoder, HttpClient, HttpOptions, Request};
 pub use json::{Figure, canonical_json};
 pub(crate) use lanes::Lanes;
 pub(crate) use pace::{Turns, backoff};
-pub use query::{Queries, QuerySpec, QueryState, Watch, WeakQueries};
+pub use query::{Kept, Queries, QuerySpec, QueryState, Watch, WeakQueries};
+pub use shelf::{Keep, Shelf};
 #[cfg(test)]
 pub(crate) use socket::ScriptedSocket;
 pub use socket::{

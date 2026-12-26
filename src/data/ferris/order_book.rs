@@ -47,8 +47,8 @@ use self::{
     delay::Delay,
 };
 use super::{
-    Availability, BookChanges, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey,
-    MarketSelection, Operation, Requirement, RestTarget, Venue,
+    BookChanges, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation,
+    Requirement, RestTarget, Venue,
 };
 use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase};
 
@@ -631,13 +631,9 @@ async fn snapshot(
     native: bool,
     label: &str,
 ) -> Snapshot {
-    if let Ok(capabilities) = ferris.capabilities().await
-        && Requirement::snapshot(Operation::FetchOrderBook).availability(
-            &capabilities,
-            &market.exchange,
-            market.kind.product(),
-        ) == Availability::Unsupported
-    {
+    let book = Requirement::snapshot(Operation::FetchOrderBook);
+    let refused = ferris.refuses(book, &market.exchange, market.kind.product());
+    if refused.await {
         return Snapshot::None;
     }
     let Ok(RestTarget {

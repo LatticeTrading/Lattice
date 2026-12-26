@@ -44,10 +44,17 @@
 //! seconds, backing off, and at once when the stream comes back. Only an
 //! exchange that publishes no history is not asked again.
 //!
+//! The closed bars are kept for the app's next run ([`last_run`]), whose
+//! first history they shorten to what came since. Until it arrives they are
+//! only there to be drawn as what they are ([`CandleFeed::with_shown`],
+//! [`CandleFeed::of_last_run`]): [`CandleFeed::with_candles`], which every
+//! other reader takes for the market's, does not give them.
+//!
 //! Each lease's `on_change` hears every change; it runs in the socket's
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
 
+mod last_run;
 mod older;
 
 use std::{
@@ -62,10 +69,10 @@ use serde_json::{Value, json};
 pub(super) use self::older::History;
 use self::older::{Older, Want, pursue};
 use super::{
-    Availability, Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation,
-    Requirement, RestTarget, Venue,
+    Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation, Requirement,
+    RestTarget, Venue,
 };
-use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase, backoff};
+use crate::data::net::{ApiError, FeedLease, FeedNode, Keep, TaskHandle, TopicPhase, backoff};
 
 /// The bars a feed keeps (the old chart's and cache's bound).
 pub const MAX_CANDLES: usize = 25_000;
@@ -275,6 +282,9 @@ struct State {
     recent: Option<f64>,
     /// The rest of the lookback is still to come, between these.
     rest: Option<(f64, f64)>,
+    /// The app's last run's bars, until the first history says whether they
+    /// are the same series.
+    last_run: Vec<Candle>,
     /// The bars that opened from here on may be missing or lack their last
     /// prints: when the newest one opened as the stream was cut, or as its
     /// history was asked for.
@@ -288,6 +298,65 @@ struct State {
 }
 
 impl State {
+    /// Sets out for the first history at `now` (Unix seconds), `lookback`
+    /// bars `step` long, given the `last_run`'s: the newest bars, or only
+    /// those since the last run's when they are fewer, then the rest.
+    fn begin(&mut self, last_run: Vec<Candle>, now: f64, step: f64, lookback: u32) {
+        let back = |bars: u32| now - step * f64::from(bars);
+        let (oldest, newest) = (back(lookback), back(lookback.min(RECENT)));
+        let since = last_run.last().map_or(newest, |last| {
+            newest.max(last.time - step * f64::from(last_run::OVERLAP))
+        });
+        self.recent = Some(since);
+        self.rest = (oldest < since).then_some((oldest, since - 1.0));
+        self.last_run = last_run;
+    }
+
+    /// The first history's newest `bars`, asked for from `since` on, are
+    /// there: the last run's before them are kept if they are the same
+    /// series, and let go if not.
+    fn join(&mut self, since: f64, bars: &[Candle], step: f64) {
+        let mut older = std::mem::take(&mut self.last_run);
+        let Some(last) = older.last().map(|bar| bar.time) else {
+            return;
+        };
+        let joins = last_run::joins(&older, bars);
+        // The API's say of every bar asked for, and of one it leaves out.
+        older.truncate(older.partition_point(|bar| bar.time < since));
+        if let Some(first) = older.first().map(|bar| bar.time).filter(|_| joins) {
+            self.rest = self
+                .rest
+                .map(|(oldest, _)| (oldest, first - 1.0))
+                .filter(|(oldest, until)| until - oldest >= step);
+            self.fill(older, false);
+        }
+        // A view was looking at the last run's.
+        let before = self.candles.partition_point(|bar| bar.time <= last);
+        self.appended = (self.candles.len() - before) as u64;
+    }
+
+    /// Whether the last run's bars are what there is to see: until the first
+    /// history, unless that failed and there are live ones.
+    fn shows_last_run(&self) -> bool {
+        !self.last_run.is_empty() && (self.candles.is_empty() || !self.history_failed)
+    }
+
+    /// The newest bars, `most` at most, that had closed by `now` (Unix
+    /// seconds) and lack nothing; none before the first history. The newest
+    /// of all is not among them, whatever its time: this machine's clock may
+    /// be ahead of the venue's, and only a later bar says that it closed.
+    fn closed(&self, now: f64, step: f64, most: usize) -> &[Candle] {
+        if !self.wanted || self.loading || self.recent.is_some() {
+            return &[];
+        }
+        let doubt = self.open.unwrap_or(f64::INFINITY);
+        let end = self
+            .candles
+            .partition_point(|bar| bar.time < doubt && bar.time + step <= now);
+        let end = end.min(self.candles.len().saturating_sub(1));
+        &self.candles[end.saturating_sub(most)..end]
+    }
+
     /// The stream was cut: what comes after the newest bar is not heard.
     fn cut(&mut self) {
         self.streaming = false;
@@ -358,8 +427,13 @@ impl State {
                 // Cut since it was asked: what it brings may be older than
                 // what the stream said last, and what is in doubt stays so.
                 let current = asked.cuts == self.cuts;
+                let since = self.recent.take();
+                let joining = since.filter(|_| !self.last_run.is_empty());
+                let said = joining.map(|since| (since, bars.clone()));
                 self.fill(bars, current);
-                self.recent = None;
+                if let Some((since, bars)) = said {
+                    self.join(since, &bars, step);
+                }
                 self.loading = false;
                 self.history_failed = false;
                 if !current {
@@ -469,6 +543,8 @@ struct Bars {
     work: Cell<Work>,
     /// How far back each lease wants its bars.
     wants: RefCell<Vec<Weak<Cell<f64>>>>,
+    /// The task that reads what the last run kept.
+    recalling: RefCell<Option<TaskHandle>>,
 }
 
 /// What the task that asks for what a feed lacks is at.
@@ -493,7 +569,18 @@ impl Bars {
             asking: RefCell::new(None),
             work: Cell::new(Work::Idle),
             wants: RefCell::default(),
+            recalling: RefCell::new(None),
         }
+    }
+
+    /// What its bars go by on the shelf.
+    fn shelved(&self) -> String {
+        let name = format!(
+            "candles {} {}",
+            self.timeframe.as_str(),
+            self.market.identity().as_str()
+        );
+        self.ferris.shelved(&name)
     }
 
     fn label(&self) -> String {
@@ -553,8 +640,9 @@ fn now_secs() -> f64 {
 }
 
 /// Asks for `feed`'s history, unless a lease before this one did: the
-/// newest bars, then the rest of the lookback before them. Run after the
-/// feed has subscribed, so the bar forming meanwhile is not lost.
+/// newest bars, then the rest of the lookback before them, less what the
+/// app's last run kept. Run after the feed has subscribed, so the bar
+/// forming meanwhile is not lost.
 fn history(feed: &Rc<Feed>) {
     let bars = feed.state();
     {
@@ -562,15 +650,47 @@ fn history(feed: &Rc<Feed>) {
         if std::mem::replace(&mut state.wanted, true) {
             return;
         }
-        let step = bars.timeframe.seconds();
-        let lookback = bars.timeframe.lookback();
-        let now = now_secs();
-        let recent = now - step * f64::from(lookback.min(RECENT));
         state.loading = true;
-        state.recent = Some(recent);
-        state.rest = (lookback > RECENT).then(|| (now - step * f64::from(lookback), recent - 1.0));
     }
-    catch_up(feed);
+    let (step, lookback) = (bars.timeframe.seconds(), bars.timeframe.lookback());
+    let (shelf, name) = (bars.ferris.shelf.clone(), bars.shelved());
+    let weak = Rc::downgrade(feed);
+    let recalling = TaskHandle::spawn(async move {
+        let oldest = now_secs() - step * f64::from(lookback);
+        let kept = shelf.read(&name, move |kept_at_ms, bytes| {
+            last_run::read(bytes, kept_at_ms / 1_000.0, oldest, step)
+        });
+        let kept = kept.await.unwrap_or_default();
+        let Some(feed) = weak.upgrade() else {
+            return;
+        };
+        let draws = !kept.is_empty();
+        let mut state = feed.state().state.borrow_mut();
+        state.begin(kept, now_secs(), step, lookback);
+        drop(state);
+        catch_up(&feed);
+        if draws {
+            feed.notify();
+        }
+    });
+    *bars.recalling.borrow_mut() = Some(recalling);
+}
+
+/// Has `feed`'s closed bars kept for the app's next run, as they are when
+/// the shelf is written.
+fn keep(feed: &Rc<Feed>) {
+    let bars = feed.state();
+    let weak = Rc::downgrade(feed);
+    bars.ferris.shelf.keep(bars.shelved(), move || {
+        let feed = weak.upgrade()?;
+        let (state, timeframe) = (feed.state().state.borrow(), feed.state().timeframe);
+        let most = timeframe.lookback() as usize;
+        let closed = state.closed(now_secs(), timeframe.seconds(), most);
+        (!closed.is_empty()).then(|| Keep {
+            at_ms: unix_ms(),
+            bytes: last_run::write(closed),
+        })
+    });
 }
 
 /// Asks for what `feed` lacks until it has it ([`State::lack`]), unless a
@@ -647,11 +767,17 @@ fn catch_up(feed: &Rc<Feed>) {
                 }
                 let wait = fetched.missing.map(|missing| {
                     failures += 1;
-                    state.denied |= matches!(missing, Missing::Denied);
+                    if matches!(missing, Missing::Denied) {
+                        state.denied = true;
+                        state.last_run.clear();
+                    }
                     missing.wait(failures, state.streaming)
                 });
                 (wait, state.lack(now_secs(), step).is_none())
             };
+            if wait.is_none() {
+                keep(&feed);
+            }
             if done {
                 bars.work.set(Work::Idle);
             } else if wait.is_some() {
@@ -693,8 +819,9 @@ fn resume(feed: &Rc<Feed>) {
 
 /// Takes in a live frame's bars.
 fn receive(feed: &Rc<Feed>, payload: &Value) {
-    let (changed, first) = {
+    let (changed, first, closed) = {
         let mut state = feed.state().state.borrow_mut();
+        let appended = state.appended;
         // Live data says the topic streams.
         let mut changed = std::mem::replace(&mut state.failed, false);
         let bars = decode(payload);
@@ -702,8 +829,12 @@ fn receive(feed: &Rc<Feed>, payload: &Value) {
         for candle in bars {
             changed |= state.upsert(candle);
         }
-        (changed, first)
+        (changed, first, state.wanted && state.appended != appended)
     };
+    // A bar began, so the one before it closed.
+    if closed {
+        keep(feed);
+    }
     // The first bar since a cut says whether there is a hole before it.
     if first {
         resume(feed);
@@ -863,13 +994,9 @@ async fn fetch(
     until: f64,
     label: &str,
 ) -> Result<Vec<Candle>, Missing> {
-    if let Ok(capabilities) = ferris.capabilities().await
-        && Requirement::snapshot(Operation::FetchOhlcv).availability(
-            &capabilities,
-            &market.exchange,
-            market.kind.product(),
-        ) == Availability::Unsupported
-    {
+    let candles = Requirement::snapshot(Operation::FetchOhlcv);
+    let refused = ferris.refuses(candles, &market.exchange, market.kind.product());
+    if refused.await {
         return Err(Missing::Denied);
     }
     let RestTarget {
@@ -970,10 +1097,33 @@ impl CandleFeed {
         f(&self.state().candles)
     }
 
+    /// The bars to draw, oldest first: [`Self::with_candles`]'s, or the app's
+    /// last run's while they are all there is ([`Self::of_last_run`]).
+    pub fn with_shown<R>(&self, f: impl FnOnce(&[Candle]) -> R) -> R {
+        let state = self.state();
+        f(if state.shows_last_run() {
+            &state.last_run
+        } else {
+            &state.candles
+        })
+    }
+
+    /// The bars to draw are the app's last run's, which closed before it
+    /// ended: nothing of them is the market now, and whoever draws them says
+    /// so.
+    pub fn of_last_run(&self) -> bool {
+        self.state().shows_last_run()
+    }
+
     /// How many bars were ever added after the newest: what a view looking
     /// at older bars moves by to stay on them.
     pub fn appended(&self) -> u64 {
-        self.state().appended
+        let state = self.state();
+        if state.shows_last_run() {
+            0
+        } else {
+            state.appended
+        }
     }
 
     /// Waiting for its first history.

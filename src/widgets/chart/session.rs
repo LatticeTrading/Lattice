@@ -52,11 +52,25 @@ pub(super) enum Status {
     LiveOnly,
     LiveMeanwhile,
     CatchingUp,
+    LastRun,
+    LastRunOnly,
     WaitingForTicks,
     Unavailable,
 }
 
 impl Status {
+    /// What the chart says over its bars while none of them is the market
+    /// now; nothing otherwise.
+    pub fn not_live(self) -> Option<&'static str> {
+        match self {
+            Self::LastRun => Some("NOT LIVE · candles from last time, loading new ones..."),
+            Self::LastRunOnly => {
+                Some("NOT LIVE · candles from last time, trying to load new ones...")
+            }
+            _ => None,
+        }
+    }
+
     /// What it says (the old chart's messages), nothing while all is well.
     pub fn text(self) -> &'static str {
         match self {
@@ -68,6 +82,8 @@ impl Status {
             Self::LiveOnly => "Showing live candles; historical candles unavailable",
             Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
             Self::CatchingUp => "Loading the candles missed while disconnected...",
+            // The view says these where they cannot be missed ([`Self::not_live`]).
+            Self::LastRun | Self::LastRunOnly => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -216,11 +232,17 @@ impl Source {
         }
     }
 
+    /// Its bars are the app's last run's: none of them is the market now.
+    fn of_last_run(&self) -> bool {
+        self.candles().is_some_and(CandleFeed::of_last_run)
+    }
+
     /// Its bars, oldest first.
     fn with_bars<R>(&self, f: impl FnOnce(&[Candle]) -> R) -> R {
         match self {
-            Self::Candles(feed, _) => feed.with_candles(f),
-            Self::Fast(fast, _) => fast.with_bars(f),
+            Self::Fast(fast, _) if !self.of_last_run() => fast.with_bars(f),
+            Self::Candles(feed, _) => feed.with_shown(f),
+            Self::Fast(fast, _) => fast.candles().with_shown(f),
             Self::Ticks(ticks) => f(&ticks.bars.borrow()),
         }
     }
@@ -253,7 +275,11 @@ impl Source {
             };
         };
         if !empty {
-            return if feed.history_denied() {
+            return if feed.of_last_run() && feed.history_failed() {
+                Status::LastRunOnly
+            } else if feed.of_last_run() {
+                Status::LastRun
+            } else if feed.history_denied() {
                 Status::LiveOnly
             } else if feed.history_failed() {
                 Status::LiveMeanwhile
@@ -426,6 +452,11 @@ impl ChartSession {
                         );
                         // Each pane shows what fits its indicator there.
                         let (held, scene) = frame;
+                        let scene = if source.of_last_run() {
+                            scene.without_newest()
+                        } else {
+                            scene
+                        };
                         let scales = indicators::scales(&computed.0, &scene);
                         let frame = (held, plot.paned(scene, scales));
                         (frame, fresh, source.status(bars.is_empty()))
