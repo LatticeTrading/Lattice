@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nsh_core::{prelude::*, time::Clock};
+use nsh_core::{platform::Lifecycle, prelude::*, time::Clock};
 use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
@@ -1249,6 +1249,48 @@ fn prices_heard_between_reports_move_the_rows_and_what_they_come_to() {
     exchange.quote("BTC", "62999.5", "63000.5");
     app.wait_for("id:positions-table >> text:$630.00").unwrap();
     assert!(says(&app, "positions-total-value", "$630.00"));
+}
+
+#[test]
+fn rows_nobody_can_see_wait_and_are_at_the_price_of_now_when_the_window_is_back() {
+    let exchange = Exchange::new();
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    let Bench {
+        mut app, exchange, ..
+    } = start_on(
+        nsh_testing::windowed_root::<Own>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    app.wait_for("$610.00").unwrap();
+    let followed = [asset("activeAssetCtx", "BTC"), asset("bbo", "BTC")];
+    eventually("the price being followed", || {
+        exchange.subscribed() == followed
+    });
+    exchange.quote("BTC", "61999.5", "62000.5");
+    app.wait_for("id:positions-table >> text:$620.00").unwrap();
+
+    app.set_environment("the window is minimized", |env| {
+        env.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    app.wait(Duration::from_secs(3)).unwrap();
+    exchange.quote("BTC", "58999.5", "59000.5");
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(says(&app, "positions-table", "$620.00"), "no row is made");
+
+    // Back: the price heard meanwhile, though the exchange says nothing
+    // more and was asked for nothing again.
+    exchange.hush(true);
+    app.set_environment("the window is back", |env| {
+        env.lifecycle = Lifecycle::Active;
+    })
+    .unwrap();
+    app.wait_for("id:positions-table >> text:$590.00").unwrap();
+    assert!(says(&app, "positions-total-pnl", "-$10.00"));
+    assert_eq!(exchange.subscribed(), followed);
 }
 
 #[test]

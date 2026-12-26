@@ -14,7 +14,8 @@
 //! - What it reads while an account is connected: the account's perpetuals
 //!   account (the portfolio's request, shared with every widget that
 //!   watches the address), its open orders, what the exchange trades, and,
-//!   only while the widget shows, the market's price, followed live where
+//!   only while the widget's tab is the one shown (whether or not the
+//!   window can be seen), the market's price, followed live where
 //!   something prices the exchange ([`Prices`](crate::data::Prices)).
 //! - While it trades for an account it follows that account live
 //!   ([`Trading::follow`](crate::data::Trading::follow)): the exchange's

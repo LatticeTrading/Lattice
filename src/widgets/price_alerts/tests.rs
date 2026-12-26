@@ -8,7 +8,7 @@ use std::{
 };
 
 use nsh_core::{
-    platform::{Idiom, Os},
+    platform::{Idiom, Lifecycle, Os},
     prelude::*,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
@@ -918,8 +918,14 @@ fn an_alert_is_set_fires_into_the_notification_center_and_is_paused_and_deleted(
     // Back under it: armed again. Over it again: told again.
     PRICE.store(60_000, Ordering::Relaxed);
     app.wait_for("ARMED").unwrap();
+    // The window is minimized meanwhile: it is told all the same, and only
+    // the widget's line waits until somebody can see it.
+    app.set_environment("the window is minimized", |env| {
+        env.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    app.wait(Duration::from_secs(3)).unwrap();
     PRICE.store(61_500, Ordering::Relaxed);
-    app.wait_for("TRIGGERED").unwrap();
     app.wait_until("the second notification", WAIT, |screen| {
         screen
             .texts()
@@ -927,6 +933,12 @@ fn an_alert_is_set_fires_into_the_notification_center_and_is_paused_and_deleted(
             .any(|text| text.starts_with("told 2:"))
     })
     .unwrap();
+    assert!(app.shows("ARMED"));
+    app.set_environment("the window is back", |env| {
+        env.lifecycle = Lifecycle::Active;
+    })
+    .unwrap();
+    app.wait_for("TRIGGERED").unwrap();
 
     // A narrow pane keeps the line's cells whole and in it.
     app.set_viewport(Size::new(px(320.0), px(500.0))).unwrap();

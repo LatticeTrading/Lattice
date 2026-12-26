@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nsh_core::{prelude::*, time::Clock};
+use nsh_core::{platform::Lifecycle, prelude::*, time::Clock};
 use nsh_testing::{Headless, WAIT};
 use serde_json::{Value, json};
 
@@ -1175,6 +1175,13 @@ fn a_position_that_crosses_into_a_tighter_band_is_told_once() {
          liquidation 50000.0. Inside the danger band (7.5%).",
     );
     assert!(says(&app, "risk-monitor-table", "DANGER"));
+    // The window is minimized from here on: what is told does not depend on
+    // anybody looking.
+    app.set_environment("the window is minimized", |env| {
+        env.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    app.wait(Duration::from_secs(3)).unwrap();
     // Back out to the warning band is no crossing into a tighter one.
     exchange.mark("BTC", "55000.0");
     away(&mut app, "9.09%");

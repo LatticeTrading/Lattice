@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::{element::create_root, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{
     risk::{Band, Health, Thresholds, Tracker, distance, health},
@@ -346,30 +346,36 @@ impl RiskSession {
         // hidden too: what crossed is told once, shown or not.
         let tracker: Rc<RefCell<Tracker<Rc<str>>>> = Rc::default();
 
-        // The prices are followed and the figures made while the widget
-        // shows, and while it notifies whether it shows or not. A hidden
-        // widget that tells nobody keeps its reports and makes nothing.
-        let live = computed(move || scope.is_visible() || notifies.get());
+        let marks: Rc<RefCell<Heard>> = Rc::default();
+        // A price was heard since the figures were made. The first one wakes
+        // the effect below, which makes them again a moment later however
+        // many more are heard before.
+        let stale = Rc::new(Cell::new(false));
+        let wake = signal(0_u64);
+        let heard: Rc<dyn Fn()> = {
+            let (stale, wakes) = (stale.clone(), Cell::new(0_u64));
+            Rc::new(move || {
+                if !stale.replace(true) {
+                    wakes.set(wakes.get().wrapping_add(1));
+                    wake.try_set(wakes.get());
+                }
+            })
+        };
+        // The figures are made while the widget shows, and while it notifies
+        // whether it shows or not. The prices are followed then, and while
+        // only the window is out of sight: back in sight, the distances are
+        // those of now. A widget on another tab that tells nobody keeps its
+        // reports and nothing else.
+        {
+            let marks = marks.clone();
+            scope.run_while(
+                move || scope.is_open() || notifies.get(),
+                move || follow_prices(&prices, reports, pricing, &marks, &heard),
+            );
+        }
         let work = {
             let portfolio = portfolio.clone();
             move || {
-                let marks: Rc<RefCell<Heard>> = Rc::default();
-                // A price was heard since the figures were made. The first
-                // one wakes the effect below, which makes them again a
-                // moment later however many more are heard before.
-                let stale = Rc::new(Cell::new(false));
-                let wake = signal(0_u64);
-                let heard: Rc<dyn Fn()> = {
-                    let (stale, wakes) = (stale.clone(), Cell::new(0_u64));
-                    Rc::new(move || {
-                        if !stale.replace(true) {
-                            wakes.set(wakes.get().wrapping_add(1));
-                            wake.try_set(wakes.get());
-                        }
-                    })
-                };
-                follow_prices(&prices, reports, pricing, &marks, &heard);
-
                 // What was last shown, so that a price that moves no
                 // figure sets nothing.
                 let last: RefCell<Option<Rc<Board>>> = RefCell::new(None);
@@ -433,6 +439,7 @@ impl RiskSession {
                 }
                 // And so do the prices heard since, a few times a second
                 // at most.
+                let stale = stale.clone();
                 effect(move || {
                     wake.get();
                     if stale.get() {
@@ -445,13 +452,7 @@ impl RiskSession {
                 });
             }
         };
-        effect(move || {
-            if live.get() {
-                let (running, ()) = create_root(|| ());
-                cleanup(move || running.dispose());
-                untracked(|| running.run(&work));
-            }
-        });
+        scope.run_while(move || scope.is_visible() || notifies.get(), work);
 
         Self {
             portfolio,
