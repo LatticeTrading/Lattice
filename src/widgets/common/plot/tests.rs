@@ -3,7 +3,7 @@ use nsh_core::shader::{ShaderLayer, UniformValue};
 use super::{
     panes::{self, Pane, Scale, Strip},
     roll::Roll,
-    scene::{Mode, Scene},
+    scene::{Mode, Onto, Scene},
     shader::{self, Palette},
     timeline::Timeline,
     view::grid_line,
@@ -246,7 +246,13 @@ impl Looking {
             .roll
             .map_or_else(|| Roll::new(&look), |roll| roll.followed(&look));
         self.roll = Some(roll);
-        Scene::build_on(bars, None, view, mode, (500.0, 300.0), roll, |_, _, _| None)
+        let onto = Onto {
+            size: (500.0, 300.0),
+            pixels: 300.0,
+            roll,
+            shown: None,
+        };
+        Scene::build_on(bars, None, view, mode, onto, |_, _, _| None)
     }
 }
 
@@ -434,6 +440,77 @@ fn a_zoom_or_another_series_draws_the_tiles_where_they_are() {
     let away = held_prices(66.0).panned(1_500.0, 2_000);
     let away = plot.show(&bars, 0, &away, Mode::Candles);
     assert!(places(&away).iter().all(|place| stay.contains(place)));
+}
+
+#[test]
+fn a_pan_keeps_a_range_that_is_within_half_a_pixel_until_it_rests() {
+    use nsh_core::element::{Runtime, create_root};
+    // Highs that climb so slowly that a bar moves the fitted range by a
+    // tenth of a pixel, down from bar 1,000 to one that stands out.
+    let mut bars = series(2_000);
+    for (at, bar) in bars.iter_mut().enumerate() {
+        let high = 100.0 + at as f64 * 0.0167;
+        *bar = candle(at as f64 * 60.0, 60.0, high, 50.0, 60.0);
+    }
+    bars[1_000].high = 200.0;
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, ()) = create_root(|| {
+        let plot = super::Plot::new(Mode::Candles, 100.0);
+        plot.size.set((500.0, 300.0));
+        let draw = || {
+            let (held, scene) = plot.frame(&bars, 0, Mode::Candles);
+            let said = (scene.prices, scene.fit, plot.held.get());
+            plot.show(held, scene);
+            said
+        };
+        let pan = |pan: f64| {
+            plot.move_view(|view, bars| view.panned(pan, bars));
+            draw()
+        };
+        let (first, fit, held) = draw();
+        assert!(first == fit && !held);
+        // Bar by bar: as it shows while that is within half a pixel of what
+        // fits, never further, and another range only then.
+        let (mut shown, mut changes) = (first, 0);
+        for step in 1..=200 {
+            let (prices, fit, held) = pan(f64::from(step));
+            assert!(prices.is_near(fit, 300.0), "{step}: {prices:?} {fit:?}");
+            assert_eq!(held, prices != fit);
+            changes += u32::from(prices != shown);
+            shown = prices;
+        }
+        assert!((20..=60).contains(&changes), "{changes}");
+        // What a rested plot draws next fits exactly.
+        let (_, _, held) = pan(201.0);
+        assert!(held);
+        let (prices, fit, held) = draw();
+        assert!(prices == fit && !held);
+        // A bar that stands out is made room for at once.
+        let (prices, fit, _) = pan(950.0);
+        assert!(prices == fit && prices.high > 200.0);
+        // So is another zoom, and prices the user frees and fits again.
+        plot.move_view(|view, bars| view.zoomed(1.01, 0.5, bars));
+        let (prices, fit, _) = draw();
+        assert_eq!(prices, fit);
+        let freed = Prices {
+            low: fit.low,
+            high: fit.high + 1e-6,
+        };
+        plot.move_view(|view, _| Viewport {
+            prices: Some(freed),
+            ..view
+        });
+        let (prices, _, held) = draw();
+        assert!(prices == freed && !held);
+        plot.move_view(|view, _| Viewport {
+            prices: None,
+            ..view
+        });
+        let (prices, fit, _) = draw();
+        assert_eq!(prices, fit);
+    });
+    root.dispose();
 }
 
 #[test]
