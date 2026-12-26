@@ -95,6 +95,21 @@ pub struct Feature {
     /// A polled channel's cadence.
     #[serde(default)]
     pub poll_interval_ms: Option<u64>,
+    /// How a realtime channel's updates can be asked for (`orderbook`).
+    #[serde(default)]
+    pub update_modes: Vec<UpdateMode>,
+}
+
+/// How a realtime channel's updates come.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Everything, each time.
+    Snapshot,
+    /// Everything once, then what changed.
+    Delta,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
@@ -154,6 +169,16 @@ impl Feature {
             CapabilityState::Supported | CapabilityState::Partial => Availability::Supported,
             CapabilityState::Unknown => Availability::Unknown,
         }
+    }
+}
+
+impl ExchangeCapabilities {
+    /// Whether its order books can be asked for as changes.
+    pub fn book_changes(&self) -> bool {
+        self.features
+            .realtime
+            .get(Channel::OrderBook.as_str())
+            .is_some_and(|feature| feature.update_modes.contains(&UpdateMode::Delta))
     }
 }
 
@@ -308,10 +333,14 @@ impl Ferris {
     /// The capabilities request: shared, cached and refreshed every five
     /// minutes while watched.
     pub fn capabilities_query(&self) -> QuerySpec<Capabilities> {
-        let http = self.http.clone();
+        let (http, books) = (self.http.clone(), self.books.clone());
         QuerySpec::new("ferris:capabilities", move || {
-            let http = http.clone();
-            async move { http.get::<Capabilities>("/v1/capabilities").await }
+            let (http, books) = (http.clone(), books.clone());
+            async move {
+                let capabilities = http.get::<Capabilities>("/v1/capabilities").await?;
+                books.learn(&capabilities);
+                Ok(capabilities)
+            }
         })
         .refresh_every(REFRESH)
         .subject(Subject {

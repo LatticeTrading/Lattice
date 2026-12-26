@@ -88,14 +88,13 @@ mod venues;
 use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 
 use nsh_core::websocket::WebSocketTransport;
-
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use candles::{Candle, CandleFeed, Timeframe};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
-    Features, LiquidationSource, Product, Requirement,
+    Features, LiquidationSource, Product, Requirement, UpdateMode,
 };
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
@@ -105,7 +104,7 @@ pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
-pub use protocol::{ALL_MARKETS, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
+pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;
 pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
@@ -230,6 +229,8 @@ pub struct Ferris {
     config: Rc<FerrisConfig>,
     http: HttpClient,
     socket: SharedSocket<FerrisProtocol>,
+    /// Shared with the socket's protocol.
+    books: BookChanges,
     queries: Queries,
     feeds: FeedHubs,
     /// What the streams missed while they were cut goes out by.
@@ -258,8 +259,9 @@ impl Ferris {
                 "the Ferris WebSocket URL must be ws: or wss:",
             ));
         }
+        let books = BookChanges::default();
         let socket = SharedSocket::with_transport(
-            FerrisProtocol,
+            FerrisProtocol::new(books.clone()),
             SocketConfig::new(ws.as_str()),
             config.transport.clone().unwrap_or_else(platform_transport),
             status,
@@ -271,6 +273,7 @@ impl Ferris {
             config: Rc::new(config),
             http,
             socket,
+            books,
             queries,
             feeds: FeedHubs::default(),
             catching_up: Rc::default(),
@@ -362,6 +365,11 @@ impl Ferris {
             let (http, path) = (http.clone(), path.clone());
             async move { read(&http.get::<Value>(&path?).await?) }
         })
+    }
+
+    /// Whose books Ferris sends as changes.
+    pub(super) fn book_changes(&self) -> &BookChanges {
+        &self.books
     }
 
     /// Subscribes to a live topic on the shared socket.

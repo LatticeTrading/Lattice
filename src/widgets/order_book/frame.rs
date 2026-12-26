@@ -334,14 +334,17 @@ impl Frame {
                     _ => 0.0,
                 });
         let center_price = center.filter(|center| center.is_finite()).unwrap_or(fitted);
-        let implied = if config.grouping > 0.0 {
-            config.grouping
-        } else {
-            raw_step(&prices, center_price)
-        };
+        // Reading the step off the prices is most of a deep book's frame, so
+        // only a frame that has none held does it.
         let step = step
             .filter(|step| step.is_finite() && *step > 0.0)
-            .unwrap_or(implied);
+            .unwrap_or_else(|| {
+                if config.grouping > 0.0 {
+                    config.grouping
+                } else {
+                    raw_step(&prices, center_price)
+                }
+            });
         let anchor_price = if config.grouping > 0.0 {
             0.0
         } else {

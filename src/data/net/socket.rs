@@ -420,6 +420,15 @@ impl Subscription {
             .is_some_and(|target| target.resubscribe(&self.key))
     }
 
+    /// Says how far the topic's data is behind its source, which only its
+    /// consumer can read from it; `None`: it is not. The status shows it until
+    /// the topic's phase changes or its consumer says otherwise.
+    pub fn set_behind(&self, behind: Option<Duration>) {
+        if let Some(target) = self.target() {
+            target.set_behind(&self.key, behind);
+        }
+    }
+
     /// Keeps the subscription until the current owner (a widget) is cleaned
     /// up, instead of until this handle drops.
     pub fn release_on_cleanup(self) {
@@ -443,6 +452,7 @@ impl Drop for Subscription {
 trait Target {
     fn release(&self, key: &str, id: u64);
     fn resubscribe(&self, key: &str) -> bool;
+    fn set_behind(&self, key: &str, behind: Option<Duration>);
     fn phase(&self, key: &str) -> Option<TopicPhase>;
 }
 
@@ -558,6 +568,8 @@ struct Topic<P: SocketProtocol> {
     /// While acknowledged with no data: the key of unrouted frames on its
     /// alias scope, most likely what the server calls it.
     alias: Option<String>,
+    /// How far its data is behind, as its consumer last said.
+    behind: Option<Duration>,
 }
 
 struct Subscriber<M> {
@@ -640,6 +652,7 @@ fn set_phase<P: SocketProtocol>(topic: &mut Topic<P>, phase: TopicPhase, after: 
     topic.phase = phase;
     // A suspected alias is only evidence while the topic sits acknowledged.
     topic.alias = None;
+    topic.behind = None;
     after.status = true;
     let key = &topic.key;
     after.phases.extend(
@@ -691,6 +704,7 @@ impl<P: SocketProtocol> Core<P> {
                         last_data: None,
                         issue: None,
                         alias: None,
+                        behind: None,
                     };
                     if let Some(socket) = reaching(&mut state.link, &mut state.doubted) {
                         entry.phase = self.send_subscribe(socket, &entry.topic);
@@ -1403,6 +1417,7 @@ impl<P: SocketProtocol> Core<P> {
                 state: FeedState::Topic {
                     phase: topic.phase,
                     alias: topic.alias.clone(),
+                    behind: topic.behind,
                 },
                 held: Held::of(
                     topic
@@ -1468,6 +1483,7 @@ impl<P: SocketProtocol> Core<P> {
         } else if state.failures > 0
             || state.doubted.is_some()
             || wanted.iter().any(|topic| topic.issue.is_some())
+            || wanted.iter().any(|topic| topic.behind.is_some())
             // Subscribed, acknowledged, no data, and evidence of why.
             || !aliases.is_empty()
         {
@@ -1564,6 +1580,20 @@ impl<P: SocketProtocol> Target for Core<P> {
         }
         self.finish(after);
         true
+    }
+
+    fn set_behind(&self, key: &str, behind: Option<Duration>) {
+        let turned = {
+            let mut state = self.state.borrow_mut();
+            let Some(topic) = state.topics.get_mut(key) else {
+                return;
+            };
+            // How far is read when the panel asks; that it is, is news.
+            std::mem::replace(&mut topic.behind, behind).is_some() != behind.is_some()
+        };
+        if turned {
+            self.publish();
+        }
     }
 
     fn phase(&self, key: &str) -> Option<TopicPhase> {

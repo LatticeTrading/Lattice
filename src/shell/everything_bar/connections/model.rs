@@ -391,13 +391,27 @@ fn source_view(source: &SourceDetails, time: &dyn Fn(f64) -> String) -> SourceVi
 /// How a feed is doing. `available` is whether its source can deliver.
 fn row_state(feed: &Feed, available: bool, now_ms: f64) -> RowState {
     match &feed.state {
-        FeedState::Topic { phase, alias } => {
+        FeedState::Topic {
+            phase,
+            alias,
+            behind,
+        } => {
             let (severity, label, note) = match phase {
                 TopicPhase::Failed => (Severity::Error, "Feed error", None),
                 TopicPhase::Silent => (Severity::Warning, "Not answering", None),
                 _ if !available => (Severity::Warning, "Waiting for source", None),
                 _ if feed.failure.is_some() => (Severity::Warning, "Warning", None),
-                TopicPhase::Live => (Severity::Healthy, "Receiving", None),
+                TopicPhase::Live => match behind {
+                    Some(behind) => (
+                        Severity::Warning,
+                        "Behind",
+                        Some(format!(
+                            "What it shows is {} old: its data arrives more slowly than it is made.",
+                            span(*behind)
+                        )),
+                    ),
+                    None => (Severity::Healthy, "Receiving", None),
+                },
                 TopicPhase::Subscribed => match alias {
                     Some(alias) => (
                         Severity::Warning,
@@ -549,10 +563,15 @@ fn link_timing(link: &Link, source: &SourceDetails) -> String {
 /// A feed's timings, for the report.
 fn feed_timing(feed: &Feed) -> String {
     match &feed.state {
-        FeedState::Topic { phase, alias } => json!({
+        FeedState::Topic {
+            phase,
+            alias,
+            behind,
+        } => json!({
             "phase": format!("{phase:?}"),
             "lastDataAtMs": feed.last_data_ms,
             "arrivingAs": alias,
+            "behindMs": behind.map(|behind| behind.as_millis() as u64),
         }),
         FeedState::Request {
             loaded,
@@ -587,7 +606,11 @@ mod tests {
                 name: symbol.to_owned(),
                 detail: "Order book · 50 levels".to_owned(),
             },
-            state: FeedState::Topic { phase, alias: None },
+            state: FeedState::Topic {
+                phase,
+                alias: None,
+                behind: None,
+            },
             held: Held {
                 consumers: widgets.iter().map(|id| Consumer::Widget(*id)).collect(),
                 unattributed: 0,
@@ -732,6 +755,16 @@ mod tests {
         );
         assert_eq!(state.activity_ms, Some(9_000.0));
         assert_eq!(row("ETH/USDT").1.label, "Subscribed");
+        // Data arrives, but what it shows is long past.
+        let mut late = topic("BTC/USDT", TopicPhase::Live, &[1]);
+        late.state = FeedState::Topic {
+            phase: TopicPhase::Live,
+            alias: None,
+            behind: Some(Duration::from_secs(73)),
+        };
+        let late = row_state(&late, true, 10_000.0);
+        assert_eq!((late.severity, late.label), (Severity::Warning, "Behind"));
+        assert!(late.hint().contains("73s old"), "{}", late.hint());
 
         let (stats, state) = row("stats");
         assert_eq!(stats.description, "Market statistics · every 5s");
