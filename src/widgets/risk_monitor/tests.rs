@@ -33,8 +33,8 @@ use crate::{
             accounts::{
                 AccountSettings, Mark, NONE,
                 testing::{
-                    IDLE, LIMITED, TRADER, USER, account, accounts, asked, count, on, start,
-                    workspace_of,
+                    CROWD, IDLE, LIMITED, TRADER, USER, account, accounts, asked, count, on, start,
+                    start_on_desktop, workspace_of,
                 },
             },
             trade_bench::{self, ACCOUNT, Bench, Exchange, start_on},
@@ -1025,7 +1025,8 @@ fn accounts_on_three_exchanges_show_their_margin_and_how_near_liquidation_they_a
         ("TxFlow 0x0123…4567", 1),
     ] {
         let selector = format!("id:risk-monitor-table >> label:{named}");
-        assert_eq!(app.screen().count(&selector).unwrap(), rows, "{named}");
+        // And its account's line, which scrolls over them.
+        assert_eq!(app.screen().count(&selector).unwrap(), rows + 1, "{named}");
         assert!(says(&app, "risk-monitor-accounts", named), "{named}");
     }
 
@@ -1184,4 +1185,21 @@ fn a_position_that_crosses_into_a_tighter_band_is_told_once() {
     exchange.mark("BTC", "53500.0");
     away(&mut app, "6.54%");
     wait_for_start(&mut app, "told 3: BTC long is 6.54% from liquidation");
+}
+
+/// One watching an account with more positions than its pane shows.
+#[component]
+fn Crowded() -> impl IntoElement {
+    workspace_of(WidgetKind::RiskMonitor, Some(account(CROWD)))
+}
+
+#[test]
+fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
+    let mut app = start_on_desktop(nsh_testing::windowed_root::<Crowded>());
+    app.wait_for("C0").unwrap();
+    assert!(app.shows("MARKET") && !app.shows("C59"));
+    app.wheel("id:risk-monitor-table", point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59").unwrap();
+    assert!(!app.shows("C0"));
 }

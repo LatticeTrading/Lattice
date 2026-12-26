@@ -20,8 +20,10 @@
 //!   what could not be shown (an account with no margin summary, positions
 //!   with no liquidation price).
 //!
-//! A row is made once per position and its cells follow its row's values,
-//! so a new report or price rewrites text and makes no view.
+//! A row is made once per position, while it is near the ones in view, and
+//! its cells follow its row's values, so a new report or price rewrites text
+//! and makes no view. The tables are
+//! [`fitted`](crate::widgets::common::table::fitted)'s.
 
 use std::rc::Rc;
 
@@ -37,7 +39,11 @@ use crate::{
     theme,
     widgets::{
         TabContext,
-        common::accounts::{account_frame, mark_view},
+        common::{
+            Shared,
+            accounts::{account_frame, mark_view},
+            table::fitted::{Columns, Ends, Fitted, breadth},
+        },
     },
 };
 
@@ -48,7 +54,11 @@ const ROW_HEIGHT: f32 = 37.0;
 const TITLE_HEIGHT: f32 = 29.0;
 /// A cell's side padding.
 const PADDING: f32 = 10.0;
-/// The grids' columns: each at least as wide as its widest cell, sharing
+/// The size of a row's text, and what a character of a tag in it takes,
+/// spaced out as it is, as a size.
+const FIGURE_SIZE: f32 = 12.0;
+const TAG_SIZE: f32 = 11.0;
+/// The tables' columns: each at least as wide as its widest cell, sharing
 /// the room left over.
 const ACCOUNT_COLUMNS: &str = "minmax(max-content,17fr) minmax(max-content,9fr) \
                                minmax(max-content,12fr) minmax(max-content,7fr) \
@@ -175,28 +185,7 @@ pub(super) fn risk_view(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorS
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open positions"));
 
-    // The pane's room below the strip, which the tables fill (and scroll
-    // past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    // One selection across the tables, as a page's.
-    let content = view()
-        .selectable(true)
-        .flex_col()
-        .child(accounts_table(session))
-        .child(positions_table(session))
-        .child(empty)
-        .child(notes(session));
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
+    let area = tables(session, empty);
 
     account_frame(
         tab,
@@ -236,38 +225,96 @@ fn title(name: &'static str, first: bool, last: bool) -> View {
     )
 }
 
-/// The accounts' table: the titles, then a line per account. Hidden until
-/// an account's report has arrived.
-fn accounts_table(session: &Rc<RiskSession>) -> View {
+/// The two tables, which scroll as one: the accounts' over the positions',
+/// then `empty` with no position, and what could not be shown.
+fn tables(session: &Rc<RiskSession>, empty: View) -> View {
+    let (ruler, accounts) = accounts_table(session);
     let board = session.board;
-    let lines = each(
-        move || board.with(|board| board.0.accounts.clone()),
-        |row: &AccountRow| row.key.clone(),
-        move |row, _| {
-            Standing::ALL
-                .iter()
-                .map(|column| account_cell(*column, row))
-                .collect::<Vec<_>>()
+    let last = Column::ALL.len() - 1;
+    let columns = Columns {
+        columns: &Column::ALL,
+        rows: computed(move || Shared(board.with(|board| board.0.rows.clone()))),
+        key: |row: &Row| row.key.clone(),
+        template: Rc::new(|| POSITION_COLUMNS.to_owned()),
+        title: Rc::new(move |column: Column| {
+            title(
+                column.title(),
+                column == Column::ALL[0],
+                column == Column::ALL[last],
+            )
+        }),
+        cell: Rc::new(cell),
+        breadth: |column, row| {
+            let figure = breadth(&column.figure(row), FIGURE_SIZE);
+            Some(match column {
+                Column::Market => {
+                    figure
+                        + breadth(row.direction.label(), TAG_SIZE)
+                        + breadth(&row.leverage, FIGURE_SIZE)
+                }
+                // Its band's name is beside it.
+                Column::Distance => figure + breadth(row.band.map_or("", Band::label), TAG_SIZE),
+                _ => figure,
+            })
         },
-    );
+    };
+    let table = Fitted {
+        id: format!("{ID}-table"),
+        label: "Positions",
+        scrollbar: "Scroll positions",
+        columns,
+        row_id: None,
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        empty,
+        ends: Some(Ends {
+            ruler,
+            above: accounts,
+            below: notes(session),
+        }),
+    };
+    // One selection across the tables, as a page's.
+    table.view().selectable(true)
+}
+
+/// The accounts' table: the titles, then a line per account, and what sizes
+/// its columns. Hidden until an account's report has arrived.
+fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
+    let board = session.board;
     let last = Standing::ALL.len() - 1;
-    view()
+    let columns = Columns {
+        columns: &Standing::ALL,
+        rows: computed(move || Shared(board.with(|board| board.0.accounts.clone()))),
+        key: |row: &AccountRow| row.key.clone(),
+        template: Rc::new(|| ACCOUNT_COLUMNS.to_owned()),
+        title: Rc::new(move |column: Standing| {
+            title(
+                column.title(),
+                column == Standing::ALL[0],
+                column == Standing::ALL[last],
+            )
+        }),
+        cell: Rc::new(account_cell),
+        breadth: |column, row| Some(breadth(&column.figure(row), FIGURE_SIZE)),
+    };
+    let (ruler, widths) = columns.ruler();
+    let titles = columns.titles(widths);
+    let lines = each(
+        move || board.with(|board| Vec::clone(&board.0.accounts)),
+        |row: &AccountRow| row.key.clone(),
+        move |row, _| columns.line(row, widths),
+    );
+    let table = view()
         .test_id(&format!("{ID}-accounts"))
-        .w_full()
-        .grid()
-        .grid_template_columns(ACCOUNT_COLUMNS)
+        .flex_col()
         .font_weight(FontWeight::MEDIUM)
         .style_when(
             move || board.with(|board| board.0.accounts.is_empty()),
             |s| s.hidden(),
         )
-        .children(
-            Standing::ALL
-                .iter()
-                .enumerate()
-                .map(|(at, column)| title(column.title(), at == 0, at == last)),
-        )
-        .child(lines)
+        .child(titles)
+        .child(lines);
+    (ruler, table)
 }
 
 /// `row`'s cell of `column` in the accounts' table.
@@ -291,40 +338,6 @@ fn account_cell(column: Standing, row: ReadSignal<AccountRow>) -> View {
         }
         _ => boxed(ROW_HEIGHT, false, false).child(figure),
     }
-}
-
-/// The positions' table: the titles, then a row per position. Hidden with
-/// none.
-fn positions_table(session: &Rc<RiskSession>) -> View {
-    let board = session.board;
-    let lines = each(
-        move || board.with(|board| board.0.rows.clone()),
-        |row: &Row| row.key.clone(),
-        move |row, _| {
-            Column::ALL
-                .iter()
-                .map(|column| cell(*column, row))
-                .collect::<Vec<_>>()
-        },
-    );
-    let last = Column::ALL.len() - 1;
-    view()
-        .test_id(&format!("{ID}-table"))
-        .w_full()
-        .grid()
-        .grid_template_columns(POSITION_COLUMNS)
-        .font_weight(FontWeight::MEDIUM)
-        .style_when(
-            move || board.with(|board| board.0.rows.is_empty()),
-            |s| s.hidden(),
-        )
-        .children(
-            Column::ALL
-                .iter()
-                .enumerate()
-                .map(|(at, column)| title(column.title(), at == 0, at == last)),
-        )
-        .child(lines)
 }
 
 /// `row`'s cell of `column` in the positions' table, tinted by the row's

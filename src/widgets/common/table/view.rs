@@ -173,29 +173,41 @@ impl<L: Rows> Shown<L> {
             .flex_col()
             .child(titles(id, tab, name_width))
             .child(rows(cells, label, empty, list, vertical));
-        // The scroll keys are the table's while the pointer is over it, as
-        // the platform's keyboard scrolling follows the pointer.
-        let hovered = signal(false);
-        vertical.bind_keys(move || hovered.get());
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .min_w(px(0.0))
-            .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-            .child(scroll().horizontal().absolute().inset_0().child(body))
-            // Beside the rows, at the pane's edge whatever the sideways
-            // scroll.
-            .child(
-                vertical
-                    .scrollbar(scrollbar)
-                    .absolute()
-                    .top(px(TITLE_HEIGHT))
-                    .bottom(px(0.0))
-                    .right(px(0.0)),
-            )
+        pane(body, viewport, vertical, scrollbar, TITLE_HEIGHT)
     }
+}
+
+/// A table's place in its widget: `body` (its titles and its rows) in what
+/// room there is, which `viewport` is told, scrolled sideways past it. The
+/// rows' scrollbar, called `scrollbar`, is `top` under the pane's top.
+pub(super) fn pane(
+    body: View,
+    viewport: Signal<Size<Points>>,
+    vertical: RowScroll,
+    scrollbar: &'static str,
+    top: f32,
+) -> View {
+    // The scroll keys are the table's while the pointer is over it, as the
+    // platform's keyboard scrolling follows the pointer.
+    let hovered = signal(false);
+    vertical.bind_keys(move || hovered.get());
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .child(scroll().horizontal().absolute().inset_0().child(body))
+        // Beside the rows, at the pane's edge whatever the sideways scroll.
+        .child(
+            vertical
+                .scrollbar(scrollbar)
+                .absolute()
+                .top(px(top))
+                .bottom(px(0.0))
+                .right(px(0.0)),
+        )
 }
 
 /// `cell` as a cell of `column`, in the titles or in a row: the column's
