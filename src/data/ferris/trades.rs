@@ -51,8 +51,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::{Value, json};
 
 use super::{
-    Availability, Channel, Ferris, FerrisPush, MarketKey, MarketSelection, Operation, Requirement,
-    RestTarget,
+    Channel, Ferris, FerrisPush, MarketKey, MarketSelection, Operation, Requirement, RestTarget,
 };
 use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase, backoff};
 
@@ -688,13 +687,9 @@ async fn snapshot(
     limit: usize,
     label: &str,
 ) -> Result<Value, Missing> {
-    if let Ok(capabilities) = ferris.capabilities().await
-        && Requirement::snapshot(Operation::FetchTrades).availability(
-            &capabilities,
-            &market.exchange,
-            market.kind.product(),
-        ) == Availability::Unsupported
-    {
+    let trades = Requirement::snapshot(Operation::FetchTrades);
+    let refused = ferris.refuses(trades, &market.exchange, market.kind.product());
+    if refused.await {
         return Err(Missing::Denied);
     }
     let RestTarget {

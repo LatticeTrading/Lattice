@@ -300,6 +300,15 @@ impl Scene {
         self
     }
 
+    /// The scene without the newest price's tag and what is read of the
+    /// newest bar: for bars whose newest says nothing of the market now.
+    #[must_use]
+    pub fn without_newest(mut self) -> Self {
+        self.last = None;
+        self.newest = None;
+        self
+    }
+
     /// The scene with `panes` under the plot, top to bottom.
     #[must_use]
     pub fn with_panes(mut self, panes: Vec<Pane>) -> Self {

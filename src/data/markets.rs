@@ -15,6 +15,9 @@
 //!   Whoever comes by a market the directory does not list yet (statistics
 //!   are polled far more often) has its exchange asked again
 //!   ([`Markets::seek`]).
+//!   Who shows nothing of it yet holds it without hurry
+//!   ([`Markets::lease_later`]): its catalogs are then asked for once the
+//!   app has started.
 //! - The [`Volumes`]: each perpetual's estimated 24h USD volume, from the
 //!   statistics of every perpetual scope ([`stats_scopes`], the queries the
 //!   Market Screener polls, so a screener in the workspace shares them)
@@ -30,7 +33,7 @@
 //! as long as the app runs, which is what keeps the search and every market
 //! picker instant.
 
-use std::{cell::OnceCell, cmp::Ordering, collections::HashMap, rc::Rc};
+use std::{cell::OnceCell, cmp::Ordering, collections::HashMap, rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -448,6 +451,11 @@ fn same<T>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
     }
 }
 
+/// How long after the directory starts, which is when the app does, the
+/// catalogs that nobody shows yet are asked for: what the widgets on screen
+/// show goes first, over a slow network and on a slow machine.
+const AFTER_START: Duration = Duration::from_secs(4);
+
 type Catalogs = Rc<Keyed<String, (CatalogScope, Watch<Catalog>)>>;
 /// The second watches of the catalogs, while something offers their markets.
 type Offered = Rc<Keyed<String, Watch<Catalog>>>;
@@ -457,8 +465,9 @@ type Statistics = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>
 /// all made under the data services' owner.
 struct Running {
     /// How many leases hold the directory, how many of them offer its
-    /// markets, and how many rank.
+    /// markets, and how many rank; and how many others can wait for it.
     held: Signal<usize>,
+    waiting: Signal<usize>,
     offering: Signal<usize>,
     ranked: Signal<usize>,
     capabilities: Watch<Capabilities>,
@@ -473,10 +482,22 @@ impl Running {
     fn start(ferris: &Ferris) -> Self {
         let owner = Owner::current();
         let held = signal(0_usize);
+        let waiting = signal(0_usize);
         let offering = signal(0_usize);
         let ranked = signal(0_usize);
-        let wanted = computed(move || held.get() > 0);
         let offered = computed(move || offering.get() > 0);
+        // Once asked for at all, the catalogs are there for whoever waits.
+        let due = signal(false);
+        spawn(async move {
+            timer(AFTER_START).await;
+            due.try_set(true);
+        });
+        effect(move || {
+            if held.get() > 0 {
+                due.set(true);
+            }
+        });
+        let wanted = computed(move || held.get() > 0 || (waiting.get() > 0 && due.get()));
         let ranking = computed(move || ranked.get() > 0);
         // Kept while the services live: one small request every few minutes.
         let capabilities = DIRECTORY.scope(|| ferris.watch_capabilities());
@@ -623,6 +644,7 @@ impl Running {
 
         Self {
             held,
+            waiting,
             offering,
             ranked,
             capabilities,
@@ -722,8 +744,22 @@ impl Markets {
     /// any lease lives. One that offers its markets to pick says so
     /// ([`MarketsLease::offer`]).
     pub fn lease(&self) -> MarketsLease {
-        hold(self.running().held);
-        MarketsLease(self.clone())
+        self.hold(self.running().held)
+    }
+
+    /// The same for one that shows nothing of the directory yet: the
+    /// catalogs are asked for once the app has started, or as soon as another
+    /// lease wants them.
+    pub fn lease_later(&self) -> MarketsLease {
+        self.hold(self.running().waiting)
+    }
+
+    fn hold(&self, counted: Signal<usize>) -> MarketsLease {
+        hold(counted);
+        MarketsLease {
+            markets: self.clone(),
+            counted,
+        }
     }
 
     /// A market of `exchange` is shown that the directory does not list: it
@@ -747,29 +783,33 @@ impl Markets {
 /// One consumer's hold on the directory (see [`Markets::lease`]). Dropping
 /// it lets the directory go once no other consumer holds it.
 #[must_use = "dropping a lease releases the directory"]
-pub struct MarketsLease(Markets);
+pub struct MarketsLease {
+    markets: Markets,
+    /// The count it is one of.
+    counted: Signal<usize>,
+}
 
 impl MarketsLease {
     /// Every market on offer (a memo the data services own: read it only
     /// while the lease is held).
     pub fn directory(&self) -> Memo<Shared<Directory>> {
-        self.0.running().directory
+        self.markets.running().directory
     }
 
     /// Also offers the markets to pick: while the returned lease lives, which
     /// holds the directory too, no catalog is older than a minute or so.
     pub fn offer(&self) -> OfferLease {
-        hold(self.0.running().offering);
-        OfferLease(self.0.lease())
+        hold(self.markets.running().offering);
+        OfferLease(self.markets.lease())
     }
 
     /// Also ranks: the perpetuals' statistics are polled while the returned
     /// lease lives, which holds the directory too.
     pub fn rank(&self) -> RankLease {
-        hold(self.0.running().ranked);
+        hold(self.markets.running().ranked);
         RankLease {
-            markets: self.0.clone(),
-            _directory: self.0.lease(),
+            markets: self.markets.clone(),
+            _directory: self.markets.lease(),
         }
     }
 
@@ -784,7 +824,7 @@ impl MarketsLease {
 
 impl Drop for MarketsLease {
     fn drop(&mut self) {
-        release(self.0.running().held);
+        release(self.counted);
     }
 }
 
@@ -805,7 +845,7 @@ impl OfferLease {
 
 impl Drop for OfferLease {
     fn drop(&mut self) {
-        release(self.0.0.running().offering);
+        release(self.0.markets.running().offering);
     }
 }
 
@@ -841,11 +881,9 @@ impl Drop for RankLease {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
+    use std::sync::{Arc, Mutex};
 
+    use nsh_core::element::Root;
     use nsh_engine::{HttpBody, HttpRequest};
     use nsh_testing::{Headless, StubReply, StubRoute};
     use serde_json::{Value, json};
@@ -1178,6 +1216,11 @@ mod tests {
     }
 
     fn started_over(backend: Backend) -> (Headless, Arc<Mutex<Backend>>) {
+        started_at(nsh_testing::windowed_root::<Bar>(), backend)
+    }
+
+    /// An app at `root` over `backend`, a second after its start.
+    fn started_at(root: Root, backend: Backend) -> (Headless, Arc<Mutex<Backend>>) {
         let backend = Arc::new(Mutex::new(backend));
         let capabilities = json!({ "exchanges": EXCHANGES.map(|exchange| json!({
             "exchange": exchange,
@@ -1201,7 +1244,7 @@ mod tests {
                 })),
             ),
         ];
-        let (mut app, _) = ferris_bench::start_manual(nsh_testing::windowed_root::<Bar>(), routes);
+        let (mut app, _) = ferris_bench::start_manual(root, routes);
         app.run_for(Duration::from_secs(1)).unwrap();
         (app, backend)
     }
@@ -1258,6 +1301,45 @@ mod tests {
         assert_eq!(by_minute(&mut app, &backend, 5), [1, 1, 1, 0, 0]);
         assert_eq!(by_minute(&mut app, &backend, 40), [0; 40]);
         assert_eq!(by_minute(&mut app, &backend, 6).iter().sum::<usize>(), 3);
+    }
+
+    /// The directory held as something holds it that shows nothing of it yet.
+    #[component]
+    fn Patient() -> impl IntoElement {
+        let markets = ferris_bench::services().markets;
+        markets.lease_later().release_on_cleanup();
+        let looking = signal(false);
+        view()
+            .child(button("Look").on_press(move || looking.update(|looking| *looking = !*looking)))
+            .child(dynamic(move || {
+                looking.get().then(|| {
+                    markets.lease().offer().release_on_cleanup();
+                    view()
+                })
+            }))
+    }
+
+    #[test]
+    fn a_lease_that_can_wait_lets_the_start_go_first_unless_somebody_looks() {
+        let backend = || Backend {
+            bases: HashMap::from(EXCHANGES.map(|exchange| (exchange, vec!["BTC"]))),
+            ..Backend::default()
+        };
+        let root = || nsh_testing::windowed_root::<Patient>();
+        let (mut app, asked) = started_at(root(), backend());
+        app.run_for(AFTER_START - Duration::from_secs(2)).unwrap();
+        assert!(take(&asked).is_empty());
+        app.run_for(Duration::from_secs(2)).unwrap();
+        assert_eq!(take(&asked), EXCHANGES);
+
+        let (mut app, asked) = started_at(root(), backend());
+        app.press("label:Look").unwrap();
+        app.run_for(Duration::from_secs(1)).unwrap();
+        assert_eq!(take(&asked), EXCHANGES);
+        // Looked away before the wait was over: they stay held.
+        app.press("label:Look").unwrap();
+        app.run_for(5 * MINUTE).unwrap();
+        assert!(take(&asked).is_empty());
     }
 
     #[test]

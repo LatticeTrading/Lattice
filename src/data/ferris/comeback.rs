@@ -2,8 +2,11 @@
 //! back, over a Ferris that is not there: its HTTP is the test's stub
 //! network and its WebSocket a scripted one, on a clock only the test moves.
 
+mod launch;
+
 use std::{
     collections::BTreeMap,
+    path::Path,
     rc::Rc,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -12,8 +15,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use nsh_core::{prelude::*, storage::Storage, time::Clock};
-use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
+use nsh_core::{element::Root, prelude::*, storage::Storage, time::Clock};
+use nsh_engine::{CacheLocation, CacheOptions, EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
@@ -53,6 +56,9 @@ struct Api {
     failing: BTreeMap<&'static str, usize>,
     /// What is supported of `fetchOHLCV`, if anything is said of it.
     ohlcv: Option<&'static str>,
+    /// The perpetuals it lists, by their base; none: it says nothing of
+    /// listing any.
+    listed: Vec<&'static str>,
     /// Each minute's close and volume, by minutes since [`START`]; those
     /// not here closed at their number, one traded.
     bars: BTreeMap<i64, (f64, f64)>,
@@ -95,10 +101,29 @@ impl Api {
             return reply.send(response);
         }
         let said = match operation {
-            "capabilities" => json!({ "exchanges": self.ohlcv.map(|state| json!({
-                "exchange": "bybit",
-                "features": { "fetchOhlcv": { "state": state, "supportedProducts": [] } },
-            })).into_iter().collect::<Vec<_>>() }),
+            "capabilities" => {
+                let mut features = json!({});
+                if let Some(state) = self.ohlcv {
+                    features["fetchOhlcv"] =
+                        json!({ "state": state, "supportedProducts": ["perp"] });
+                }
+                if !self.listed.is_empty() {
+                    features["fetchMarkets"] =
+                        json!({ "state": "supported", "supportedProducts": ["perp"] });
+                }
+                json!({ "exchanges": [{ "exchange": "bybit", "features": features }] })
+            }
+            "fetchMarkets" => self
+                .listed
+                .iter()
+                .map(|base| {
+                    json!({
+                        "symbol": format!("{base}/USDT:USDT"), "base": base, "quote": "USDT",
+                        "settle": "USDT", "type": "perp", "active": true, "marketId": base,
+                        "info": { "exchangeSymbol": format!("{base}USDT") },
+                    })
+                })
+                .collect(),
             "fetchOHLCV" => ((ms("since") + 59_999).div_euclid(60_000)
                 ..=ms("until").div_euclid(60_000).min(self.newest))
                 .take(1_000)
@@ -312,15 +337,30 @@ fn shown(bar: &Candle) -> String {
 
 /// The app over a server that `arrange` sets up, following `markets`.
 fn start(markets: usize, arrange: impl FnOnce(&Server)) -> (Headless, Server) {
-    let server = Server {
-        id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
-        markets,
-        socket: ScriptedSocket::new(acknowledged),
-        api: Arc::default(),
-    };
+    let server = Server::new(markets);
     arrange(&server);
-    SERVERS.lock().unwrap().push(server.clone());
-    let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(START as u64 + 30));
+    let app = run(&server, nsh_testing::windowed_root::<Following>(), 30, None);
+    (app, server)
+}
+
+impl Server {
+    /// A server an app that follows `markets` can find.
+    fn new(markets: usize) -> Self {
+        let server = Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
+            markets,
+            socket: ScriptedSocket::new(acknowledged),
+            api: Arc::default(),
+        };
+        SERVERS.lock().unwrap().push(server.clone());
+        server
+    }
+}
+
+/// The app at `root` over `server`, started `at` seconds after [`START`],
+/// with its caches in `cache` if anywhere.
+fn run(server: &Server, root: Root, at: u64, cache: Option<&Path>) -> Headless {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(START as u64 + at));
     let api = server.api.clone();
     let route = StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
         let mut api = api.lock().expect("no test panics holding it");
@@ -342,15 +382,17 @@ fn start(markets: usize, arrange: impl FnOnce(&Server)) -> (Headless, Server) {
         (format!("POST {FERRIS}/v1/*"), route),
     ])
     .with_clock(clock.clone());
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Following>());
+    let mut config = EngineConfig::new(root);
+    if let Some(cache) = cache {
+        config.cache = CacheOptions::at(CacheLocation::Dir(cache.to_owned()));
+    }
     config.storage = Some(MemoryStorage::new([(
         RENDEZVOUS.to_owned(),
         server.id.clone(),
     )]));
     config.network = Some(Arc::new(network));
     config.clock = clock;
-    let app = Headless::start(config).expect("the app starts");
-    (app, server)
+    Headless::start(config).expect("the app starts")
 }
 
 fn secs(app: &mut Headless, secs: u64) {

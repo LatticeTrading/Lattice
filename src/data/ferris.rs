@@ -112,7 +112,7 @@ pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
     ApiError, FeedHubs, HttpClient, HttpOptions, Pace, Queries, QuerySpec, Request, SharedSocket,
-    SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, platform_transport,
+    Shelf, SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, platform_transport,
 };
 
 /// The production API.
@@ -234,6 +234,9 @@ pub struct Ferris {
     feeds: FeedHubs,
     /// What the streams missed while they were cut goes out by.
     catching_up: Rc<Pace>,
+    /// What the app's next run may show again: the capabilities, the market
+    /// catalogs and closed candles, nothing else.
+    shelf: Shelf,
 }
 
 impl Ferris {
@@ -272,11 +275,18 @@ impl Ferris {
             queries,
             feeds: FeedHubs::default(),
             catching_up: Rc::default(),
+            shelf: Shelf::open(),
         })
     }
 
     pub fn config(&self) -> &FerrisConfig {
         &self.config
+    }
+
+    /// What `key` goes by on the shelf: another server's answers are not
+    /// this one's.
+    fn shelved(&self, key: &str) -> String {
+        format!("{} {key}", self.http.origin())
     }
 
     /// The HTTP client, for an endpoint without an [`Operation`].

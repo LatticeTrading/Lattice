@@ -535,7 +535,10 @@ fn the_connection_panel_lists_what_the_widgets_stream_and_poll() {
     app.wait_for(&format!("{CONNECTIONS} >> text:Capabilities"))
         .unwrap();
     assert!(panel_shows(&app, "What each exchange supports · every 5m"));
-    assert!(panel_shows(&app, "Market catalog · every 45m"));
+    // The bar shows no market yet: its catalogs come after the start.
+    let catalogs = format!("{CONNECTIONS} >> text:Market catalog · every 45m");
+    app.wait_for_within(&catalogs, Duration::from_secs(10))
+        .unwrap();
     let polled = app
         .screen()
         .count(&format!("{CONNECTIONS} >> text:Market directory"))

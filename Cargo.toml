@@ -59,14 +59,16 @@ webpki-roots = "1"
 # own tasks with too. alloy's k256 brings getrandom 0.2, which builds for the
 # browser only with its `js` feature; an exchange's agent key is made with it
 # (`crypto.getRandomValues`). `Document`, `Element`, `Node` and `Location` are
-# what tells a page that a newer build is served (`src/updates/web.rs`).
+# what tells a page that a newer build is served (`src/updates/web.rs`);
+# `Cache`, `CacheStorage`, `Request` and `Response` are where the next launch
+# finds what this one knew (`src/data/net/shelf/web.rs`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 alloy = { version = "2.6", default-features = false, features = ["wasm-bindgen"] }
 getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "CustomEvent", "Document", "Element", "Event", "EventTarget", "Location", "MessageEvent", "Node", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["BinaryType", "Cache", "CacheStorage", "CloseEvent", "CustomEvent", "Document", "Element", "Event", "EventTarget", "Location", "MessageEvent", "Node", "Request", "Response", "WebSocket", "Window"] }
 
 # `shader` links NSH's wgpu renderer and WGSL compiler, which the chart and the
 # order book draw with (`src/widgets/chart/shader.rs`,

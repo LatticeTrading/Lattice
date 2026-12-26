@@ -18,8 +18,9 @@
 //!   dropdown says so.
 //!
 //! Data: the app's market directory ([`crate::data::Markets`]). The bar
-//! holds a lease on it for as long as it lives, so the catalogs are there
-//! before the field is first focused (Hyperliquid's alone takes 10-18s) and
+//! holds a lease on it for as long as it lives, so the catalogs, asked for
+//! once the app has started, are there before the field is first focused
+//! (from the app's last run at first; Hyperliquid's alone takes 10-18s) and
 //! every market picker opens on them. They are kept, not refreshed, until
 //! the dropdown opens: it shows them at once and offers them
 //! ([`crate::data::markets::MarketsLease::offer`]), so a market listed since
@@ -122,10 +123,11 @@ pub(super) fn search(workspace: Signal<StoredWorkspace>) -> View {
         linked,
     };
     // Held for as long as the bar lives: the markets are there before
-    // anyone searches, and for every market picker.
+    // anyone searches, and for every market picker. The bar shows none of
+    // them until then, so the widgets' requests go first.
     let markets = DataServices::try_get().map(|services| {
         let markets = services.markets;
-        markets.lease().release_on_cleanup();
+        markets.lease_later().release_on_cleanup();
         markets
     });
 

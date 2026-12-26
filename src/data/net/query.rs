@@ -42,6 +42,16 @@
 //! an interval after it, and a fetch that was in flight meanwhile is dropped
 //! when it lands, since what it asked for is older than what was supplied.
 //!
+//! A request may have its value kept between two runs of the app
+//! ([`QuerySpec::kept_on`]). The first fetch of its key then looks on the
+//! [`Shelf`] before it asks: what is there is shown while the request is
+//! out, and is held like any value, but it is of the last run: a key with
+//! nothing newer still counts as waiting for its first answer, and is
+//! retried as soon as one with nothing to show. [`Queries::get`] does not
+//! give it; [`Queries::recalled`] does, to whoever can use an old answer.
+//! Only a request that says so ([`Kept::for_its_interval`]) spares its
+//! first fetch when what was kept is younger than its interval.
+//!
 //! A fetch that panics (building its future or in a poll) settles as a
 //! failed fetch with a `PANICKED` error, so the key never stays "fetching",
 //! its waiters wake and its poll loop goes on; a watcher whose signal write
@@ -70,6 +80,7 @@ use super::{
     error::ApiError,
     guard::{contain, contained},
     pace::{Pace, backoff, doubled, jittered},
+    shelf::{Keep, Shelf, first_frame},
     status::{
         Failure, Feed, FeedState, Health, SourceDetails, SourceStatus, StatusBoard, Subject,
         Transport, Unrouted,
@@ -81,6 +92,31 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 type Erased = Rc<dyn Any>;
 type Fetcher = Rc<dyn Fn() -> BoxFuture<Result<Erased, ApiError>>>;
 type Push = Rc<dyn Fn(&Snapshot) -> bool>;
+/// Looks a value up on the shelf: what it is and when it was true (Unix ms).
+type Recall = Rc<dyn Fn() -> BoxFuture<Option<(Erased, f64)>>>;
+
+/// How a request's value is kept between two runs of the app: how it is
+/// written down, and how it is read, `R` off the engine thread and `T` from
+/// it there. Reading gives `None` for what it cannot make sense of.
+pub struct Kept<T, R> {
+    pub write: fn(&T) -> Option<Vec<u8>>,
+    pub read: fn(&[u8]) -> Option<R>,
+    pub make: fn(R) -> T,
+    /// What was kept is as good as an answer until it is as old as the
+    /// request's interval; else the first fetch goes out whatever its age.
+    /// Something that lasts so long is no hurry to read either: it is read
+    /// after the app's first frame ([`Shelf::read_later`]).
+    pub for_its_interval: bool,
+}
+
+/// A [`Kept`] with its types gone.
+#[derive(Clone)]
+struct Memory {
+    recall: Recall,
+    keep: Rc<dyn Fn(Erased, f64)>,
+    for_its_interval: bool,
+}
+
 /// Whether two values of one key are equal.
 type Same = fn(&dyn Any, &dyn Any) -> bool;
 
@@ -100,6 +136,7 @@ pub struct QuerySpec<T> {
     retry: Option<Duration>,
     fresh_for: Option<Duration>,
     same: Option<Same>,
+    memory: Option<Memory>,
     subject: Option<Subject>,
 }
 
@@ -112,6 +149,7 @@ impl<T> Clone for QuerySpec<T> {
             retry: self.retry,
             fresh_for: self.fresh_for,
             same: self.same,
+            memory: self.memory.clone(),
             subject: self.subject.clone(),
         }
     }
@@ -133,6 +171,7 @@ impl<T: 'static> QuerySpec<T> {
             retry: None,
             fresh_for: None,
             same: None,
+            memory: None,
             subject: None,
         }
     }
@@ -167,6 +206,51 @@ impl<T: 'static> QuerySpec<T> {
             held.downcast_ref::<T>()
                 .zip(new.downcast_ref::<T>())
                 .is_some_and(|(held, new)| held == new)
+        });
+        self
+    }
+
+    /// Keeps its value on `shelf` under `name` for the app's next run, whose
+    /// first fetch of the key finds it there.
+    #[must_use]
+    pub fn kept_on<R: Send + 'static>(
+        mut self,
+        shelf: &Shelf,
+        name: String,
+        how: Kept<T, R>,
+    ) -> Self {
+        let Kept {
+            write,
+            read,
+            make,
+            for_its_interval,
+        } = how;
+        let recall: Recall = {
+            let (shelf, name) = (shelf.clone(), name.clone());
+            Rc::new(move || {
+                let (shelf, name) = (shelf.clone(), name.clone());
+                Box::pin(async move {
+                    let decode = move |at, bytes: &[u8]| Some((read(bytes)?, at));
+                    let (value, at) = if for_its_interval {
+                        shelf.read_later(&name, decode).await?
+                    } else {
+                        shelf.read(&name, decode).await?
+                    };
+                    Some((Rc::new(make(value)) as Erased, at))
+                })
+            })
+        };
+        let shelf = shelf.clone();
+        let keep = Rc::new(move |value: Erased, at_ms| {
+            shelf.keep(name.clone(), move || {
+                let bytes = write(value.downcast_ref::<T>()?)?;
+                Some(Keep { at_ms, bytes })
+            });
+        });
+        self.memory = Some(Memory {
+            recall,
+            keep,
+            for_its_interval,
         });
         self
     }
@@ -374,6 +458,12 @@ struct Entry {
     fetch: Fetcher,
     /// Tells a value equal to the one held, which is then kept.
     same: Option<Same>,
+    /// Where its value is kept between two runs of the app.
+    memory: Option<Memory>,
+    /// The shelf is being asked for it.
+    recalling: bool,
+    /// The value held is the last run's: nothing newer came yet.
+    recalled: bool,
     /// What the connection panel calls it.
     subject: Subject,
     data: Option<Erased>,
@@ -423,6 +513,9 @@ impl Entry {
         Self {
             fetch: spec.erased(),
             same: spec.same,
+            memory: spec.memory.clone(),
+            recalling: false,
+            recalled: false,
             subject: spec.named(),
             data: None,
             error: None,
@@ -454,6 +547,12 @@ impl Entry {
         }
     }
 
+    /// Waiting for something to show as this run's: there is nothing, or
+    /// only the last run's while the first fetch is out.
+    fn is_waiting(&self) -> bool {
+        self.data.is_none() || (self.recalled && self.in_flight.is_some())
+    }
+
     fn is_fresh(&self, age: Duration, now: Instant) -> bool {
         self.data.is_some() && self.updated_at.is_some_and(|at| at + age > now)
     }
@@ -477,7 +576,7 @@ impl Entry {
     /// sooner than its interval; `knocks`: it is the one that knocks for an
     /// API that does not answer.
     fn retry(&self, knocks: bool) -> Option<Duration> {
-        if self.data.is_some() {
+        if self.data.is_some() && !self.recalled {
             return knocks.then(|| jittered(OUTAGE_RETRY));
         }
         // Nothing to show yet: sooner, backing off.
@@ -496,14 +595,19 @@ impl Entry {
         self.unanswered = false;
     }
 
-    /// Holds `value`, or goes on holding one equal to it.
+    /// Holds `value`, or goes on holding one equal to it, and keeps it for
+    /// the next run, true now.
     fn hold(&mut self, value: Erased) {
+        self.recalled = false;
         let kept = self
             .same
             .zip(self.data.as_deref())
             .is_some_and(|(same, held)| same(held, &*value));
         if !kept {
             self.data = Some(value);
+        }
+        if let (Some(memory), Some(value)) = (&self.memory, &self.data) {
+            (memory.keep)(value.clone(), unix_ms());
         }
     }
 
@@ -641,6 +745,36 @@ impl Queries {
         typed(data, &spec.key)
     }
 
+    /// `spec`'s value from the app's last run, while nothing newer has come:
+    /// for a caller who can do something with an old answer meanwhile.
+    /// `None` when none was kept, or once this run has its own ([`Self::get`]
+    /// gives it). Asks for the key as [`Self::get`] does if nobody has.
+    pub async fn recalled<T: 'static>(&self, spec: QuerySpec<T>) -> Option<Rc<T>> {
+        let core = &self.0;
+        spec.memory.as_ref()?;
+        let started = {
+            let mut entries = core.entries.borrow_mut();
+            let entry = entries
+                .entry(spec.key.clone())
+                .or_insert_with(|| Entry::new(&spec));
+            let started = entry.settled == 0 && entry.in_flight.is_none();
+            if started {
+                core.start_fetch(&spec.key, entry);
+            }
+            started
+        };
+        if started {
+            core.notify(&spec.key);
+            core.publish();
+        }
+        let me = Rc::downgrade(core);
+        until(&me, &spec.key, |entry| !entry.recalling).await;
+        let core = me.upgrade()?;
+        let entries = core.entries.borrow();
+        let entry = entries.get(&spec.key).filter(|entry| entry.recalled)?;
+        typed(entry.data.clone()?, &spec.key).ok()
+    }
+
     /// The hub, held without keeping it alive: what a query's own fetch
     /// holds to ask the hub for another request (one several reports are
     /// read from), since the hub holds the fetch.
@@ -718,7 +852,7 @@ impl Queries {
                 key: key.clone(),
                 subject: entry.subject.clone(),
                 state: FeedState::Request {
-                    loaded: entry.data.is_some(),
+                    loaded: !entry.is_waiting(),
                     fetching: entry.in_flight.is_some(),
                     failures: entry.failures,
                     every: entry.interval(),
@@ -756,7 +890,20 @@ impl Core {
         let fetch = entry.fetch.clone();
         let (me, key, label) = (self.me.clone(), key.to_owned(), self.label);
         entry.asked_at = Some(now());
+        // Once per key: by the second fetch the shelf has nothing to add.
+        let first = entry.settled == 0 && entry.data.is_none();
+        let memory = entry.memory.clone().filter(|_| first);
+        entry.recalling = memory.is_some();
         entry.in_flight = Some(TaskHandle::spawn(async move {
+            if let Some(memory) = memory {
+                let found = (memory.recall)().await;
+                let Some(core) = me.upgrade() else {
+                    return;
+                };
+                if core.recall(&key, found) {
+                    return;
+                }
+            }
             // The fetch is the consumer's code: a panic in it settles this
             // fetch as failed instead of killing the task unsettled.
             let result = match contain(|| fetch()) {
@@ -771,6 +918,63 @@ impl Core {
                 core.settle(&key, result);
             }
         }));
+    }
+
+    /// What the shelf had under `key`: the value and when it was true (Unix
+    /// ms). True when that settles the fetch under way, which has nothing
+    /// left to ask.
+    fn recall(&self, key: &str, found: Option<(Erased, f64)>) -> bool {
+        let (waiters, settles) = {
+            let mut entries = self.entries.borrow_mut();
+            let Some(entry) = entries.get_mut(key) else {
+                return true;
+            };
+            entry.recalling = false;
+            let mut settles = false;
+            // A stream may have brought a newer one meanwhile.
+            if let Some((value, at_ms)) = found.filter(|_| entry.data.is_none()) {
+                let age = Duration::try_from_secs_f64((unix_ms() - at_ms) / 1_000.0);
+                // A clock that cannot say that long ago says it is due.
+                let at = age.ok().and_then(|age| now().checked_sub(age));
+                entry.data = Some(value);
+                entry.recalled = true;
+                entry.updated_at_ms = Some(at_ms);
+                let counts = entry
+                    .memory
+                    .as_ref()
+                    .is_some_and(|how| how.for_its_interval);
+                if counts {
+                    entry.updated_at = at;
+                    settles = entry
+                        .interval()
+                        .is_some_and(|age| entry.is_fresh(age, now()));
+                }
+                if settles {
+                    entry.settled_at = at;
+                    entry.settled += 1;
+                    // This task's own handle: the executor drops it after
+                    // this poll.
+                    entry.in_flight = None;
+                }
+            }
+            (std::mem::take(&mut entry.waiters), settles)
+        };
+        for waiter in waiters {
+            waiter.wake();
+        }
+        // What the watchers do with it (the capabilities have every widget
+        // ask for its data) is not for before the first frame.
+        let (me, key) = (self.me.clone(), key.to_owned());
+        Owner::detached().run(|| {
+            spawn(async move {
+                first_frame().await;
+                if let Some(core) = me.upgrade() {
+                    core.notify(&key);
+                    core.publish();
+                }
+            });
+        });
+        settles
     }
 
     /// Starts a fetch of `key` unless one is in flight; the settle count to
@@ -860,7 +1064,12 @@ impl Core {
                     entry.failures += 1;
                     entry.outage = outage;
                     entry.unanswered = outage && self.heard_at.get() <= entry.asked_at;
-                    entry.retry_at = entry.retry(knocks).map(|wait| at + wait);
+                    // Before the API was ever heard from, the one that knocks
+                    // asks for all: the last run's answers may have sent many
+                    // out at once.
+                    let waits = outage && !knocks && self.heard_at.get().is_none();
+                    let retry = if waits { None } else { entry.retry(knocks) };
+                    entry.retry_at = retry.map(|wait| at + wait);
                     let failure = Failure::from(&error);
                     *self.last_failure.borrow_mut() = Some(failure.clone());
                     entry.failure = Some(failure);
@@ -1028,7 +1237,7 @@ impl Core {
             Health::Failing
         } else if demanded.iter().any(|entry| entry.failures > 0) {
             Health::Degraded
-        } else if demanded.iter().any(|entry| entry.data.is_none()) {
+        } else if demanded.iter().any(|entry| entry.is_waiting()) {
             Health::Pending
         } else {
             Health::Healthy
@@ -1056,13 +1265,19 @@ impl Core {
 /// Waits until `key` has settled `target` fetches, or its fetch was
 /// abandoned, or the key or hub is gone.
 async fn settled(me: &Weak<Core>, key: &str, target: u64) {
+    until(me, key, |entry| entry.settled >= target).await;
+}
+
+/// Waits until `done` with `key`, or its fetch was abandoned, or the key or
+/// hub is gone.
+async fn until(me: &Weak<Core>, key: &str, done: impl Fn(&Entry) -> bool) {
     poll_fn(|cx| {
         let Some(core) = me.upgrade() else {
             return Poll::Ready(());
         };
         let mut entries = core.entries.borrow_mut();
         match entries.get_mut(key) {
-            Some(entry) if entry.settled < target && entry.in_flight.is_some() => {
+            Some(entry) if !done(entry) && entry.in_flight.is_some() => {
                 if !entry
                     .waiters
                     .iter()
@@ -1148,7 +1363,11 @@ mod tests {
     #[test]
     fn keys_an_outage_leaves_unanswered_knock_together_and_all_ask_once_one_is() {
         let mut app = start(nsh_testing::windowed_root::<Ten>());
-        secs(&mut app, 300);
+        // Never heard from: they ask once each, then one knocks for them,
+        // after a second and after two more.
+        secs(&mut app, 5);
+        assert_eq!(KNOCKS.load(Ordering::SeqCst), 12);
+        secs(&mut app, 295);
         let knocks = KNOCKS.load(Ordering::SeqCst);
         // Settled: a knock in about eight seconds, and what the ten ask at
         // their own intervals.

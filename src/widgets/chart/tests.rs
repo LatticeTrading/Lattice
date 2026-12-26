@@ -10,7 +10,7 @@ use nsh_core::{
     prelude::*,
     time::unix_ms,
 };
-use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
+use nsh_engine::{CacheLocation, CacheOptions, EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{
     DragOptions, Headless, MemoryStorage, Screen, StubNetwork, StubReply, StubResponse, StubRoute,
     TouchAction, TouchPointer, WAIT,
@@ -440,9 +440,21 @@ fn start_chart(
         format!("POST {FERRIS}/v1/fetchOHLCV"),
         StubRoute::Handler(Arc::new(stub_candles)),
     );
-    let network = Arc::new(StubNetwork::new(std::iter::once(candles).chain(routes)));
+    let routes = std::iter::once(candles).chain(routes);
+    start_chart_over(width, routes, CacheOptions::off())
+}
+
+/// The same with its Ferris answering `routes` alone, and its caches at
+/// `cache`.
+fn start_chart_over(
+    width: f32,
+    routes: impl IntoIterator<Item = (String, StubRoute)>,
+    cache: CacheOptions,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let network = Arc::new(StubNetwork::new(routes));
     let storage = MemoryStorage::new([]);
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.cache = cache;
     config.viewport = Size::new(px(width), px(800.0));
     config.storage = Some(storage.clone());
     config.network = Some(network.clone());
@@ -4161,4 +4173,54 @@ fn the_style_badge_draws_the_candles_another_way() {
         .unwrap();
     app.wait_until("plain candles", WAIT, |_| look() == (0.0, 0.0))
         .unwrap();
+}
+
+/// Whether the view `id` is on screen and shown.
+fn appears(app: &Headless, id: &str) -> bool {
+    let shown = format!("id:{id}");
+    app.screen().matches(&shown).unwrap()
+}
+
+#[test]
+fn a_chart_of_the_last_runs_candles_says_so_and_no_price_until_the_new_ones_come() {
+    let dir = std::env::temp_dir().join(format!("lattice-chart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = || CacheOptions::at(CacheLocation::Dir(dir.clone()));
+    let route = format!("POST {FERRIS}/v1/fetchOHLCV");
+    let answers = StubRoute::Handler(Arc::new(stub_candles));
+    let (mut app, ..) = start_chart_over(1280.0, [(route.clone(), answers)], cache());
+    app.wait_until("the candles", Duration::from_secs(10), |screen| {
+        screen.matches("id:chart-last-price").unwrap()
+    })
+    .unwrap();
+    drop(app);
+
+    // The next run's requests wait.
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let holds = held.clone();
+    let holding = StubRoute::Handler(Arc::new(move |request, reply| {
+        holds.lock().unwrap().push((request, reply));
+    }));
+    let (mut app, ..) = start_chart_over(1280.0, [(route, holding)], cache());
+    let not_live = "NOT LIVE · candles from last time, loading new ones...";
+    app.wait_until(
+        "the last run's candles",
+        Duration::from_secs(10),
+        |screen| screen.texts().contains(&not_live),
+    )
+    .unwrap();
+    // No newest price anywhere, on the axis or beside it.
+    assert!(!appears(&app, "chart-last-price"));
+    assert_eq!(held.lock().unwrap().len(), 1);
+
+    for (request, reply) in held.lock().unwrap().drain(..) {
+        stub_candles(request, reply);
+    }
+    app.wait_until("the new candles", Duration::from_secs(10), |screen| {
+        screen.matches("id:chart-last-price").unwrap()
+    })
+    .unwrap();
+    assert!(!app.shows(not_live));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
 }
