@@ -570,6 +570,19 @@ fn an_alert_tells_of_the_live_prints_worth_its_level() {
     assert_eq!(keys(&loud), [(0, 7)]);
     assert_eq!(worth(&mut tape).len(), 9);
 
+    // Nor is one fetched to fill a cut in the stream, though it printed
+    // after every print read so far: nobody knows how long ago that was.
+    let fetched = Rc::new(TradeRow {
+        live: false,
+        trade: print(9, 1_000.0, Side::Buy, 60_000.0, 100.0).trade.clone(),
+        sequence: 9,
+    });
+    assert!(
+        tape.read(&mut reader, &btc, &[fetched], alerting)
+            .is_empty()
+    );
+    assert_eq!(worth(&mut tape).len(), 10);
+
     // With no alert nothing is told.
     let huge = [print(9, 1_000.0, Side::Buy, 60_000.0, 100.0)];
     assert!(

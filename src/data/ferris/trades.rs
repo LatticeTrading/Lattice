@@ -25,7 +25,8 @@
 //! adds those that fall in the gap: one request per feed, many feeds one
 //! after another ([`Pace`](crate::data::net::Pace)). What printed in a gap
 //! longer than that reaches back is not to be had. A snapshot that fails is
-//! asked for again a few times, and whenever the stream comes back.
+//! asked for again a few times while the topic streams, and whenever the
+//! stream comes back.
 //!
 //! Each lease's `on_change` hears every change; it runs in the socket's
 //! callback, so a consumer marks itself dirty there and does its work once
@@ -515,7 +516,12 @@ fn ask(feed: &Rc<Feed>) {
                 }
                 // A venue may refuse to give so many at once.
                 Err(Missing::Failed { outage: false }) => most = MAX_ROWS,
-                Err(Missing::Failed { outage: true }) => {}
+                Err(Missing::Failed { outage: true }) => {
+                    // Nobody is there: the stream coming back asks again.
+                    if !feed.state().state.borrow().streaming {
+                        break;
+                    }
+                }
             }
             settle(&feed);
             if tries < TRIES {

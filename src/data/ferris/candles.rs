@@ -75,10 +75,15 @@ const RECENT: u32 = 500;
 const MAX_REPLIES: usize = 8;
 /// The longest wait between two tries for what a feed lacks: while its topic
 /// streams and the request got no answer (the API is there, so this is a
-/// blip), and otherwise (the socket coming back asks again at once, and an
-/// answer that was an error is likely to be the same next time).
+/// blip), and otherwise (an answer that was an error is likely to be the
+/// same next time).
 const RETRY_STREAMING: Duration = Duration::from_secs(30);
-const RETRY_CUT: Duration = Duration::from_secs(5 * 60);
+const RETRY_LONG: Duration = Duration::from_secs(5 * 60);
+/// The failures a request with no answer counts for more while the topic
+/// does not stream: the first wait is then a minute. Nobody is likely to be
+/// there, and the stream coming back asks at once; this is for a network
+/// that lets requests through and no socket.
+const CUT_COUNTS: u32 = 6;
 
 /// A bar's length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -342,11 +347,9 @@ impl State {
             .or_else(|| self.rest.map(|(from, to)| Lack::Between(from, to)))
     }
 
-    /// Takes the `bars` fetched for `lack` (`whole`: all of them, not only
-    /// the first replies' worth), asked for at `asked` (Unix seconds) while
-    /// the stream had been cut `cuts` times; `streamed` whether the topic
-    /// streamed then.
-    fn fetched(&mut self, lack: Lack, Fetched { bars, whole }: Fetched, asked: Asked, step: f64) {
+    /// Takes the `bars` fetched for `lack`, asked for as `asked` says;
+    /// `whole`: all of them, else there are more after the newest.
+    fn fetched(&mut self, lack: Lack, bars: Vec<Candle>, whole: bool, asked: Asked, step: f64) {
         let newest = bars.last().map(|bar| bar.time);
         let forming = bars
             .iter()
@@ -611,7 +614,10 @@ fn catch_up(feed: &Rc<Feed>) {
                 };
                 let bars = feed.state();
                 let state = bars.state.borrow();
-                let at = now_secs();
+                // A bar the stream has sent has opened, whatever this
+                // machine's clock says.
+                let newest = state.candles.last().map_or(0.0, |bar| bar.time);
+                let at = now_secs().max(newest);
                 let Some(lack) = state.lack(at, step) else {
                     bars.work.set(Work::Idle);
                     return;
@@ -631,31 +637,29 @@ fn catch_up(feed: &Rc<Feed>) {
                 return;
             };
             let bars = feed.state();
-            let wait = {
+            let (wait, done) = {
                 let mut state = bars.state.borrow_mut();
-                match fetched {
-                    Ok(fetched) => {
-                        failures = 0;
-                        state.fetched(lack, fetched, asked, step);
-                        None
-                    }
-                    Err(missing) => {
-                        failures += 1;
-                        // Only the newest bars' failure is the chart's to
-                        // say.
-                        state.history_failed |= state.recent.is_some();
-                        state.loading = false;
-                        state.denied |= matches!(missing, Missing::Denied);
-                        let blip = matches!(missing, Missing::Failed { outage: true });
-                        Some(if blip && state.streaming {
-                            RETRY_STREAMING
-                        } else {
-                            RETRY_CUT
-                        })
-                    }
+                if fetched.bars.is_empty() && fetched.missing.is_some() {
+                    // Only the newest bars' failure is the chart's to say.
+                    state.history_failed |= state.recent.is_some();
+                    state.loading = false;
+                } else {
+                    let whole = fetched.missing.is_none() && !fetched.capped;
+                    state.fetched(lack, fetched.bars, whole, asked, step);
+                    failures = 0;
                 }
+                let wait = fetched.missing.map(|missing| {
+                    failures += 1;
+                    state.denied |= matches!(missing, Missing::Denied);
+                    let outage = matches!(missing, Missing::Failed { outage: true });
+                    match (outage, state.streaming) {
+                        (true, true) => backoff(failures, RETRY_STREAMING),
+                        (true, false) => backoff(failures + CUT_COUNTS, RETRY_LONG),
+                        (false, _) => backoff(failures, RETRY_LONG),
+                    }
+                });
+                (wait, state.lack(now_secs(), step).is_none())
             };
-            let done = wait.is_none() && bars.state.borrow().lack(now_secs(), step).is_none();
             if done {
                 bars.work.set(Work::Idle);
             } else if wait.is_some() {
@@ -666,8 +670,8 @@ fn catch_up(feed: &Rc<Feed>) {
                 return;
             }
             drop(feed);
-            if let Some(cap) = wait {
-                timer(backoff(failures, cap)).await;
+            if let Some(wait) = wait {
+                timer(wait).await;
             }
         }
     });
@@ -772,14 +776,16 @@ struct Asked {
     streamed: bool,
 }
 
-/// A range's bars, oldest first.
+/// A range's bars, oldest first: all of them, unless `missing` or `capped`.
 struct Fetched {
     bars: Vec<Candle>,
-    /// They reach the range's end; else more come after the newest.
-    whole: bool,
+    /// Why those after the newest did not come.
+    missing: Option<Missing>,
+    /// There are more than [`MAX_REPLIES`] replies hold.
+    capped: bool,
 }
 
-/// Why a range has no bars to give.
+/// Why a range's bars did not come.
 #[derive(Debug)]
 enum Missing {
     /// Its venue publishes no candle history.
@@ -799,8 +805,7 @@ impl From<&ApiError> for Missing {
 /// `market`'s bars that opened from `since` to `until` (Unix seconds),
 /// oldest first, whatever a reply's cap: while a reply stops short of
 /// `until`, the range is asked for again from the bar after its newest (at
-/// most [`MAX_REPLIES`] times). An error when the first request fails; a
-/// later failure keeps what came before it.
+/// most [`MAX_REPLIES`] times). A failure keeps what came before it.
 async fn fetch_range(
     ferris: &Ferris,
     market: &MarketSelection,
@@ -808,27 +813,34 @@ async fn fetch_range(
     since: f64,
     until: f64,
     label: &str,
-) -> Result<Fetched, Missing> {
+) -> Fetched {
     let step = timeframe.seconds();
     let mut bars: Vec<Candle> = Vec::new();
+    let (mut missing, mut capped) = (None, true);
     let mut from = since;
     for _ in 0..MAX_REPLIES {
-        let reply = match fetch(ferris, market, timeframe, from, until, label).await {
-            Ok(reply) => reply,
-            Err(missing) if bars.is_empty() => return Err(missing),
-            Err(_) => return Ok(Fetched { bars, whole: false }),
-        };
-        let Some(newest) = reply.last().map(|bar| bar.time) else {
-            return Ok(Fetched { bars, whole: true });
-        };
+        let reply = fetch(ferris, market, timeframe, from, until, label)
+            .await
+            .unwrap_or_else(|why| {
+                missing = Some(why);
+                Vec::new()
+            });
+        let newest = reply.last().map(|bar| bar.time);
         bars.extend(reply);
         // The forming bar may not be served yet, nor a quiet minute's.
-        if newest >= until - 3.0 * step {
-            return Ok(Fetched { bars, whole: true });
+        match newest.filter(|newest| *newest < until - 3.0 * step) {
+            Some(newest) => from = newest + step,
+            None => {
+                capped = false;
+                break;
+            }
         }
-        from = newest + step;
     }
-    Ok(Fetched { bars, whole: false })
+    Fetched {
+        bars,
+        missing,
+        capped,
+    }
 }
 
 /// One reply's bars of `market` that opened from `since` to `until` (Unix
@@ -1019,8 +1031,12 @@ impl CandleFeed {
             {
                 let mut state = feed.state().state.borrow_mut();
                 state.older = match fetched {
-                    Err(_) => Older::Idle,
-                    Ok(Fetched { bars, .. }) => {
+                    Fetched {
+                        bars,
+                        missing: Some(_),
+                        ..
+                    } if bars.is_empty() => Older::Idle,
+                    Fetched { bars, .. } => {
                         state.fill(bars, false);
                         let older = state.candles.first().is_some_and(|bar| bar.time < oldest);
                         if older { Older::Idle } else { Older::Exhausted }
