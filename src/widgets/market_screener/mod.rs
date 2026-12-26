@@ -11,8 +11,10 @@
 //!   keeps polling, so showing it again is instant.
 //! - While it shows, each new snapshot (or a value going stale) builds the
 //!   next [`Universe`](crate::data::ferris::universe::Universe), which is
-//!   filtered and sorted into the rows the table shows
-//!   ([`Table`](session::Table)). A hidden screener does none of it.
+//!   sorted and searched into the rows the table shows
+//!   ([`Table`](session::Table)). A hidden screener does none of it, and
+//!   keeps the table it last showed: shown again, it starts from that one,
+//!   and builds the next before it is drawn when anything changed meanwhile.
 //! - Its settings ([`ScreenerSettings`]: scope, products, columns, their
 //!   order and widths) are saved in its tab record. The session keeps a
 //!   copy the host brings up to date, and polls only the scopes they
@@ -29,6 +31,8 @@ mod panel;
 mod session;
 mod settings;
 mod table;
+#[cfg(test)]
+mod tests;
 mod watchlist;
 
 use std::rc::Rc;

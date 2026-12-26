@@ -904,7 +904,7 @@ fn grip(
 /// The rows, virtualized. They scroll vertically only as `vertical` says
 /// (the wheel over them sets it); sideways, with the table.
 fn rows(
-    table: Signal<Shared<Table>>,
+    table: Memo<Shared<Table>>,
     layout: Columns,
     list: ElementRef,
     vertical: RowScroll,
@@ -964,7 +964,7 @@ fn rows(
 /// One row: its cells, bound to the market at its position, made again
 /// when the columns shown change, then a watchlist's ×.
 fn row(
-    table: Signal<Shared<Table>>,
+    table: Memo<Shared<Table>>,
     layout: Columns,
     at: Position,
     tips: Tips,
@@ -999,7 +999,7 @@ fn row(
 }
 
 /// A watchlist row's ×: stops watching the market at its position.
-fn remove_cell(table: Signal<Shared<Table>>, at: Position, remove: Rc<dyn Fn(WatchKey)>) -> View {
+fn remove_cell(table: Memo<Shared<Table>>, at: Position, remove: Rc<dyn Fn(WatchKey)>) -> View {
     let label = move || {
         table.with(|table| {
             let table = &table.0;
@@ -1067,7 +1067,7 @@ fn cell_text(
 /// in the tooltip by its scope (`Bybit · Linear perpetuals`). Rows show
 /// other exchanges as they are bound, so both stay and one is hidden.
 fn exchange_cell(
-    table: Signal<Shared<Table>>,
+    table: Memo<Shared<Table>>,
     layout: Columns,
     at: Position,
     last: bool,
@@ -1107,7 +1107,7 @@ fn exchange_cell(
 /// A text column's cell: the symbol (with its market id in the tooltip),
 /// the quote asset, the family.
 fn text_cell(
-    table: Signal<Shared<Table>>,
+    table: Memo<Shared<Table>>,
     layout: Columns,
     column: Column,
     at: Position,
@@ -1119,7 +1119,7 @@ fn text_cell(
             let table = &table.0;
             table
                 .row(at.index())
-                .map(|row| columns::text_of(&table.universe, row, column))
+                .map(|row| columns::text_of(&table.universe, row, column).to_owned())
                 .unwrap_or_default()
         })
     };
@@ -1139,7 +1139,7 @@ fn text_cell(
 /// a funding rate, and a badge when the value is stale, all in one text;
 /// the tooltip says the exact value, its unit, and where it came from.
 fn number_cell(
-    table: Signal<Shared<Table>>,
+    table: Memo<Shared<Table>>,
     layout: Columns,
     column: Column,
     at: Position,
@@ -1301,7 +1301,7 @@ impl Tips {
 
     /// The tooltip, while one shows: an overlay above its cell, which says
     /// what [`columns::tooltip`] does for the row the cell shows now.
-    fn tooltip(&self, table: Signal<Shared<Table>>) -> impl IntoElement + use<> {
+    fn tooltip(&self, table: Memo<Shared<Table>>) -> impl IntoElement + use<> {
         let shown = self.0.shown;
         let tips = self.clone();
         dynamic(move || {
