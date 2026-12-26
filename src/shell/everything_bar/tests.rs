@@ -206,7 +206,7 @@ fn settings_switch_the_theme_in_place_and_remember_it() {
 
     // The arrows step along the list and wrap at either end; what is open
     // repaints in place, the panel included.
-    let last = theme::all().last().unwrap().name.as_str();
+    let (_, last) = theme::names().last().unwrap();
     app.press("Next theme").unwrap();
     app.wait_for("Light").unwrap();
     assert_ne!(muted(&app), dark);
@@ -215,7 +215,7 @@ fn settings_switch_the_theme_in_place_and_remember_it() {
     app.wait_for("Dark").unwrap();
     assert_eq!(muted(&app), dark);
     app.press("Previous theme").unwrap();
-    app.wait_for(last).unwrap();
+    app.wait_for(last.as_str()).unwrap();
     app.press("Next theme").unwrap();
     app.wait_for("Dark").unwrap();
 

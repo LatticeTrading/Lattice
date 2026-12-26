@@ -69,9 +69,8 @@ fn row(name: &'static str) -> View {
 /// showing the current one, and the next theme button. The buttons wrap
 /// around at either end of the list.
 fn theme_row(active: ActiveTheme) -> View {
-    let items: Vec<SelectItem> = theme::all()
-        .iter()
-        .map(|theme| SelectItem::new(theme.id, theme.name.clone()))
+    let items: Vec<SelectItem> = theme::names()
+        .map(|(id, name)| SelectItem::new(id, name))
         .collect();
     let picker = ui::dropdown(
         move || items.clone(),
