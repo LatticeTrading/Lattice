@@ -15,7 +15,9 @@ use crate::{
         SessionScope,
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
-            StatsSnapshot, stats_scopes,
+            StatsSnapshot,
+            market_stats::StatsMarket,
+            stats_scopes,
             universe::{self, FeedSnap, Universe},
         },
         net::{ApiError, QueryState, Watch},
@@ -126,60 +128,60 @@ pub(super) struct Table {
 }
 
 impl Table {
-    /// The rows of `universe` that match `search` (and are `watched`, for a
-    /// watchlist), sorted by `sort`.
-    fn project(
-        universe: Rc<Universe>,
-        search: &str,
-        sort: Sort,
-        watched: Option<&[WatchKey]>,
-    ) -> Self {
-        let query = search.trim().to_lowercase();
-        let wanted: Option<HashSet<(&str, &str)>> = watched.map(|watched| {
-            watched
+    /// The rows of `universe` (those `watched`, for a watchlist), sorted by
+    /// `sort`.
+    fn sorted(universe: Rc<Universe>, sort: Sort, watched: Option<&[WatchKey]>) -> Self {
+        let mut order: Vec<usize> = (0..universe.rows.len()).collect();
+        let mut missing = 0;
+        if let Some(watched) = watched {
+            let wanted: HashSet<(&str, &str)> = watched
                 .iter()
                 .map(|key| (key.exchange.as_str(), key.market_id.as_str()))
-                .collect()
-        });
-        // The watched markets some row shows (a market two of its exchange's
-        // scopes list shows twice, and is one market found).
-        let mut found = HashSet::new();
-        let mut order: Vec<usize> = (0..universe.rows.len())
-            .filter(|&index| {
-                if let Some(wanted) = &wanted {
-                    let row = &universe.rows[index];
-                    let key = (
-                        universe.feed(row).scope.exchange.as_str(),
-                        universe.market(row).market_id.as_str(),
-                    );
-                    if !wanted.contains(&key) {
-                        return false;
-                    }
+                .collect();
+            // The watched markets some row shows (a market two of its
+            // exchange's scopes list shows twice, and is one market found).
+            let mut found = HashSet::new();
+            order.retain(|&index| {
+                let row = &universe.rows[index];
+                let key = (
+                    universe.feed(row).scope.exchange.as_str(),
+                    universe.market(row).market_id.as_str(),
+                );
+                wanted.contains(&key) && {
                     found.insert(key);
+                    true
                 }
-                if query.is_empty() {
-                    return true;
-                }
-                let market = universe.market(&universe.rows[index]);
-                let haystack = format!(
-                    "{} {} {} {} {}",
-                    market.symbol,
-                    market.base,
-                    market.exchange,
-                    market.category.as_deref().unwrap_or(""),
-                    market.settle.as_deref().unwrap_or("")
-                )
-                .to_lowercase();
-                haystack.contains(&query)
-            })
-            .collect();
+            });
+            missing = wanted.len().saturating_sub(found.len());
+        }
         columns::sort_rows(&universe, &mut order, sort);
-        let missing = wanted.map_or(0, |wanted| wanted.len().saturating_sub(found.len()));
         Self {
             universe,
             order,
             missing,
         }
+    }
+
+    /// Its rows that match `search`, in its order; itself with nothing
+    /// searched.
+    fn matching(self: Rc<Self>, search: &str) -> Rc<Self> {
+        let query = search.trim().to_lowercase();
+        if query.is_empty() {
+            return self;
+        }
+        // Written over by each row in turn: a key typed makes no text of its
+        // own for every market.
+        let mut text = String::new();
+        let matches = |index: &usize| {
+            searched(&mut text, self.universe.market(&self.universe.rows[*index]));
+            text.contains(&query)
+        };
+        let order = self.order.iter().copied().filter(matches).collect();
+        Rc::new(Self {
+            universe: self.universe.clone(),
+            order,
+            missing: self.missing,
+        })
     }
 
     /// The universe row shown at `position`, if there is one.
@@ -196,6 +198,29 @@ impl Table {
             market_id: self.universe.market(row).market_id.clone(),
             product: feed.scope.partition.product,
         })
+    }
+}
+
+/// Writes over `text` what a search finds `market` by, lower case.
+fn searched(text: &mut String, market: &StatsMarket) {
+    text.clear();
+    let parts = [
+        &market.symbol,
+        &market.base,
+        &market.exchange,
+        market.category.as_deref().unwrap_or_default(),
+        market.settle.as_deref().unwrap_or_default(),
+    ];
+    for (at, part) in parts.into_iter().enumerate() {
+        if at > 0 {
+            text.push(' ');
+        }
+        text.push_str(part);
+    }
+    if text.is_ascii() {
+        text.make_ascii_lowercase();
+    } else {
+        *text = text.to_lowercase();
     }
 }
 
@@ -299,17 +324,23 @@ impl Screener {
                 });
             });
             let products = computed(move || settings.with(ScreenerSettings::products));
-            effect(move || {
+            // Sorted before it is searched: another key typed reads the rows
+            // in the order they are in.
+            let sorted = computed(move || {
                 let universe = universe.get();
                 let sort = sort
                     .get()
                     .unwrap_or_else(|| products.with(|p| default_sort(p)));
-                let projected = search.with(|search| match watched {
-                    Some(watched) => watched
-                        .with(|watched| Table::project(universe.0, search, sort, Some(watched))),
-                    None => Table::project(universe.0, search, sort, None),
-                });
-                table.set(Shared::new(projected));
+                Shared::new(match watched {
+                    Some(watched) => {
+                        watched.with(|watched| Table::sorted(universe.0, sort, Some(watched)))
+                    }
+                    None => Table::sorted(universe.0, sort, None),
+                })
+            });
+            effect(move || {
+                let sorted = sorted.get();
+                table.set(Shared(search.with(|search| sorted.0.matching(search))));
             });
         });
 
@@ -509,4 +540,76 @@ fn follow_scopes(
             }));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::data::ferris::universe::testing::{RECEIVED, perp, scope, snapshot, traded};
+
+    /// The table of `markets`, of Bybit's linear perpetuals, by symbol.
+    fn table(markets: Vec<Value>, watched: Option<&[WatchKey]>) -> Rc<Table> {
+        let feed = FeedSnap::new(scope("bybit:linear-perp"), Some(snapshot(markets)), None);
+        let sort = Sort {
+            column: columns::Column::Symbol,
+            descending: false,
+        };
+        let universe = Rc::new(Universe::build(vec![feed], RECEIVED));
+        Rc::new(Table::sorted(universe, sort, watched))
+    }
+
+    fn symbols(table: &Table) -> Vec<&str> {
+        (0..table.order.len())
+            .filter_map(|at| Some(table.universe.market(table.row(at)?).symbol.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_search_keeps_the_order_and_finds_a_market_by_all_that_names_it() {
+        let mut dated = perp("bybit", "ÉTH", "USDT");
+        dated["category"] = "Linear".into();
+        let markets = vec![
+            traded("bybit", "WBTC", "USDC", "1", 1.0),
+            traded("bybit", "BTC", "USDT", "1", 1.0),
+            dated,
+            traded("bybit", "SOL", "USDT", "1", 1.0),
+        ];
+        let table = table(markets, None);
+        let found = |search: &str| -> Vec<String> {
+            let shown = table.clone().matching(search);
+            symbols(&shown).into_iter().map(str::to_owned).collect()
+        };
+        assert_eq!(found("btc"), ["BTC/USDT", "WBTC/USDC"]);
+        assert_eq!(found(" BTC/USDT "), ["BTC/USDT"]);
+        // Its symbol, base, exchange, category and settlement asset, as they
+        // follow each other.
+        assert_eq!(found("usdt sol bybit"), ["SOL/USDT"]);
+        assert_eq!(found("bybit linear usdt"), ["ÉTH/USDT"]);
+        assert_eq!(found("usdc wbtc bybit  usdc"), ["WBTC/USDC"]);
+        assert_eq!(found("éth"), ["ÉTH/USDT"]);
+        assert!(found("nothing").is_empty());
+        // Nothing searched is the table itself, not a copy.
+        assert!(Rc::ptr_eq(&table, &table.clone().matching("  ")));
+    }
+
+    #[test]
+    fn a_watchlist_lists_its_markets_alone_and_counts_those_without_statistics() {
+        let key = |id: &str| WatchKey {
+            exchange: "bybit".to_owned(),
+            market_id: id.to_owned(),
+            product: Product::Perp,
+        };
+        let markets = ["SOL", "BTC", "ETH"]
+            .map(|base| traded("bybit", base, "USDT", "1", 1.0))
+            .to_vec();
+        let watched = [key("SOL-USDT"), key("GONE-USDT"), key("BTC-USDT")];
+        let table = table(markets, Some(&watched));
+        assert_eq!(symbols(&table), ["BTC/USDT", "SOL/USDT"]);
+        assert_eq!(table.missing, 1);
+        // A search hides rows, and makes none missing.
+        let shown = table.matching("sol");
+        assert_eq!((symbols(&shown), shown.missing), (vec!["SOL/USDT"], 1));
+    }
 }
