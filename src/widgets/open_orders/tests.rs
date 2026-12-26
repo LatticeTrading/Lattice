@@ -771,8 +771,8 @@ fn cancels_over_the_request_limit_are_told_and_keep_none_of_the_rest() {
     app.press(ALL).unwrap();
     comes_to(
         &mut app,
-        "Cancelled 150 of 250 orders. Not cancelled: Buy 0.01 BTC at 60000.0: Hyperliquid's \
-         request limit",
+        "Cancelled 150 of 250 orders. Not cancelled: Buy 0.01 BTC at 60000.0: Hyperliquid \
+         refused it",
     );
     assert_eq!(cancelled(&network), down_from(250));
     let left = exchange.book.lock().unwrap().resting.len();
