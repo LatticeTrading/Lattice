@@ -160,7 +160,7 @@ fn the_plot_shows_the_whole_scale_whatever_the_readings_are() {
     assert!((top - PLOT_HIGH).abs() < 1e-9, "{top}");
     // So the grid's rows are on round values, and nothing is written past
     // the scale's ends.
-    let rows = f64::from(GRID_ROWS);
+    let rows = GRID_ROWS as f64;
     let lines: Vec<String> = (0..=GRID_ROWS as u8)
         .map(|row| session::axis_text(top - f64::from(row) / rows * (top - bottom)))
         .collect();

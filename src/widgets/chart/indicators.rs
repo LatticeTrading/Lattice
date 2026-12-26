@@ -92,7 +92,7 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 #[cfg(test)]
-pub(crate) use self::layer::{Ink, paint};
+pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height, pane_legends},

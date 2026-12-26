@@ -2,9 +2,11 @@ use nsh_core::shader::{ShaderLayer, UniformValue};
 
 use super::{
     panes::{self, Pane, Scale, Strip},
+    roll::Roll,
     scene::{Mode, Scene},
     shader::{self, Palette},
     timeline::Timeline,
+    view::grid_line,
     viewport::{Prices, Viewport},
 };
 use crate::{
@@ -224,6 +226,274 @@ fn tiles_cut_the_plot_and_carry_their_buckets() {
     assert_eq!(line.bucket, 2);
     assert_eq!(line.tiles[0].values.len(), line.tiles[0].count);
     assert_eq!(line.tiles[0].count, 253);
+}
+
+/// A plot 500 by 300 points, `pixels` device pixels a point, that keeps
+/// what it looked at last, as [`super::Plot`] does.
+struct Looking {
+    roll: Option<Roll>,
+    pixels: f32,
+}
+
+impl Looking {
+    fn at(pixels: f32) -> Self {
+        Self { roll: None, pixels }
+    }
+
+    fn show(&mut self, bars: &[Candle], added: u64, view: &Viewport, mode: Mode) -> Scene {
+        let look = Scene::look(bars.len(), added, view, 500.0, self.pixels);
+        let roll = self
+            .roll
+            .map_or_else(|| Roll::new(&look), |roll| roll.followed(&look));
+        self.roll = Some(roll);
+        Scene::build_on(bars, None, view, mode, (500.0, 300.0), roll, |_, _, _| None)
+    }
+}
+
+/// Prices that stay whatever shows.
+fn held_prices(visible: f64) -> Viewport {
+    Viewport {
+        prices: Some(Prices {
+            low: 0.0,
+            high: 2_000.0,
+        }),
+        ..Viewport::showing(visible)
+    }
+}
+
+/// What a tile is drawn from: all but where it is on the plot.
+fn drawn_from(scene: &Scene, number: i64) -> Option<(f32, f32, usize, Vec<f32>)> {
+    let tile = scene.tile(number)?;
+    Some((tile.first, tile.per, tile.count, tile.values.clone()))
+}
+
+#[test]
+fn a_pan_moves_the_tiles_and_changes_nothing_in_them() {
+    let bars = series(4_000);
+    for (mode, visible, pixels) in [
+        (Mode::Candles, 60.0, 1.0),
+        (Mode::Candles, 73.3, 2.0),
+        (Mode::Candles, 1_000.0, 1.25),
+        (Mode::Line, 900.0, 2.0),
+    ] {
+        let mut plot = Looking::at(pixels);
+        let view = held_prices(visible).panned(1_500.0, 4_000);
+        let mut before = plot.show(&bars, 0, &view, mode);
+        // Back and forth, by less than a pixel up to most of a plot.
+        for step in [0.01, 0.4, 3.7, -9.1, 0.6 * visible, -0.9 * visible, 1.0] {
+            let view = view.panned(before.bars as f64 - before.right + step, 4_000);
+            let next = plot.show(&bars, 0, &view, mode);
+            let stay: Vec<i64> = (before.tiles.iter().map(|tile| tile.number))
+                .filter(|number| next.tile(*number).is_some())
+                .collect();
+            assert!(!stay.is_empty(), "{mode:?} {visible} {step}");
+            for number in stay {
+                assert_eq!(drawn_from(&before, number), drawn_from(&next, number));
+                // Moved by the pan, to a whole pixel.
+                let left = |scene: &Scene| {
+                    f64::from(scene.shift() + scene.tile(number).expect("it stays").left)
+                };
+                let moved = left(&next) - left(&before);
+                let asked = step * 500.0 / visible;
+                let pixel = 1.0 / f64::from(pixels);
+                assert!((moved - asked).abs() <= pixel + 1e-3, "{moved} {asked}");
+                let on = left(&next) * f64::from(pixels);
+                assert!((on - on.round()).abs() < 1e-3, "{on}");
+            }
+            assert_eq!(next.laid(), before.laid());
+            // The tiles leave none of the plot's bars out.
+            let ends = |tile: &super::scene::Tile| {
+                let left = next.shift() + tile.left;
+                (left, left + tile.width)
+            };
+            assert!(ends(&next.tiles[0]).0 <= 0.0);
+            assert!(next.tiles.last().is_some_and(|tile| ends(tile).1 >= 500.0));
+            before = next;
+        }
+    }
+}
+
+#[test]
+fn however_the_pan_rounds_the_zoom_is_the_same() {
+    // The slots across the plot are those asked for, though the edges'
+    // difference is not always: a step of any size draws nothing again.
+    let bars = series(4_000);
+    for visible in [73.3, 220.0 * 1.1_f64.powi(3), 250.0, 500.0] {
+        let mut plot = Looking::at(2.0);
+        let mut laid = None;
+        for step in 0..300 {
+            let view = held_prices(visible).panned(1_000.0 + f64::from(step) * 0.317, 4_000);
+            let scene = plot.show(&bars, 0, &view, Mode::Candles);
+            assert_eq!(laid.get_or_insert_with(|| scene.laid()), &scene.laid());
+        }
+    }
+}
+
+#[test]
+fn tiles_canvases_and_the_crosshair_put_a_bar_at_one_place() {
+    let bars = series(2_000);
+    for (visible, pixels) in [(60.0, 1.0), (73.3, 2.0), (1_000.0, 1.5)] {
+        let mut plot = Looking::at(pixels);
+        for pan in [500.0, 500.3, 512.7, 640.1, 333.3] {
+            let view = held_prices(visible).panned(pan, 2_000);
+            let scene = plot.show(&bars, 0, &view, Mode::Candles);
+            let mut seen = 0;
+            for at in scene.first_bucket..scene.first_bucket + scene.buckets.len() {
+                let (x, bar) = scene.bucket_end(at).expect("the scene holds it");
+                // The crosshair's line, and what it reads there.
+                if (0.0..500.0).contains(&x) {
+                    let (middle, _) = scene.bucket_near(x as f32).expect("a bar is there");
+                    assert!((f64::from(middle) - x).abs() < 0.01, "{middle} {x}");
+                    assert_eq!(scene.bar_near(x as f32), Some(bar));
+                    assert!((scene.slot_at(scene.x_of(700.0)) - 700.0).abs() < 1e-6);
+                }
+                // A canvas's.
+                for piece in scene.pieces() {
+                    let (on, end) = scene.end_on(&piece, at);
+                    let left = scene.shift() + scene.place(&piece).0;
+                    assert!((f64::from(left) + on - x).abs() < 0.01);
+                    assert_eq!(end, bar);
+                }
+                // A tile's, as the shader finds it.
+                for tile in &scene.tiles {
+                    let first = (0..tile.count).find(|nth| {
+                        tile.values[nth * 4]
+                            == scene.prices.fraction(bars[at * scene.bucket].open) as f32
+                    });
+                    let Some(nth) = first else { continue };
+                    let on = (nth as f32 + 0.5 - tile.first) / tile.per * tile.width;
+                    let left = scene.shift() + tile.left;
+                    assert!((f64::from(left + on) - x).abs() < 0.01, "{on} {x}");
+                    seen += 1;
+                }
+            }
+            assert!(seen > 50, "{seen}");
+        }
+    }
+}
+
+#[test]
+fn a_bar_that_changes_changes_only_the_tile_it_is_on() {
+    let mut bars = series(2_000);
+    let view = held_prices(60.0);
+    let mut plot = Looking::at(1.0);
+    let before = plot.show(&bars, 0, &view, Mode::Candles);
+    let numbers = |scene: &Scene| -> Vec<i64> {
+        let tiles = scene.tiles.iter();
+        tiles.map(|tile| tile.number).collect()
+    };
+    assert_eq!(numbers(&before), [0, 1]);
+    bars[1_999].close += 0.5;
+    let ticked = plot.show(&bars, 0, &view, Mode::Candles);
+    assert_eq!(drawn_from(&before, 0), drawn_from(&ticked, 0));
+    assert_ne!(drawn_from(&before, 1), drawn_from(&ticked, 1));
+
+    // A bar after it, which the plot follows: the tiles move left by a
+    // slot, and the older one is as it was.
+    let mut longer = bars.clone();
+    longer.push(candle(120_000.0, 2_000.0, 2_002.0, 1_999.0, 2_001.0));
+    let after = plot.show(&longer, 1, &view, Mode::Candles);
+    assert_eq!(drawn_from(&ticked, 0), drawn_from(&after, 0));
+    assert_ne!(drawn_from(&ticked, 1), drawn_from(&after, 1));
+    assert_eq!(after.shift() - ticked.shift(), -8.0);
+
+    // A page of older bars before the first: nothing moves or changes.
+    let page = (0..500).map(|at| candle(at as f64 - 1e6, 1.0, 1.0, 1.0, 1.0));
+    let paged: Vec<Candle> = page.chain(longer.iter().copied()).collect();
+    let older = plot.show(&paged, 0, &view, Mode::Candles);
+    assert_eq!(older.shift(), after.shift());
+    assert_eq!(older.tiles, after.tiles);
+    // The oldest dropped as new ones come in (a full series): the same.
+    let full = plot.show(&paged[200..], 0, &view, Mode::Candles);
+    assert_eq!(full.tiles, after.tiles);
+}
+
+#[test]
+fn a_zoom_or_another_series_draws_the_tiles_where_they_are() {
+    let bars = series(2_000);
+    let mut plot = Looking::at(1.0);
+    let places = |scene: &Scene| -> Vec<(i64, f32)> {
+        let tiles = scene.tiles.iter();
+        tiles
+            .map(|tile| (tile.number, scene.shift() + tile.left))
+            .collect()
+    };
+    let view = held_prices(60.0).panned(500.0, 2_000);
+    plot.show(&bars, 0, &view, Mode::Candles);
+    let panned = plot.show(&bars, 0, &view.panned(510.0, 2_000), Mode::Candles);
+    let zoomed = plot.show(
+        &bars,
+        0,
+        &view.panned(510.0, 2_000).zoomed(1.1, 0.5, 2_000),
+        Mode::Candles,
+    );
+    assert_ne!(zoomed.laid(), panned.laid());
+    let stay = places(&zoomed);
+    assert!(stay.len() >= 2 && stay.iter().all(|place| places(&panned).contains(place)));
+    // So does a look at bars far from the ones that showed.
+    let away = held_prices(66.0).panned(1_500.0, 2_000);
+    let away = plot.show(&bars, 0, &away, Mode::Candles);
+    assert!(places(&away).iter().all(|place| stay.contains(place)));
+}
+
+#[test]
+fn tiles_end_with_the_bars_and_come_in_before_they_show() {
+    // The oldest bar at the plot's left edge, the newest one there, and
+    // fewer bars than slots: no tile without a bar, and none missing.
+    let bars = series(300);
+    for (count, visible, pan) in [
+        (300, 50.0, 250.0),
+        (300, 50.0, -49.0),
+        (1, 50.0, 0.0),
+        (30, 50.0, 0.0),
+        (300, 25_000.0, 0.0),
+    ] {
+        let bars = &bars[..count];
+        let mut plot = Looking::at(1.0);
+        let view = held_prices(visible).panned(pan, count);
+        for by in [0.0, -3.0, 3.0] {
+            let view = view.panned(view.pan + by, count);
+            let scene = plot.show(bars, 0, &view, Mode::Candles);
+            assert!(!scene.tiles.is_empty(), "{count} {visible} {pan}");
+            assert!(scene.tiles.iter().all(|tile| tile.count > 0));
+            let (first, last) = scene.shown().expect("a bar shows");
+            let held = scene.first_bucket..scene.first_bucket + scene.buckets.len();
+            assert!(held.contains(&first) && held.contains(&last));
+        }
+    }
+    let mut plot = Looking::at(1.0);
+    assert!(
+        plot.show(&[], 0, &held_prices(50.0), Mode::Line)
+            .tiles
+            .is_empty()
+    );
+
+    // Tiles of 250 points: once the plot moves toward older bars the next
+    // one that way is there while it is still 62 points off, and it is on
+    // the other side once the plot turns.
+    let bars = series(2_000);
+    let mut plot = Looking::at(1.0);
+    let mut numbers = |pan: f64| -> Vec<i64> {
+        let view = held_prices(50.0).panned(pan, 2_000);
+        let scene = plot.show(&bars, 0, &view, Mode::Candles);
+        scene.tiles.iter().map(|tile| tile.number).collect()
+    };
+    assert_eq!(numbers(500.0), [0, 1]);
+    assert_eq!(numbers(501.0), [-1, 0, 1]);
+    assert_eq!(numbers(512.0), [-1, 0, 1]);
+    assert_eq!(numbers(520.0), [-2, -1, 0, 1]);
+    assert_eq!(numbers(513.0), [-1, 0, 1]);
+    assert_eq!(numbers(501.0), [-1, 0, 1, 2]);
+}
+
+#[test]
+fn the_grids_lines_are_each_on_one_whole_pixel() {
+    // Every seventh of 96 pixels, the last kept inside.
+    let lines: Vec<f32> = (0..=7).map(|at| grid_line(at, 7, 96.0, 1.0).0).collect();
+    assert_eq!(lines, [0.0, 13.0, 27.0, 41.0, 54.0, 68.0, 82.0, 95.0]);
+    // Half a point thick where a point has two.
+    assert_eq!(grid_line(1, 7, 96.0, 2.0), (13.5, 0.5));
+    assert_eq!(grid_line(7, 7, 96.0, 2.0), (95.5, 0.5));
 }
 
 #[test]
@@ -453,9 +723,9 @@ fn palette() -> Palette {
 }
 
 /// The shader's layer for the one tile of `scene`.
-fn layer(scene: &Scene, grid: bool) -> ShaderLayer {
+fn layer(scene: &Scene) -> ShaderLayer {
     let program = shader::program().expect("the chart's shader compiles");
-    let uniforms = shader::uniforms(scene, &scene.tiles[0], grid, &palette());
+    let uniforms = shader::uniforms(scene, &scene.tiles[0], &palette());
     let mut warnings = Vec::new();
     let layer = ShaderLayer::new(program, &[("d".into(), uniforms)], &mut warnings);
     assert_eq!(warnings, Vec::<String>::new());
@@ -492,24 +762,21 @@ fn the_shader_compiles_and_takes_a_tile_in_one_array() {
     assert!(program.inputs().is_empty());
 
     let scene = four_candles();
-    let layer = layer(&scene, true);
+    let layer = layer(&scene);
     let word = |at: usize| f32::from_bits(layer.uniforms[at]);
     // The view: the tile starts at its first bucket, four across, four
     // candles.
     assert_eq!([word(0), word(1), word(2), word(3)], [0.0, 4.0, 4.0, 0.0]);
-    // The plot: the tile's left edge, the plot's width, the grid's
-    // columns and rows.
-    assert_eq!([word(4), word(5), word(6), word(7)], [0.0, 96.0, 7.0, 6.0]);
+    // The baseline, down the plot: a price of nothing is its bottom.
+    assert_eq!(word(4), 1.0);
     // The falling candles' color.
     assert_eq!(
         [word(12), word(13), word(14), word(15)],
         [1.0, 0.0, 0.0, 1.0]
     );
-    // The baseline, down the plot: a price of nothing is its bottom.
-    assert_eq!(word(24), 1.0);
     // The first candle after the head: open, high, low, close down the plot.
     assert_eq!(
-        [word(28), word(29), word(30), word(31)],
+        [word(24), word(25), word(26), word(27)],
         [0.75, 0.125, 0.875, 0.25]
     );
     // Whatever a tile holds fits the array.
@@ -521,7 +788,7 @@ fn the_shader_compiles_and_takes_a_tile_in_one_array() {
         64.0,
     );
     assert!(matches!(
-        shader::uniforms(&full, &full.tiles[0], true, &palette()),
+        shader::uniforms(&full, &full.tiles[0], &palette()),
         UniformValue::List(slots) if slots.len() <= 256
     ));
 }
@@ -531,7 +798,7 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 #[test]
 fn the_gpu_draws_candles_where_the_scene_puts_them() {
     let scene = four_candles();
-    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0, 1.0) else {
+    let Some(frame) = drawn(layer(&scene), 96.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -559,15 +826,6 @@ fn the_gpu_draws_candles_where_the_scene_puts_them() {
     assert_eq!(pixel(&frame, 24, 30), CLEAR);
     // Nothing else: the plot is clear where no candle is.
     assert_eq!(pixel(&frame, 50, 34), CLEAR);
-
-    // The grid: white hairlines at 40% every seventh of the width and
-    // sixth of the height, under the candles.
-    let gridded = drawn(layer(&scene, true), 96.0, 64.0, 1.0).expect("the GPU answered before");
-    let grid = [102, 102, 102, 102];
-    assert_eq!(pixel(&gridded, 13, 2), grid);
-    assert_eq!(pixel(&gridded, 2, 10), grid);
-    assert_eq!(pixel(&gridded, 2, 2), CLEAR);
-    assert_eq!(pixel(&gridded, 13, 30), GREEN);
 }
 
 #[test]
@@ -584,7 +842,7 @@ fn the_gpu_draws_a_line_through_the_closes() {
         ..Viewport::showing(3.0)
     };
     let scene = Scene::build(&bars, &view, Mode::Line, 144.0, 64.0);
-    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0, 1.0) else {
+    let Some(frame) = drawn(layer(&scene), 144.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -706,12 +964,12 @@ fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
 fn each_mode_tells_the_shader_how_it_is_drawn() {
     let bars = series(8);
     let view = Viewport::showing(8.0);
-    // The view's fourth word and the second after the baseline.
+    // The view's fourth word and the one after the baseline.
     let said = |mode: Mode| {
         let scene = Scene::build(&bars, &view, mode, 96.0, 64.0);
-        let layer = layer(&scene, false);
+        let layer = layer(&scene);
         let word = |at: usize| f32::from_bits(layer.uniforms[at]);
-        (word(3), word(25), scene.tiles[0].values.len())
+        (word(3), word(5), scene.tiles[0].values.len())
     };
     // Candles, whole, hollow or as bars: four prices a bar.
     assert_eq!(said(Mode::Candles), (0.0, 0.0, 32));
@@ -728,7 +986,7 @@ fn each_mode_tells_the_shader_how_it_is_drawn() {
 fn the_gpu_draws_hollow_candles_and_bars() {
     let mut scene = four_candles();
     scene.mode = Mode::Hollow;
-    let Some(frame) = drawn(layer(&scene, false), 96.0, 64.0, 1.0) else {
+    let Some(frame) = drawn(layer(&scene), 96.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };
@@ -749,7 +1007,7 @@ fn the_gpu_draws_hollow_candles_and_bars() {
     assert_eq!(pixel(&frame, 45, 43), CLEAR);
 
     scene.mode = Mode::Bars;
-    let frame = drawn(layer(&scene, false), 96.0, 64.0, 1.0).expect("the GPU answered before");
+    let frame = drawn(layer(&scene), 96.0, 64.0, 1.0).expect("the GPU answered before");
     // The first bar: its line down column 12 from the high to the low, a
     // tick to the left on the row it opened at (the body's last) and one
     // to the right on the row it closed at (its first).
@@ -785,7 +1043,7 @@ fn the_gpu_fills_the_area_under_a_line() {
         ..Viewport::showing(3.0)
     };
     let scene = Scene::build(&bars, &view, Mode::Area, 144.0, 64.0);
-    let Some(frame) = drawn(layer(&scene, false), 144.0, 64.0, 1.0) else {
+    let Some(frame) = drawn(layer(&scene), 144.0, 64.0, 1.0) else {
         eprintln!("no GPU here: the chart's pixels were not checked");
         return;
     };

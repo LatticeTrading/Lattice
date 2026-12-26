@@ -9,7 +9,9 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use nsh_testing::{
+    Headless, MemoryStorage, Screen, StubNetwork, StubReply, StubResponse, StubRoute, WAIT,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -288,8 +290,14 @@ fn a_premium_arb_chart_plots_its_pair_and_follows_its_settings() {
     app.wait_for("10.000").unwrap();
     app.wait_for_gone("Waiting for both live prices...", WAIT)
         .unwrap();
-    // The Chart's plot: a tile of a line, with the grid.
-    assert_eq!((newest(3), newest(6)), (Some(1.0), Some(7.0)));
+    // The Chart's plot: a tile of a line, on the grid.
+    let grid = |screen: &Screen| {
+        let nodes = screen.layout_nodes().into_iter();
+        let mut grids =
+            nodes.filter(|node| node.test_id.as_deref() == Some("premium-arb-chart-grid"));
+        grids.any(|grid| grid.bounds.size.width.0 > 0.0)
+    };
+    assert!(newest(3) == Some(1.0) && grid(app.screen()));
 
     // The settings panel: the same difference as a percentage of Bybit's
     // price, with the prices fitted again.
@@ -303,7 +311,7 @@ fn a_premium_arb_chart_plots_its_pair_and_follows_its_settings() {
     assert!(!app.shows("10.000"));
     // The grid goes with its check.
     app.press("Show Grid").unwrap();
-    app.wait_until("no grid", WAIT, |_| newest(6) == Some(0.0))
+    app.wait_until("no grid", WAIT, |screen| !grid(screen))
         .unwrap();
 
     // A market cleared in the picker leaves no pair: the chooser asks for
