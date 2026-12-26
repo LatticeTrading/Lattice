@@ -42,7 +42,7 @@ use crate::{
         common::{
             Shared,
             accounts::{account_frame, mark_view},
-            table::fitted::{Columns, Ends, Fitted, breadth},
+            table::fitted::{Above, Columns, Fitted, breadth},
         },
     },
 };
@@ -180,6 +180,7 @@ pub(super) fn risk_view(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorS
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_open.get(), |s| s.hidden())
@@ -233,6 +234,7 @@ fn tables(session: &Rc<RiskSession>, empty: View) -> View {
     let last = Column::ALL.len() - 1;
     let columns = Columns {
         columns: &Column::ALL,
+        shows: None,
         rows: computed(move || Shared(board.with(|board| board.0.rows.clone()))),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| POSITION_COLUMNS.to_owned()),
@@ -267,14 +269,18 @@ fn tables(session: &Rc<RiskSession>, empty: View) -> View {
         row_height: ROW_HEIGHT,
         title_height: TITLE_HEIGHT,
         empty,
-        ends: Some(Ends {
+        above: Some(Above {
             ruler,
-            above: accounts,
-            below: notes(session),
+            parts: accounts,
         }),
+        below: Some(notes(session)),
+        untitled: true,
     };
     // One selection across the tables, as a page's.
-    table.view().selectable(true)
+    table
+        .view()
+        .font_weight(FontWeight::MEDIUM)
+        .selectable(true)
 }
 
 /// The accounts' table: the titles, then a line per account, and what sizes
@@ -284,6 +290,7 @@ fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
     let last = Standing::ALL.len() - 1;
     let columns = Columns {
         columns: &Standing::ALL,
+        shows: None,
         rows: computed(move || Shared(board.with(|board| board.0.accounts.clone()))),
         key: |row: &AccountRow| row.key.clone(),
         template: Rc::new(|| ACCOUNT_COLUMNS.to_owned()),
@@ -440,6 +447,7 @@ fn notes(session: &Rc<RiskSession>) -> View {
         .px(px(PADDING))
         .py(px(8.0))
         .text_size(px(11.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || said.with(String::is_empty), |s| s.hidden())

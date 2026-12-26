@@ -3,8 +3,9 @@
 //! warning strips, then the table (a row per watched perpetual, titles that
 //! stay at the top while the rows scroll), and "Add pair" under the rows.
 //!
-//! - The table is one grid, so a column is as wide as its widest cell and
-//!   the titles line up with the rows. As a browser lays an auto table
+//! - A column is as wide as its widest cell and the titles line up with the
+//!   rows, of which those near the pane alone exist
+//!   ([`fitted`](crate::widgets::common::table::fitted)). As a browser lays an auto table
 //!   out, the room left over is shared between the columns in proportion to
 //!   their content (`minmax(max-content, <content width>fr)`): the content
 //!   widths are worked out from the text, which is exact enough in the
@@ -17,8 +18,10 @@
 //!   picker offers the perpetuals of the exchanges that report funding. A
 //!   change that cannot be made says why in a warning strip.
 //!
-//! A row is made once per market and its cells follow its row's values, so
-//! each second's new ages rewrite text and make no view.
+//! A row's cells follow its row's values, so each second's new ages rewrite
+//! text and make no view.
+
+use std::rc::Rc;
 
 use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
 
@@ -31,7 +34,11 @@ use crate::{
     exchanges, theme, ui,
     widgets::{
         TabContext,
-        common::{LogoStyle, MarketPicker, Shared, exchange_logo, tag_text},
+        common::{
+            LogoStyle, MarketPicker, Shared, exchange_logo,
+            table::fitted::{Columns, Fitted},
+            tag_text,
+        },
     },
 };
 
@@ -75,22 +82,30 @@ enum Column {
 }
 
 impl Column {
+    /// Every column, in the table's order.
+    const ALL: [Self; 9] = [
+        Self::Exchange,
+        Self::Pair,
+        Self::Rate(Period::Hour),
+        Self::Rate(Period::EightHours),
+        Self::Rate(Period::Day),
+        Self::Rate(Period::Year),
+        Self::Interval,
+        Self::Age,
+        Self::Remove,
+    ];
+
     /// The columns `settings` show, in order: the pair and × always.
     fn shown(settings: &FundingRatesSettings) -> Vec<Self> {
-        let mut columns = Vec::new();
-        if settings.shows(Toggle::Exchange) {
-            columns.push(Self::Exchange);
-        }
-        columns.push(Self::Pair);
-        columns.extend(settings.periods().into_iter().map(Self::Rate));
-        if settings.shows(Toggle::Interval) {
-            columns.push(Self::Interval);
-        }
-        if settings.shows(Toggle::Age) {
-            columns.push(Self::Age);
-        }
-        columns.push(Self::Remove);
-        columns
+        let periods = settings.periods();
+        let shows = |column: &Self| match column {
+            Self::Exchange => settings.shows(Toggle::Exchange),
+            Self::Rate(period) => periods.contains(period),
+            Self::Interval => settings.shows(Toggle::Interval),
+            Self::Age => settings.shows(Toggle::Age),
+            Self::Pair | Self::Remove => true,
+        };
+        Self::ALL.into_iter().filter(shows).collect()
     }
 
     fn title(self) -> &'static str {
@@ -252,42 +267,12 @@ pub(super) fn funding_view(funding: &Funding, tab: &TabContext<FundingRatesSetti
         (status.get() == Status::Unsupported).then(|| "No supported funding markets".to_owned())
     });
 
-    // The columns shown, and whether there is a row to title.
-    let shape = computed(move || {
-        saved.with(|settings| (Column::shown(settings), !settings.markets().is_empty()))
-    });
-    let rows = funding.rows;
-    let table = {
-        let controls = controls.clone();
-        dynamic(move || {
-            let (columns, titled) = shape.get();
-            table(&columns, titled, rows, &controls)
-        })
-    };
+    let columns = computed(move || saved.with(Column::shown));
+    let table = table(columns, funding.rows, &controls);
     let picker = {
         let controls = controls.clone();
         dynamic(move || picking.get().map(|target| picker(target, &controls)))
     };
-
-    // The pane's room, which the table fills (and scrolls past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    let content = view()
-        .flex_col()
-        .child(loading)
-        .child(failed)
-        .child(unsupported)
-        .child(table);
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
 
     view()
         .test_id("funding-rates")
@@ -301,7 +286,10 @@ pub(super) fn funding_view(funding: &Funding, tab: &TabContext<FundingRatesSetti
         .text_size(px(TEXT_SIZE))
         .child(unread)
         .child(refused)
-        .child(area)
+        .child(loading)
+        .child(failed)
+        .child(unsupported)
+        .child(table)
         .child(picker)
 }
 
@@ -334,46 +322,39 @@ fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
         .text_color(theme::WARNING)
 }
 
-/// The table: the titles (while there is a row), a row per watched market,
-/// then "Add pair" across every column.
-fn table(
-    columns: &[Column],
-    titled: bool,
-    rows: Signal<Shared<Vec<Row>>>,
-    controls: &Controls,
-) -> View {
-    let last = columns.len() - 1;
-    let template = {
-        let columns = columns.to_vec();
-        computed(move || rows.with(|rows| tracks(&columns, &rows.0)))
+/// The table of the `shown` columns: the titles (while there is a row), a
+/// row per watched market, then "Add pair" across every column.
+fn table(shown: Memo<Vec<Column>>, rows: Signal<Shared<Vec<Row>>>, controls: &Controls) -> View {
+    let cells = controls.clone();
+    let columns = Columns {
+        columns: &Column::ALL,
+        shows: Some(Rc::new(move |column| {
+            shown.with(|shown| shown.contains(&column))
+        })),
+        rows: computed(move || rows.get()),
+        key: |row: &Row| row.key.text(),
+        template: Rc::new(move || shown.with(|shown| rows.with(|rows| tracks(shown, &rows.0)))),
+        title: Rc::new(title),
+        cell: Rc::new(move |column, row| cell(column, row, &cells)),
+        breadth: |column, row| match column {
+            Column::Remove => None,
+            _ => Some(column.cell_width(row)),
+        },
     };
-    let titles = columns
-        .iter()
-        .enumerate()
-        .filter(|_| titled)
-        .map(|(at, column)| title(*column, at == last));
-    let lines = {
-        let (columns, controls) = (columns.to_vec(), controls.clone());
-        each(
-            move || rows.with(|rows| Vec::clone(&rows.0)),
-            |row: &Row| row.key.clone(),
-            move |row, _| {
-                columns
-                    .iter()
-                    .enumerate()
-                    .map(|(at, column)| cell(*column, at == last, row, &controls))
-                    .collect::<Vec<_>>()
-            },
-        )
-    };
-    view()
-        .test_id("funding-rates-table")
-        .w_full()
-        .grid()
-        .grid_template_columns(move || template.get())
-        .children(titles)
-        .child(lines)
-        .child(add_pair(controls))
+    Fitted {
+        id: "funding-rates-table".to_owned(),
+        label: "Funding rates",
+        scrollbar: "Scroll funding rates",
+        columns,
+        row_id: None,
+        row_height: ROW_HEIGHT,
+        title_height: TITLE_HEIGHT,
+        empty: view(),
+        above: None,
+        below: Some(add_pair(controls)),
+        untitled: true,
+    }
+    .view()
 }
 
 /// What every cell of the table is: as high as its row, its content in the
@@ -389,16 +370,13 @@ fn boxed(height: f32, last: bool) -> View {
     if last { cell } else { cell.border_r_1() }
 }
 
-/// A column's title, which stays at the top while the rows scroll.
-fn title(column: Column, last: bool) -> View {
+/// A column's title.
+fn title(column: Column) -> View {
     let name = text(column.title())
         .number_of_lines(1)
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::TEXT_FAINT);
-    let cell = boxed(TITLE_HEIGHT, last)
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
+    let cell = boxed(TITLE_HEIGHT, column == Column::Remove)
         .px(px(CELL_PADDING))
         .bg(theme::SURFACE)
         .test_id(&format!("funding-rates-title-{}", column.title()))
@@ -415,8 +393,8 @@ fn title(column: Column, last: bool) -> View {
 }
 
 /// `row`'s cell of `column`.
-fn cell(column: Column, last: bool, row: ReadSignal<Row>, controls: &Controls) -> View {
-    let cell = boxed(ROW_HEIGHT, last);
+fn cell(column: Column, row: ReadSignal<Row>, controls: &Controls) -> View {
+    let cell = boxed(ROW_HEIGHT, column == Column::Remove);
     // A row keeps its market for as long as it is watched.
     let market = row.with_untracked(|row| row.market.clone());
     let exchange = exchanges::display_name(&market.exchange).to_owned();
@@ -514,7 +492,6 @@ fn pair(cell: View, market: &MarketSelection, exchange: &str) -> View {
 fn add_pair(controls: &Controls) -> View {
     let controls = controls.clone();
     boxed(ROW_HEIGHT, true)
-        .col_span_full()
         .justify_center()
         .gap(px(BUTTON_GAP))
         .px(px(BUTTON_PADDING))

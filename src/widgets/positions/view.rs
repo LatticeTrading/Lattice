@@ -182,6 +182,7 @@ pub(super) fn positions_view(
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
         .py(px(10.0))
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme::TEXT_MUTED)
         .role(AccessibilityRole::Text)
         .style_when(move || !none_open.get(), |s| s.hidden())
@@ -291,13 +292,13 @@ fn table(session: &Rc<PositionsSession>, empty: View) -> View {
     let session = session.clone();
     let columns = Columns {
         columns: &Column::ALL,
+        shows: Some(Rc::new(move |column| !column.own() || closable.get())),
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(move || template(closable.get())),
-        title: Rc::new(move |column| title(column, closable, pricing)),
+        title: Rc::new(move |column| title(column, pricing)),
         cell: Rc::new(move |column, row| match column {
-            Column::Close => close_cell(&session, row, closable),
-            Column::Exits => cell(column, row).style_when(move || !closable.get(), |s| s.hidden()),
+            Column::Close => close_cell(&session, row),
             _ => cell(column, row),
         }),
         breadth: |column, row| {
@@ -322,10 +323,15 @@ fn table(session: &Rc<PositionsSession>, empty: View) -> View {
         row_height: ROW_HEIGHT,
         title_height: TITLE_HEIGHT,
         empty,
-        ends: None,
+        above: None,
+        below: None,
+        untitled: false,
     };
     // One selection across the table, as a page's.
-    table.view().selectable(true)
+    table
+        .view()
+        .font_weight(FontWeight::MEDIUM)
+        .selectable(true)
 }
 
 /// What every cell of the table is: as high as its row, its content in the
@@ -352,16 +358,15 @@ fn boxed(height: f32, column: Column) -> View {
     }
 }
 
-/// A column's title; those of the wallet's own two columns are there while a row is `closable`, and
-/// the price's is `Price` while the rows are valued at the live price and
-/// `Mark` while at the exchange's mark (`pricing`).
-fn title(column: Column, closable: Memo<bool>, pricing: Memo<PriceKind>) -> View {
+/// A column's title; the price's is `Price` while the rows are valued at
+/// the live price and `Mark` while at the exchange's mark (`pricing`).
+fn title(column: Column, pricing: Memo<PriceKind>) -> View {
     // The price's column is named for the price the rows are valued at.
     let named = move || match (column, pricing.get()) {
         (Column::Mark, PriceKind::Live) => "Price".to_owned(),
         _ => column.title().to_owned(),
     };
-    let title = boxed(TITLE_HEIGHT, column).bg(theme::SURFACE).child(
+    boxed(TITLE_HEIGHT, column).bg(theme::SURFACE).child(
         text(named)
             .number_of_lines(1)
             .text_size(px(10.0))
@@ -369,12 +374,7 @@ fn title(column: Column, closable: Memo<bool>, pricing: Memo<PriceKind>) -> View
             .letter_spacing(px(0.8))
             .uppercase()
             .text_color(theme::TEXT_FAINT),
-    );
-    if column.own() {
-        title.style_when(move || !closable.get(), |s| s.hidden())
-    } else {
-        title
-    }
+    )
 }
 
 /// `row`'s cell of `column`, one of the columns that say something.
@@ -429,11 +429,10 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
     }
 }
 
-/// `row`'s cell of the closing column, there while a row of the table is
-/// `closable`: empty for a position that is not the wallet's to close;
-/// else `Reduce` and `Close` as two halves, and in their place, while its
+/// `row`'s cell of the closing column, there while a row of the table can be
+/// closed: empty for a position that is not the wallet's to close; else `Reduce` and `Close` as two halves, and in their place, while its
 /// position is the one being closed, what sends the order ([`editor`]).
-fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>, closable: Memo<bool>) -> View {
+fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>) -> View {
     // A row keeps its key, its instrument and its direction.
     let (key, instrument, direction) =
         row.with_untracked(|row| (row.key.clone(), row.instrument.clone(), row.direction));
@@ -475,7 +474,6 @@ fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>, closable: Me
         .border_l_1()
         .border_color(theme::BORDER)
         .test_id(&format!("{ID}-close"))
-        .style_when(move || !closable.get(), |s| s.hidden())
         .child(buttons)
         .child(editing)
 }

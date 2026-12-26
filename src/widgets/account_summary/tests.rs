@@ -22,8 +22,9 @@ use crate::{
         common::accounts::{
             AccountSettings, Mark, NONE, Tone,
             testing::{
-                IDLE, TRADER, USER, WHALE, account, accounts, asked, asked_lighter, asked_txflow,
-                count, lighter_account, on, start, txflow_account, workspace_of,
+                CROWD, IDLE, TRADER, USER, WHALE, account, accounts, asked, asked_lighter,
+                asked_txflow, count, lighter_account, on, start, start_on_desktop, txflow_account,
+                workspace_of,
             },
         },
     },
@@ -969,4 +970,23 @@ fn accounts_on_several_exchanges_are_one_summary() {
             .unwrap()
             >= 2
     );
+}
+
+/// One watching an account with more tokens than its pane shows.
+#[component]
+fn Crowded() -> impl IntoElement {
+    workspace_of(WidgetKind::AccountSummary, Some(account(CROWD)))
+}
+
+#[test]
+fn long_balances_show_on_a_desktop_and_scroll_to_their_end() {
+    let mut app = start_on_desktop(nsh_testing::windowed_root::<Crowded>());
+    // They scroll with what is over them.
+    app.wait_for("BALANCES").unwrap();
+    app.wait_for("C0").unwrap();
+    let at = "id:account-summary-headline";
+    app.wheel(at, nsh_core::prelude::point(px(0.0), px(1.0e6)))
+        .unwrap();
+    app.wait_for("C59").unwrap();
+    assert!(!app.shows("C0") && !app.screen().matches(at).unwrap());
 }
