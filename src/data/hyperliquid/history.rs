@@ -17,8 +17,9 @@
 //!   ([`Histories::apart`]), the history is a part of itself until a reply
 //!   reaches the run, and one made before the run began is followed by
 //!   another.
-//! - The whole list weighs 120 of the 600 a minute polls may spend, so of
-//!   many accounts opened at once most wait. One that has nothing to show
+//! - The whole list weighs 120 of the 600 a minute polls may spend, and
+//!   goes after everything else ([`Urgency::Whole`]), so of many accounts
+//!   opened at once most wait. One that has nothing to show
 //!   and must wait shows its newest thirty meanwhile, which Hyperliquid
 //!   sends whoever subscribes to an account's fills, and weighs nothing
 //!   ([`Histories::page`]).
@@ -56,7 +57,7 @@ use super::{
     stream::{self, Channel, Topic},
 };
 use crate::data::{
-    net::{ApiError, Pace, QuerySpec, SharedSocket, WeakQueries, deadline},
+    net::{ApiError, Pace, QuerySpec, SharedSocket, Urgency, WeakQueries, deadline},
     portfolio::{Fills, joined, since},
 };
 
@@ -195,6 +196,7 @@ impl History {
     /// The trades since the one at `known_ms`; `None` when there may be more
     /// than a reply holds.
     async fn after(&self, known_ms: f64, pace: &Pace) -> Result<Option<Fills>, ApiError> {
+        pace.raise(Urgency::History);
         let request = Info::UserFillsByTime {
             user: self.user.clone(),
             aggregate_by_time: true,
@@ -215,7 +217,8 @@ impl History {
     /// for the budget, its newest trades show.
     async fn all_after_a_page(&self, pace: &Pace) -> Result<Fills, ApiError> {
         let request = whole(&self.user);
-        if self.api.budget.has_room(request.weight(), pace) {
+        let (weight, most) = (request.weight(), request.most_item_weight());
+        if self.api.budget.has_room(weight, most, pace) {
             return self.all(pace).await;
         }
         let mut all = pin!(self.all(pace));
@@ -259,6 +262,7 @@ impl Hyperliquid {
             known: Rc::default(),
         };
         QuerySpec::paced(whole(user).key(), move |pace| history.clone().latest(pace))
+            .urgency(Urgency::Whole)
             .takes_in_supplies()
     }
 }
