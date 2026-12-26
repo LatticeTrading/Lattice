@@ -99,7 +99,7 @@ fn answer_to(kind: &str) -> Value {
         "userFills" => history(),
         "meta" => json!({ "universe": [{ "szDecimals": 5, "name": "BTC", "maxLeverage": 40 }] }),
         "allMids" => json!({ "BTC": "61000.0" }),
-        "extraAgents" => json!([]),
+        "extraAgents" | "userVaultEquities" => json!([]),
         "frontendOpenOrders" => json!([
             { "coin": "BTC", "side": "B", "limitPx": "50000.0", "sz": "0.01", "oid": FIRST_ORDER },
         ]),
@@ -173,7 +173,7 @@ impl Served {
 type Act = Rc<dyn Fn() -> Doing<()>>;
 
 /// The app's trading with a control for each of [`ACTS`], the latest trades
-/// of as many accounts as the test says watched beside it, the connected
+/// and the vaults of as many accounts as the test says watched beside it, the connected
 /// account's open orders watched as a widget that trades watches them, a
 /// line saying where the account stands with Hyperliquid, and a line saying
 /// what the last act came to.
@@ -203,6 +203,8 @@ fn Desk() -> impl IntoElement {
         };
         let watch = services.portfolio.watch_fills(&account);
         watch.expect("it reports trades").release_on_cleanup();
+        let watch = services.portfolio.watch_vaults(&account);
+        watch.expect("it reports vaults").release_on_cleanup();
     }
     let trading = services.trading.clone();
     {
@@ -402,11 +404,13 @@ impl Bench {
 
 #[test]
 fn what_the_user_does_leaves_at_once_with_the_minute_spent() {
-    // Eight full histories weigh 960: five go at once, which is the
-    // minute's 600, and three wait.
+    // Eight full histories weigh 960: four go at once, which is all
+    // histories may spend of the minute's 600, and four wait. The vaults
+    // take the rest of it.
     let mut bench = Bench::start(8, How::default());
     bench.app.wait_for("trading is Locked").unwrap();
-    assert_eq!(bench.came("userFills").len(), 5);
+    assert_eq!(bench.came("userFills").len(), 4);
+    assert_eq!(bench.came("userVaultEquities").len(), 6);
 
     // Enabling, with the agent looked for and approved; then the open
     // orders, ahead of the histories that wait.
@@ -430,7 +434,7 @@ fn what_the_user_does_leaves_at_once_with_the_minute_spent() {
         }
     }
     // The histories that wait still do, and go once the minute has room.
-    assert_eq!(bench.came("userFills").len(), 5);
+    assert_eq!(bench.came("userFills").len(), 4);
     assert!(bench.now() < 5_000.0, "all of it in moments");
     bench.run(125);
     assert_eq!(bench.came("userFills").len(), 8);

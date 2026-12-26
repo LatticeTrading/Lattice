@@ -490,11 +490,11 @@ fn Desk() -> impl IntoElement {
     harness(false)
 }
 
-/// How many addresses' trades [`Beside`] watches: more than the minute has
-/// requests for, at two each.
+/// How many addresses' positions [`Beside`] watches: more than the minute
+/// has requests for, at one each.
 const BESIDE: u64 = 40;
 
-/// [`harness`], beside the trades of [`BESIDE`] other addresses.
+/// [`harness`], beside the positions of [`BESIDE`] other addresses.
 #[component]
 fn Beside() -> impl IntoElement {
     let desk = harness(true);
@@ -504,8 +504,8 @@ fn Beside() -> impl IntoElement {
             venue: VENUE.to_owned(),
             address: format!("0x{number:040x}"),
         };
-        let watch = portfolio.watch_fills(&account);
-        watch.expect("it reports trades").release_on_cleanup();
+        let watch = portfolio.watch_margin(&account);
+        watch.expect("it reports positions").release_on_cleanup();
     }
     desk
 }

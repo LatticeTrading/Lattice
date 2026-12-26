@@ -28,9 +28,9 @@ use crate::data::{
 const HYPERLIQUID: &str = "https://hyperliquid.test";
 /// The storage key a test says under how many accounts are watched.
 const ACCOUNTS: &str = "lattice.test.accounts";
-/// The most the app may ask for in a minute: the polls' 600, and what the
-/// trades of the last one asked for weigh past it.
-const POLLS: usize = 700;
+/// The most the histories may ask for in a minute: the polls' 600, less the
+/// fifth that is left to what says how things stand now.
+const HISTORIES: usize = 480;
 
 /// The address of the account `number`.
 fn address(number: usize) -> String {
@@ -145,6 +145,14 @@ impl Exchange {
         let how = self.how.lock().unwrap().clone();
         let since = body["startTime"].as_u64();
         let listed = |fill: &&Value| since.is_none_or(|since| fill["time"].as_u64() >= Some(since));
+        if body["type"] == "clearinghouseState" {
+            let mut response = StubResponse::default();
+            response.delay = how.delay;
+            response.status = 200;
+            response.body =
+                br#"{"assetPositions":[],"marginSummary":{"accountValue":"1.0"}}"#.to_vec();
+            return reply.send(response);
+        }
         let answer: Vec<Value> = match body["type"].as_str() {
             Some("userFills") => self.whole(&user).split_off(how.behind),
             Some("userFillsByTime") => {
@@ -217,7 +225,8 @@ fn frame(user: &str, snapshot: bool, fills: &[Value]) -> String {
 static SOCKETS: Mutex<Vec<(String, ScriptedSocket)>> = Mutex::new(Vec::new());
 
 /// As many accounts' trades as the test says watched, each with a line
-/// saying what is held of it, and a control that follows the first live.
+/// saying what is held of it, then their positions, with a line saying of
+/// how many they are held; and a control that follows the first live.
 #[component]
 fn Desk() -> impl IntoElement {
     let stored = |key: &str| Storage::get_item(key).unwrap();
@@ -260,6 +269,20 @@ fn Desk() -> impl IntoElement {
         })
     });
     let lines: Vec<_> = lines.collect();
+    let margins: Vec<_> = (0..lines.len())
+        .map(|number| {
+            let watch = services.portfolio.watch_margin(&account(number)).unwrap();
+            let state = watch.state();
+            watch.release_on_cleanup();
+            state
+        })
+        .collect();
+    let positions = move || {
+        let held = margins
+            .iter()
+            .filter(|state| state.with(|state| state.data.is_some()));
+        format!("positions of {}", held.count())
+    };
     let (trading, hold) = (services.trading.clone(), Rc::new(Cell::new(None)));
     {
         let hold = hold.clone();
@@ -276,6 +299,7 @@ fn Desk() -> impl IntoElement {
                 })
                 .child(text("follow")),
         )
+        .child(text(positions))
         .children(lines)
 }
 
@@ -319,6 +343,8 @@ impl Bench {
             (ACCOUNTS.to_owned(), accounts.to_string()),
             ("lattice.test.id".to_owned(), id),
         ]));
+        // Every line is on screen.
+        config.viewport = Size::new(px(1280.0), px(1600.0));
         config.network = Some(Arc::new(network.with_clock(clock.clone())));
         config.clock = clock;
         let app = Headless::start(config).expect("the app starts");
@@ -470,12 +496,14 @@ fn every_account_of_many_shows_its_newest_at_once_and_the_rest_at_the_budget_s_p
     let mut bench = Bench::start(50, 2_000, 10_000, 150);
     bench.run(2_000);
     let held: Vec<String> = (0..50).map(|number| bench.held(number)).collect();
-    // Five go out whole; the others show their newest thirty, as a part.
+    // The positions are not behind the histories, which were asked for first.
+    assert!(bench.app.shows("positions of 50"));
+    // Four go out whole; the others show their newest thirty, as a part.
     let part = |held: &&String| held.starts_with("part of 30 trades");
-    assert_eq!(held.iter().filter(part).count(), 45, "{held:?}");
+    assert_eq!(held.iter().filter(part).count(), 46, "{held:?}");
     assert_eq!(
         held.iter().filter(|held| held.starts_with("2000 ")).count(),
-        5
+        4
     );
 
     // No more accounts were followed at once than Hyperliquid takes, with
@@ -499,7 +527,7 @@ fn every_account_of_many_shows_its_newest_at_once_and_the_rest_at_the_budget_s_p
     bench.run(61_000);
     assert!((0..50).all(|number| bench.held(number) != "nothing"));
     bench.how(|how| how.loses = false);
-    bench.run(15 * 60_000);
+    bench.run(18 * 60_000);
     for number in 0..50 {
         bench.holds_all(number);
     }
@@ -518,7 +546,7 @@ fn every_account_of_many_shows_its_newest_at_once_and_the_rest_at_the_budget_s_p
         minute.map(|asked| asked.weight).sum::<usize>()
     };
     let most = asked.iter().map(|asked| within(asked.at)).max();
-    assert!(most <= Some(POLLS), "{most:?}");
+    assert!(most <= Some(HISTORIES), "{most:?}");
 }
 
 #[test]

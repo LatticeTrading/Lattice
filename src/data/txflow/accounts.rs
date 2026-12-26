@@ -29,7 +29,7 @@ use super::{
     vaults::UserVaultEquities,
 };
 use crate::data::{
-    net::{Queries, QuerySpec, Subject},
+    net::{Queries, QuerySpec, Subject, Urgency},
     portfolio::{
         AccountSource, AddressError, Balances, Fees, Fills, MarginAccount, Performance, Scope,
         Vaults, evm_address, short_address,
@@ -110,7 +110,7 @@ impl AccountSource for TxFlow {
 
     fn performance_query(&self, address: &str) -> Option<QuerySpec<Performance>> {
         let (api, user) = (self.api.clone(), address.to_owned());
-        let query = QuerySpec::new(format!("performance {address}"), move || {
+        let query = QuerySpec::paced(format!("performance {address}"), move |pace| {
             let (api, user) = (api.clone(), user.clone());
             async move {
                 let now_ms = unix_ms();
@@ -122,7 +122,7 @@ impl AccountSource for TxFlow {
                             period,
                             account_type: sub_accounts(scope),
                         };
-                        let overview = api.info::<Overview>(&request).await?;
+                        let overview = api.info::<Overview>(&request, &pace).await?;
                         windows.push(overview.window(period, scope, now_ms));
                     }
                 }
@@ -132,6 +132,7 @@ impl AccountSource for TxFlow {
         Some(
             query
                 .refresh_every(REFRESH)
+                .urgency(Urgency::History)
                 .subject(subject(address, "Account history")),
         )
     }

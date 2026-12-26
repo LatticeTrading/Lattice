@@ -28,7 +28,7 @@ use serde::Deserialize;
 
 use super::{Api, Info, TxFlow, info::FILLS_LIMIT};
 use crate::data::{
-    net::{ApiError, Figure, QuerySpec, WeakQueries},
+    net::{ApiError, Figure, Pace, QuerySpec, Urgency, WeakQueries},
     portfolio::{Fill, Fills, TradeSide, joined, since},
 };
 
@@ -158,23 +158,27 @@ impl History {
     }
 
     /// The latest trades, with what is held taken in.
-    async fn latest(self) -> Result<Fills, ApiError> {
+    async fn latest(self, pace: Pace) -> Result<Fills, ApiError> {
         let key = self.whole().key();
         let held = || self.queries.upgrade()?.cached::<Fills>(&key);
         let mut reply: UserFills = match (self.known.get(), held()) {
             (Some(known), Some(_)) => {
                 let new = self.request(FILLS_LIMIT, Some(since(known)));
-                self.api.info(&new).await?
+                self.api.info(&new, &pace).await?
             }
-            (_, None) => self.api.info(&self.request(FIRST_PAGE, None)).await?,
+            (_, None) => {
+                self.api
+                    .info(&self.request(FIRST_PAGE, None), &pace)
+                    .await?
+            }
             // A part of it came, and the rest did not.
-            (None, Some(_)) => self.api.info(&self.whole()).await?,
+            (None, Some(_)) => self.api.info(&self.whole(), &pace).await?,
         };
         if held().is_none() && reply.has_more {
             if let Some(queries) = self.queries.upgrade() {
                 queries.supply_part(&key, Fills::from(reply));
             }
-            reply = self.api.info(&self.whole()).await?;
+            reply = self.api.info(&self.whole(), &pace).await?;
         }
         let Fills(reply) = reply.into();
         // An answer from a copy that is behind takes nothing back.
@@ -197,7 +201,10 @@ impl TxFlow {
             user: user.to_owned(),
             known: Rc::default(),
         };
-        QuerySpec::new(history.whole().key(), move || history.clone().latest())
+        QuerySpec::paced(history.whole().key(), move |pace| {
+            history.clone().latest(pace)
+        })
+        .urgency(Urgency::History)
     }
 }
 

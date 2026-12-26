@@ -463,7 +463,7 @@ impl<T: 'static> Watch<T> {
     /// Fetches now, unless a fetch is already in flight.
     pub fn refresh(&self) {
         if let Some(core) = self.lease.hub.upgrade() {
-            core.fetch_now(&self.lease.key, Urgency::default());
+            core.fetch_now(&self.lease.key, Urgency::LEAST);
         }
     }
 
@@ -662,7 +662,7 @@ impl Entry {
     /// The most any watcher asked for.
     fn urgency(&self) -> Urgency {
         let asked = self.watchers.iter().map(|watcher| watcher.urgency);
-        asked.max().unwrap_or_default()
+        asked.max().unwrap_or(Urgency::LEAST)
     }
 
     /// How long after its latest failure it is asked again, where that is
@@ -906,7 +906,7 @@ impl Queries {
 
     /// Fetches `key` now, unless a fetch is already in flight.
     pub fn refresh(&self, key: &str) {
-        self.0.fetch_now(key, Urgency::default());
+        self.0.fetch_now(key, Urgency::LEAST);
     }
 
     /// [`Self::refresh`] at least as urgently as `urgency`; a fetch that
@@ -1379,12 +1379,12 @@ impl Core {
                         Some(next) if next > now() => continue,
                         Some(_) => {}
                     }
-                    let Some(target) = core.fetch_now(&key, Urgency::default()) else {
+                    let Some(target) = core.fetch_now(&key, Urgency::LEAST) else {
                         return;
                     };
                     target
                 };
-                settled(&me, &key, target, &Pace::default()).await;
+                settled(&me, &key, target, &Pace::of(Urgency::LEAST)).await;
             }
         })
     }
