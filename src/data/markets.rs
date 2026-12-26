@@ -18,7 +18,7 @@
 //!   or the one before ([`Remembered`]); one never ranked before is awaited
 //!   ([`Volumes::awaits`]).
 //! - A [`Search`]: what a search of the directory lists, in an order that
-//!   only what the user types changes.
+//!   never changes under the user's hand.
 //!
 //! [`Markets::lease`] is a consumer's hold on the directory. The first lease
 //! starts it, under the data services' owner, so what it watches never
@@ -533,11 +533,16 @@ impl Remembered {
 /// typed decides the order ([`Directory::search`]); until something else is,
 /// whatever arrives (an exchange's volumes, a catalog) only adds rows below
 /// the ones listed, so none moves under the pointer or the keyboard's row.
+///
+/// One that opens before every exchange can be listed and ranked settles
+/// first: what it still waits for sorts in by volume, until it has it all or
+/// the user takes to the list ([`Search::touch`]).
 #[derive(Default)]
 pub struct Search {
     /// What it was last made of: the text, the directory and the volumes.
     by: Option<(String, Shared<Directory>, Volumes)>,
     found: Rc<Vec<Rc<CatalogMarket>>>,
+    settling: bool,
 }
 
 impl Search {
@@ -556,14 +561,27 @@ impl Search {
                 }
                 held.clone_from(directory);
                 let found = directory.0.search(volumes, typed);
-                self.found = Rc::new(below(&self.found, found));
+                self.found = Rc::new(if self.settling {
+                    found
+                } else {
+                    below(&self.found, found)
+                });
+                self.settling &= volumes.pending() || directory.0.loading();
             }
             by => {
+                // Typing is taking to the list, but for what it opened with.
+                self.settling = by.is_none() && (latest.pending() || directory.0.loading());
                 self.found = Rc::new(directory.0.search(latest, typed));
                 *by = Some((typed.to_owned(), directory.clone(), latest.clone()));
             }
         }
         Some(self.found.clone())
+    }
+
+    /// The user takes to the list as it is: from now on only typing moves
+    /// its rows.
+    pub fn touch(&mut self) {
+        self.settling = false;
     }
 }
 
@@ -1350,6 +1368,62 @@ mod tests {
     }
 
     #[test]
+    fn a_search_that_opens_before_its_ranks_settles_until_it_is_touched() {
+        let both = Shared::new(directory(&[
+            got(
+                "bybit",
+                &[
+                    row("bybit", "BTC", "USDT", "perp"),
+                    row("bybit", "ETH", "USDT", "perp"),
+                ],
+            ),
+            got("hyperliquid", &[row("hyperliquid", "BTC", "USDC", "perp")]),
+        ]));
+        let bybit = |btc: f64| {
+            [
+                (id("bybit", "BTC", "USDT", "perp"), btc),
+                (id("bybit", "ETH", "USDT", "perp"), 5.0),
+            ]
+        };
+        let hype = (id("hyperliquid", "BTC", "USDC", "perp"), 30.0);
+        let first = Volumes {
+            awaited: vec!["hyperliquid".to_owned()],
+            ..volumes(&bybit(9.0))
+        };
+        let all = |btc: f64| {
+            let mut known = bybit(btc).to_vec();
+            known.push(hype.clone());
+            volumes(&known)
+        };
+        const BYBIT: [&str; 2] = ["bybit BTC/USDT PERP", "bybit ETH/USDT PERP"];
+        const HYPERLIQUID: &str = "hyperliquid BTC/USDC PERP";
+
+        // Untouched, an exchange that answers later takes its place; the
+        // one there keeps the volumes it was listed by.
+        let mut search = Search::default();
+        assert_eq!(listed(&search.follow("", &both, &first).unwrap()), BYBIT);
+        let found = search.follow("", &both, &all(1.0)).unwrap();
+        assert_eq!(listed(&found), [HYPERLIQUID, BYBIT[0], BYBIT[1]]);
+        // With everything there, it has settled.
+        assert!(search.follow("", &both, &all(1.0)).is_none());
+        assert!(!search.settling);
+
+        // Touched, it goes below; so it does when something was typed.
+        for typed in [false, true] {
+            let mut search = Search::default();
+            search.follow("", &both, &first).unwrap();
+            if typed {
+                search.follow("u", &both, &first).unwrap();
+            } else {
+                search.touch();
+            }
+            let text = if typed { "u" } else { "" };
+            let found = search.follow(text, &both, &all(1.0)).unwrap();
+            assert_eq!(listed(&found)[..2], BYBIT, "typed: {typed}");
+        }
+    }
+
+    #[test]
     fn only_typing_moves_the_rows_a_search_lists() {
         let bybit = got(
             "bybit",
@@ -1365,8 +1439,8 @@ mod tests {
         let eth = (id("bybit", "ETH", "USDT", "perp"), 5.0);
         let hype = (id("hyperliquid", "BTC", "USDC", "perp"), 30.0);
 
-        // The first run ever: exchanges appear as they answer, each below
-        // those already there, however much it trades.
+        // The first run ever, in the user's hands: exchanges appear as they
+        // answer, each below those already there, however much it trades.
         let mut search = Search::default();
         let awaited = |awaited: &[&str], known: &[(String, f64)]| Volumes {
             awaited: awaited.iter().map(|id| (*id).to_owned()).collect(),
@@ -1374,6 +1448,7 @@ mod tests {
         };
         let none = awaited(&["bybit", "hyperliquid"], &[]);
         assert!(search.follow("", &both, &none).unwrap().is_empty());
+        search.touch();
         let one = awaited(&["hyperliquid"], &[btc.clone(), eth.clone()]);
         let found = search.follow("", &both, &one).unwrap();
         assert_eq!(

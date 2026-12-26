@@ -169,6 +169,11 @@ impl RowScroll {
         }
     }
 
+    /// Whether the rows are scrolled away from the first (tracked).
+    pub fn scrolled(self) -> bool {
+        self.target.get() > 0.0
+    }
+
     /// The rows' viewport is `height` tall.
     pub fn measure(self, height: f32) {
         self.viewport.set(height);
