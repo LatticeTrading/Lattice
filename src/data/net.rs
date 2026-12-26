@@ -1,7 +1,7 @@
 //! Networking that every integration shares and none owns.
 //!
 //! An integration (Ferris today; an exchange or news API later) is built
-//! from six parts, each usable on its own:
+//! from these parts, each usable on its own:
 //!
 //! - [`HttpClient`]: one API origin, JSON in and out, a deadline on every
 //!   request and one [`ApiError`] model. It runs on NSH's `fetch`, so it is
@@ -22,6 +22,8 @@
 //! - [`Shelf`]: what may be shown again at the next launch, kept on disk (in
 //!   the browser's cache on the web): never anything that could be taken for
 //!   the market as it is now.
+//! - [`Line`]: how many of a client's requests that can wait are out at
+//!   once, by what the line shows it carries.
 //! - [`RateBudget`]: what an API lets one client ask of it in a window of
 //!   time, spent before each request of an API the app asks directly (an
 //!   exchange's own), so the user's limit there is kept by the user's app.
@@ -46,6 +48,7 @@ mod feed;
 mod guard;
 mod http;
 mod json;
+mod line;
 mod pace;
 mod query;
 mod shelf;
@@ -60,6 +63,7 @@ pub use error::{ApiError, ErrorKind};
 pub use feed::{FeedHub, FeedHubs, FeedLease, FeedNode};
 pub use http::{ErrorDecoder, HttpClient, HttpOptions, Request};
 pub use json::{Figure, canonical_json};
+pub use line::Line;
 pub(crate) use pace::{Pace, backoff};
 pub use query::{Kept, Queries, QuerySpec, QueryState, Watch, WeakQueries};
 pub use shelf::{Keep, Shelf};

@@ -87,7 +87,7 @@ mod venues;
 
 use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 
-use nsh_core::websocket::WebSocketTransport;
+use nsh_core::{time::unix_ms, websocket::WebSocketTransport};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -111,8 +111,9 @@ pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{
-    ApiError, FeedHubs, HttpClient, HttpOptions, Pace, Queries, QuerySpec, Request, SharedSocket,
-    Shelf, SocketConfig, SourceDetails, StatusBoard, Subscription, TopicPhase, platform_transport,
+    ApiError, FeedHubs, HttpClient, HttpOptions, Keep, Line, Pace, Queries, QuerySpec, Request,
+    SharedSocket, Shelf, SocketConfig, SourceDetails, StatusBoard, Subscription, TaskHandle,
+    TopicPhase, platform_transport,
 };
 
 /// The production API.
@@ -215,6 +216,12 @@ impl Operation {
     }
 }
 
+/// How much later than what the widgets show a market catalog takes its place
+/// on a line that carries little: it is large, and rarely looked at.
+const CATALOGS_BEHIND: Duration = Duration::from_secs(10);
+/// What the shelf has of a line that was quick.
+const QUICK: &[u8] = b"quick";
+
 /// The Ferris client. Cloning is cheap: every clone shares one HTTP
 /// client, one socket, one query hub and one set of feed hubs.
 ///
@@ -229,6 +236,7 @@ impl Operation {
 pub struct Ferris {
     config: Rc<FerrisConfig>,
     http: HttpClient,
+    line: Line,
     socket: SharedSocket<FerrisProtocol>,
     queries: Queries,
     feeds: FeedHubs,
@@ -237,17 +245,21 @@ pub struct Ferris {
     /// What the app's next run may show again: the capabilities, the market
     /// catalogs and closed candles, nothing else.
     shelf: Shelf,
+    /// The task that reads how quick the last run's line was.
+    _recalling: Rc<TaskHandle>,
 }
 
 impl Ferris {
     /// A client for `config` that reports to `status` as `ferris.socket`
     /// and `ferris.queries`. Nothing connects until something asks for data.
     pub fn new(config: FerrisConfig, status: StatusBoard) -> Result<Self, ApiError> {
+        let line = Line::default();
         let http = HttpClient::new(
             &config.http_base,
             HttpOptions {
                 timeout: config.request_timeout,
                 decode_error,
+                line: line.clone(),
                 ..HttpOptions::default()
             },
         )?;
@@ -268,14 +280,35 @@ impl Ferris {
             "Ferris realtime",
         );
         let queries = Queries::new(status, "ferris.queries", "Ferris requests");
+        let shelf = Shelf::open();
+        let name = format!("{} line", http.origin());
+        let (kept, known) = (shelf.clone(), line.clone());
+        let recalling = TaskHandle::spawn({
+            let name = name.clone();
+            async move {
+                let quick = kept.read(&name, |_, bytes| Some(bytes == QUICK));
+                if quick.await == Some(true) {
+                    known.was_quick();
+                }
+            }
+        });
+        let known = line.clone();
+        shelf.keep(name, move || {
+            Some(Keep {
+                at_ms: unix_ms(),
+                bytes: if known.is_quick() { QUICK } else { b"slow" }.to_vec(),
+            })
+        });
         Ok(Self {
             config: Rc::new(config),
             http,
+            line,
             socket,
             queries,
             feeds: FeedHubs::default(),
             catching_up: Rc::default(),
-            shelf: Shelf::open(),
+            shelf,
+            _recalling: Rc::new(recalling),
         })
     }
 
@@ -328,7 +361,8 @@ impl Ferris {
     /// A shared `POST` of `body` to `operation` under `key`, within
     /// `timeout`, its reply read as `R` and turned into the value by
     /// `decode`, refetched every `refresh` while watched: what every polled
-    /// service's query is (statistics, catalogs).
+    /// service's query is (statistics, catalogs). It waits for its turn on
+    /// the line ([`Request::can_wait`]).
     fn post_query<R, T>(
         &self,
         key: impl Into<String>,
@@ -343,8 +377,12 @@ impl Ferris {
         T: 'static,
     {
         let http = self.http.clone();
-        let request =
-            Request::post_json(operation.path(), body).map(|request| request.timeout(timeout));
+        let behind = match operation {
+            Operation::FetchMarkets => CATALOGS_BEHIND,
+            _ => Duration::ZERO,
+        };
+        let request = Request::post_json(operation.path(), body)
+            .map(|request| request.timeout(timeout).can_wait(behind));
         let decode = Rc::new(decode);
         QuerySpec::new(key, move || {
             let (http, request, decode) = (http.clone(), request.clone(), decode.clone());
@@ -367,7 +405,10 @@ impl Ferris {
         let http = self.http.clone();
         QuerySpec::new(key, move || {
             let (http, path) = (http.clone(), path.clone());
-            async move { read(&http.get::<Value>(&path?).await?) }
+            async move {
+                let request = Request::get(path?).can_wait(Duration::ZERO);
+                read(&http.send::<Value>(request).await?)
+            }
         })
     }
 
@@ -390,13 +431,16 @@ impl Ferris {
         on_phase: impl Fn(TopicPhase) + 'static,
     ) -> Subscription {
         // Weakly: the socket holds this, and the client holds the socket.
-        let queries = self.queries.downgrade();
+        let (queries, line) = (self.queries.downgrade(), self.line.clone());
         self.socket
             .subscribe_with_phase(topic, on_message, move |phase| {
                 if matches!(phase, TopicPhase::Subscribed | TopicPhase::Live)
                     && let Some(queries) = queries.upgrade()
                 {
                     queries.reachable();
+                }
+                if phase == TopicPhase::Subscribing {
+                    line.opened();
                 }
                 on_phase(phase);
             })

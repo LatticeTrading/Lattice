@@ -9,6 +9,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     error::{ApiError, HTTP_ERROR},
+    line::Line,
     task::deadline,
 };
 
@@ -26,6 +27,9 @@ pub struct HttpOptions {
     pub headers: Vec<(String, String)>,
     /// Recognizes the API's error replies; see [`ErrorDecoder`].
     pub decode_error: ErrorDecoder,
+    /// What the requests that can wait go out by
+    /// ([`Request::can_wait`]).
+    pub line: Line,
 }
 
 impl Default for HttpOptions {
@@ -34,6 +38,7 @@ impl Default for HttpOptions {
             timeout: Duration::from_secs(15),
             headers: Vec::new(),
             decode_error: |_, _| None,
+            line: Line::default(),
         }
     }
 }
@@ -48,6 +53,9 @@ pub struct Request {
     /// Sent with this request alone, after the client's own.
     headers: Vec<(String, String)>,
     timeout: Option<Duration>,
+    /// How much later than it was asked for it takes its place among those
+    /// that wait; `None`: it goes at once.
+    waits: Option<Duration>,
 }
 
 impl Request {
@@ -59,6 +67,7 @@ impl Request {
             body: None,
             headers: Vec::new(),
             timeout: None,
+            waits: None,
         }
     }
 
@@ -75,6 +84,7 @@ impl Request {
             body: Some(("application/json", body)),
             headers: Vec::new(),
             timeout: None,
+            waits: None,
         })
     }
 
@@ -93,6 +103,7 @@ impl Request {
             body: Some(("application/x-www-form-urlencoded", body.into_bytes())),
             headers: Vec::new(),
             timeout: None,
+            waits: None,
         }
     }
 
@@ -107,6 +118,16 @@ impl Request {
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// It is polled for a widget to have, not for somebody who waits: it goes
+    /// out once the line has room ([`Line`]), in the order of those that
+    /// wait, `behind` later than it was asked for. Its deadline counts from
+    /// when it goes.
+    #[must_use]
+    pub fn can_wait(mut self, behind: Duration) -> Self {
+        self.waits = Some(behind);
         self
     }
 }
@@ -181,11 +202,19 @@ impl HttpClient {
         }
 
         let limit = request.timeout.unwrap_or(options.timeout);
+        let out = match request.waits {
+            Some(behind) => options.line.enter(behind).await,
+            None => options.line.go(),
+        };
         let response = match deadline(limit, fetch(http)).await {
-            None => return Err(ApiError::timeout(limit)),
+            None => {
+                out.ran_out();
+                return Err(ApiError::timeout(limit));
+            }
             Some(Err(error)) => return Err(ApiError::network(error)),
             Some(Ok(response)) => response,
         };
+        out.answered(limit);
         let status = response.status();
 
         if response.ok() {
