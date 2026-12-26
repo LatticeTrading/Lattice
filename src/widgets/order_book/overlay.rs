@@ -1,9 +1,11 @@
-//! What the order book draws over its depth bars, on one canvas: the price
-//! ladder, each row's quantities, the mid price and bid/ask lines with
-//! their labels, the warning, the status, and the pointer's line and its
-//! box of the level under it. The old `OrderBookOverlayRenderer`, drawn
-//! with NSH's canvas (the same 2D operations) instead of a second
-//! `<canvas>`.
+//! What the order book draws over its depth bars. On one canvas
+//! ([`draw`]): the price ladder, each row's quantities, the mid price and
+//! bid/ask lines' labels, the warning and the status. Under it, each on a
+//! canvas of its own ([`Patch`]): those lines, and the pointer's
+//! ([`pointer_line`]). Over it, the pointer's box of the level under it
+//! ([`level_box`]). So a move of the pointer draws its line and its box
+//! again and nothing else. The old `OrderBookOverlayRenderer`, drawn with
+//! NSH's canvas (the same 2D operations) instead of a second `<canvas>`.
 //!
 //! The chart draws its labels as views; here a frame has a text or two for
 //! every row and book, and prices running across the pane are written
@@ -11,8 +13,9 @@
 //! would each change several times a second.
 //!
 //! Where no shader can draw the bars (no GPU, or a build without NSH's
-//! shader renderer), the overlay draws them too, under the rest, as the
-//! rectangles the old renderer drew: the widget needs no GPU to work.
+//! shader renderer), a canvas under it all draws them too
+//! ([`depth_bars`]), as the rectangles the old renderer drew: the widget
+//! needs no GPU to work.
 //!
 //! Text is placed without measuring it ([`width_of`]), as the chart's
 //! labels are placed. The tiny exchange logos beside the line labels are
@@ -21,10 +24,7 @@
 
 use std::collections::HashMap;
 
-use nsh_core::{
-    canvas::{CanvasTextAlign, CanvasTextBaseline},
-    prelude::*,
-};
+use nsh_core::{canvas::CanvasTextAlign, prelude::*};
 
 use super::{
     frame::{Frame, ROW},
@@ -34,8 +34,8 @@ use crate::{
     exchanges,
     format::{compact_count, price_text},
     widgets::common::{
-        FONT, Pen, SMALL_FONT,
-        books::{Colors, Drawn, Logo, Side, round, status},
+        Pen, SMALL_FONT,
+        books::{Colors, Drawn, Logo, Patch, Side, overlay_pen, round, status},
         width_of,
     },
 };
@@ -71,42 +71,18 @@ impl Marker {
     }
 }
 
-/// The overlay of `frame` in `colors`, with the pointer at `pointer`
-/// (points from the canvas's top left) while it is over the widget.
-/// With `bars`, the depth bars too, under everything else: what the
-/// widget shows them with where no shader can draw them.
-pub(super) fn draw(
-    frame: &Frame,
-    pointer: Option<(f64, f64)>,
-    colors: &Colors,
-    bars: bool,
-) -> Drawn {
+/// The overlay of `frame` in `colors`.
+pub(super) fn draw(frame: &Frame, colors: &Colors) -> Drawn {
     let config = &frame.config;
-    let mut pen = Pen(Painter::new());
+    let mut pen = overlay_pen();
+    let mut lines = Vec::new();
     let mut logos = Vec::new();
-    pen.save();
-    pen.font(FONT);
-    pen.with(|painter| painter.text_baseline(CanvasTextBaseline::Middle));
-    if bars {
-        depth_bars(&mut pen, frame, colors);
-    }
-
-    // The bars are on the tiles below; every line goes under the text.
     let mut markers = Vec::new();
     if config.divider {
-        dividers(&mut pen, frame, colors, &mut markers);
+        dividers(&mut lines, frame, colors, &mut markers);
     }
     if config.mid_price {
-        mid_prices(&mut pen, frame, colors, &mut markers);
-    }
-    let pointer = pointer.filter(|_| frame.has_prices);
-    if let Some((x, y)) = pointer {
-        pen.stroke(colors.accent);
-        if config.horizontal() {
-            pen.line(x + 0.5, frame.plot_top, x + 0.5, frame.plot_bottom);
-        } else {
-            pen.line(frame.plot_left, y + 0.5, frame.plot_right, y + 0.5);
-        }
+        mid_prices(&mut lines, frame, colors, &mut markers);
     }
 
     if let Some(warning) = frame.warning {
@@ -130,14 +106,10 @@ pub(super) fn draw(
             (frame.plot_left + frame.plot_right) / 2.0,
             (frame.plot_top + frame.plot_bottom) / 2.0,
         );
-        pen.align(CanvasTextAlign::Left);
     }
-    if let Some(at) = pointer {
-        level_box(&mut pen, frame, colors, at);
-    }
-    pen.restore();
     Drawn {
         painter: pen.0,
+        lines,
         logos,
     }
 }
@@ -145,9 +117,9 @@ pub(super) fn draw(
 /// The depth bars as rectangles, each in its series' color at the bars'
 /// opacity, inside the plot: the old renderer's instances, for a machine
 /// without a GPU (or a build without NSH's shader renderer).
-fn depth_bars(pen: &mut Pen, frame: &Frame, colors: &Colors) {
-    pen.save();
-    plot_clip(pen, frame);
+pub(super) fn depth_bars(frame: &Frame, colors: &Colors) -> Painter {
+    let mut pen = Pen(Painter::new());
+    plot_clip(&mut pen, frame);
     for level in &frame.levels {
         let Some(layer) = frame.config.layers.get(level.layer) else {
             continue;
@@ -167,15 +139,13 @@ fn depth_bars(pen: &mut Pen, frame: &Frame, colors: &Colors) {
         });
         pen.rect(left, top, right - left, bottom - top);
     }
-    pen.restore();
+    pen.0
 }
 
 /// A dashed line at the edge between each book's bids and asks, named
 /// after its exchange.
-fn dividers(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
+fn dividers(lines: &mut Vec<Patch>, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
     let horizontal = frame.config.horizontal();
-    pen.save();
-    pen.with(|painter| painter.line_dash(&[px(4.0), px(3.0)]));
     for (index, layer) in frame.config.layers.iter().enumerate() {
         let (mut bid, mut ask) = (f64::NEG_INFINITY, f64::INFINITY);
         for level in &frame.levels {
@@ -198,12 +168,7 @@ fn dividers(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<Mar
             continue;
         }
         let color = colors.line(layer.pair);
-        pen.stroke(color);
-        if horizontal {
-            pen.line(axis, frame.plot_bottom, axis, frame.plot_top);
-        } else {
-            pen.line(frame.plot_left, axis, frame.plot_right, axis);
-        }
+        lines.push(across(frame, axis, None, color, true));
         let text = exchanges::display_name(&layer.market.exchange).to_owned();
         let width = width_of(&text, 10.0) + LOGO + 3.0;
         markers.push(Marker {
@@ -227,15 +192,14 @@ fn dividers(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<Mar
             height: 14.0,
         });
     }
-    pen.restore();
 }
 
 /// A line at each book's mid price, labelled with it: across the plot,
 /// or from the end of the bar of a level at that very price.
-fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
+fn mid_prices(lines: &mut Vec<Patch>, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
     let horizontal = frame.config.horizontal();
     let paired = frame.config.layers.len() > 1;
-    let across = if horizontal {
+    let far = if horizontal {
         frame.plot_top
     } else {
         frame.plot_right
@@ -250,7 +214,7 @@ fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<M
             continue;
         }
         let near = f64::EPSILON * mid.abs().max(1.0);
-        let mut extent = across;
+        let mut extent = far;
         for level in &frame.levels {
             if level.layer == index && (level.price - mid).abs() <= near {
                 extent = if horizontal {
@@ -279,24 +243,46 @@ fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<M
             height: 14.0,
         });
     }
-    for marker in markers.iter().skip(first) {
-        pen.stroke(marker.color);
-        if horizontal {
-            pen.line(
-                marker.axis + 0.5,
-                frame.plot_bottom,
-                marker.axis + 0.5,
-                marker.extent,
-            );
-        } else {
-            pen.line(
-                frame.plot_left,
-                marker.axis + 0.5,
-                marker.extent,
-                marker.axis + 0.5,
-            );
+    let marked = markers.iter().skip(first);
+    lines.extend(marked.map(|marker| {
+        across(
+            frame,
+            marker.axis + 0.5,
+            Some(marker.extent),
+            marker.color,
+            false,
+        )
+    }));
+}
+
+/// A line one point thick across the plot at `axis` along the ladder, from
+/// the bars' base to `extent` (none: the plot's far edge).
+fn across(frame: &Frame, axis: f64, extent: Option<f64>, color: Hsla, dashed: bool) -> Patch {
+    let (from, to) = if frame.config.horizontal() {
+        let top = extent.unwrap_or(frame.plot_top);
+        ((axis, frame.plot_bottom), (axis, top))
+    } else {
+        let right = extent.unwrap_or(frame.plot_right);
+        ((frame.plot_left, axis), (right, axis))
+    };
+    let (thick_x, thick_y) = if frame.config.horizontal() {
+        (0.5, 0.0)
+    } else {
+        (0.0, 0.5)
+    };
+    let area = [
+        from.0.min(to.0) - thick_x,
+        from.1.min(to.1) - thick_y,
+        from.0.max(to.0) + thick_x,
+        from.1.max(to.1) + thick_y,
+    ];
+    Patch::new(area, |pen| {
+        if dashed {
+            pen.with(|painter| painter.line_dash(&[px(4.0), px(3.0)]));
         }
-    }
+        pen.stroke(color);
+        pen.line(from.0, from.1, to.0, to.1);
+    })
 }
 
 /// The lines' labels, kept inside the plot and off one another: each at
@@ -567,6 +553,18 @@ fn row_values(pen: &mut Pen, frame: &Frame, colors: &Colors) {
     pen.restore();
 }
 
+/// The pointer's line, across the plot.
+pub(super) fn pointer_line(frame: &Frame, pointer: (f64, f64), colors: &Colors) -> Option<Patch> {
+    let along = if frame.config.horizontal() {
+        pointer.0
+    } else {
+        pointer.1
+    };
+    frame
+        .has_prices
+        .then(|| across(frame, along + 0.5, None, colors.accent, false))
+}
+
 /// The level whose row the pointer is in: the nearest one showing within
 /// half a row, the first of those as near.
 fn pointed(frame: &Frame, pointer: (f64, f64)) -> Option<usize> {
@@ -603,13 +601,11 @@ enum Column {
 /// The pointer's box: the price of the level under it, and for each book
 /// what rests at that very price (never a level near it): its side,
 /// amount, total and running amount, a book's two sides apart.
-fn level_box(pen: &mut Pen, frame: &Frame, colors: &Colors, pointer: (f64, f64)) {
-    let Some(price) = pointed(frame, pointer)
-        .and_then(|index| frame.levels.get(index))
-        .map(|level| level.price)
-    else {
-        return;
-    };
+pub(super) fn level_box(frame: &Frame, pointer: (f64, f64), colors: &Colors) -> Option<Patch> {
+    if !frame.has_prices {
+        return None;
+    }
+    let price = frame.levels.get(pointed(frame, pointer)?)?.price;
     let layers = &frame.config.layers;
     let mut columns = Vec::new();
     for layer in 0..layers.len() {
@@ -688,69 +684,69 @@ fn level_box(pen: &mut Pen, frame: &Frame, colors: &Colors, pointer: (f64, f64))
         beside(pointer.1, height, frame.height),
     );
 
-    pen.save();
-    pen.fill(colors.panel);
-    pen.rect(x, y, width, height);
-    pen.stroke(colors.grid);
-    pen.outline(x + 0.5, y + 0.5, width - 1.0, height - 1.0);
-    pen.with(|painter| {
-        painter
-            .translate(x as f32, y as f32)
-            .scale(scale as f32, scale as f32)
-    });
-    pen.align(CanvasTextAlign::Left);
-    pen.fill(colors.dim);
-    pen.text("Price level", padding, 15.0);
-    pen.align(CanvasTextAlign::Right);
-    pen.fill(colors.text);
-    pen.text(&price, box_width - padding, 15.0);
-    for rule in [29.5, 88.5] {
-        pen.line(padding, rule, box_width - padding, rule);
-    }
-    pen.align(CanvasTextAlign::Left);
-    pen.fill(colors.dim);
-    for (name, y) in [("Amount", 101.0), ("Total", 119.0), ("Cumulative", 137.0)] {
-        pen.text(name, padding, y);
-    }
-
-    pen.align(CanvasTextAlign::Right);
-    for (at, (layer, book, level, numbers)) in described.iter().enumerate() {
-        let right = padding + names + (at + 1) as f64 * column - 6.0;
-        let fit = column - 12.0;
-        pen.fill(colors.line(book.pair));
-        pen.text_within(
-            exchanges::display_name(&book.market.exchange),
-            right,
-            43.0,
-            fit,
-        );
+    Some(Patch::new([x, y, x + width, y + height], |pen| {
+        pen.fill(colors.panel);
+        pen.rect(x, y, width, height);
+        pen.stroke(colors.grid);
+        pen.outline(x + 0.5, y + 0.5, width - 1.0, height - 1.0);
+        pen.with(|painter| {
+            painter
+                .translate(x as f32, y as f32)
+                .scale(scale as f32, scale as f32)
+        });
+        pen.align(CanvasTextAlign::Left);
         pen.fill(colors.dim);
-        pen.text_within(&book.market.symbol, right, 59.0, fit);
-        match (level, numbers) {
-            (Some(level), Some(numbers)) => {
-                pen.fill(colors.side(book.pair, level.side));
-                pen.text(
-                    match level.side {
-                        Side::Bid => "BID",
-                        Side::Ask => "ASK",
-                    },
-                    right,
-                    77.0,
-                );
-                pen.fill(colors.text);
-                for (number, y) in numbers.iter().zip([101.0, 119.0, 137.0]) {
-                    pen.text_within(number, right, y, fit);
+        pen.text("Price level", padding, 15.0);
+        pen.align(CanvasTextAlign::Right);
+        pen.fill(colors.text);
+        pen.text(&price, box_width - padding, 15.0);
+        for rule in [29.5, 88.5] {
+            pen.line(padding, rule, box_width - padding, rule);
+        }
+        pen.align(CanvasTextAlign::Left);
+        pen.fill(colors.dim);
+        for (name, y) in [("Amount", 101.0), ("Total", 119.0), ("Cumulative", 137.0)] {
+            pen.text(name, padding, y);
+        }
+
+        pen.align(CanvasTextAlign::Right);
+        for (at, (layer, book, level, numbers)) in described.iter().enumerate() {
+            let right = padding + names + (at + 1) as f64 * column - 6.0;
+            let fit = column - 12.0;
+            pen.fill(colors.line(book.pair));
+            pen.text_within(
+                exchanges::display_name(&book.market.exchange),
+                right,
+                43.0,
+                fit,
+            );
+            pen.fill(colors.dim);
+            pen.text_within(&book.market.symbol, right, 59.0, fit);
+            match (level, numbers) {
+                (Some(level), Some(numbers)) => {
+                    pen.fill(colors.side(book.pair, level.side));
+                    pen.text(
+                        match level.side {
+                            Side::Bid => "BID",
+                            Side::Ask => "ASK",
+                        },
+                        right,
+                        77.0,
+                    );
+                    pen.fill(colors.text);
+                    for (number, y) in numbers.iter().zip([101.0, 119.0, 137.0]) {
+                        pen.text_within(number, right, y, fit);
+                    }
                 }
-            }
-            _ => {
-                pen.text_within(without(frame, *layer), right, 77.0, fit);
-                for y in [101.0, 119.0, 137.0] {
-                    pen.text("—", right, y);
+                _ => {
+                    pen.text_within(without(frame, *layer), right, 77.0, fit);
+                    for y in [101.0, 119.0, 137.0] {
+                        pen.text("—", right, y);
+                    }
                 }
             }
         }
-    }
-    pen.restore();
+    }))
 }
 
 /// What the pointer's box says of a book with no level at its price: that

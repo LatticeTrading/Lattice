@@ -1,8 +1,11 @@
-//! What the depth chart draws over its curves, on one canvas, as the
-//! order book's overlay does ([`crate::widgets::order_book`]): the rules
-//! of its depth scale and of the prices it marks, with their names; the
-//! mid price's line and its label; the warning; the status; and the
-//! pointer's lines and its box.
+//! What the depth chart draws over its curves, as the order book's overlay
+//! does ([`crate::widgets::order_book`]). On one canvas ([`draw`]): the
+//! names of its depth scale and of the prices it marks, the mid price's
+//! label, the warning and the status. Under it, each on a canvas of its
+//! own ([`Patch`]): the scale's and the marks' rules, the mid price's
+//! line, and the pointer's lines ([`pointer_reach`]). Over it, the
+//! pointer's box ([`pointer_box`]). So a move of the pointer draws its
+//! lines and its box again and nothing else.
 //!
 //! The pointer reads the chart the way it is meant to be read: how much
 //! rests within a distance of the mid price. A line at the pointer and one
@@ -12,17 +15,14 @@
 //! together (the old chart's two tooltips, one of them mirrored).
 //!
 //! Where no shader can draw the curves (no GPU, or a build without NSH's
-//! shader renderer), the overlay draws them too, under the rest, from the
-//! frame's columns: the widget needs no GPU to work.
+//! shader renderer), a canvas under it all draws them too ([`curves`]),
+//! from the frame's columns: the widget needs no GPU to work.
 //!
 //! Text is placed without measuring it ([`width_of`]). The tiny exchange
 //! logos beside the mid prices' labels are not drawn here (a canvas draws
 //! no SVG): [`draw`] says where they go, and the view puts them there.
 
-use nsh_core::{
-    canvas::{CanvasTextAlign, CanvasTextBaseline},
-    prelude::*,
-};
+use nsh_core::{canvas::CanvasTextAlign, prelude::*};
 
 use super::{
     frame::{Frame, SERIES},
@@ -33,7 +33,7 @@ use crate::{
     format::price_text,
     widgets::common::{
         FONT, Pen, SMALL_FONT,
-        books::{Colors, Drawn, Layer, Logo, Side, status},
+        books::{Colors, Drawn, Layer, Logo, Patch, Side, overlay_pen, status},
         width_of,
     },
 };
@@ -57,35 +57,15 @@ const SIDE: f32 = 0.1;
 /// and both books' together.
 const STRONG: &str = "500 11px IBM Plex Mono";
 
-/// The overlay of `frame` in `colors`, with the pointer at `pointer`
-/// (points from the canvas's top left) while it is over the widget.
-/// With `areas`, the curves too, under everything else: what the widget
-/// shows them with where no shader can draw them.
-pub(super) fn draw(
-    frame: &Frame,
-    pointer: Option<(f64, f64)>,
-    colors: &Colors,
-    areas: bool,
-) -> Drawn {
+/// The overlay of `frame` in `colors`.
+pub(super) fn draw(frame: &Frame, colors: &Colors) -> Drawn {
     let config = &frame.config;
-    let mut pen = Pen(Painter::new());
+    let mut pen = overlay_pen();
+    let mut lines = rules(frame, colors);
     let mut logos = Vec::new();
-    pen.save();
-    pen.font(FONT);
-    pen.with(|painter| painter.text_baseline(CanvasTextBaseline::Middle));
-    if areas {
-        curves(&mut pen, frame, colors);
-    }
-
-    // The curves are on the tiles below; every line goes under the text.
-    rules(&mut pen, frame, colors);
     let mut markers = Vec::new();
     if config.mid_price {
-        mid_prices(&mut pen, frame, colors, &mut markers);
-    }
-    let pointed = pointer.and_then(|(x, y)| frame.pointed(x, y));
-    if let Some(price) = pointed {
-        pointer_lines(&mut pen, frame, colors, price);
+        mid_prices(&mut lines, frame, colors, &mut markers);
     }
 
     if let Some(warning) = config.warning {
@@ -109,14 +89,10 @@ pub(super) fn draw(
             (frame.plot_left + frame.plot_right) / 2.0,
             (frame.plot_top + frame.plot_bottom) / 2.0,
         );
-        pen.align(CanvasTextAlign::Left);
     }
-    if let (Some(at), Some(price)) = (pointer, pointed) {
-        pointer_box(&mut pen, frame, colors, at, price);
-    }
-    pen.restore();
     Drawn {
         painter: pen.0,
+        lines,
         logos,
     }
 }
@@ -142,7 +118,8 @@ fn faded(color: Hsla, alpha: f32) -> Hsla {
 /// build without NSH's shader renderer): each series' area as a rectangle
 /// per run of columns it reaches as far in, its line along their top, and
 /// a line up the edge between two runs.
-fn curves(pen: &mut Pen, frame: &Frame, colors: &Colors) {
+pub(super) fn curves(frame: &Frame, colors: &Colors) -> Painter {
+    let mut pen = Pen(Painter::new());
     let config = &frame.config;
     let horizontal = config.horizontal();
     let breadth = frame.breadth();
@@ -162,8 +139,7 @@ fn curves(pen: &mut Pen, frame: &Frame, colors: &Colors) {
             (left, frame.plot_top + start, far - near, length)
         }
     };
-    pen.save();
-    plot_clip(pen, frame);
+    plot_clip(&mut pen, frame);
     for series in 0..SERIES {
         let Some((pair, side)) = config.tint(series) else {
             continue;
@@ -206,38 +182,48 @@ fn curves(pen: &mut Pen, frame: &Frame, colors: &Colors) {
             at = end;
         }
     }
-    pen.restore();
+    pen.0
 }
 
 /// The rules: one across the plot at every step of the depth scale, and
 /// one along it at every place it marks a price.
-fn rules(pen: &mut Pen, frame: &Frame, colors: &Colors) {
+fn rules(frame: &Frame, colors: &Colors) -> Vec<Patch> {
     if !frame.has_prices {
-        return;
+        return Vec::new();
     }
     let horizontal = frame.config.horizontal();
-    // On whole pixels, so a rule is one crisp line.
-    let crisp = |at: f64| at.floor() + 0.5;
-    pen.save();
-    plot_clip(pen, frame);
-    pen.stroke(faded(colors.grid, RULE));
-    for depth in frame.rules() {
-        let reach = crisp(frame.reach_of(depth));
-        if horizontal {
-            pen.line(frame.plot_left, reach, frame.plot_right, reach);
+    let rule = |at: f64, across: bool| {
+        ruled(frame, at, across, |pen| {
+            pen.stroke(faded(colors.grid, RULE));
+        })
+    };
+    let depths = frame.rules().map(|depth| frame.reach_of(depth));
+    depths
+        .map(|reach| rule(reach, horizontal))
+        .chain(frame.marks().at.into_iter().map(|at| rule(at, !horizontal)))
+        .collect()
+}
+
+/// A line one point thick over the whole plot, from side to side
+/// (`across`, `at` points down) or from bottom to top (`at` points from
+/// the left), as `style` sets the pen: on whole pixels, so it is one crisp
+/// line.
+fn ruled(frame: &Frame, at: f64, across: bool, style: impl FnOnce(&mut Pen)) -> Patch {
+    let crisp = at.floor() + 0.5;
+    let area = if across {
+        [frame.plot_left, crisp - 0.5, frame.plot_right, crisp + 0.5]
+    } else {
+        [crisp - 0.5, frame.plot_top, crisp + 0.5, frame.plot_bottom]
+    };
+    Patch::new(area, |pen| {
+        plot_clip(pen, frame);
+        style(pen);
+        if across {
+            pen.line(frame.plot_left, crisp, frame.plot_right, crisp);
         } else {
-            pen.line(reach, frame.plot_top, reach, frame.plot_bottom);
+            pen.line(crisp, frame.plot_bottom, crisp, frame.plot_top);
         }
-    }
-    for at in frame.marks().at {
-        let axis = crisp(at);
-        if horizontal {
-            pen.line(axis, frame.plot_top, axis, frame.plot_bottom);
-        } else {
-            pen.line(frame.plot_left, axis, frame.plot_right, axis);
-        }
-    }
-    pen.restore();
+    })
 }
 
 /// A mid price's line across the plot, and its label.
@@ -268,7 +254,7 @@ impl Marker {
 /// A dashed line at the mid price, labelled with it: each book's own
 /// where two are drawn apart, else the one between the highest bid and
 /// the lowest ask of them all.
-fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
+fn mid_prices(lines: &mut Vec<Patch>, frame: &Frame, colors: &Colors, markers: &mut Vec<Marker>) {
     let config = &frame.config;
     let horizontal = config.horizontal();
     let paired = config.layers.len() > 1 && !config.combined();
@@ -279,9 +265,6 @@ fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<M
     } else {
         frame.mid.map(|mid| (0, mid)).into_iter().collect()
     };
-    pen.save();
-    plot_clip(pen, frame);
-    pen.with(|painter| painter.line_dash(&[px(6.0), px(4.0)]));
     for (layer, mid) in mids {
         let Some(book) = config.layers.get(layer) else {
             continue;
@@ -291,13 +274,10 @@ fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<M
             continue;
         }
         let color = colors.line(book.pair);
-        let line = axis.floor() + 0.5;
-        pen.stroke(color);
-        if horizontal {
-            pen.line(line, frame.plot_bottom, line, frame.plot_top);
-        } else {
-            pen.line(frame.plot_left, line, frame.plot_right, line);
-        }
+        lines.push(ruled(frame, axis, !horizontal, |pen| {
+            pen.with(|painter| painter.line_dash(&[px(6.0), px(4.0)]));
+            pen.stroke(color);
+        }));
         let text = price_text(mid);
         let width = width_of(&text, 10.0) + if paired { LOGO + 3.0 } else { 0.0 };
         markers.push(Marker {
@@ -322,7 +302,6 @@ fn mid_prices(pen: &mut Pen, frame: &Frame, colors: &Colors, markers: &mut Vec<M
             height: 14.0,
         });
     }
-    pen.restore();
 }
 
 /// The mid prices' labels, kept inside the plot and off one another: each
@@ -368,17 +347,79 @@ fn labels(pen: &mut Pen, frame: &Frame, markers: &mut [Marker], logos: &mut Vec<
     pen.restore();
 }
 
-/// The pointer's line at `price`, its mirror as far the other side of the
-/// center, and the band between them: the prices whose depth the
-/// pointer's box counts.
-fn pointer_lines(pen: &mut Pen, frame: &Frame, colors: &Colors, price: f64) {
-    let horizontal = frame.config.horizontal();
+/// The pointer's line and its mirror, as far the other side of the center,
+/// and the band between them: the prices whose depth the pointer's box
+/// counts.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Reach {
+    /// The patch the pointer's line is on, with the band's end beside it.
+    pub line: Patch,
+    /// The mirror's, the same way; none where the pointer's holds both.
+    pub mirror: Option<Patch>,
+    /// The band between the two patches, which can be as large as the
+    /// plot and is one color, so a plain view shows it: its left, top,
+    /// width and height, in points from the plot's top left.
+    pub band: Option<[f64; 4]>,
+}
+
+/// What the pointer at `pointer` reaches; none off the plot.
+pub(super) fn pointer_reach(frame: &Frame, pointer: (f64, f64), colors: &Colors) -> Option<Reach> {
+    let price = frame.pointed(pointer.0, pointer.1)?;
     let at = frame.axis_of(price);
     let mirror = frame.axis_of(2.0 * frame.center - price);
+    let horizontal = frame.config.horizontal();
+    let (left, top) = (frame.plot_left, frame.plot_top);
+    let (right, bottom) = (frame.plot_right, frame.plot_bottom);
+    let patch = |axis: f64| {
+        let start = axis.floor();
+        let area = if horizontal {
+            [start, top, start + 1.0, bottom]
+        } else {
+            [left, start, right, start + 1.0]
+        };
+        Patch::new(area, |pen| pointer_lines(pen, frame, colors, at, mirror))
+    };
+    // Where a patch starts and ends along the prices.
+    let ends = |patch: &Patch| {
+        if horizontal {
+            (patch.left, patch.left + patch.width)
+        } else {
+            (patch.top, patch.top + patch.height)
+        }
+    };
+    let line = patch(at);
+    let mirror = Some(patch(mirror)).filter(|mirror| ends(mirror) != ends(&line));
+    let band = mirror.as_ref().and_then(|mirror| {
+        let (one, other) = (ends(&line), ends(mirror));
+        // On the plot: the mirror can be off it.
+        let (start, end) = if horizontal {
+            (left, right)
+        } else {
+            (top, bottom)
+        };
+        let from = one.1.min(other.1).max(start);
+        let room = one.0.max(other.0).min(end) - from;
+        (room > 0.0).then_some(if horizontal {
+            [from, top, room, bottom - top]
+        } else {
+            [left, from, right - left, room]
+        })
+    });
+    Some(Reach { line, mirror, band })
+}
+
+/// The color of the band.
+pub(super) fn band_color(colors: &Colors) -> Hsla {
+    faded(colors.text, BAND)
+}
+
+/// The pointer's line at `at` and its mirror at `mirror`, over the band
+/// between them.
+fn pointer_lines(pen: &mut Pen, frame: &Frame, colors: &Colors, at: f64, mirror: f64) {
+    let horizontal = frame.config.horizontal();
     let (from, to) = (at.min(mirror), at.max(mirror));
-    pen.save();
     plot_clip(pen, frame);
-    pen.fill(faded(colors.text, BAND));
+    pen.fill(band_color(colors));
     if horizontal {
         pen.rect(
             from,
@@ -403,7 +444,6 @@ fn pointer_lines(pen: &mut Pen, frame: &Frame, colors: &Colors, price: f64) {
             pen.line(frame.plot_left, line, frame.plot_right, line);
         }
     }
-    pen.restore();
 }
 
 /// What each of the plot's marks is named: where it is along the prices,
@@ -590,10 +630,11 @@ type Number<'a> = (String, Option<&'a str>);
 /// prices go, over its two lines. What is read first is stressed
 /// ([`STRONG`]): the distance, the two prices and both books' together;
 /// what is only a name is dim: the lines' names and the numbers' assets.
-fn pointer_box(pen: &mut Pen, frame: &Frame, colors: &Colors, pointer: (f64, f64), price: f64) {
+pub(super) fn pointer_box(frame: &Frame, pointer: (f64, f64), colors: &Colors) -> Option<Patch> {
+    let price = frame.pointed(pointer.0, pointer.1)?;
     let layers = &frame.config.layers;
     if layers.is_empty() {
-        return;
+        return None;
     }
     let away = (price - frame.center).abs();
     let (low, high) = (frame.center - away, frame.center + away);
@@ -716,102 +757,102 @@ fn pointer_box(pen: &mut Pen, frame: &Frame, colors: &Colors, pointer: (f64, f64
         beside(pointer.1, height, frame.height),
     );
 
-    pen.save();
-    pen.fill(colors.panel);
-    pen.rect(x, y, width, height);
-    pen.stroke(colors.grid);
-    pen.outline(x + 0.5, y + 0.5, width - 1.0, height - 1.0);
-    pen.with(|painter| {
-        painter
-            .translate(x as f32, y as f32)
-            .scale(scale as f32, scale as f32)
-    });
-    // Inside the box's edge: the first line's shade, ruled off from the
-    // books, and a band a side with a bar of its color over the edge.
-    pen.fill(faded(colors.text, HEAD));
-    pen.rect(1.0, 1.0, box_width - 2.0, head - 1.0);
-    pen.line(1.0, head + 0.5, box_width - 1.0, head + 0.5);
-    for (_, color, _, top) in sides {
-        pen.fill(faded(color, SIDE));
-        pen.rect(1.0, top, box_width - 2.0, band);
-        pen.fill(color);
-        pen.rect(0.0, top, 3.0, band);
-    }
-    // What each line is about, and after it the distance or the price it
-    // is about.
-    pen.align(CanvasTextAlign::Left);
-    let lines = [("From mid", colors.dim, &distance, head / 2.0)]
-        .into_iter()
-        .chain(sides.map(|(text, color, price, top)| (text, color, price, top + name)));
-    for (text, color, about, y) in lines {
+    Some(Patch::new([x, y, x + width, y + height], |pen| {
+        pen.fill(colors.panel);
+        pen.rect(x, y, width, height);
+        pen.stroke(colors.grid);
+        pen.outline(x + 0.5, y + 0.5, width - 1.0, height - 1.0);
+        pen.with(|painter| {
+            painter
+                .translate(x as f32, y as f32)
+                .scale(scale as f32, scale as f32)
+        });
+        // Inside the box's edge: the first line's shade, ruled off from the
+        // books, and a band a side with a bar of its color over the edge.
+        pen.fill(faded(colors.text, HEAD));
+        pen.rect(1.0, 1.0, box_width - 2.0, head - 1.0);
+        pen.line(1.0, head + 0.5, box_width - 1.0, head + 0.5);
+        for (_, color, _, top) in sides {
+            pen.fill(faded(color, SIDE));
+            pen.rect(1.0, top, box_width - 2.0, band);
+            pen.fill(color);
+            pen.rect(0.0, top, 3.0, band);
+        }
+        // What each line is about, and after it the distance or the price it
+        // is about.
+        pen.align(CanvasTextAlign::Left);
+        let lines = [("From mid", colors.dim, &distance, head / 2.0)]
+            .into_iter()
+            .chain(sides.map(|(text, color, price, top)| (text, color, price, top + name)));
+        for (text, color, about, y) in lines {
+            pen.font(FONT);
+            pen.fill(color);
+            pen.text(text, padding, y);
+            pen.font(STRONG);
+            pen.fill(colors.text);
+            pen.text(about, padding + width_of(text, size) + space, y);
+        }
+        let rows = sides.map(|(.., top)| [top + amount, top + value]);
         pen.font(FONT);
-        pen.fill(color);
-        pen.text(text, padding, y);
-        pen.font(STRONG);
-        pen.fill(colors.text);
-        pen.text(about, padding + width_of(text, size) + space, y);
-    }
-    let rows = sides.map(|(.., top)| [top + amount, top + value]);
-    pen.font(FONT);
-    pen.fill(colors.dim);
-    for [amount, value] in rows {
-        pen.text("Amount", padding, amount);
-        pen.text("Value", padding, value);
-    }
+        pen.fill(colors.dim);
+        for [amount, value] in rows {
+            pen.text("Amount", padding, amount);
+            pen.text("Value", padding, value);
+        }
 
-    pen.align(CanvasTextAlign::Right);
-    for (at, (held, numbers)) in columns.iter().zip(&numbers).enumerate() {
-        let right = padding + names + (at + 1) as f64 * column - 6.0;
-        let fit = column - 12.0;
-        let font = match held.book {
-            Some(layer) => {
-                pen.font(FONT);
-                pen.fill(colors.line(layer.pair));
-                pen.text_within(
-                    exchanges::display_name(&layer.market.exchange),
-                    right,
-                    exchange,
-                    fit,
-                );
-                pen.fill(colors.dim);
-                pen.text_within(&layer.market.symbol, right, symbol, fit);
-                FONT
-            }
-            None => {
-                pen.font(STRONG);
-                pen.fill(colors.text);
-                pen.text("Total", right, exchange);
-                STRONG
-            }
-        };
-        let rows = rows.as_flattened();
-        match numbers {
-            Some(numbers) => {
-                for ((number, asset), y) in numbers.iter().zip(rows) {
-                    // The asset at the column's edge, the number before it.
-                    let taken = match asset {
-                        Some(asset) => {
-                            pen.font(FONT);
-                            pen.fill(colors.dim);
-                            pen.text_within(asset, right, *y, fit);
-                            width_of(asset, size) + space
-                        }
-                        None => 0.0,
-                    };
-                    pen.font(font);
-                    pen.fill(colors.text);
-                    pen.text_within(number, right - taken, *y, fit - taken);
+        pen.align(CanvasTextAlign::Right);
+        for (at, (held, numbers)) in columns.iter().zip(&numbers).enumerate() {
+            let right = padding + names + (at + 1) as f64 * column - 6.0;
+            let fit = column - 12.0;
+            let font = match held.book {
+                Some(layer) => {
+                    pen.font(FONT);
+                    pen.fill(colors.line(layer.pair));
+                    pen.text_within(
+                        exchanges::display_name(&layer.market.exchange),
+                        right,
+                        exchange,
+                        fit,
+                    );
+                    pen.fill(colors.dim);
+                    pen.text_within(&layer.market.symbol, right, symbol, fit);
+                    FONT
                 }
-            }
-            // A book that has not arrived holds nothing to count yet.
-            None => {
-                pen.font(FONT);
-                pen.fill(colors.dim);
-                for y in rows {
-                    pen.text("—", right, *y);
+                None => {
+                    pen.font(STRONG);
+                    pen.fill(colors.text);
+                    pen.text("Total", right, exchange);
+                    STRONG
+                }
+            };
+            let rows = rows.as_flattened();
+            match numbers {
+                Some(numbers) => {
+                    for ((number, asset), y) in numbers.iter().zip(rows) {
+                        // The asset at the column's edge, the number before it.
+                        let taken = match asset {
+                            Some(asset) => {
+                                pen.font(FONT);
+                                pen.fill(colors.dim);
+                                pen.text_within(asset, right, *y, fit);
+                                width_of(asset, size) + space
+                            }
+                            None => 0.0,
+                        };
+                        pen.font(font);
+                        pen.fill(colors.text);
+                        pen.text_within(number, right - taken, *y, fit - taken);
+                    }
+                }
+                // A book that has not arrived holds nothing to count yet.
+                None => {
+                    pen.font(FONT);
+                    pen.fill(colors.dim);
+                    for y in rows {
+                        pen.text("—", right, *y);
+                    }
                 }
             }
         }
-    }
-    pen.restore();
+    }))
 }
