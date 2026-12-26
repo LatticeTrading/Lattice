@@ -33,7 +33,7 @@ use super::{
     staking::{DelegatorSummary, UserVaultEquities},
 };
 use crate::data::{
-    net::{Queries, QuerySpec, Subject},
+    net::{Queries, QuerySpec, Subject, Urgency},
     portfolio::{
         AccountSource, AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices,
         Staking, Vaults, evm_address, short_address,
@@ -116,12 +116,13 @@ impl AccountSource for Hyperliquid {
         let request = Info::Portfolio {
             user: address.to_owned(),
         };
-        Some(self.info_query(
+        let query = self.info_query(
             request,
             REFRESH,
             subject(address, "Account history"),
             |reply: PortfolioReply| reply.into(),
-        ))
+        );
+        Some(query.urgency(Urgency::History))
     }
 
     fn prices_query(&self) -> Option<QuerySpec<Prices>> {

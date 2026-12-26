@@ -155,8 +155,8 @@ impl Api {
         pace: &Pace,
         items: impl Fn(&T) -> usize,
     ) -> Result<T, ApiError> {
-        self.budget.spend_at(request.weight(), pace).await?;
-        let held = self.budget.hold(request.most_item_weight());
+        let (weight, most) = (request.weight(), request.most_item_weight());
+        let held = self.budget.spend_holding(weight, most, pace).await?;
         let reply = self.http.post(PATH, request).await;
         // One that failed returned nothing to charge for.
         held.settle(

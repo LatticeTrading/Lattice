@@ -371,7 +371,7 @@ impl AccountSource for Lighter {
     }
 
     fn performance_query(&self, address: &str) -> Option<QuerySpec<Performance>> {
-        Some(self.report(
+        let query = self.report(
             address,
             "performance",
             "Account history",
@@ -379,7 +379,8 @@ impl AccountSource for Lighter {
                 let now = (unix_ms() / 1000.0).floor().max(0.0) as u64;
                 api.performance(&accounts.indexes(), now, &pace).await
             },
-        ))
+        );
+        Some(query.urgency(Urgency::History))
     }
 
     fn prices_query(&self) -> Option<QuerySpec<Prices>> {
@@ -401,12 +402,13 @@ impl AccountSource for Lighter {
     }
 
     fn fills_query(&self, address: &str) -> Option<QuerySpec<Fills>> {
-        Some(self.report(
+        let query = self.report(
             address,
             "fills",
             "Trades",
             |api, accounts, pace| async move { api.fills(&accounts.indexes(), &pace).await },
-        ))
+        );
+        Some(query.urgency(Urgency::History))
     }
 }
 

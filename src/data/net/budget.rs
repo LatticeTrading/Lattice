@@ -8,7 +8,7 @@
 //! user's own, so it is kept where the user's requests are made:
 //!
 //! - An integration spends a request's weight before it sends it
-//!   ([`RateBudget::spend`]). While the window has room that takes no time;
+//!   ([`RateBudget::spend_at`]). While the window has room that takes no time;
 //!   otherwise the request waits until enough of what was spent is a window
 //!   old. A poll slows down instead of failing, and the API never has to
 //!   refuse one.
@@ -23,6 +23,11 @@
 //!
 //! What a request is for says how long it may wait ([`Urgency`]):
 //!
+//! - a history (what an account did, over weeks) goes after everything that
+//!   says how things stand now, and a whole list of thousands of trades
+//!   after that. Together they leave a fifth of the capacity to the polls
+//!   ([`SPARE`]), so an account opened while histories load shows what it
+//!   holds without waiting for them;
 //! - a poll waits while the budget's capacity is spent;
 //! - what trading shows of the account that trades has a reserve on top of
 //!   that ([`RateBudget::reserving`]), which no poll spends: however many
@@ -31,6 +36,9 @@
 //!   without, never waits. It is counted and sent, spent window or not, so
 //!   it is the polls after it that make room. An order sent once a window
 //!   has room again is an order for a market that has moved on.
+//!
+//! Among those that wait the more urgent goes first, whoever came first and
+//! however little the other needs. What is as urgent goes as it finds room.
 //!
 //! The capacity and the reserve together stay well under the API's limit,
 //! and what is left is what an order goes out in.
@@ -59,10 +67,21 @@ use nsh_core::{
 
 use super::error::ApiError;
 
+/// The share of the capacity histories leave to the polls: one part in this
+/// many. Of Hyperliquid's 600 a minute it is 120, the positions of sixty
+/// accounts.
+const SPARE: u32 = 5;
+
 /// How long a request may wait for its budget to have room, by what it is
 /// for. The more urgent is the greater.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Urgency {
+    /// A whole list of what an account did: until histories have room and
+    /// nothing else waits.
+    Whole,
+    /// What an account did (its latest trades, what it was worth): until
+    /// histories have room and nothing that says how it stands now waits.
+    History,
     /// Kept up to date for whoever watches it: until the capacity has room.
     #[default]
     Poll,
@@ -72,6 +91,15 @@ pub enum Urgency {
     /// What the user does, and what that cannot be sent without: not at
     /// all.
     Now,
+}
+
+impl Urgency {
+    /// What asks for no more than those who want the value do.
+    pub const LEAST: Self = Self::Whole;
+
+    fn is_history(self) -> bool {
+        self <= Self::History
+    }
 }
 
 /// Something that waits to be woken: where it is woken by.
@@ -163,8 +191,32 @@ struct Inner {
     spent: RefCell<VecDeque<Spend>>,
     /// The last number a [`Spend`] was given.
     last: Cell<u64>,
-    /// The requests that wait for room.
-    sleepers: Sleepers,
+    /// The requests that wait for room. Held weakly, as [`Sleepers`] are.
+    waiting: RefCell<Vec<Weak<Waiting>>>,
+}
+
+/// A request that waits for room.
+struct Waiting {
+    pace: Pace,
+    waker: Sleeper,
+}
+
+/// A request's place among those that wait, from when it finds no room
+/// until it is sent or dropped: whoever let it go first looks again.
+struct Place {
+    budget: RateBudget,
+    waiting: Rc<Waiting>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.budget
+            .0
+            .waiting
+            .borrow_mut()
+            .retain(|other| other.as_ptr() != Rc::as_ptr(&self.waiting));
+        self.budget.wake();
+    }
 }
 
 /// A timer that is waited on, and when it is due.
@@ -175,6 +227,8 @@ struct Spend {
     id: u64,
     at: Instant,
     weight: u32,
+    /// Whether it was for a history.
+    history: bool,
 }
 
 /// A weight held for what a request may yet be charged
@@ -202,7 +256,7 @@ impl Held {
             freed
         };
         if freed {
-            inner.sleepers.wake();
+            self.budget.wake();
         }
     }
 }
@@ -223,7 +277,7 @@ impl RateBudget {
             window,
             spent: RefCell::new(VecDeque::new()),
             last: Cell::new(0),
-            sleepers: Sleepers::default(),
+            waiting: RefCell::default(),
         }))
     }
 
@@ -237,19 +291,30 @@ impl RateBudget {
         self.used_at(now())
     }
 
-    /// Spends `weight` for a poll once the window has room for it
-    /// ([`Self::spend_at`]).
-    pub async fn spend(&self, weight: u32) -> Result<(), ApiError> {
-        self.spend_at(weight, &Pace::default()).await
-    }
-
     /// Spends `weight` once the window has room for a request as urgent as
     /// `pace` says, waiting until it does; one that comes to be
     /// [`Urgency::Now`] waits no longer. A weight no window could hold is
     /// refused. Dropping the future spends nothing.
     pub async fn spend_at(&self, weight: u32, pace: &Pace) -> Result<(), ApiError> {
-        let (raised, sleeper) = (PaceWatch::new(pace), Rc::<Sleeper>::default());
-        self.0.sleepers.join(&sleeper);
+        self.enter(weight, 0, pace).await
+    }
+
+    /// [`Self::spend_at`] for a request the API may charge up to `most` more
+    /// once it has answered, which is held ([`Self::hold`]). A history waits
+    /// until there is room for that too.
+    pub async fn spend_holding(
+        &self,
+        weight: u32,
+        most: u32,
+        pace: &Pace,
+    ) -> Result<Held, ApiError> {
+        self.enter(weight, most, pace).await?;
+        Ok(self.hold(most, pace))
+    }
+
+    async fn enter(&self, weight: u32, most: u32, pace: &Pace) -> Result<(), ApiError> {
+        let raised = PaceWatch::new(pace);
+        let mut place: Option<Place> = None;
         let mut timing: Option<Timing> = None;
         poll_fn(|cx| {
             loop {
@@ -265,12 +330,13 @@ impl RateBudget {
                         self.0.window.as_secs()
                     ))));
                 }
-                let due = match self.try_spend_at(weight, urgency, at) {
+                let due = match self.try_spend_at(weight, most, urgency, at) {
                     Ok(()) => return Poll::Ready(Ok(())),
                     Err(wait) => at + wait,
                 };
                 raised.wake_in(cx);
-                *sleeper.borrow_mut() = Some(cx.waker().clone());
+                let place = place.get_or_insert_with(|| self.queue(pace));
+                *place.waiting.waker.borrow_mut() = Some(cx.waker().clone());
                 let (_, waited) = match &mut timing {
                     Some(timing) if timing.0 == due => timing,
                     timing => timing.insert((due, Box::pin(timer(due - at)))),
@@ -284,27 +350,64 @@ impl RateBudget {
         .await
     }
 
-    /// Whether a request of `weight` as urgent as `pace` says would be sent
-    /// now ([`Self::spend_at`]).
-    pub fn has_room(&self, weight: u32, pace: &Pace) -> bool {
-        self.used().saturating_add(weight) <= self.room(pace.urgency())
+    /// Whether a request would be sent now ([`Self::spend_holding`]).
+    pub fn has_room(&self, weight: u32, most: u32, pace: &Pace) -> bool {
+        let urgency = pace.urgency();
+        urgency == Urgency::Now || self.lacks(weight, most, urgency, now()).is_none()
+    }
+
+    /// Takes a place among those that wait, for a request of `pace`.
+    fn queue(&self, pace: &Pace) -> Place {
+        let waiting = Rc::new(Waiting {
+            pace: pace.clone(),
+            waker: Sleeper::default(),
+        });
+        self.0.waiting.borrow_mut().push(Rc::downgrade(&waiting));
+        Place {
+            budget: self.clone(),
+            waiting,
+        }
+    }
+
+    /// Has whoever waits look again.
+    fn wake(&self) {
+        let wakers: Vec<Waker> = self
+            .0
+            .waiting
+            .borrow()
+            .iter()
+            .filter_map(|waiting| waiting.upgrade()?.waker.borrow_mut().take())
+            .collect();
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// Whether something more urgent than `urgency` waits.
+    fn keener_waits(&self, urgency: Urgency) -> bool {
+        self.0
+            .waiting
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|waiting| waiting.pace.urgency() > urgency)
     }
 
     /// Counts `weight` as spent whether or not the window has room for it:
     /// what is sent at once.
     pub fn charge(&self, weight: u32) {
         if weight > 0 {
-            self.put(now(), weight);
+            self.put(now(), weight, false);
         }
     }
 
     /// Counts `most` as spent until the request about to be sent has been
     /// answered, and it is known what the API charged it besides the
     /// weight it had to begin with.
-    pub fn hold(&self, most: u32) -> Held {
+    fn hold(&self, most: u32, pace: &Pace) -> Held {
         Held {
             budget: self.clone(),
-            id: self.put(now(), most),
+            id: self.put(now(), most, pace.urgency().is_history()),
         }
     }
 
@@ -313,12 +416,13 @@ impl RateBudget {
     pub fn exhaust(&self) {
         // All of it, whatever is spent already: what is held and then
         // settled lower must not make room.
-        self.put(now(), self.room(Urgency::Trading));
+        self.put(now(), self.room(Urgency::Trading), false);
     }
 
     /// What a request of `urgency` may spend up to.
     fn room(&self, urgency: Urgency) -> u32 {
         match urgency {
+            Urgency::Whole | Urgency::History => self.0.capacity - self.0.capacity / SPARE,
             Urgency::Poll => self.0.capacity,
             Urgency::Trading => self.0.capacity.saturating_add(self.0.reserve),
             Urgency::Now => u32::MAX,
@@ -326,18 +430,29 @@ impl RateBudget {
     }
 
     /// Notes `weight` as spent at `at`; the number it is noted under.
-    fn put(&self, at: Instant, weight: u32) -> u64 {
+    fn put(&self, at: Instant, weight: u32, history: bool) -> u64 {
         let id = self.0.last.get() + 1;
         self.0.last.set(id);
-        self.0
-            .spent
-            .borrow_mut()
-            .push_back(Spend { id, at, weight });
+        self.0.spent.borrow_mut().push_back(Spend {
+            id,
+            at,
+            weight,
+            history,
+        });
         id
     }
 
     /// The weight spent in the window that ends at `at`.
     fn used_at(&self, at: Instant) -> u32 {
+        self.forget_before(at);
+        let spent = self.0.spent.borrow();
+        spent
+            .iter()
+            .fold(0_u32, |used, spend| used.saturating_add(spend.weight))
+    }
+
+    /// Forgets the spends that the window that ends at `at` does not reach.
+    fn forget_before(&self, at: Instant) {
         let mut spent = self.0.spent.borrow_mut();
         while spent
             .front()
@@ -345,33 +460,71 @@ impl RateBudget {
         {
             spent.pop_front();
         }
-        spent
-            .iter()
-            .fold(0_u32, |used, spend| used.saturating_add(spend.weight))
     }
 
-    /// Spends `weight` at `at` when the window has room for it at
-    /// `urgency`; else how long until it has.
-    fn try_spend_at(&self, weight: u32, urgency: Urgency, at: Instant) -> Result<(), Duration> {
-        let over = self
-            .used_at(at)
-            .saturating_add(weight)
-            .saturating_sub(self.room(urgency));
+    /// Spends `weight` at `at` when there is room for it and for `most` more
+    /// at `urgency`; else how long until there may be.
+    fn try_spend_at(
+        &self,
+        weight: u32,
+        most: u32,
+        urgency: Urgency,
+        at: Instant,
+    ) -> Result<(), Duration> {
+        if let Some(wait) = self.lacks(weight, most, urgency, at) {
+            return Err(wait);
+        }
+        self.put(at, weight, urgency.is_history());
+        Ok(())
+    }
+
+    /// How long until the window may have room for `weight` at `urgency`;
+    /// `None` when it has at `at`.
+    ///
+    /// Histories have room for a request while what they spent leaves the
+    /// polls their share, and all that was spent fits the capacity.
+    fn lacks(&self, weight: u32, most: u32, urgency: Urgency, at: Instant) -> Option<Duration> {
+        self.forget_before(at);
+        let over = if urgency.is_history() {
+            // Of no more than a window could ever have.
+            let room = self.room(urgency);
+            let weight = weight.saturating_add(most).min(room.max(weight));
+            let ours = self.frees(weight, room, at, |spend| spend.history);
+            ours.max(self.frees(weight, self.0.capacity, at, |_| true))
+        } else {
+            self.frees(weight, self.room(urgency), at, |_| true)
+        };
+        // Whoever goes first wakes this one as it does.
+        over.or_else(|| self.keener_waits(urgency).then_some(self.0.window))
+    }
+
+    /// How long from `at` until `weight` fits in `room` beside the spends
+    /// that `count`; `None` when it does already.
+    fn frees(
+        &self,
+        weight: u32,
+        room: u32,
+        at: Instant,
+        counts: impl Fn(&Spend) -> bool,
+    ) -> Option<Duration> {
+        let spent = self.0.spent.borrow();
+        let counted = || spent.iter().filter(|spend| counts(spend));
+        let used = counted().fold(0_u32, |used, spend| used.saturating_add(spend.weight));
+        let over = used.saturating_add(weight).saturating_sub(room);
         if over == 0 {
-            self.put(at, weight);
-            return Ok(());
+            return None;
         }
         // Room comes back as the oldest spends leave the window: wait for
         // the one whose leaving frees enough.
         let mut freed = 0_u32;
-        for spend in self.0.spent.borrow().iter() {
+        for spend in counted() {
             freed = freed.saturating_add(spend.weight);
             if freed >= over {
                 let frees = spend.at + self.0.window;
-                return Err(frees.saturating_duration_since(at));
+                return Some(frees.saturating_duration_since(at));
             }
         }
-        Err(self.0.window)
+        Some(self.0.window)
     }
 }
 
@@ -396,9 +549,9 @@ mod tests {
     fn a_window_takes_its_capacity_and_says_when_it_has_room_again() {
         let budget = RateBudget::new(100, MINUTE);
         let start = Instant::now();
-        assert_eq!(budget.try_spend_at(60, Urgency::Poll, start), Ok(()));
+        assert_eq!(budget.try_spend_at(60, 0, Urgency::Poll, start), Ok(()));
         assert_eq!(
-            budget.try_spend_at(40, Urgency::Poll, start + secs(10)),
+            budget.try_spend_at(40, 0, Urgency::Poll, start + secs(10)),
             Ok(())
         );
         assert_eq!(budget.used_at(start + secs(10)), 100);
@@ -406,32 +559,37 @@ mod tests {
         // Full: 20 fits once the first spend is a window old, 50 too, and
         // 70 only once the second is.
         let at = start + secs(20);
-        assert_eq!(budget.try_spend_at(20, Urgency::Poll, at), Err(secs(40)));
-        assert_eq!(budget.try_spend_at(50, Urgency::Poll, at), Err(secs(40)));
-        assert_eq!(budget.try_spend_at(70, Urgency::Poll, at), Err(secs(50)));
+        assert_eq!(budget.try_spend_at(20, 0, Urgency::Poll, at), Err(secs(40)));
+        assert_eq!(budget.try_spend_at(50, 0, Urgency::Poll, at), Err(secs(40)));
+        assert_eq!(budget.try_spend_at(70, 0, Urgency::Poll, at), Err(secs(50)));
         assert_eq!(budget.used_at(at), 100, "a refused spend spends nothing");
 
         // A window after the first spend its weight is back.
         let later = start + MINUTE;
         assert_eq!(budget.used_at(later), 40);
-        assert_eq!(budget.try_spend_at(60, Urgency::Poll, later), Ok(()));
-        assert_eq!(budget.try_spend_at(1, Urgency::Poll, later), Err(secs(10)));
+        assert_eq!(budget.try_spend_at(60, 0, Urgency::Poll, later), Ok(()));
+        assert_eq!(
+            budget.try_spend_at(1, 0, Urgency::Poll, later),
+            Err(secs(10))
+        );
     }
 
     #[test]
     fn charges_and_a_refusal_fill_the_window() {
         let budget = RateBudget::new(100, MINUTE);
-        assert_eq!(budget.try_spend_at(10, Urgency::Poll, now()), Ok(()));
+        assert_eq!(budget.try_spend_at(10, 0, Urgency::Poll, now()), Ok(()));
         // What the API charged afterwards counts, past the capacity too.
         budget.charge(95);
         assert_eq!(budget.used(), 105);
-        assert!(budget.try_spend_at(1, Urgency::Poll, now()).is_err());
+        assert!(budget.try_spend_at(1, 0, Urgency::Poll, now()).is_err());
 
         let refused = RateBudget::new(100, MINUTE);
-        assert_eq!(refused.try_spend_at(30, Urgency::Poll, now()), Ok(()));
+        assert_eq!(refused.try_spend_at(30, 0, Urgency::Poll, now()), Ok(()));
         refused.exhaust();
         assert!(refused.used() >= 100, "nothing is left to spend");
-        let wait = refused.try_spend_at(2, Urgency::Poll, now()).unwrap_err();
+        let wait = refused
+            .try_spend_at(2, 0, Urgency::Poll, now())
+            .unwrap_err();
         assert!(wait > secs(58) && wait <= MINUTE, "{wait:?}");
     }
 
@@ -439,23 +597,57 @@ mod tests {
     fn polls_leave_the_reserve_to_trading_and_neither_holds_what_goes_now() {
         let budget = RateBudget::reserving(100, 30, MINUTE);
         let at = now();
-        assert_eq!(budget.try_spend_at(100, Urgency::Poll, at), Ok(()));
+        assert_eq!(budget.try_spend_at(100, 0, Urgency::Poll, at), Ok(()));
         // Polls stop at the capacity; trading has the reserve, and no more.
-        assert_eq!(budget.try_spend_at(1, Urgency::Poll, at), Err(MINUTE));
-        assert_eq!(budget.try_spend_at(30, Urgency::Trading, at), Ok(()));
-        assert_eq!(budget.try_spend_at(1, Urgency::Trading, at), Err(MINUTE));
+        assert_eq!(budget.try_spend_at(1, 0, Urgency::Poll, at), Err(MINUTE));
+        assert_eq!(budget.try_spend_at(30, 0, Urgency::Trading, at), Ok(()));
+        assert_eq!(budget.try_spend_at(1, 0, Urgency::Trading, at), Err(MINUTE));
         // What is sent at once counts against what is asked after it.
-        budget.put(at, 50);
+        budget.put(at, 50, false);
         assert_eq!(budget.used_at(at), 180);
         // It all comes back a window later.
         assert_eq!(budget.used_at(at + MINUTE), 0);
     }
 
     #[test]
+    fn histories_leave_a_share_to_the_polls_and_go_after_them() {
+        let (budget, at) = (RateBudget::reserving(100, 30, MINUTE), now());
+        // A list that may come to 40 goes when all of it fits.
+        assert_eq!(budget.try_spend_at(10, 30, Urgency::Whole, at), Ok(()));
+        let held = budget.hold(30, &Pace::of(Urgency::Whole));
+        assert_eq!(budget.try_spend_at(10, 30, Urgency::Whole, at), Ok(()));
+        let other = budget.hold(30, &Pace::of(Urgency::Whole));
+        for urgency in [Urgency::Whole, Urgency::History] {
+            assert_eq!(budget.try_spend_at(1, 0, urgency, at), Err(MINUTE));
+        }
+        // The polls still have their share, and trading its reserve.
+        assert_eq!(budget.try_spend_at(20, 0, Urgency::Poll, at), Ok(()));
+        assert_eq!(budget.try_spend_at(1, 0, Urgency::Poll, at), Err(MINUTE));
+        assert_eq!(budget.try_spend_at(30, 0, Urgency::Trading, at), Ok(()));
+
+        // What a list did not come to is histories' again, once the window
+        // has room for it.
+        held.settle(0);
+        other.settle(0);
+        assert_eq!(budget.try_spend_at(20, 0, Urgency::History, at), Ok(()));
+
+        // With room for both, the more urgent of those that wait goes first.
+        let later = at + MINUTE;
+        let whole = budget.queue(&Pace::of(Urgency::Whole));
+        let poll = budget.queue(&Pace::of(Urgency::Poll));
+        assert!(budget.try_spend_at(1, 0, Urgency::Whole, later).is_err());
+        assert!(budget.try_spend_at(1, 0, Urgency::History, later).is_err());
+        assert_eq!(budget.try_spend_at(1, 0, Urgency::Poll, later), Ok(()));
+        drop(poll);
+        assert_eq!(budget.try_spend_at(1, 0, Urgency::Whole, later), Ok(()));
+        drop(whole);
+    }
+
+    #[test]
     fn what_an_answer_may_cost_is_held_and_settled_at_what_it_did() {
-        let budget = RateBudget::new(100, MINUTE);
-        let (first, second) = (budget.hold(60), budget.hold(40));
-        assert!(budget.try_spend_at(1, Urgency::Poll, now()).is_err());
+        let (budget, poll) = (RateBudget::new(100, MINUTE), Pace::default());
+        let (first, second) = (budget.hold(60, &poll), budget.hold(40, &poll));
+        assert!(budget.try_spend_at(1, 0, Urgency::Poll, now()).is_err());
         first.settle(5);
         assert_eq!(budget.used(), 45);
         // One whose request was abandoned stays spent.
@@ -463,10 +655,10 @@ mod tests {
         assert_eq!(budget.used(), 45);
         // Refused by the API while another is held: what that one frees is
         // no room until a window has passed.
-        let held = budget.hold(20);
+        let held = budget.hold(20, &poll);
         budget.exhaust();
         held.settle(0);
-        assert!(budget.try_spend_at(1, Urgency::Poll, now()).is_err());
+        assert!(budget.try_spend_at(1, 0, Urgency::Poll, now()).is_err());
     }
 
     /// A request that waits for a spent budget, asked for as a poll, and a
