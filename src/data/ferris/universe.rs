@@ -3,19 +3,27 @@
 //! volume estimates use (the old app's `MarketUniverseService` and
 //! `AssetUsdRates`).
 //!
-//! A [`Universe`] is built from the feeds' latest snapshots in one pass and
-//! never changes after; a new snapshot, or a value going stale, builds the
-//! next one. Rows point into the snapshots rather than copying them. The
-//! Market Screener shows one; the app's market directory
-//! ([`crate::data::Markets`]) reads the volumes it ranks markets by from
-//! another.
+//! A [`Universe`] is built from the feeds' latest snapshots and never
+//! changes after; a new snapshot, or a value going stale, builds the next
+//! one. Rows point into the snapshots rather than copying them. The Market
+//! Screener shows one; the app's market directory ([`crate::data::Markets`])
+//! reads the volumes it ranks markets by from another.
+//!
+//! What a universe has of one scope alone (a [`Part`]) is kept with the
+//! scope's snapshot ([`KeptPart`]) and shared by every universe of it: when
+//! one scope answers, the others' rows are not read again. A part is made
+//! again once a value in it goes stale or its feed's latest refresh fails
+//! or recovers, and goes with its snapshot. What depends on several scopes,
+//! the USD rates, is worked out for each universe, for the assets its rows
+//! are quoted in; where a rate came from is read again when a tooltip asks
+//! ([`Universe::usd_detail`]).
 //!
 //! [`FeedSnap::day`] reads a market's last 24 hours out of its statistics
 //! (the `priceChange24h` field) for the widgets that show them, member by
 //! member: what the venue fills, what it never does, and what cannot be
 //! shown right now and why.
 
-use std::{cmp::Ordering, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, cmp::Ordering, collections::HashMap, rc::Rc};
 
 use super::{
     MarketStatsScope, Product, SettlementVolume, StatsSnapshot, Venue,
@@ -325,7 +333,8 @@ impl Derived {
     }
 }
 
-/// A row's 24h quote volume in USD, estimated through [`UsdRates`].
+/// A row's 24h quote volume in USD, estimated through its quote asset's
+/// rate ([`Universe::usd_rates`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UsdVolume {
     pub value: Option<f64>,
@@ -340,6 +349,7 @@ impl UsdVolume {
 }
 
 /// One market row: a market of a feed's snapshot.
+#[derive(Clone, Copy, Debug)]
 pub struct Row {
     /// Its feed, an index into [`Universe::feeds`].
     pub feed: usize,
@@ -347,6 +357,148 @@ pub struct Row {
     pub market: usize,
     pub family: Family,
     pub usd_volume: UsdVolume,
+}
+
+/// What a universe has of one scope alone: its rows, and what each one's
+/// volume is worth where its quote asset is taken for a dollar.
+#[derive(Debug)]
+struct Part {
+    /// What it was made for, besides its snapshot.
+    scope: Rc<MarketStatsScope>,
+    failed: bool,
+    /// From when until when (not with) nothing in it goes stale.
+    since: f64,
+    until: f64,
+    /// When the next available field asked for turns stale.
+    next_change: Option<f64>,
+    /// Its rows; each universe sets which feed they are of.
+    rows: Vec<Row>,
+    /// The other quote assets volumes are in, and the rows of each, whose
+    /// volume is in it until a universe has its rate.
+    quoted: Vec<(String, Vec<usize>)>,
+}
+
+impl Part {
+    /// `feed`'s part, of its `snapshot`, as of `now_ms`.
+    fn of(feed: &FeedSnap, snapshot: &StatsSnapshot, now_ms: f64) -> Self {
+        let scope = &feed.scope;
+        let mut part = Self {
+            scope: scope.clone(),
+            failed: feed.error.is_some(),
+            since: f64::NEG_INFINITY,
+            until: f64::INFINITY,
+            next_change: None,
+            rows: Vec::with_capacity(snapshot.markets.len()),
+            quoted: Vec::new(),
+        };
+        // The volumes are read whether they were asked for or not.
+        let volume = StatsFieldName::Volume24h;
+        let unasked = (!scope.fields.contains(&volume)).then_some(volume);
+        // A market listed twice keeps its first place and its last
+        // statistics.
+        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(snapshot.markets.len());
+        for (position, market) in snapshot.markets.iter().enumerate() {
+            if !market.active || market.product != scope.partition.product {
+                continue;
+            }
+            // After a failed refresh everything is stale already.
+            if !part.failed {
+                for field in scope.fields.iter().copied().chain(unasked) {
+                    let Some(meta) = market.fields.meta(field) else {
+                        continue;
+                    };
+                    let (FieldState::Available, Some(at)) = (meta.state, meta.received_timestamp)
+                    else {
+                        continue;
+                    };
+                    let due = at + scope.capability.stale_after_ms;
+                    if due <= now_ms {
+                        part.since = part.since.max(due);
+                        continue;
+                    }
+                    part.until = part.until.min(due);
+                    if unasked != Some(field) {
+                        part.next_change = Some(part.next_change.map_or(due, |next| next.min(due)));
+                    }
+                }
+            }
+            let row = Row {
+                feed: 0,
+                market: position,
+                family: Family::of(market),
+                usd_volume: UsdVolume::UNAVAILABLE,
+            };
+            match seen.get(market.market_id.as_str()) {
+                Some(&slot) => part.rows[slot] = row,
+                None => {
+                    seen.insert(&market.market_id, part.rows.len());
+                    part.rows.push(row);
+                }
+            }
+        }
+        for (at, row) in part.rows.iter_mut().enumerate() {
+            let market = &snapshot.markets[row.market];
+            // Estimated for perpetuals whose volume is in the quote asset.
+            if market.product != Product::Perp || !has_quote_asset_volume(market) {
+                continue;
+            }
+            let (state, Some(amount)) = quote_volume(feed, market, now_ms) else {
+                continue;
+            };
+            let status = Derived::of(state);
+            if status == Derived::Unavailable {
+                continue;
+            }
+            row.usd_volume = UsdVolume {
+                value: Some(amount),
+                status,
+            };
+            if is_anchor(&market.quote) {
+                continue;
+            }
+            match part
+                .quoted
+                .iter_mut()
+                .find(|(asset, _)| same_asset(&market.quote, asset))
+            {
+                Some((_, rows)) => rows.push(at),
+                None => part.quoted.push((normalize(&market.quote), vec![at])),
+            }
+        }
+        part
+    }
+
+    /// Whether it is still `feed`'s part as of `now_ms`, of the snapshot it
+    /// is kept with.
+    fn holds(&self, feed: &FeedSnap, now_ms: f64) -> bool {
+        let same_scope = Rc::ptr_eq(&self.scope, &feed.scope)
+            || (self.scope.partition.product == feed.scope.partition.product
+                && self.scope.fields == feed.scope.fields
+                && self.scope.capability.stale_after_ms == feed.scope.capability.stale_after_ms);
+        same_scope
+            && self.failed == feed.error.is_some()
+            && self.since <= now_ms
+            && now_ms < self.until
+    }
+}
+
+/// The [`Part`] of a snapshot last made, kept in it.
+#[derive(Debug, Default)]
+pub(super) struct KeptPart(RefCell<Option<Rc<Part>>>);
+
+impl FeedSnap {
+    /// Its part as of `now_ms`, made only when the one kept is not it; none
+    /// without statistics.
+    fn part(&self, now_ms: f64) -> Option<Rc<Part>> {
+        let snapshot = self.snapshot.as_ref()?;
+        let mut kept = snapshot.part.0.borrow_mut();
+        if let Some(part) = kept.as_ref().filter(|part| part.holds(self, now_ms)) {
+            return Some(part.clone());
+        }
+        let part = Rc::new(Part::of(self, snapshot, now_ms));
+        *kept = Some(part.clone());
+        Some(part)
+    }
 }
 
 /// Every row of every feed, as of [`Universe::evaluated_at`].
@@ -365,8 +517,6 @@ pub struct Universe {
     pub waiting: bool,
     /// Some scope has answered (data or an error).
     pub answered: bool,
-    /// The USD rates behind the rows' volume estimates.
-    rates: UsdRates,
 }
 
 impl Universe {
@@ -380,7 +530,14 @@ impl Universe {
         let mut next_change: Option<f64> = None;
         let mut messages = Vec::new();
         let (mut waiting, mut answered) = (false, false);
-        for (index, feed) in feeds.iter().enumerate() {
+        // The quote assets that need a rate, and the rows of each.
+        let mut quoted: Vec<(String, Vec<usize>)> = Vec::new();
+        let parts: Vec<Option<Rc<Part>>> = feeds
+            .iter()
+            .map(|feed| (!feed.absent()).then(|| feed.part(now_ms)).flatten())
+            .collect();
+        rows.reserve_exact(parts.iter().flatten().map(|part| part.rows.len()).sum());
+        for (index, (feed, part)) in feeds.iter().zip(&parts).enumerate() {
             if feed.absent() {
                 continue;
             }
@@ -391,47 +548,25 @@ impl Universe {
             if let Some(message) = status_line(feed) {
                 messages.push(message);
             }
-            let Some(snapshot) = &feed.snapshot else {
+            let Some(part) = part else {
                 continue;
             };
-            let product = feed.scope.partition.product;
-            let stale_after = feed.scope.capability.stale_after_ms;
-            // A market listed twice keeps its first place and its last
-            // statistics.
-            let mut seen: HashMap<&str, usize> = HashMap::new();
-            for (position, market) in snapshot.markets.iter().enumerate() {
-                if !market.active || market.product != product {
-                    continue;
-                }
-                if feed.error.is_none() {
-                    for &field in &feed.scope.fields {
-                        let Some(meta) = market.fields.meta(field) else {
-                            continue;
-                        };
-                        if let (FieldState::Available, Some(at)) =
-                            (meta.state, meta.received_timestamp)
-                        {
-                            let due = at + stale_after;
-                            if due > now_ms {
-                                next_change = Some(next_change.map_or(due, |next| next.min(due)));
-                            }
-                        }
-                    }
-                }
-                let row = Row {
-                    feed: index,
-                    market: position,
-                    family: Family::of(market),
-                    usd_volume: UsdVolume::UNAVAILABLE,
-                };
-                match seen.get(market.market_id.as_str()) {
-                    Some(&slot) => rows[slot] = row,
-                    None => {
-                        seen.insert(&market.market_id, rows.len());
-                        rows.push(row);
-                    }
+            next_change = match (next_change, part.next_change) {
+                (Some(next), Some(due)) => Some(next.min(due)),
+                (next, due) => next.or(due),
+            };
+            let first = rows.len();
+            for (asset, of_part) in &part.quoted {
+                let of_part = of_part.iter().map(|at| first + at);
+                match quoted.iter_mut().find(|(known, _)| known == asset) {
+                    Some((_, rows)) => rows.extend(of_part),
+                    None => quoted.push((asset.clone(), of_part.collect())),
                 }
             }
+            rows.extend(part.rows.iter().map(|row| Row {
+                feed: index,
+                ..*row
+            }));
         }
         let mut universe = Self {
             feeds,
@@ -441,19 +576,22 @@ impl Universe {
             messages,
             waiting,
             answered,
-            rates: UsdRates(HashMap::new()),
         };
-        let rates = UsdRates::derive(&universe);
-        let volumes: Vec<UsdVolume> = universe
-            .rows
-            .iter()
-            .map(|row| rates.volume(&universe, row))
-            .collect();
-        for (row, volume) in universe.rows.iter_mut().zip(volumes) {
-            row.usd_volume = volume;
+        let assets: Vec<&str> = quoted.iter().map(|(asset, _)| asset.as_str()).collect();
+        let rates = universe.usd_rates(&assets);
+        for ((_, rows), rate) in quoted.iter().zip(rates) {
+            for &at in rows {
+                let volume = &mut universe.rows[at].usd_volume;
+                *volume = volume.at(rate.as_ref());
+            }
         }
-        universe.rates = rates;
         universe
+    }
+
+    /// Whether it is still what its feeds say at `now_ms`: nothing went
+    /// stale since it was evaluated.
+    pub fn holds(&self, now_ms: f64) -> bool {
+        self.evaluated_at <= now_ms && self.next_change.is_none_or(|due| now_ms < due)
     }
 
     /// How a row's USD volume was estimated, or why it was not: the quote
@@ -461,12 +599,14 @@ impl Universe {
     /// app's tooltip).
     pub fn usd_detail(&self, row: &Row) -> String {
         let market = self.market(row);
-        let (_, quote_volume) = quote_volume(self, row);
+        let (_, quote_volume) = quote_volume(self.feed(row), market, self.evaluated_at);
         let quote = normalize(&market.quote);
-        let rate = self.rates.0.get(&quote);
+        let rate_of = |asset: &str| self.usd_rates(&[asset]).pop().flatten();
+        let rate = rate_of(&quote);
         let via = rate
-            .and_then(|rate| rate.via.as_deref())
-            .and_then(|via| self.rates.0.get(via).map(|rate| (via, rate)));
+            .as_ref()
+            .and_then(|rate| rate.via)
+            .and_then(|via| Some((via, rate_of(via)?)));
         let mut lines = vec![
             "Estimated USD volume".to_owned(),
             format!(
@@ -476,22 +616,26 @@ impl Universe {
             ),
         ];
         let mut route = rate
+            .as_ref()
             .map_or("unavailable", |rate| rate.route.label())
             .to_owned();
-        let pairs: Vec<&str> = [rate, via.map(|(_, rate)| rate)]
+        let pairs: Vec<String> = [rate.as_ref(), via.as_ref().map(|(_, rate)| rate)]
             .into_iter()
             .flatten()
-            .filter_map(|rate| rate.source.as_ref().map(|source| source.pair.as_str()))
+            .filter_map(|rate| {
+                let market = self.market(&self.rows[rate.source?.row]);
+                Some(format!("{}/{}", market.base, market.quote))
+            })
             .collect();
         if !pairs.is_empty() {
             route = format!("{route} · {} → {quote}/USD", pairs.join(" → "));
         }
         lines.push(format!("Route: {route}"));
-        if let Some(rate) = rate {
-            lines.push(rate.provenance(&quote));
+        if let Some(rate) = &rate {
+            lines.push(self.provenance(&quote, rate));
         }
-        if let Some((asset, rate)) = via {
-            lines.push(format!("Intermediate:\n{}", rate.provenance(asset)));
+        if let Some((asset, rate)) = &via {
+            lines.push(format!("Intermediate:\n{}", self.provenance(asset, rate)));
         }
         let reason = if market.product != Product::Perp {
             Some("USD volume is estimated for perpetuals only.".to_owned())
@@ -572,12 +716,21 @@ const PRICE_PREFERENCE: [StatsFieldName; 3] = [
     StatsFieldName::IndexPrice,
 ];
 
+/// The assets a rate may go through when an asset has no market quoted in an
+/// anchor.
+const REFERENCES: [&str; 2] = ["BTC", "ETH"];
+
 fn normalize(asset: &str) -> String {
     asset.trim().to_ascii_uppercase()
 }
 
+/// Whether `asset`, as a market names it, is `normal` ([`normalize`]d).
+fn same_asset(asset: &str, normal: &str) -> bool {
+    asset.trim().eq_ignore_ascii_case(normal)
+}
+
 fn is_anchor(asset: &str) -> bool {
-    USD_ANCHORS.contains(&asset)
+    USD_ANCHORS.iter().any(|anchor| same_asset(asset, anchor))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -597,64 +750,56 @@ impl Route {
     }
 }
 
-/// The market a rate was read from.
-#[derive(Debug)]
-struct RateSource {
-    /// `BTC/USDT`.
-    pair: String,
-    /// Its scope and symbol (`bybit:linear-perp BTC/USDT:USDT`).
-    market: String,
-    field: &'static str,
-    price: String,
-    received: Option<f64>,
-}
-
-#[derive(Clone, Debug)]
+/// An asset's worth in US dollars.
+#[derive(Clone, Copy, Debug)]
 struct UsdRate {
     rate: f64,
     status: Derived,
     route: Route,
-    /// Where it was read; `None` for an anchor.
-    source: Option<Rc<RateSource>>,
+    /// The market it was read from; `None` for an anchor.
+    source: Option<Edge>,
     /// A cross's reference asset (`BTC`), whose own rate it went through.
-    via: Option<String>,
+    via: Option<&'static str>,
 }
 
 impl UsdRate {
-    /// Where `asset`'s rate came from, for a tooltip.
-    fn provenance(&self, asset: &str) -> String {
-        let status = match self.status {
-            Derived::Available => "available",
-            Derived::Stale => "stale",
-            Derived::Unavailable => "unavailable",
+    const ANCHOR: Self = Self {
+        rate: 1.0,
+        status: Derived::Available,
+        route: Route::Anchor,
+        source: None,
+        via: None,
+    };
+}
+
+impl UsdVolume {
+    /// This volume, of an asset worth `rate`, in US dollars.
+    fn at(self, rate: Option<&UsdRate>) -> Self {
+        let (Some(amount), Some(rate)) = (self.value, rate) else {
+            return Self::UNAVAILABLE;
         };
-        let mut lines = vec![format!("{asset} rate: {} USD ({status})", self.rate)];
-        match &self.source {
-            None => lines.push("Source: assumed USD-equivalent anchor".to_owned()),
-            Some(source) => {
-                lines.push(format!("Source: {}", source.market));
-                lines.push(format!(
-                    "Price field: {}; Price: {}",
-                    source.field, source.price
-                ));
-                lines.push(format!("Received: {}", format::iso_time(source.received)));
-            }
+        let value = amount * rate.rate;
+        if !value.is_finite() {
+            return Self::UNAVAILABLE;
         }
-        lines.join("\n")
+        Self {
+            value: Some(value),
+            status: self.status.worst(rate.status),
+        }
     }
 }
 
 /// One market's price as a candidate rate for its base asset.
+#[derive(Clone, Copy, Debug)]
 struct Edge {
-    asset: String,
-    quote: String,
+    /// Its row in the universe.
+    row: usize,
+    /// The price it was read from.
+    field: StatsFieldName,
     rate: f64,
     status: Derived,
     /// The market's quote volume, to prefer the most traded market.
     volume_rank: f64,
-    /// A stable tiebreak: the market and the price field.
-    identity: (String, String, &'static str),
-    source: Rc<RateSource>,
 }
 
 /// Whether the quote slot holds volume in the market's quote asset: some
@@ -669,12 +814,11 @@ fn has_quote_asset_volume(market: &StatsMarket) -> bool {
     !settlement_volume || market.settle.as_deref() == Some(market.quote.as_str())
 }
 
-/// A row's 24h quote volume when it is a finite, non-negative number, and
-/// its effective state.
-fn quote_volume(universe: &Universe, row: &Row) -> (FieldState, Option<f64>) {
-    let state = universe.effective(row, StatsFieldName::Volume24h);
-    let amount = universe
-        .market(row)
+/// The 24h quote volume of `market`, of `feed`, when it is a finite,
+/// non-negative number, and its effective state as of `now_ms`.
+fn quote_volume(feed: &FeedSnap, market: &StatsMarket, now_ms: f64) -> (FieldState, Option<f64>) {
+    let state = feed.effective(market.fields.meta(StatsFieldName::Volume24h), now_ms);
+    let amount = market
         .fields
         .volume24h
         .as_ref()
@@ -684,196 +828,215 @@ fn quote_volume(universe: &Universe, row: &Row) -> (FieldState, Option<f64>) {
     (state, amount)
 }
 
-/// Every asset's USD rate the universe can prove: anchors, then each
-/// asset's best market quoted in an anchor, then each remaining asset's
-/// best market quoted in BTC or ETH through their direct rates.
-struct UsdRates(HashMap<String, UsdRate>);
-
-impl UsdRates {
-    fn derive(universe: &Universe) -> Self {
-        let mut rates: HashMap<String, UsdRate> = USD_ANCHORS
-            .iter()
-            .map(|&anchor| {
-                let rate = UsdRate {
-                    rate: 1.0,
-                    status: Derived::Available,
-                    route: Route::Anchor,
-                    source: None,
-                    via: None,
-                };
-                (anchor.to_owned(), rate)
-            })
-            .collect();
-        let mut edges = edges(universe);
-        edges.sort_by(candidate_order);
-        // Anchored quotes first: a direct rate always beats a cross.
-        for edge in edges.iter().filter(|edge| is_anchor(&edge.quote)) {
-            rates.entry(edge.asset.clone()).or_insert_with(|| UsdRate {
-                rate: edge.rate,
-                status: edge.status,
-                route: Route::Direct,
-                source: Some(edge.source.clone()),
-                via: None,
-            });
+impl Universe {
+    /// The USD rate of each of `assets` ([`normalize`]d) the universe can
+    /// prove: an anchor's is one; else that of the asset's best market
+    /// quoted in an anchor; else, through BTC's or ETH's own such rate, that
+    /// of its best market quoted in either.
+    fn usd_rates(&self, assets: &[&str]) -> Vec<Option<UsdRate>> {
+        if assets.iter().all(|asset| is_anchor(asset)) {
+            return vec![Some(UsdRate::ANCHOR); assets.len()];
         }
-        // The references are fixed before any cross is considered, so a
-        // cross never feeds another (TOKEN/ETH via ETH/BTC via BTC/USDT).
-        let references: HashMap<&str, (f64, Derived)> = ["BTC", "ETH"]
-            .into_iter()
-            .filter_map(|asset| {
-                let rate = rates.get(asset)?;
-                (rate.route == Route::Direct).then_some((asset, (rate.rate, rate.status)))
-            })
-            .collect();
-        let mut crosses: Vec<Edge> = edges
-            .into_iter()
-            .filter_map(|edge| {
-                let &(reference, status) = references.get(edge.quote.as_str())?;
-                if edge.asset == edge.quote || rates.contains_key(&edge.asset) {
-                    return None;
+        // The best anchored market of each asset, the references' too, and
+        // every market of an asset quoted in a reference.
+        let sought: Vec<&str> = assets.iter().copied().chain(REFERENCES).collect();
+        let mut direct: Vec<Option<Edge>> = vec![None; sought.len()];
+        let mut crossed: Vec<(usize, usize, Edge)> = Vec::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            let market = self.market(row);
+            if !sought.iter().any(|asset| same_asset(&market.base, asset)) {
+                continue;
+            }
+            let anchored = is_anchor(&market.quote);
+            let reference = REFERENCES
+                .iter()
+                .position(|asset| same_asset(&market.quote, asset));
+            if !anchored && reference.is_none() {
+                continue;
+            }
+            let Some(edge) = self.edge(at) else {
+                continue;
+            };
+            for (place, asset) in sought.iter().enumerate() {
+                if !same_asset(&market.base, asset) {
+                    continue;
                 }
-                let rate = edge.rate * reference;
-                (rate.is_finite() && rate > 0.0).then(|| Edge {
-                    rate,
-                    status: edge.status.worst(status),
-                    ..edge
+                match reference {
+                    _ if anchored => self.prefer(&mut direct[place], edge),
+                    // An asset is no measure of itself.
+                    Some(reference) if REFERENCES[reference] != *asset => {
+                        crossed.push((place, reference, edge));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assets
+            .iter()
+            .enumerate()
+            .map(|(place, asset)| {
+                if is_anchor(asset) {
+                    return Some(UsdRate::ANCHOR);
+                }
+                if let Some(edge) = direct[place] {
+                    return Some(UsdRate {
+                        rate: edge.rate,
+                        status: edge.status,
+                        route: Route::Direct,
+                        source: Some(edge),
+                        via: None,
+                    });
+                }
+                // Only the references' direct rates: a cross never feeds
+                // another (TOKEN/ETH via ETH/BTC via BTC/USDT).
+                let mut best: Option<Edge> = None;
+                let mut via = None;
+                for &(of, reference, edge) in &crossed {
+                    let Some(own) = direct[assets.len() + reference].filter(|_| of == place) else {
+                        continue;
+                    };
+                    let rate = edge.rate * own.rate;
+                    if !(rate.is_finite() && rate > 0.0) {
+                        continue;
+                    }
+                    let edge = Edge {
+                        rate,
+                        status: edge.status.worst(own.status),
+                        ..edge
+                    };
+                    self.prefer(&mut best, edge);
+                    if best.is_some_and(|best| best.row == edge.row) {
+                        via = Some(REFERENCES[reference]);
+                    }
+                }
+                best.map(|edge| UsdRate {
+                    rate: edge.rate,
+                    status: edge.status,
+                    route: Route::Cross,
+                    source: Some(edge),
+                    via,
                 })
             })
-            .collect();
-        crosses.sort_by(candidate_order);
-        for edge in crosses {
-            rates.entry(edge.asset).or_insert_with(|| UsdRate {
-                rate: edge.rate,
-                status: edge.status,
-                route: Route::Cross,
-                source: Some(edge.source),
-                via: Some(edge.quote),
-            });
-        }
-        Self(rates)
+            .collect()
     }
 
-    /// A row's estimated USD volume: active perpetuals only, whose volume
-    /// is in the quote asset and whose quote asset has a rate.
-    fn volume(&self, universe: &Universe, row: &Row) -> UsdVolume {
-        let market = universe.market(row);
-        if !market.active || market.product != Product::Perp || !has_quote_asset_volume(market) {
-            return UsdVolume::UNAVAILABLE;
-        }
-        let (state, Some(amount)) = quote_volume(universe, row) else {
-            return UsdVolume::UNAVAILABLE;
+    /// Makes `best` `edge` when that comes first: available before stale,
+    /// then the most traded, then by its scope, market and price field.
+    fn prefer(&self, best: &mut Option<Edge>, edge: Edge) {
+        let identity = |edge: &Edge| {
+            let row = &self.rows[edge.row];
+            (
+                self.feed(row).scope.partition.id.as_str(),
+                self.market(row).market_id.as_str(),
+                edge.field.as_str(),
+            )
         };
-        let volume = Derived::of(state);
-        let Some(rate) = self.0.get(&normalize(&market.quote)) else {
-            return UsdVolume::UNAVAILABLE;
-        };
-        let value = amount * rate.rate;
-        if volume == Derived::Unavailable || !value.is_finite() {
-            return UsdVolume::UNAVAILABLE;
-        }
-        UsdVolume {
-            value: Some(value),
-            status: volume.worst(rate.status),
+        let first = best.as_ref().is_none_or(|best| {
+            let rank = |edge: &Edge| edge.status != Derived::Available;
+            rank(&edge)
+                .cmp(&rank(best))
+                .then_with(|| best.volume_rank.total_cmp(&edge.volume_rank))
+                .then_with(|| identity(&edge).cmp(&identity(best)))
+                == Ordering::Less
+        });
+        if first {
+            *best = Some(edge);
         }
     }
-}
 
-/// Available before stale, then the most traded, then a stable order.
-fn candidate_order(a: &Edge, b: &Edge) -> Ordering {
-    let rank = |edge: &Edge| edge.status != Derived::Available;
-    rank(a)
-        .cmp(&rank(b))
-        .then_with(|| b.volume_rank.total_cmp(&a.volume_rank))
-        .then_with(|| a.identity.cmp(&b.identity))
-}
-
-/// Each active perpetual's preferred usable price, as a rate of its base.
-fn edges(universe: &Universe) -> Vec<Edge> {
-    let mut edges = Vec::new();
-    for row in &universe.rows {
-        let market = universe.market(row);
+    /// The preferred usable price of the row at `at`, an active perpetual,
+    /// as a rate of its base.
+    fn edge(&self, at: usize) -> Option<Edge> {
+        let row = &self.rows[at];
+        let (feed, market) = (self.feed(row), self.market(row));
         if !market.active
             || market.product != Product::Perp
             || market.exchange.trim().is_empty()
             || market.market_id.trim().is_empty()
         {
-            continue;
+            return None;
         }
-        for field in PRICE_PREFERENCE {
-            let state = universe.effective(row, field);
-            let Some(price) = market
+        let (volume_state, volume) = quote_volume(feed, market, self.evaluated_at);
+        let volume_usable = matches!(volume_state, FieldState::Available | FieldState::Stale);
+        let reported = volume_usable
+            && market
                 .fields
-                .price(field)
-                .and_then(|price| price.value.as_ref())
-            else {
-                continue;
-            };
+                .volume24h
+                .as_ref()
+                .and_then(|field| field.value.as_ref())
+                .is_some_and(|value| value.quote_volume.is_some());
+        let in_quote_asset = has_quote_asset_volume(market);
+        // A market reporting volume in another unit, or none at all, is
+        // not trusted for a rate.
+        if reported && (!in_quote_asset || volume.is_none_or(|volume| volume <= 0.0)) {
+            return None;
+        }
+        // An unusable price falls through to the next field.
+        PRICE_PREFERENCE.into_iter().find_map(|field| {
+            let held = market.fields.price(field)?;
+            let price = held.value.as_ref()?;
+            let state = feed.effective(Some(held.meta()), self.evaluated_at);
             if !matches!(state, FieldState::Available | FieldState::Stale)
                 || price.base_asset != market.base
                 || price.quote_asset != market.quote
             {
-                continue;
+                return None;
             }
-            let Some(rate) = price
+            let rate = price
                 .amount
                 .as_str()
                 .parse::<f64>()
                 .ok()
-                .filter(|rate| rate.is_finite() && *rate > 0.0)
-            else {
-                continue;
-            };
-            let (volume_state, volume) = quote_volume(universe, row);
-            let volume_usable = matches!(volume_state, FieldState::Available | FieldState::Stale);
-            let reported = volume_usable
-                && market
-                    .fields
-                    .volume24h
-                    .as_ref()
-                    .and_then(|field| field.value.as_ref())
-                    .is_some_and(|value| value.quote_volume.is_some());
-            // A market reporting volume in another unit, or none at all, is
-            // not trusted for a rate.
-            if reported && (!has_quote_asset_volume(market) || volume.is_none_or(|v| v <= 0.0)) {
-                continue;
-            }
-            edges.push(Edge {
-                asset: normalize(&market.base),
-                quote: normalize(&price.quote_asset),
+                .filter(|rate| rate.is_finite() && *rate > 0.0)?;
+            Some(Edge {
+                row: at,
+                field,
                 rate,
                 status: Derived::of(state),
-                volume_rank: if has_quote_asset_volume(market) && volume_usable {
-                    volume.unwrap_or(0.0)
-                } else {
-                    0.0
-                },
-                identity: (
-                    universe.feed(row).scope.partition.id.clone(),
-                    market.market_id.clone(),
-                    field.as_str(),
-                ),
-                source: Rc::new(RateSource {
-                    pair: format!("{}/{}", market.base, price.quote_asset),
-                    market: format!(
-                        "{} {}",
-                        universe.feed(row).scope.partition.id,
-                        market.symbol
-                    ),
-                    field: field.as_str(),
-                    price: price.amount.as_str().to_owned(),
-                    received: market
-                        .fields
-                        .price(field)
-                        .and_then(|field| field.received_timestamp),
-                }),
-            });
-            // The preference is per row: an unusable price falls through
-            // to the next field, a usable one ends the search.
-            break;
-        }
+                volume_rank: volume
+                    .filter(|_| in_quote_asset && volume_usable)
+                    .unwrap_or(0.0),
+            })
+        })
     }
-    edges
+
+    /// Where `asset`'s `rate` came from, for a tooltip.
+    fn provenance(&self, asset: &str, rate: &UsdRate) -> String {
+        let status = match rate.status {
+            Derived::Available => "available",
+            Derived::Stale => "stale",
+            Derived::Unavailable => "unavailable",
+        };
+        let mut lines = vec![format!("{asset} rate: {} USD ({status})", rate.rate)];
+        match rate.source {
+            None => lines.push("Source: assumed USD-equivalent anchor".to_owned()),
+            Some(Edge { row, field, .. }) => {
+                let row = &self.rows[row];
+                let market = self.market(row);
+                let price = market.fields.price(field);
+                lines.push(format!(
+                    "Source: {} {}",
+                    self.feed(row).scope.partition.id,
+                    market.symbol
+                ));
+                lines.push(format!(
+                    "Price field: {}; Price: {}",
+                    field.as_str(),
+                    price
+                        .and_then(|price| price.value.as_ref())
+                        .map_or("unknown", |price| price.amount.as_str())
+                ));
+                lines.push(format!(
+                    "Received: {}",
+                    format::iso_time(price.and_then(|price| price.received_timestamp))
+                ));
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod testing;
+#[cfg(test)]
+mod tests;
