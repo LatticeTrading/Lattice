@@ -349,6 +349,33 @@ fn a_connection_that_lives_through_a_loss_goes_on_as_if_nothing_had_happened() {
 }
 
 #[test]
+fn a_connection_in_doubt_is_heard_before_another_is_tried() {
+    for closes in [false, true] {
+        let mut bench = Bench::start();
+        bench.stream(3);
+        let cut = bench.now();
+        bench.desk.answers.store(false, Ordering::Relaxed);
+        while bench.phases("book", cut).is_empty() {
+            bench.run(0.05);
+        }
+        assert_eq!(bench.server().connections(), 1, "the next try is to come");
+        bench.desk.answers.store(true, Ordering::Relaxed);
+        if closes {
+            bench.server().sever_on(1);
+            bench.run(0.05);
+            assert_eq!(bench.phases("book", cut), ["Silent", "Connecting"]);
+            bench.run(5.0);
+            assert_eq!(bench.phases("book", cut).last().unwrap(), "Subscribed");
+        } else {
+            bench.server().push_on(1, "book=2");
+            bench.stream(20);
+            assert_eq!(bench.phases("book", cut), ["Silent", "Live", "2"]);
+            assert_eq!(bench.server().connections(), 1);
+        }
+    }
+}
+
+#[test]
 fn topics_wanted_and_let_go_while_in_doubt_stand_on_whichever_is_kept() {
     for survive in [true, false] {
         let mut bench = Bench::start();
