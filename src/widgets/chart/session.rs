@@ -54,6 +54,7 @@ pub(super) enum Status {
     CatchingUp,
     LastRun,
     LastRunOnly,
+    LastRunUnavailable,
     WaitingForTicks,
     Unavailable,
 }
@@ -66,6 +67,9 @@ impl Status {
             Self::LastRun => Some("NOT LIVE · candles from last time, loading new ones..."),
             Self::LastRunOnly => {
                 Some("NOT LIVE · candles from last time, trying to load new ones...")
+            }
+            Self::LastRunUnavailable => {
+                Some("NOT LIVE · candles from last time, this market is unavailable")
             }
             _ => None,
         }
@@ -83,7 +87,7 @@ impl Status {
             Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
             Self::CatchingUp => "Loading the candles missed while disconnected...",
             // The view says these where they cannot be missed ([`Self::not_live`]).
-            Self::LastRun | Self::LastRunOnly => "",
+            Self::LastRun | Self::LastRunOnly | Self::LastRunUnavailable => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -275,7 +279,11 @@ impl Source {
             };
         };
         if !empty {
-            return if feed.of_last_run() && feed.history_failed() {
+            // Its stream refused and its history failed, as for an exchange
+            // Ferris no longer serves.
+            return if feed.of_last_run() && feed.history_failed() && feed.failed() {
+                Status::LastRunUnavailable
+            } else if feed.of_last_run() && feed.history_failed() {
                 Status::LastRunOnly
             } else if feed.of_last_run() {
                 Status::LastRun

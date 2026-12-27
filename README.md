@@ -37,7 +37,7 @@
 
 - **It is your layout -** Tile charts, order books, screeners and nearly 40
   widgets in all, however you like, over as many pages as you need.
-- **It is every market at once -** Live data from 14 exchanges, including
+- **It is every market at once -** Live data from 13 exchanges, including
   Binance, Bybit, Hyperliquid and Lighter, side by side in one workspace.
 - **It trades too -** Place and manage perpetuals orders on Hyperliquid and
   Lighter, or follow any public address without connecting a wallet.

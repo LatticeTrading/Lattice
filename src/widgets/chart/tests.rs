@@ -6,6 +6,7 @@ use std::{
 
 use nsh_core::{
     MountItem, NodeId,
+    element::Root,
     platform::{Idiom, Os},
     prelude::*,
     time::unix_ms,
@@ -31,11 +32,12 @@ use crate::{
     data::{
         DataServices,
         ferris::{Candle, FerrisConfig, MarketSelection, Timeframe, Trade},
+        net::ScriptedSocket,
     },
     layout,
     link::LinkColor,
     shell::clock::Clock,
-    storage::StoredWorkspace,
+    storage::{self, StoredWorkspace},
     widgets::{
         WidgetKind,
         common::{
@@ -373,15 +375,59 @@ const FERRIS: &str = "https://ferris.test";
 /// them.
 #[component]
 fn Harness() -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(Clock::restore());
     let mut saved = StoredWorkspace::default();
     layout::normalize(&mut saved);
     layout::spawn(&mut saved, WidgetKind::Chart);
+    workspace_over(
+        saved,
+        FerrisConfig {
+            http_base: FERRIS.to_owned(),
+            ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+            ..FerrisConfig::production()
+        },
+    )
+}
+
+/// The workspace the storage holds, as the shell opens it, over a Ferris
+/// that refuses every topic as it does one of an exchange it does not
+/// serve (its answer to such a one, 2026-12-27).
+#[component]
+fn Refused() -> impl IntoElement {
+    let refusing = ScriptedSocket::new(|frame| {
+        let frame: Value = serde_json::from_str(frame).unwrap_or_default();
+        if frame["op"] != "subscribe" {
+            return Vec::new();
+        }
+        let refusal = json!({
+            "type": "error",
+            "code": "INVALID_TOPIC",
+            "message": "unsupported feature: unsupported exchange",
+            "channel": frame["channel"],
+            "topic": {
+                "exchange": frame["exchange"],
+                "symbol": frame["symbol"],
+                "params": frame["params"],
+            },
+        });
+        vec![refusal.to_string()]
+    });
+    let mut saved = storage::load();
+    layout::normalize(&mut saved);
+    workspace_over(
+        saved,
+        FerrisConfig {
+            http_base: FERRIS.to_owned(),
+            ws_url: "wss://ferris.test/v1/ws".to_owned(),
+            transport: Some(refusing.transport()),
+            ..FerrisConfig::production()
+        },
+    )
+}
+
+/// The workspace `saved`, with the data services over `ferris`.
+fn workspace_over(saved: StoredWorkspace, ferris: FerrisConfig) -> impl IntoElement {
+    let services = DataServices::provide_with(ferris);
+    provide_context(Clock::restore());
     let workspace = signal(saved);
     let picker = Picker::new();
     services
@@ -451,9 +497,20 @@ fn start_chart_over(
     routes: impl IntoIterator<Item = (String, StubRoute)>,
     cache: CacheOptions,
 ) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let root = nsh_testing::windowed_root::<Harness>();
+    start_root(root, MemoryStorage::new([]), width, routes, cache)
+}
+
+/// The app at `root` with what `storage` holds, over the same.
+fn start_root(
+    root: Root,
+    storage: Arc<MemoryStorage>,
+    width: f32,
+    routes: impl IntoIterator<Item = (String, StubRoute)>,
+    cache: CacheOptions,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
     let network = Arc::new(StubNetwork::new(routes));
-    let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    let mut config = EngineConfig::new(root);
     config.cache = cache;
     config.viewport = Size::new(px(width), px(800.0));
     config.storage = Some(storage.clone());
@@ -4429,6 +4486,78 @@ fn a_chart_of_the_last_runs_candles_says_so_and_no_price_until_the_new_ones_come
     })
     .unwrap();
     assert!(!app.shows(not_live));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
+    // As Lattice 0.2 saved a chart of Perpl, which it no longer has.
+    let market = json!({
+        "exchange": "perpl", "symbol": "BTC/USD", "base": "BTC", "quote": "USD",
+        "requestSymbol": "BTC/USD", "exchangeSymbol": "BTC", "type": "perp",
+    });
+    let pane = json!({
+        "id": 1, "active_tab": 1, "rect": { "x": 0, "y": 0, "w": 8, "h": 40 },
+        "tabs": [{
+            "id": 1, "title": "Chart", "kind": "chart", "settings": { "market": market },
+        }],
+    });
+    let layouts = vec![json!([pane]); 5];
+    let workspace = json!({
+        "version": 1, "active_page_id": 1, "next_page_id": 2,
+        "pages": [{ "id": 1, "grid": { "layouts": layouts, "next_id": 2, "next_tab_id": 2 } }],
+    });
+    let dir = std::env::temp_dir().join(format!("lattice-chart-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = |history: StubRoute| {
+        start_root(
+            nsh_testing::windowed_root::<Refused>(),
+            MemoryStorage::new([("lattice.workspace.v1".to_owned(), workspace.to_string())]),
+            1280.0,
+            [(format!("POST {FERRIS}/v1/fetchOHLCV"), history)],
+            CacheOptions::at(CacheLocation::Dir(dir.clone())),
+        )
+    };
+    let refused = || {
+        let mut response = StubResponse::default();
+        response.status = 400;
+        response.body =
+            br#"{"code":"UNSUPPORTED_EXCHANGE","message":"exchange `perpl` is not supported"}"#
+                .to_vec();
+        StubRoute::Response(response)
+    };
+
+    // It opens on its market, under the exchange's id and initials.
+    let (mut app, storage, _) = open(refused());
+    app.wait_for("BTC/USD  ·  perpl").unwrap();
+    app.wait_for("Live data is unavailable for this market.")
+        .unwrap();
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:chart-market").unwrap();
+    assert!(app.shows("PE"));
+    // What is saved next keeps it too, until another is picked.
+    app.press("Show Grid").unwrap();
+    app.wait_until("the change saved", WAIT, |_| {
+        saved_member(&storage, "showGrid") == Some(json!(false))
+    })
+    .unwrap();
+    assert_eq!(saved_member(&storage, "market"), Some(market.clone()));
+    app.press("id:chart-market").unwrap();
+    app.wait_for("Search for symbol").unwrap();
+    drop(app);
+
+    // Candles kept from when it was served are not said to be on their way.
+    let (mut app, ..) = open(StubRoute::Handler(Arc::new(stub_candles)));
+    app.wait_until("the candles", WAIT, |screen| {
+        screen.matches("id:chart-last-price").unwrap()
+    })
+    .unwrap();
+    drop(app);
+    let (mut app, ..) = open(refused());
+    app.wait_for("NOT LIVE · candles from last time, this market is unavailable")
+        .unwrap();
+    assert!(!appears(&app, "chart-last-price"));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
