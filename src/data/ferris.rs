@@ -67,6 +67,10 @@
 //!   one series' past, and the newest values of several
 //!   ([`Ferris::series_catalog_query`], [`Ferris::series_query`],
 //!   [`Ferris::series_latest_query`]).
+//! - Options ([`options`]): what Deribit, Bybit and Binance list, and one
+//!   underlying's chain with its expiries' volatilities and max pain, in one
+//!   shape for all three ([`Ferris::options_list_query`],
+//!   [`Ferris::options_chain_query`]).
 //! - Ethos Network ([`ethos`]): reputation markets and people's
 //!   credibility scores, which Ferris proxies and caches: every market,
 //!   one market's price over time, one person and their score's history,
@@ -113,6 +117,7 @@ mod market;
 pub mod market_history;
 pub mod market_stats;
 pub mod market_totals;
+pub mod options;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
