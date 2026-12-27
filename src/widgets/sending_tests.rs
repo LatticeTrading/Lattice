@@ -284,6 +284,15 @@ impl Beside {
                 })),
             ),
             (
+                format!("GET {FERRIS}/v1/market-totals?*"),
+                StubRoute::Handler(Arc::new(|_: HttpRequest, reply: StubReply| {
+                    let largest = ether().market_id;
+                    let row = json!({ "key": "ETH", "oiUsd": 5e9,
+                        "largest": { "exchange": "bybit", "marketId": largest } });
+                    answer(reply, 200, &json!({ "by": "coin", "rows": [row] }));
+                })),
+            ),
+            (
                 format!("POST {FERRIS}/v1/*"),
                 StubRoute::Handler(Arc::new(ferris)),
             ),
@@ -404,6 +413,12 @@ fn plain() -> Vec<(WidgetKind, Value, &'static str, &'static str)> {
             hyperliquid,
         ),
         (WidgetKind::CorrelationMatrix, json!({}), "ETH", bybit),
+        (
+            WidgetKind::MarketTotals,
+            json!({ "by": "coin" }),
+            "ETH",
+            bybit,
+        ),
     ]
 }
 

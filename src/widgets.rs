@@ -42,6 +42,7 @@ mod liquidation_feed;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
+mod market_totals;
 mod open_interest;
 mod open_orders;
 mod order_book;
@@ -86,6 +87,7 @@ registry::registry! {
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
     market_screener::Watchlist,
+    market_totals::MarketTotals,
     open_interest::OpenInterest,
     open_orders::OpenOrders,
     order_book::OrderBook,

@@ -70,14 +70,16 @@ pub(crate) fn bar() -> View {
 }
 
 /// What a column's cell has besides its text.
-// One is made to be read where it is given and never kept, so the view a
-// mark is costs no room a box would save.
-#[expect(clippy::large_enum_variant)]
 pub(crate) enum Extra<R> {
     None,
     /// What its row has to say after its text, in small faint text (a
     /// token's symbol, a handle).
     After(fn(&R) -> Option<Cow<'_, str>>),
+    /// What stands before its text, with the room it takes (a logo).
+    Lead(View),
+    /// What the cell says of its row on hover: how the figure came to be, or
+    /// why there is none.
+    Says(Box<dyn Fn(&R) -> String>),
     /// A mark its widget places in its box (a share's bar).
     Mark(View),
 }
@@ -584,6 +586,20 @@ where
             .text_color(theme::TEXT_FAINT);
             placed(figure.child(after), column, name_width, last).into_element()
         }
+        Extra::Lead(lead) => {
+            let cell = view().flex_row().items_center().child(lead);
+            placed(cell, column, name_width, last)
+                .child(figure.h_full().flex_1().min_w(px(0.0)))
+                .into_element()
+        }
+        Extra::Says(says) => placed(figure, column, name_width, last)
+            .tooltip(ui::hint(move || {
+                table.with(|table| {
+                    let listed = table.0.row(at.index());
+                    listed.map_or_else(String::new, |listed| says(listed.row))
+                })
+            }))
+            .into_element(),
         Extra::Mark(mark) => placed(view().relative(), column, name_width, last)
             .child(figure.size_full())
             .child(mark)

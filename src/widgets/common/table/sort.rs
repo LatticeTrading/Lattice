@@ -63,7 +63,7 @@ impl<C: Column> Sort<C> {
         }
     }
 
-    fn column(self) -> C {
+    pub fn column(self) -> C {
         self.column.unwrap_or(C::DEFAULT)
     }
 }

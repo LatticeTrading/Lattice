@@ -15,6 +15,12 @@ const STRIP_HEIGHT: f32 = 29.0;
 /// stack's line over it: `said` ([`strip_cell`]), then `credit`
 /// ([`source_credit`]).
 pub(crate) fn credit_strip(said: View, credit: View) -> View {
+    foot_strip().child(said).child(credit)
+}
+
+/// The strip under a widget, with the stack's line over it, for the cells it
+/// is given.
+pub(crate) fn foot_strip() -> View {
     view()
         .h(px(STRIP_HEIGHT))
         .w_full()
@@ -25,8 +31,6 @@ pub(crate) fn credit_strip(said: View, credit: View) -> View {
         .bg(theme::SURFACE)
         .text_size(px(11.0))
         .text_color(theme::TEXT_MUTED)
-        .child(said)
-        .child(credit)
 }
 
 /// What a strip says before its credit: `said` on one line, cut where it

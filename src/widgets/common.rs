@@ -76,7 +76,7 @@ pub(crate) use self::{
     pen::{FONT, Pen, SMALL_FONT, width_of},
     pointer_frames::PointerFrames,
     pressing::{Ground, aimed, pressable, sends},
-    source_credit::{credit_strip, source_credit, strip_cell},
+    source_credit::{credit_strip, foot_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
 pub(crate) use crate::data::{Keyed, Shared};

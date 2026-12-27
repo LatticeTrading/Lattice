@@ -15,7 +15,7 @@ use crate::{
             StatsSnapshot,
             funding_history::{FundingSummary, Settled, WINDOWS},
             market_stats::{Decimal, FieldState, Funding as FundingValue, StatsMarket},
-            market_totals::{CoinTotals, MOST},
+            market_totals::{MOST, Totals},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -174,7 +174,7 @@ type Summary = QueryState<FundingSummary>;
 type Summaries = Signal<Vec<(String, ReadSignal<Summary>)>>;
 
 /// Some coins' totals as asked for.
-type Totals = QueryState<CoinTotals>;
+type Asked = QueryState<Totals>;
 
 /// What the rows show besides their own statistics.
 #[derive(Default)]
@@ -182,7 +182,7 @@ pub(super) struct Besides {
     /// The summaries, by exchange.
     pub past: Vec<(String, Summary)>,
     /// The totals, each request's with the markets it named.
-    pub coins: Vec<(Vec<String>, Totals)>,
+    pub coins: Vec<(Vec<String>, Asked)>,
 }
 
 /// One shared statistics watch per scope, by query key, with the scope it
@@ -271,7 +271,7 @@ impl Funding {
                     summaries.iter().map(read).collect()
                 });
                 let coins = totals.with(|totals| {
-                    let read = |(ids, state): &(Vec<String>, ReadSignal<Totals>)| {
+                    let read = |(ids, state): &(Vec<String>, ReadSignal<Asked>)| {
                         (ids.clone(), state.get())
                     };
                     totals.iter().map(read).collect()
@@ -370,7 +370,7 @@ fn follow_totals(
     ferris: Ferris,
     settings: Signal<FundingRatesSettings>,
     watched: Memo<Vec<Watched>>,
-) -> Signal<Vec<(Vec<String>, ReadSignal<Totals>)>> {
+) -> Signal<Vec<(Vec<String>, ReadSignal<Asked>)>> {
     let wanted = computed(move || {
         if !settings.with(|settings| settings.shows(Toggle::CoinAverage)) {
             return Vec::new();
@@ -384,7 +384,7 @@ fn follow_totals(
         ids.dedup();
         ids.chunks(MOST).map(<[String]>::to_vec).collect::<Vec<_>>()
     });
-    let watches = Keyed::<Vec<String>, Watch<CoinTotals>>::default();
+    let watches = Keyed::<Vec<String>, Watch<Totals>>::default();
     let totals = signal(Vec::new());
     effect(move || {
         let wanted = wanted.get();
@@ -399,7 +399,7 @@ fn follow_totals(
             );
             totals.set(watches.with(|held| {
                 let state =
-                    |(ids, watch): &(Vec<String>, Watch<CoinTotals>)| (ids.clone(), watch.state());
+                    |(ids, watch): &(Vec<String>, Watch<Totals>)| (ids.clone(), watch.state());
                 held.iter().map(state).collect()
             }));
         });
@@ -409,7 +409,7 @@ fn follow_totals(
 
 /// What the coin of `market` pays a year on every exchange, by the totals it
 /// was asked in.
-fn coin_of(market: &MarketSelection, totals: &[(Vec<String>, Totals)]) -> Figure {
+fn coin_of(market: &MarketSelection, totals: &[(Vec<String>, Asked)]) -> Figure {
     let id = market.market_id.as_deref().unwrap_or_default();
     let asked = totals
         .iter()
@@ -430,12 +430,12 @@ fn coin_of(market: &MarketSelection, totals: &[(Vec<String>, Totals)]) -> Figure
     let Some(apr) = coin.funding_apr else {
         return Figure::none(format!(
             "No exchange has both a funding rate and an open interest of {}.",
-            coin.coin
+            coin.key
         ));
     };
     let mut says = format!(
         "{}'s funding a year across all exchanges, weighted by open interest:",
-        coin.coin
+        coin.key
     );
     for member in &coin.members {
         says.push_str(&format!(
