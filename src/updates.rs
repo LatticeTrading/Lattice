@@ -296,7 +296,7 @@ impl Updates {
             ),
             on_quit: signal(saved.on_quit.unwrap_or(true)),
             checked: signal(None),
-            work: signal(backend::Work::default()),
+            work: signal(Default::default()),
         };
         provide_context(updates);
         updates

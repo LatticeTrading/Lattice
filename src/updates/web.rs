@@ -4,7 +4,8 @@
 use super::{Origin, Release, Step, Updates, page, small_file};
 
 /// Nothing is kept between a check and the refresh.
-pub(super) type Work = ();
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Work;
 
 pub(super) fn start(_updates: Updates) {}
 
