@@ -5,19 +5,30 @@ use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, PersonChoice, Readout, UNAVAILABLE, UNKNOWN},
+    coin::{self, Charted, UNSERVED},
+    session::{self, EMPTY, LOADING, PersonChoice, Readout, Reviewed, UNAVAILABLE, UNKNOWN},
     settings::{DEFAULT_USER, EthosScoreSettings},
 };
 use crate::{
-    data::ferris::ethos::{Markets, People, Person, Reviews, ScoreHistory, ScorePoint, Span},
+    data::ferris::{
+        MarketSelection,
+        ethos::{
+            Markets, People, Person, Reviews, Role, ScoreHistory, ScorePoint, Span, TokenAccounts,
+        },
+    },
+    layout,
+    link::LinkColor,
     widgets::{
-        WidgetKind,
+        WidgetKind, WidgetSettings,
         common::{
             choice::Choice,
             ethos_bench::{self, UNPROFILED, score_began},
-            ferris_bench::{asked, reads, start, workspace_of},
+            ferris_bench::{
+                FERRIS, Routes, answer, asked, asked_times, reads, start, workspace_of,
+            },
             figures::{NONE, Sign},
             plot::Style,
+            search_picker::Found,
         },
     },
 };
@@ -28,7 +39,9 @@ fn settings_save_only_what_differs_and_read_leniently() {
     // levels and the grid.
     let defaults = EthosScoreSettings::default();
     assert_eq!(serde_json::to_value(&defaults).unwrap(), json!({}));
-    assert_eq!(defaults.user(), DEFAULT_USER);
+    assert_eq!(defaults.user(), Some(DEFAULT_USER));
+    // A tab saved before it had a link color is linked to none.
+    assert_eq!((defaults.link(), defaults.token()), (None, None));
     assert_eq!(
         (defaults.span(), defaults.style()),
         (Span::Year, Style::Line)
@@ -46,7 +59,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "showLevels": false, "showGrid": false,
     });
     let settings = EthosScoreSettings::from(saved.clone());
-    assert_eq!(settings.user(), "service:x.com:295218901");
+    assert_eq!(settings.user(), Some("service:x.com:295218901"));
     assert_eq!(
         (settings.span(), settings.style()),
         (Span::All, Style::Area)
@@ -55,7 +68,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
     assert_eq!(
         settings.clone().with_user(" x:VitalikButerin ").user(),
-        "x:VitalikButerin"
+        Some("x:VitalikButerin")
     );
     // Back at its default a choice is not saved.
     assert_eq!(
@@ -125,7 +138,7 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
         bars.iter()
             .all(|bar| bar.open == bar.close && bar.high == bar.low)
     );
-    let readout = Readout::of(Some(&history), &bars);
+    let readout = Readout::of(Some(&history), Reviewed::Yes, &bars);
     assert_eq!(
         (
             readout.score.as_str(),
@@ -138,7 +151,7 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
     // With no score of its own the last point is it, in the level Ferris
     // would name.
     let fell = history_of(None, None, &[(0.0, 1483.0), (7.0, 1406.0)]);
-    let readout = Readout::of(Some(&fell), &session::bars_of(&fell.points));
+    let readout = Readout::of(Some(&fell), Reviewed::Yes, &session::bars_of(&fell.points));
     assert_eq!(
         (
             readout.score.as_str(),
@@ -150,11 +163,17 @@ fn the_readout_says_the_score_its_level_and_how_many_points_it_moved() {
     );
     // One point, or a score that did not move: no change to color.
     let lone = history_of(Some(1230.0), Some("neutral"), &[(0.0, 1230.0)]);
-    let readout = Readout::of(Some(&lone), &session::bars_of(&lone.points));
+    let bars = session::bars_of(&lone.points);
+    let readout = Readout::of(Some(&lone), Reviewed::Yes, &bars);
     assert_eq!((readout.change.as_str(), readout.sign), (NONE, Sign::Flat));
     let still = session::bars_of(&history_of(None, None, &[(0.0, 5.0), (1.0, 5.0)]).points);
-    assert_eq!(Readout::of(None, &still).change, "0");
-    let nothing = Readout::of(None, &[]);
+    assert_eq!(Readout::of(None, Reviewed::Yes, &still).change, "0");
+    // Where Ethos starts everybody is no level of theirs, and none is said
+    // before it is known.
+    let level = |reviewed| Readout::of(Some(&lone), reviewed, &[]).level;
+    assert_eq!(level(Reviewed::No), "No reviews");
+    assert_eq!(level(Reviewed::Awaited), "");
+    let nothing = Readout::of(None, Reviewed::No, &[]);
     assert_eq!(
         (
             nothing.score.as_str(),
@@ -194,10 +213,23 @@ fn the_strip_and_the_picker_say_who_ethos_knows() {
         ..Person::default()
     };
     assert_eq!(
-        session::person_line(&person),
+        session::person_line(&person, Vec::new()),
         "@TrenchmadeB · Reviews 1,204 positive, 1 neutral, 3 negative"
     );
-    assert_eq!(session::person_line(&Person::default()), "No reviews");
+    let unreviewed = Person {
+        reviews: Some(Reviews {
+            positive: 0,
+            neutral: 0,
+            negative: 0,
+        }),
+        ..Person::default()
+    };
+    assert_eq!(
+        session::person_line(&unreviewed, vec!["Founder ann 9".to_owned()]),
+        "Founder ann 9 · No reviews"
+    );
+    // What Ethos did not say is not said to be none.
+    assert_eq!(session::person_line(&Person::default(), Vec::new()), "");
 
     // A search's people, as Ethos ranks them; one with no userkey cannot
     // be asked for.
@@ -443,7 +475,7 @@ fn the_person_badge_opens_the_picker_which_offers_markets_people_and_searches() 
     assert!(reads(
         &app,
         "ethos-score-person-details",
-        "@VitalikButerin · No reviews"
+        "@VitalikButerin · Reviews 1,159 positive, 15 neutral, 3 negative"
     ));
     let requests = asked(&network);
     for asked in [
@@ -479,7 +511,7 @@ fn a_stale_copy_hints_and_a_person_with_no_history_or_unknown_says_so() {
         ethos_bench::routes(),
     );
     app.wait_for(EMPTY).unwrap();
-    app.wait_for("id:ethos-score-value >> text:1,230 Neutral")
+    app.wait_for("id:ethos-score-value >> text:1,230 No reviews")
         .unwrap();
     assert!(reads(&app, "ethos-score-change", NONE));
 
@@ -551,4 +583,284 @@ fn a_history_missing_before_the_person_answers_is_still_loading() {
     assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
     app.wait_for(UNKNOWN).unwrap();
     assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
+}
+
+/// A market of `base` as a widget is sent one.
+fn market(base: &str) -> MarketSelection {
+    MarketSelection {
+        symbol: format!("{base}/USDT"),
+        base: base.to_owned(),
+        request_symbol: format!("{base}/USDT:USDT"),
+        exchange_symbol: format!("{base}USDT"),
+        market_id: Some(format!("bybit:{base}")),
+        ..MarketSelection::bybit_btc_usdt()
+    }
+}
+
+#[test]
+fn a_market_sent_to_its_color_charts_the_coin_by_the_role_saved() {
+    let saved = json!({ "user": "profileId:8", "span": "30d" });
+    let settings = EthosScoreSettings::from(saved.clone());
+    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
+
+    let linked = settings.with_link(Some(LinkColor::Blue));
+    // Blue, which other widgets leave out, is saved: left out is none here.
+    assert_eq!(serde_json::to_value(&linked).unwrap()["linkColor"], "blue");
+    let sent = linked.with_linked_market(market("HYPE"));
+    assert_eq!(sent.token().map(|token| token.base.as_str()), Some("HYPE"));
+    assert_eq!((sent.user(), sent.role()), (None, Role::Project));
+    // An account of the coin's keeps the coin, and its role goes on to the
+    // next one. Ethos's own profile is one like any other.
+    let founder = sent.with_account(DEFAULT_USER, Role::Founder);
+    let read = EthosScoreSettings::from(serde_json::to_value(&founder).unwrap());
+    assert_eq!(read, founder);
+    assert_eq!(read.user(), Some(DEFAULT_USER));
+    let next = founder.with_linked_market(market("SOL"));
+    assert_eq!((next.user(), next.role()), (None, Role::Founder));
+    // Anybody else ends the coin.
+    let other = next.with_user("profileId:8");
+    assert_eq!((other.token(), other.user()), (None, Some("profileId:8")));
+    assert_eq!(other.link(), Some(LinkColor::Blue));
+
+    let damaged = EthosScoreSettings::from(json!({
+        "token": "HYPE", "role": "pet", "linkColor": "mauve",
+    }));
+    assert_eq!(damaged, EthosScoreSettings::default());
+}
+
+#[test]
+fn a_coins_accounts_are_picked_by_role_and_named_with_what_is_known() {
+    let user = |key: &str, name: &str, positive: u64| {
+        json!({ "userkey": key, "displayName": name, "username": name, "score": 1250.0,
+                "reviews": { "positive": positive, "neutral": 0, "negative": 0 } })
+    };
+    let read = |accounts: serde_json::Value| {
+        let coin = TokenAccounts::read(&json!({ "accounts": accounts })).unwrap();
+        coin.accounts
+    };
+    let accounts = read(json!([
+        { "role": "project", "user": null },
+        { "role": "founder", "roleName": "Co-founder", "user": user("x:1", "ann", 0) },
+        { "role": "founder", "roleName": "Co-founder", "user": user("x:2", "bob", 3) },
+    ]));
+    let first = |role| Charted::first("SOL", &accounts, role);
+    assert_eq!(first(Role::Founder), Charted::Person("x:1".to_owned()));
+    // A founder is not charted as the project Ethos did not answer for.
+    assert_eq!(
+        first(Role::Project),
+        Charted::Nobody("Ethos did not answer for the project account of SOL.".to_owned())
+    );
+    // A coin with no account of the role shows what it has.
+    let founders = &accounts[1..];
+    assert_eq!(
+        Charted::first("SOL", founders, Role::Project),
+        Charted::Person("x:1".to_owned())
+    );
+    assert_eq!(
+        Charted::first("SOL", &[], Role::Project),
+        Charted::Nobody("No Ethos account is mapped to SOL.".to_owned())
+    );
+    assert_eq!(
+        coin::others(&accounts, Some("x:2")),
+        [
+            format!("Project {NONE}"),
+            "Co-founder ann 1,250 (no reviews)".to_owned()
+        ]
+    );
+
+    // The picker: the coin's accounts first, each person once, and with
+    // their role where a search finds them under another userkey.
+    let coins = coin::offered(&accounts);
+    let person = |key: &str, handle: &str| PersonChoice {
+        userkey: key.to_owned(),
+        name: handle.to_owned(),
+        handle: format!("@{handle}"),
+        score: None,
+        role: None,
+    };
+    let keys = |found| {
+        let listed = session::listed(&coins, &found);
+        let keys = listed.into_iter().map(|choice| choice.userkey);
+        keys.collect::<Vec<_>>()
+    };
+    let people = vec![person("profileId:2", "Bob"), person("profileId:9", "eve")];
+    assert_eq!(
+        keys(Found::Offered(people.clone())),
+        ["x:1", "x:2", "profileId:9"]
+    );
+    assert_eq!(keys(Found::Listed(people)), ["x:2", "profileId:9"]);
+    assert_eq!(keys(Found::Waiting), ["x:1", "x:2"]);
+}
+
+/// One linked to blue, charting Serpin Taxt, beside a button that sends each
+/// market to blue.
+#[component]
+fn Linked() -> impl IntoElement {
+    let builders = MarketSelection {
+        dex: Some("xyz".to_owned()),
+        ..market("HYPE")
+    };
+    // As the default markets are: its catalog has its id.
+    let unnamed = MarketSelection {
+        market_id: None,
+        ..market("SOL")
+    };
+    let sends = [
+        ("send HYPE", market("HYPE")),
+        ("send PEPE", market("1000PEPE")),
+        ("send xyz", builders),
+        ("send SOL", unnamed),
+    ];
+    let services = crate::widgets::common::ferris_bench::services();
+    provide_context(crate::shell::clock::Clock::restore());
+    let mut saved = crate::storage::StoredWorkspace::default();
+    layout::normalize(&mut saved);
+    layout::spawn(&mut saved, WidgetKind::EthosScore);
+    let widget = layout::widget_ids(&saved).into_iter().next().unwrap();
+    let settings = json!({ "user": "profileId:8", "linkColor": "blue" });
+    let settings = WidgetSettings::read(WidgetKind::EthosScore, settings);
+    assert!(layout::set_tab_settings(&mut saved, widget, &settings));
+    let workspace = signal(saved);
+    let picker = crate::widgets::picker::Picker::new();
+    services
+        .sessions
+        .follow(move || layout::widget_ids(&workspace.get()));
+    let buttons = sends.map(|(name, market)| {
+        view()
+            .px(px(8.0))
+            .role(AccessibilityRole::Button)
+            .label(name)
+            .on_press(move || {
+                workspace.update(|saved| {
+                    layout::link_market(saved, LinkColor::Blue, &market, None);
+                });
+            })
+            .child(text(name))
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(view().h(px(24.0)).flex_none().flex_row().children(buttons))
+        .child(layout::workspace(workspace, picker))
+        .child(picker.view(workspace))
+}
+
+/// The Ethos routes of a Ferris that has Bybit's catalog too.
+fn listing() -> Routes {
+    let route = |route: &str, body: serde_json::Value| {
+        let answers = move |_: nsh_engine::HttpRequest, reply: nsh_testing::StubReply| {
+            answer(reply, 200, &body);
+        };
+        (
+            format!("{route}*"),
+            nsh_testing::StubRoute::Handler(std::sync::Arc::new(answers)),
+        )
+    };
+    let markets = json!({
+        "state": "supported", "supportedProducts": ["perp"], "marketScope": "marketSpecific",
+    });
+    let mut routes = vec![
+        route(
+            &format!("GET {FERRIS}/v1/capabilities"),
+            json!({ "exchanges": [
+                { "exchange": "bybit", "features": { "fetchMarkets": markets } },
+            ] }),
+        ),
+        route(
+            &format!("POST {FERRIS}/v1/fetchMarkets"),
+            json!([{
+                "symbol": "SOL/USDT", "base": "SOL", "quote": "USDT", "type": "perp",
+                "category": "linear", "active": true, "settle": "USDT",
+                "marketId": "bybit:listed:SOL", "exchangeSymbol": "SOLUSDT",
+            }]),
+        ),
+    ];
+    routes.extend(ethos_bench::routes());
+    routes
+}
+
+#[test]
+fn a_market_sent_to_its_color_charts_the_projects_score() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Linked>(), listing());
+    app.wait_for("id:ethos-score-value >> text:2,000 Exemplary")
+        .unwrap();
+    assert!(!asked(&network).iter().any(|path| path.contains("tokens")));
+
+    app.press("label:send HYPE").unwrap();
+    app.wait_for("id:ethos-score-value >> text:2,096 Exemplary")
+        .unwrap();
+    app.wait_for("id:ethos-score-person >> text:Hyperliquid")
+        .unwrap();
+    app.wait_for(
+        "id:ethos-score-person-details >> text:@HyperliquidX · Co-founder jeff 1,997 · Reviews 60 positive, 2 \
+         neutral, 1 negative",
+    )
+    .unwrap();
+    let hype = "/v1/ethos/tokens/HYPE?marketId=bybit%3AHYPE";
+    assert_eq!(asked_times(&network, hype), 1);
+
+    // The picker lists the coin's accounts first; the founder picked keeps
+    // the coin.
+    app.press("id:ethos-score-person").unwrap();
+    app.wait_for("id:ethos-score-pick-service:x.com:2 >> text:Co-founder · @chameleon_jeff")
+        .unwrap();
+    app.wait_for("label:Chart Brandon S").unwrap();
+    app.press("label:Chart jeff").unwrap();
+    app.wait_for("id:ethos-score-value >> text:1,997 Reputable")
+        .unwrap();
+    app.wait_until("the project beside the founder", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|said| said.contains("· Project Hyperliquid 2,096 ·"))
+    })
+    .unwrap();
+
+    // The next coin is charted by its founder too, found by the id its
+    // catalog has for the market. Nobody reviewed him.
+    app.press("label:send SOL").unwrap();
+    app.wait_for("id:ethos-score-value >> text:1,250 No reviews")
+        .unwrap();
+    let sol = "/v1/ethos/tokens/SOL?marketId=bybit%3Alisted%3ASOL";
+    assert_eq!(asked_times(&network, sol), 1);
+}
+
+#[test]
+fn a_coin_nobody_is_known_of_says_so() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Linked>(), listing());
+    app.wait_for("id:ethos-score-value >> text:2,000 Exemplary")
+        .unwrap();
+    app.press("label:send PEPE").unwrap();
+    app.wait_for("No Ethos account is mapped to PEPE.").unwrap();
+    // The score before is gone with its person.
+    app.wait_for(&format!("id:ethos-score-value >> text:{NONE}"))
+        .unwrap();
+    assert!(reads(&app, "ethos-score-person", "PEPE"));
+    assert!(!app.screen().matches("id:ethos-score-warning").unwrap());
+
+    // A builder's market of a name a coin has is not the coin's.
+    let before = asked(&network).len();
+    app.press("label:send xyz").unwrap();
+    app.wait_for("No Ethos account is mapped to HYPE.").unwrap();
+    assert_eq!(asked(&network).len(), before);
+
+    // Somebody picked by hand is charted until the next market.
+    app.press("id:ethos-score-person").unwrap();
+    app.wait_for("label:Chart Brandon S").unwrap();
+    app.press("label:Chart Brandon S").unwrap();
+    app.wait_for("id:ethos-score-value >> text:1,406 Known")
+        .unwrap();
+    assert!(!app.shows("No Ethos account is mapped to HYPE."));
+}
+
+#[test]
+fn a_server_without_coins_accounts_is_said_to_be() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Linked>(),
+        ethos_bench::losing("tokens/*", Duration::ZERO),
+    );
+    app.wait_for("id:ethos-score-value >> text:2,000 Exemplary")
+        .unwrap();
+    app.press("label:send HYPE").unwrap();
+    app.wait_for(UNSERVED).unwrap();
 }

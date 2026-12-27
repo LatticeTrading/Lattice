@@ -37,6 +37,13 @@
 //!   ([`Ferris::ethos_score_query`]): the person's score over the last
 //!   month, quarter, year or all of it, points of `[time, score]` a day or
 //!   a week apart.
+//! - `GET /v1/ethos/tokens/{symbol}?marketId=` ([`Ferris::watch_ethos_token`]):
+//!   the accounts of the project behind a coin and of its founders, as
+//!   Ferris's own table has them, the project's first; a person is `null`
+//!   while Ethos does not answer for them. The market's catalog id wins over
+//!   the symbol, so a stock never finds the people of a coin of its ticker.
+//!   A coin the table does not have is `404 TOKEN_NOT_MAPPED`
+//!   ([`NOT_MAPPED`]); an older Ferris answers any `404`.
 //! - `GET /v1/ethos/users?search=&limit=` ([`Ferris::ethos_people_query`]):
 //!   the people a text of two characters or more finds.
 //!
@@ -94,6 +101,8 @@ const SITE: Site = Site {
 /// or a score's history Ethos lost). Only a request about a person reads
 /// it as nobody being there; anywhere else it is a failure.
 pub const NOT_FOUND: &str = "NOT_FOUND";
+/// The code Ferris answers `404` with for a coin it knows no account of.
+pub const NOT_MAPPED: &str = "TOKEN_NOT_MAPPED";
 /// The most markets Ferris sends in one reply, which is what is asked for.
 const MARKETS_LIMIT: u32 = 1000;
 /// How many trades or holders a page holds.
@@ -190,6 +199,13 @@ impl Person {
         self.username
             .as_ref()
             .map(|username| format!("@{username}"))
+    }
+
+    /// Whether Ethos says that nobody reviewed them: their score is then the
+    /// one it starts everybody at, more or less, and its level says nothing.
+    pub fn is_unreviewed(&self) -> bool {
+        self.reviews
+            .is_some_and(|reviews| reviews.positive + reviews.neutral + reviews.negative == 0)
     }
 
     /// Whether `text` (lower case) is in their name or their handle.
@@ -543,6 +559,71 @@ impl Profile {
     }
 }
 
+/// What an account is to a coin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// The project's own.
+    #[default]
+    Project,
+    Founder,
+}
+
+impl Role {
+    pub const ALL: [Self; 2] = [Self::Project, Self::Founder];
+
+    /// What the route (and a saved setting) calls it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Founder => "founder",
+        }
+    }
+}
+
+/// An account of a coin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenAccount {
+    pub role: Role,
+    /// The role in words (`Co-founder`).
+    pub role_name: Option<String>,
+    /// Who it is; `None` while Ethos does not answer for them.
+    pub person: Option<Person>,
+}
+
+/// The accounts of a coin, the project's first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenAccounts {
+    pub accounts: Vec<TokenAccount>,
+    /// Ferris is serving its last good copy: Ethos did not answer.
+    pub stale: bool,
+}
+
+impl TokenAccounts {
+    /// The accounts in `reply`; an error when it holds no list. One of a
+    /// role unknown here is left out.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("accounts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no accounts"))?;
+        let account = |row: &Value| {
+            let role = row.get("role")?.as_str()?;
+            Some(TokenAccount {
+                role: Role::ALL.into_iter().find(|known| known.id() == role)?,
+                role_name: string(row, "roleName"),
+                person: row
+                    .get("user")
+                    .and_then(Person::read)
+                    .filter(|person| person.userkey.is_some()),
+            })
+        };
+        Ok(Self {
+            accounts: rows.iter().filter_map(account).collect(),
+            stale: stale(reply),
+        })
+    }
+}
+
 /// The stretch of a score's history asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
@@ -675,6 +756,14 @@ fn user_path(userkey: &str, rest: &str) -> Result<String, ApiError> {
         return Err(ApiError::invalid_request("no user to ask Ethos for"));
     }
     Ok(format!("/v1/ethos/users/{}{rest}", encoded(userkey)))
+}
+
+/// The path of the accounts of the coin `symbol`, for the market its catalog
+/// calls `market_id`.
+fn token_path(symbol: &str, market_id: &str) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("marketId", market_id);
+    format!("/v1/ethos/tokens/{}?{}", encoded(symbol), query.finish())
 }
 
 /// The path of a search for the people `text` finds.
@@ -821,6 +910,26 @@ impl Ferris {
     /// Watches the score of the person `userkey` names over `span`.
     pub fn watch_ethos_score(&self, userkey: &str, span: Span) -> Watch<ScoreHistory> {
         self.queries.watch(self.ethos_score_query(userkey, span))
+    }
+
+    /// Watches the accounts of the coin `symbol`, for the market its catalog
+    /// calls `market_id`: shared by everything asking the same, and asked
+    /// again every [`PEOPLE_REFRESH`].
+    pub fn watch_ethos_token(&self, symbol: &str, market_id: &str) -> Watch<TokenAccounts> {
+        let path = token_path(symbol, market_id);
+        let query = self
+            .get_query(
+                format!("ferris:ethos:{path}"),
+                Ok(path),
+                TokenAccounts::read,
+            )
+            .refresh_every(PEOPLE_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos {symbol}"),
+                detail: "The project's and its founders' accounts".to_owned(),
+            });
+        self.queries.watch(query)
     }
 
     /// The people `text` finds: one request per text, whose answer is
@@ -1173,6 +1282,43 @@ mod tests {
         let new = ScoreHistory::read(&json!({ "score": null, "points": [] })).unwrap();
         assert_eq!((new.score, new.points.len()), (None, 0));
         assert!(ScoreHistory::read(&json!({ "score": 1.0 })).is_err());
+    }
+
+    #[test]
+    fn a_coins_accounts_read_with_their_roles() {
+        assert_eq!(
+            token_path("HYPE", "[\"bybit\",\"HYPEUSDT\"]"),
+            "/v1/ethos/tokens/HYPE?marketId=%5B%22bybit%22%2C%22HYPEUSDT%22%5D"
+        );
+        let coin = TokenAccounts::read(&json!({
+            "source": "ethos", "sourceUrl": "https://app.ethos.network", "stale": false,
+            "symbol": "HYPE", "geckoId": "hyperliquid",
+            "accounts": [
+                { "role": "project", "roleName": null, "marketId": 31, "user": null },
+                { "role": "founder", "roleName": "Co-founder", "checkedOn": "2026-12-27",
+                  "marketId": 13,
+                  "user": { "userkey": "service:x.com:1622260212798291972",
+                      "displayName": "jeff", "username": "chameleon_jeff", "score": 1997,
+                      "level": "reputable", "profileUrl": null,
+                      "reviews": { "positive": 109, "neutral": 1, "negative": 0 } } },
+                { "role": "mascot", "user": { "userkey": "x:cat", "displayName": "cat" } },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(coin.accounts.len(), 2);
+        assert_eq!(
+            (coin.accounts[0].role, &coin.accounts[0].person),
+            (Role::Project, &None)
+        );
+        let founder = &coin.accounts[1];
+        assert_eq!(
+            (founder.role, founder.role_name.as_deref()),
+            (Role::Founder, Some("Co-founder"))
+        );
+        let person = founder.person.as_ref().unwrap();
+        assert_eq!(person.score, Some(1997.0));
+        assert!(!person.is_unreviewed());
+        assert!(TokenAccounts::read(&json!({ "symbol": "HYPE" })).is_err());
     }
 
     #[test]

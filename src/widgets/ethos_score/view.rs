@@ -13,14 +13,16 @@
 //!   them ([`choice_badge`]); and under it, a line each: the score now
 //!   with its level, and how many points it moved over the span (green
 //!   up, red down);
-//! - a strip: the person's handle and the reviews they received, then
-//!   Ethos's credit, which opens their page there.
+//! - a strip: the person's handle, the other accounts of the coin the widget
+//!   follows with their scores, and the reviews the person received (all of
+//!   it in its tooltip), then Ethos's credit, which opens their page there.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
 use super::{
+    coin::{self, Charted},
     picker,
     session::{self, EthosScoreSession, Readout},
     settings::{EthosScoreSettings, SPAN},
@@ -60,7 +62,7 @@ pub(super) fn score_view(
     session: &Rc<EthosScoreSession>,
     tab: &TabContext<EthosScoreSettings>,
 ) -> View {
-    let (standing, person) = (session.standing, session.person);
+    let (standing, person, coin) = (session.standing, session.person, session.coin.standing);
     view()
         .test_id(ID)
         .flex_1()
@@ -70,12 +72,13 @@ pub(super) fn score_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        // The score's trouble first; the person's only while it has none.
+        // The score's trouble first; the others' only while it has none.
         .child(
             access::warning(move || {
                 standing
                     .with(|standing| standing.warning(&ethos::WORDS, "score"))
                     .or_else(|| person.with(|person| person.warning(&ethos::WORDS, "person")))
+                    .or_else(|| coin.with(|coin| coin.warning(&ethos::WORDS, "coin's accounts")))
             })
             .test_id(&format!("{ID}-warning")),
         )
@@ -87,14 +90,17 @@ pub(super) fn score_view(
 /// them.
 fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -> View {
     let saved = tab.settings;
-    let status = session.plotted.status;
+    let (status, charted) = (session.plotted.status, session.coin.charted);
     let look = PlotLook {
         id: ID,
         grid: computed(move || saved.with(EthosScoreSettings::grid)),
         // A point is one score, which the crosshair's tag on the axis
         // names.
         bar_prices: computed(|| false),
-        status: computed(move || status.get().into()),
+        status: computed(move || match charted.get() {
+            Charted::Nobody(why) => why.into(),
+            Charted::Person(_) => status.get().into(),
+        }),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // A point is a day or a week: a time of day says nothing.
@@ -193,9 +199,9 @@ fn figures(readout: Signal<Readout>, saved: Memo<EthosScoreSettings>) -> Vec<Vie
 
 /// The badge that names the person charted and opens the picker of them:
 /// the name Ethos gives them once it has answered, their userkey until
-/// then.
+/// then; the coin it follows while that has nobody to chart.
 fn person_badge(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -> View {
-    let (saved, profile) = (tab.settings, session.profile);
+    let (profile, charted, coin) = (session.profile, session.coin.charted, session.coin.name);
     let name = computed(move || {
         profile
             .with(|profile| {
@@ -203,7 +209,10 @@ fn person_badge(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSett
                     .as_ref()
                     .map(|profile| profile.0.person.name.clone())
             })
-            .unwrap_or_else(|| saved.with(|settings| settings.user().to_owned()))
+            .unwrap_or_else(|| match charted.get() {
+                Charted::Person(userkey) => userkey,
+                Charted::Nobody(_) => coin.get().unwrap_or_default(),
+            })
     });
     let (session, tab) = (session.clone(), tab.clone());
     picker_badge(
@@ -221,13 +230,44 @@ fn person_badge(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSett
 /// what room there is, then Ethos's credit.
 fn strip(session: &Rc<EthosScoreSession>) -> View {
     let profile = session.profile;
+    let (charted, accounts, name) = (
+        session.coin.charted,
+        session.coin.accounts,
+        session.coin.name,
+    );
     let line = move || {
-        profile.with(|profile| {
-            profile
-                .as_ref()
-                .map(|profile| session::person_line(&profile.0.person))
-                .unwrap_or_default()
+        let others = charted.with(|charted| {
+            let userkey = match charted {
+                Charted::Person(userkey) => Some(userkey.as_str()),
+                Charted::Nobody(_) => None,
+            };
+            accounts.with(|accounts| {
+                accounts.as_ref().map_or_else(Vec::new, |accounts| {
+                    coin::others(&accounts.0.accounts, userkey)
+                })
+            })
+        });
+        profile.with(|profile| match profile {
+            Some(profile) => session::person_line(&profile.0.person, others),
+            None => others.join(" · "),
         })
+    };
+    let detail = move || {
+        accounts
+            .with(|accounts| {
+                let accounts = &accounts.as_ref()?.0.accounts;
+                let coin = coin::detail(&name.get()?, accounts);
+                // Whole, where the strip had to cut it.
+                let person = profile.with(|profile| {
+                    let person = &profile.as_ref()?.0.person;
+                    Some(session::person_line(person, Vec::new()))
+                });
+                Some(match person {
+                    Some(person) => format!("{person}\n{coin}"),
+                    None => coin,
+                })
+            })
+            .unwrap_or_else(|| "What Ethos says of the person charted".to_owned())
     };
     let page = move || {
         profile.with_untracked(|profile| {
@@ -238,7 +278,9 @@ fn strip(session: &Rc<EthosScoreSession>) -> View {
         })
     };
     credit_strip(
-        strip_cell(text(line).tabular_nums()).test_id(&format!("{ID}-person-details")),
+        strip_cell(text(line).tabular_nums())
+            .tooltip(ui::hint(detail))
+            .test_id(&format!("{ID}-person-details")),
         source_credit(CREDIT, page).test_id(&format!("{ID}-credit")),
     )
 }
