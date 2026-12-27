@@ -198,9 +198,9 @@ impl Standing {
 /// The words the widgets of one source warn of its requests in
 /// ([`Standing::warning`]): the source's name, and the two turns of phrase
 /// its widgets have of their own.
-pub(crate) struct Words {
+pub(crate) struct Words<'a> {
     /// What the source is called: `DefiLlama`.
-    pub source: &'static str,
+    pub source: &'a str,
     /// What says that Ferris's last copy shows, up to what it is of:
     /// `this is the last` (TVL Lattice's backend has).
     pub last: &'static str,
@@ -209,10 +209,10 @@ pub(crate) struct Words {
     pub kept: &'static str,
 }
 
-impl Words {
+impl<'a> Words<'a> {
     /// The words about `source` for a request named as one thing (`TVL`,
     /// `list`, `index`).
-    pub const fn about(source: &'static str) -> Self {
+    pub const fn about(source: &'a str) -> Self {
         Self {
             source,
             last: "this is the last",

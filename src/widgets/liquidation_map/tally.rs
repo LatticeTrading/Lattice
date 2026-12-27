@@ -45,11 +45,24 @@ pub(super) struct Step {
     pub largest: Vec<Wallet>,
 }
 
+/// A position with a liquidation price.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Exit {
+    pub price: f64,
+    /// In coins.
+    pub size: f64,
+    /// The step it is in; none beyond the range.
+    pub step: Option<usize>,
+}
+
 /// The longs, or the shorts, of one exchange, in dollars.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Side {
     /// From the mark outward.
     pub steps: Vec<Step>,
+    /// Those with a liquidation price, on the map or beyond it, the first one
+    /// the price comes to first.
+    pub exits: Vec<Exit>,
     /// Liquidated further away than the map reaches.
     pub beyond: f64,
     /// What the exchange says has no liquidation price.
@@ -64,6 +77,18 @@ impl Side {
     /// All that is followed.
     pub fn total(&self) -> f64 {
         self.mapped() + self.beyond + self.without + self.unread + self.rest
+    }
+
+    /// What the first `count` of [`Self::exits`] are worth in each step, at
+    /// `mark`.
+    pub fn taken(&self, count: usize, mark: f64) -> Vec<f64> {
+        let mut steps = vec![0.0; self.steps.len()];
+        for exit in &self.exits[..count.min(self.exits.len())] {
+            if let Some(step) = exit.step {
+                steps[step] += exit.size * mark;
+            }
+        }
+        steps
     }
 
     /// What the steps add up to.
@@ -117,8 +142,13 @@ impl Stack {
                 Liquidation::None => side.without += value,
                 Liquidation::NotRead => side.unread += value,
                 Liquidation::At(price) => {
-                    let away = away(is_long, mark, price);
-                    match step_of(away, range) {
+                    let step = step_of(away(is_long, mark, price), range);
+                    side.exits.push(Exit {
+                        price,
+                        size: held.size.abs(),
+                        step,
+                    });
+                    match step {
                         Some(step) => steps[step].push(held),
                         None => side.beyond += value,
                     }
@@ -148,6 +178,8 @@ impl Stack {
                 .collect(),
             ..side
         };
+        long.0.exits.sort_by(|a, b| b.price.total_cmp(&a.price));
+        short.0.exits.sort_by(|a, b| a.price.total_cmp(&b.price));
         Self {
             exchange,
             mark,
@@ -183,6 +215,15 @@ fn step_of(away: f64, range: Range) -> Option<usize> {
     let steps = away / range.reach() * range.steps() as f64 + ROUNDS;
     let last = range.steps() - 1;
     (steps <= range.steps() as f64 + 2.0 * ROUNDS).then(|| (steps as usize).min(last))
+}
+
+/// A move of the price the user pinned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pin {
+    /// Whom it liquidates: longs as it falls, shorts as it rises.
+    pub direction: Direction,
+    /// How far it goes, as a fraction of the mark: below zero for a fall.
+    pub moved: f64,
 }
 
 /// A liquidation price of the connected wallet's own.
@@ -242,6 +283,14 @@ impl Map {
         };
         let at = |step: usize| sign * width * step as f64;
         (at(place.step), at(place.step + 1))
+    }
+
+    /// The move through the whole of `place`, which is what a press on it pins.
+    pub fn pin(&self, place: Place) -> Pin {
+        Pin {
+            direction: place.direction,
+            moved: self.between(place).1,
+        }
     }
 
     /// The place `price` on the axis is in.

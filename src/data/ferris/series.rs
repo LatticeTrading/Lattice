@@ -427,7 +427,7 @@ impl LatestSeries {
 }
 
 /// The newest values in `reply`, in the order they were asked for.
-fn read_latest(reply: &Value) -> Result<Vec<LatestSeries>, ApiError> {
+pub(crate) fn read_latest(reply: &Value) -> Result<Vec<LatestSeries>, ApiError> {
     if !reply.get("series").is_some_and(Value::is_array) {
         return Err(ApiError::invalid_response("the reply lists no series"));
     }

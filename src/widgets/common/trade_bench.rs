@@ -34,8 +34,10 @@ use crate::{
     data::{
         DataConfig, DataServices, ExtraExchange, MakesExchange,
         ferris::FerrisConfig,
+        gmx::GmxConfig,
         hyperliquid::HyperliquidConfig,
         net::ScriptedSocket,
+        phoenix::PhoenixConfig,
         trading::paper::{self, Paper},
         txflow::TxFlowConfig,
         wallet::{Event, Reach, WalletConfig, testing::StandIn},
@@ -849,6 +851,15 @@ pub(crate) fn config(wallets: &StandIn) -> DataConfig {
         txflow: TxFlowConfig {
             http_base: TXFLOW.to_owned(),
             ..TxFlowConfig::production()
+        },
+        // Nor are these reached: no test here has an account on them.
+        gmx: GmxConfig {
+            http_base: "https://gmx.test".to_owned(),
+            ..GmxConfig::production()
+        },
+        phoenix: PhoenixConfig {
+            http_base: "https://phoenix.test".to_owned(),
+            ..PhoenixConfig::production()
         },
         wallet: WalletConfig {
             connector: Some(Rc::new(wallets.clone())),

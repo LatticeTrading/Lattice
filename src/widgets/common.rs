@@ -17,7 +17,10 @@
 //! that says a change is colored ([`figures`]), the color of one on a heat
 //! scale ([`heat`]), a grid of figures' cells
 //! ([`stats`]), how two series of returns move together ([`correlation`]),
-//! a sortable table of a list's rows ([`table`]), and what
+//! a sortable table of a list's rows ([`table`]), how the figures of the
+//! published series are written ([`units`]) and their newest values
+//! compared with earlier ones ([`latest`]), and what
+//! published series are written ([`units`]), and what
 //! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
 //! ([`ethos`]) share (their tests share [`ferris_bench`], a stubbed
 //! Ferris each source's bench gives its routes to: [`defillama`],
@@ -52,6 +55,7 @@ pub(crate) mod funding_paid;
 pub(crate) mod gpu_bench;
 pub(crate) mod heat;
 pub(crate) mod intervals;
+pub(crate) mod latest;
 mod market_bar;
 mod market_chooser;
 mod market_picker;
@@ -69,6 +73,7 @@ pub(crate) mod stats;
 pub(crate) mod table;
 #[cfg(test)]
 pub(crate) mod trade_bench;
+pub(crate) mod units;
 mod wheel;
 #[allow(
     dead_code,
@@ -89,7 +94,7 @@ pub(crate) use self::{
     pen::{FONT, Pen, SMALL_FONT, width_of},
     pointer_frames::PointerFrames,
     pressing::{Ground, aimed, pressable, sends},
-    source_credit::{credit_strip, foot_strip, source_credit, strip_cell},
+    source_credit::{credit_strip, foot_strip, opens_page, source_cell, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
 pub(crate) use crate::data::{Keyed, Shared};

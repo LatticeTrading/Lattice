@@ -2,6 +2,7 @@ use super::*;
 use crate::data::ferris::FerrisConfig;
 use nsh_engine::EngineConfig;
 use nsh_testing::{DragOptions, Headless};
+use serde_json::{Value, json};
 
 const WIDTH: f32 = 1264.0;
 
@@ -920,4 +921,37 @@ fn a_page_left_a_moment_ago_shows_as_it_was_and_does_nothing_meanwhile() {
     app.press("look").unwrap();
     app.wait_for("visible [Some(true), Some(false)]").unwrap();
     assert_ne!(node(&app, "pane-1"), first);
+}
+
+/// The tab `record` was saved as.
+fn tab(record: &Value) -> Tab {
+    serde_json::from_value(record.clone()).unwrap()
+}
+
+#[test]
+fn a_protocol_tvl_tab_opens_as_the_same_chart() {
+    let old = json!({ "id": 3, "title": "Aave", "kind": "protocol-tvl", "settings": {
+        "protocol": "Aave-V3", "range": "90d", "style": "area", "showGrid": false,
+    } });
+    let opened = tab(&old);
+    assert_eq!(opened.kind(), Some(WidgetKind::DataChart));
+    assert_eq!((opened.id, opened.title.as_str()), (3, "Aave"));
+    let saved = serde_json::to_value(&opened).unwrap();
+    assert_eq!(
+        saved,
+        json!({ "id": 3, "title": "Aave", "kind": "data-chart", "settings": {
+            "lines": [{ "id": "protocol.aave-v3.tvl" }], "range": "90d", "style": "area",
+            "showGrid": false, "linkColor": "",
+        } })
+    );
+    // Saved so, it is the same again.
+    assert_eq!(tab(&saved).settings, opened.settings);
+
+    // One nobody changed charted Hyperliquid, over a year, linked to nothing.
+    let untouched = tab(&json!({ "id": 1, "title": "Protocol TVL", "kind": "protocol-tvl" }));
+    let saved = serde_json::to_value(&untouched).unwrap();
+    assert_eq!(
+        saved["settings"],
+        json!({ "lines": [{ "id": "protocol.hyperliquid.tvl" }], "linkColor": "" })
+    );
 }

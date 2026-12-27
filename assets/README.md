@@ -80,3 +80,7 @@ whose Lucide icons (`gpui-kit-assets`) Lattice no longer bundles.
 unchanged, one file per exchange. One deliberate change: the Lighter mark's
 `#06060C` fill is `currentColor`, so it follows the text color instead of
 vanishing on dark themes. `src/exchanges.rs` inlines them at compile time.
+
+`exchanges/gmx.svg` is not from there: it is the mark of GMX's own site
+(`src/img/logo-icon.svg` of https://github.com/gmx-io/gmx-interface, read
+2026-12-27), its viewBox cut to the shape.

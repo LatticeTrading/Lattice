@@ -237,13 +237,14 @@ pub(super) struct Palette {
 impl Palette {
     /// The old chart's colors in the theme now (tracked: what reads them
     /// runs again when the theme changes): buy and sell for candles, amber
-    /// for ticks, the grid's for a baseline.
-    pub fn themed() -> Self {
+    /// for ticks unless `scene` names its line's color, the grid's for a
+    /// baseline.
+    pub fn of(scene: &Scene) -> Self {
         let color = |role: theme::Role| UniformValue::from(nsh_core::element::color(role.get()));
         Self {
             rising: color(theme::BID),
             falling: color(theme::ASK),
-            line: color(theme::WARNING),
+            line: color(scene.ink.unwrap_or(theme::WARNING)),
             grid: color(super::view::GRID),
         }
     }

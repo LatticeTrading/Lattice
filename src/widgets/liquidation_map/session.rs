@@ -2,27 +2,30 @@
 //! exchange stands and the map its view draws (the widget's data, described
 //! in the parent module).
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
+    cascade::{self, Book, Cascade},
     settings::LiquidationMapSettings,
-    tally::{Map, Mine, Stack},
+    tally::{Map, Mine, Pin, Stack},
 };
 use crate::{
     data::{
         DataServices, Keyed, SessionScope, Shared,
         ferris::{
-            Venue,
+            AmountUnit, MarketSelection, OrderBook, Venue,
             census::{Census, CensusMarket, Positions, same_coin},
+            order_book::stream_key,
         },
         net::{ApiError, QueryState, Watch},
-        portfolio::MarginAccount,
+        portfolio::{Direction, MarginAccount},
     },
     exchanges, format,
     widgets::common::{
         accounts::{Reports, follow_all},
+        books::BookFeeds,
         request::{Standing, Words, data_of},
         search_picker::Line,
     },
@@ -33,6 +36,12 @@ pub(in crate::widgets) const UNAVAILABLE: &str =
     "Wallets' positions are not available from Lattice's server.";
 /// How old the newest position read is before the map says when it is from.
 const OLD_MS: f64 = 60.0 * 60.0 * 1_000.0;
+/// How many levels a side are asked for of the books a pinned move is filled
+/// against: as many as there are, up to what the books' widgets take.
+const DEPTH: usize = 1_000;
+/// How often what a pinned move sets off is worked out again as the books
+/// change, at most: it is read, not watched.
+const READ: Duration = Duration::from_millis(500);
 /// The words its requests are warned of in.
 const WORDS: Words = Words {
     kept: "showing them as they last came",
@@ -259,6 +268,58 @@ fn mine_of(
     mine
 }
 
+/// What a pinned move sets off, an exchange on the map each.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Pinned {
+    pub pin: Pin,
+    pub effects: Vec<(&'static str, Cascade)>,
+}
+
+impl Pinned {
+    /// What it sets off on `exchange`.
+    pub fn of(&self, exchange: &str) -> Option<&Cascade> {
+        let mut effects = self.effects.iter();
+        effects
+            .find(|(of, _)| *of == exchange)
+            .map(|(_, made)| made)
+    }
+}
+
+/// A book that a pinned move is filled against, as last read.
+#[derive(Clone, Debug)]
+enum Read {
+    Waiting,
+    Missing,
+    Here(Rc<OrderBook>),
+}
+
+impl Read {
+    /// What its feed brought: `book`, and whether it `failed`. One whose sizes
+    /// are not in coins can't be held against positions that are.
+    fn of(book: Option<Rc<OrderBook>>, failed: bool) -> Self {
+        let in_coins = |book: &OrderBook| {
+            let unit = book.traits.unit;
+            unit.is_none_or(|unit| unit == AmountUnit::Base)
+        };
+        match book {
+            _ if failed => Self::Missing,
+            None => Self::Waiting,
+            Some(book) if in_coins(&book) => Self::Here(book),
+            Some(_) => Self::Missing,
+        }
+    }
+
+    /// Its side that a move liquidating `direction` eats into.
+    fn side(&self, direction: Direction) -> Book<'_> {
+        match (self, direction) {
+            (Self::Waiting, _) => Book::Waiting,
+            (Self::Missing, _) => Book::Missing,
+            (Self::Here(book), Direction::Long) => Book::Levels(&book.bids),
+            (Self::Here(book), Direction::Short) => Book::Levels(&book.asks),
+        }
+    }
+}
+
 /// A Liquidation Map's session state.
 pub(crate) struct MapSession {
     /// The coins the exchanges shown have positions in.
@@ -268,6 +329,9 @@ pub(crate) struct MapSession {
     pub(super) typed: Signal<String>,
     /// The map, and where each exchange stands.
     pub(super) shown: Memo<Shared<Shown>>,
+    /// The move pinned, and what it sets off.
+    pin: Signal<Option<Pin>>,
+    pub(super) pinned: Memo<Option<Pinned>>,
     /// How the census stands: nothing shows without it.
     census: Memo<Standing>,
     absent: Memo<bool>,
@@ -388,6 +452,85 @@ impl MapSession {
                 },
             })
         });
+        // A pinned move is one of this coin's.
+        let pin = signal(None::<Pin>);
+        let asset = computed(move || settings.with(|settings| settings.asset().to_owned()));
+        effect(move || {
+            asset.get();
+            untracked(|| pin.set(None));
+        });
+
+        // The books, followed while something is pinned.
+        let finder = services.markets.finder();
+        let listed = {
+            let finder = finder.clone();
+            computed(move || {
+                if pin.with(Option::is_none) {
+                    return Vec::new();
+                }
+                let wanted = wanted.get();
+                let found = |(exchange, market): &Wanted| {
+                    let base = || {
+                        counted.with(|census| {
+                            let venue = census.as_ref()?.0.venue(exchange)?;
+                            let mut markets = venue.markets.iter();
+                            let named = markets.find(|listed| listed.market == *market)?;
+                            finder.held(exchange, &named.base)
+                        })
+                    };
+                    let found = finder.held(exchange, market).or_else(base)?;
+                    let key = stream_key(&found, DEPTH as u32)?;
+                    Some((*exchange, key, MarketSelection::clone(&found)))
+                };
+                wanted.iter().filter_map(found).collect::<Vec<_>>()
+            })
+        };
+        let feeds = BookFeeds::new(services.ferris.clone());
+        {
+            let feeds = feeds.clone();
+            effect(move || {
+                let listed = listed.get();
+                untracked(|| {
+                    let books = listed.iter().map(|(_, key, market)| (key.clone(), market));
+                    feeds.follow_markets(books, DEPTH);
+                });
+                feeds.mark();
+            });
+        }
+        let books = signal(Shared::new(Vec::<(&'static str, Read)>::new()));
+        scope.while_visible(move || {
+            feeds.at_most_every(READ, move |read, failed| {
+                let read = read.into_iter().zip(failed);
+                let read = read.map(|(book, failed)| Read::of(book, failed));
+                let exchanges = listed.with_untracked(|listed| {
+                    let exchanges = listed.iter().map(|(exchange, ..)| *exchange);
+                    exchanges.collect::<Vec<_>>()
+                });
+                books.try_set(Shared::new(exchanges.into_iter().zip(read).collect()));
+            });
+        });
+        let pinned = computed(move || {
+            let pin = pin.get()?;
+            let effect = |stack: &Stack| {
+                let price = stack.mark * (1.0 + pin.moved);
+                let exits = &stack.side(pin.direction).exits;
+                let run = |book: Book| cascade::run(pin.direction, exits, stack.mark, price, book);
+                let is_listed =
+                    listed.with(|listed| listed.iter().any(|(of, ..)| *of == stack.exchange));
+                let made = books.with(|books| {
+                    let mut books = books.0.iter();
+                    match books.find(|(of, _)| *of == stack.exchange) {
+                        // Its catalog has no such market.
+                        _ if !is_listed && !finder.awaits(stack.exchange) => run(Book::Missing),
+                        Some((_, read)) if is_listed => run(read.side(pin.direction)),
+                        _ => run(Book::Waiting),
+                    }
+                });
+                (stack.exchange, made)
+            };
+            let effects = shown.with(|shown| shown.0.map.stacks.iter().map(effect).collect());
+            Some(Pinned { pin, effects })
+        });
         let assets = computed(move || {
             counted.with(|census| {
                 let census = census.as_ref();
@@ -402,10 +545,23 @@ impl MapSession {
             picking: signal(false),
             typed: signal(String::new()),
             shown,
+            pin,
+            pinned,
             census: standing,
             absent,
             _census: watch,
         }
+    }
+
+    /// Pins a move, or lets go of it when it is the one pinned.
+    pub(super) fn press(&self, pin: Pin) {
+        let held = self.pin.get_untracked();
+        self.pin.set((held != Some(pin)).then_some(pin));
+    }
+
+    /// Lets go of what is pinned.
+    pub(super) fn unpin(&self) {
+        self.pin.set(None);
     }
 
     /// What is wrong with the census itself (tracked); nothing while all is
