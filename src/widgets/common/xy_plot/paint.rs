@@ -33,9 +33,7 @@ const CLEAR: f32 = 0.7;
 const QUIET: f32 = 0.25;
 const TAIL: f32 = 1.5;
 const KNOT: f64 = 1.5;
-/// How far the corners' names and a marker's label are from what they are
-/// at.
-const INSET: f64 = 8.0;
+/// How far a marker's label is from its line.
 const BESIDE: f64 = 4.0;
 /// What is under text on the plot, so it reads over what is drawn there.
 const GROUND: Role = theme::BACKGROUND.opacity(0.75);
@@ -152,20 +150,11 @@ fn axes(pen: &mut Pen, figure: &Figure, frame: &Frame, top: f64, ink: Ink) {
 }
 
 fn corners(pen: &mut Pen, figure: &Figure, frame: &Frame, ink: Ink) {
-    let Some([top_left, top_right, bottom_right, bottom_left]) = figure.corners else {
-        return;
-    };
-    let (right, bottom) = (frame.width - INSET, frame.height - INSET - LINE / 2.0);
-    let top = INSET + LINE / 2.0;
     pen.font(SMALL_FONT);
     pen.fill(ink(theme::TEXT_FAINT));
-    pen.align(CanvasTextAlign::Left);
-    pen.text(top_left, INSET, top);
-    pen.text(bottom_left, INSET, bottom);
-    pen.align(CanvasTextAlign::Right);
-    pen.text(top_right, right, top);
-    pen.text(bottom_right, right, bottom);
-    pen.align(CanvasTextAlign::Left);
+    for corner in frame.corners(figure) {
+        pen.text(corner.text, corner.left, corner.middle);
+    }
 }
 
 fn band(pen: &mut Pen, figure: &Figure, frame: &Frame, band: &Band, ink: Ink) {
