@@ -34,6 +34,7 @@ mod correlation_matrix;
 mod data_chart;
 mod defi_protocols;
 mod depth_chart;
+mod dex_pools;
 mod ethos_market;
 mod ethos_markets;
 mod ethos_score;
@@ -89,6 +90,7 @@ registry::registry! {
     data_chart::DataChart,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
+    dex_pools::DexPools,
     ethos_market::EthosMarket,
     ethos_markets::EthosMarkets,
     ethos_score::EthosScore,

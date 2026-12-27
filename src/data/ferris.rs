@@ -67,6 +67,9 @@
 //! - Hyperliquid's own business ([`hyperliquid_network`]): its Assistance
 //!   Fund, HYPE's supply and staking, its revenue and its listing auctions,
 //!   one shared query ([`Ferris::watch_hyperliquid_network`]).
+//! - A coin's largest pools on decentralized exchanges ([`dex_pools`]), as
+//!   GeckoTerminal reports them, a shared query a coin
+//!   ([`Ferris::watch_dex_pools`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list, a shared
 //!   query ([`Ferris::defillama_protocols_query`]).
@@ -115,6 +118,7 @@ pub mod coin;
 mod comeback;
 pub mod correlations;
 pub mod defillama;
+pub mod dex_pools;
 pub mod ethos;
 pub mod exchange_comparison;
 pub mod fear_greed;
