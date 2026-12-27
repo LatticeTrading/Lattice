@@ -76,7 +76,7 @@ impl FeedSnap {
     /// market settles in (KuCoin's coin-margined ones, whose base figure
     /// counts contracts and is not read).
     pub fn dollar_volume(&self, market: &StatsMarket, now_ms: f64) -> Option<f64> {
-        let state = self.effective(market.fields.meta(StatsFieldName::Volume24h), now_ms);
+        let state = self.effective(market, StatsFieldName::Volume24h, now_ms);
         if !is_dollar(&market.quote) || !matches!(state, FieldState::Available | FieldState::Stale)
         {
             return None;

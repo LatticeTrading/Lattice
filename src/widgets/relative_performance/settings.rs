@@ -2,12 +2,15 @@
 //! (the markets compared, in the order they are listed), `lineLinks` (each
 //! market's link color, in `markets`' order, `""` for none), `range` (`1d`,
 //! `1w`, `1m`, `3m` or `custom`), `days` (how many days the custom range
-//! reaches back), `showGrid` and `linkColor` (the link color whose picks
-//! the widget takes, `""` for none; the name the Chart saves its own by).
+//! reaches back), `view` (`lines` or `rotation`), `benchmark` (the market a
+//! rotation is measured against), `showGrid` and `linkColor` (the link color
+//! whose picks the widget takes, `""` for none; the name the Chart saves its
+//! own by).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC, ETH and SOL perpetuals; no market with a color; a week; 14 days;
-//! the grid shown; linked to blue) and read leniently:
+//! lines; the first BTC market, or the first market where none is BTC's; the
+//! grid shown; linked to blue) and read leniently:
 //!
 //! - `markets` that is not a list is the default markets. An entry that
 //!   cannot be read, or names a market already listed, is dropped, and so
@@ -18,6 +21,9 @@
 //!   earlier market has: a color is one market's;
 //! - a range Lattice does not know is a week; `days` that is not a number
 //!   is the default, and one outside [`DAYS`] is held to its nearest end;
+//! - a view Lattice does not know is lines, and a benchmark that is not
+//!   among the markets compared is the default one: so is one that is taken
+//!   out or changed for another;
 //! - a grid member that is not a boolean shows the grid, and a link color
 //!   Lattice does not know is the default one.
 //!
@@ -28,10 +34,11 @@ use std::{collections::HashSet, ops::RangeInclusive};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use super::performance;
+use super::{performance, rotation};
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Timeframe},
     link::{LinkColor, WidgetLink},
+    widgets::common::choice::{self, Choice, Offer},
 };
 
 /// The fewest markets compared: one alone has nothing to be compared with.
@@ -103,6 +110,43 @@ impl Serialize for Range {
     }
 }
 
+/// How the markets are compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// A line each: its change since a start they share.
+    #[default]
+    Lines,
+    /// A dot each: how strong it is against the benchmark, and whether it is
+    /// getting stronger ([`rotation`]).
+    Rotation,
+}
+
+impl Choice for Compared {
+    const ALL: &'static [Self] = &[Self::Lines, Self::Rotation];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Rotation => "rotation",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Lines => "% change",
+            Self::Rotation => "Rotation",
+        }
+    }
+}
+
+/// The view, as the plot's badge and the panel's row pick it.
+pub(super) const VIEW: Offer<RelativePerformanceSettings, Compared> = Offer {
+    name: "View",
+    choices: Compared::ALL,
+    read: RelativePerformanceSettings::view,
+    write: RelativePerformanceSettings::with_view,
+};
+
 /// Bybit's linear USDT perpetual of `base`, as
 /// [`MarketSelection::bybit_btc_usdt`] writes BTC's.
 fn bybit_perp(base: &str) -> MarketSelection {
@@ -168,6 +212,16 @@ pub(crate) struct RelativePerformanceSettings {
     /// How many days the custom range reaches back; `None` is the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     days: Option<u16>,
+    /// `None` is lines.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    view: Option<Compared>,
+    /// The market a rotation is measured against, one of the markets
+    /// compared; `None` is the default one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    benchmark: Option<Box<MarketSelection>>,
     /// `Some(false)` hides the grid; `None` shows it.
     #[serde(rename = "showGrid", skip_serializing_if = "Option::is_none")]
     show_grid: Option<bool>,
@@ -198,6 +252,7 @@ fn count(value: Option<&Value>) -> Option<u16> {
 
 impl From<Value> for RelativePerformanceSettings {
     fn from(value: Value) -> Self {
+        let view = choice::read(&value, "view", Compared::default());
         let Value::Object(members) = value else {
             return Self::default();
         };
@@ -226,8 +281,17 @@ impl From<Value> for RelativePerformanceSettings {
             .and_then(Value::as_str)
             .and_then(|id| Range::from_id(id.trim()))
             .unwrap_or_default();
-        Self::default()
-            .with_lines(lines)
+        let benchmark = members
+            .get("benchmark")
+            .and_then(MarketSelection::from_value)
+            .map(|market| market.identity());
+        let compared = Self::default().with_lines(lines);
+        let compared = match benchmark {
+            Some(key) => compared.with_benchmark(&key),
+            None => compared,
+        };
+        compared
+            .with_view(view)
             .with_range(range)
             .with_days(count(members.get("days")).unwrap_or(DEFAULT_DAYS))
             .with_grid(
@@ -289,6 +353,10 @@ impl RelativePerformanceSettings {
         }
         self.markets = (markets != default_markets()).then_some(markets);
         self.tags = (!tags.is_empty()).then_some(tags);
+        self.benchmark = self
+            .benchmark
+            .take()
+            .filter(|market| seen.contains(&market.identity()));
         self
     }
 
@@ -442,10 +510,51 @@ impl RelativePerformanceSettings {
         f64::from(self.span_days()) * DAY
     }
 
-    /// The candles the range's lines are made of
-    /// ([`performance::timeframe_for`]).
+    /// The candles the range is made of: a line's
+    /// ([`performance::timeframe_for`]) or a rotation's
+    /// ([`rotation::timeframe_for`]).
     pub fn timeframe(&self) -> Timeframe {
-        performance::timeframe_for(self.span_seconds())
+        match self.view() {
+            Compared::Lines => performance::timeframe_for(self.span_seconds()),
+            Compared::Rotation => rotation::timeframe_for(self.span_days()),
+        }
+    }
+
+    /// How the markets are compared.
+    pub fn view(&self) -> Compared {
+        self.view.unwrap_or_default()
+    }
+
+    pub fn with_view(mut self, view: Compared) -> Self {
+        self.view = choice::kept(view, Compared::default());
+        self
+    }
+
+    /// Which of [`Self::markets`] a rotation is measured against: the one
+    /// chosen, else the first BTC market, else the first.
+    pub fn benchmark(&self) -> usize {
+        let markets = self.markets();
+        let chosen = self.benchmark.as_ref().and_then(|chosen| {
+            let key = chosen.identity();
+            markets.iter().position(|market| market.identity() == key)
+        });
+        chosen.unwrap_or_else(|| Self::usual_benchmark(&markets))
+    }
+
+    fn usual_benchmark(markets: &[MarketSelection]) -> usize {
+        let btc = |market: &MarketSelection| market.base.eq_ignore_ascii_case("BTC");
+        markets.iter().position(btc).unwrap_or(0)
+    }
+
+    /// These settings measuring a rotation against the market `key` names,
+    /// if it is compared.
+    pub fn with_benchmark(mut self, key: &MarketKey) -> Self {
+        let mut markets = self.markets();
+        if let Some(at) = markets.iter().position(|market| market.identity() == *key) {
+            let usual = at == Self::usual_benchmark(&markets);
+            self.benchmark = (!usual).then(|| Box::new(markets.swap_remove(at)));
+        }
+        self
     }
 
     /// Whether the plot draws its grid.
