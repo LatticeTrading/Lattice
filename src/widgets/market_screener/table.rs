@@ -255,8 +255,13 @@ pub(super) fn table_view(
         trailing,
     };
 
-    // A new scope or product choice starts at the top, as a new search does.
-    let demand = computed(move || saved.with(|s| (s.products(), s.scope().map(str::to_owned))));
+    // A new choice of scope, products or classes starts at the top, as a new search does.
+    let demand = computed(move || {
+        saved.with(|s| {
+            let classes = s.classes().map(<[_]>::to_vec);
+            (s.products(), classes, s.scope().map(str::to_owned))
+        })
+    });
     let first = Cell::new(true);
     effect(move || {
         demand.with(|_| ());
@@ -406,8 +411,8 @@ fn line_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
         .child(text(label))
 }
 
-/// Discovery's state, a saved scope no longer offered, and each scope's
-/// report, one line each, above the table.
+/// Discovery's state, a saved scope no longer offered, the markets hidden
+/// for want of a class, and each scope's report, one line each, above the table.
 fn status(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
     let discovery = screener.discovery();
     let table = screener.table;
@@ -419,7 +424,8 @@ fn status(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
         let screener = screener.clone();
         computed(move || screener.scope_unknown())
     };
-    let messages = computed(move || table.with(|table| table.0.universe.messages.clone()));
+    let messages = computed(move || table.with(|table| table.0.data.universe.messages.clone()));
+    let unfiled = computed(move || table.with(|table| table.0.unfiled()));
     let line = |content: View| {
         content
             .flex_none()
@@ -465,6 +471,12 @@ fn status(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
             .child(line_button("Show all exchanges", move || {
                 tab.save(&saved.get_untracked().with_scope(None))
             })),
+        )
+        .child(
+            line(view().text_color(theme::TEXT_MUTED))
+                .test_id("screener-unfiled")
+                .style_when(move || unfiled.with(Option::is_none), |s| s.hidden())
+                .child(text(move || unfiled.get().unwrap_or_default())),
         )
         .child(dynamic(move || {
             messages.with(|messages| {
@@ -605,7 +617,10 @@ fn title(
             column.name()
         )
     } else {
-        format!("{}. Click to sort. {HOW_TO_MOVE}", column.name())
+        format!(
+            "{}. Click to sort. {HOW_TO_MOVE}",
+            column.explained().unwrap_or(column.name())
+        )
     };
     let sort_by = move || {
         let next = untracked(|| screener.current_sort()).pressed(column);
@@ -759,21 +774,32 @@ fn rows(
     let (saved, watched, search) = (screener.settings, screener.watched, screener.search);
     let empty = move || {
         let discovering = discovery.with(|state| state.is_loading());
-        let none_shown = saved.with(|s| s.products().is_empty());
+        let (none_shown, unclassed, some) = saved.with(|s| {
+            let classes = s.classes();
+            (
+                s.products().is_empty(),
+                classes == Some(&[]),
+                classes.is_some(),
+            )
+        });
         let unwatched = watched.is_some_and(|watched| watched.with(Vec::is_empty));
         let searching = search.with(|search| !search.trim().is_empty());
         table.with(|table| {
-            let universe = &table.0.universe;
+            let universe = &table.0.data.universe;
             if unwatched {
                 "No pairs in this list yet."
             } else if none_shown {
                 "No products selected in settings."
+            } else if unclassed && watched.is_none() {
+                "No classes selected in settings."
             } else if discovering || universe.waiting {
                 "Waiting for statistics; sources load independently…"
             } else if watched.is_some() && !searching {
                 "No statistics for the watched markets."
             } else if !universe.answered {
                 "No supported product scopes."
+            } else if some && !searching {
+                "No markets of the classes selected in settings."
             } else {
                 "No markets match your search."
             }
@@ -853,7 +879,7 @@ fn remove_cell(table: Memo<Shared<Table>>, at: Position, remove: Rc<dyn Fn(Watch
         table.with(|table| {
             let table = &table.0;
             table.row(at.index()).map_or_else(String::new, |row| {
-                let market = table.universe.market(row);
+                let market = table.data.universe.market(row);
                 format!(
                     "Remove {} {} from the watchlist",
                     market.exchange, market.symbol
@@ -926,7 +952,7 @@ fn exchange_cell(
         table.with(|table| {
             let table = &table.0;
             table.row(at.index()).map(|row| {
-                let feed = table.universe.feed(row);
+                let feed = table.data.universe.feed(row);
                 (feed.scope.exchange.clone(), feed.label.clone())
             })
         })
@@ -954,7 +980,8 @@ fn exchange_cell(
 }
 
 /// A text column's cell: the symbol (with its market id in the tooltip),
-/// the quote asset, the family.
+/// the quote asset, the family, the class (which says in its tooltip why it
+/// is not known).
 fn text_cell(
     table: Memo<Shared<Table>>,
     layout: Columns,
@@ -968,7 +995,11 @@ fn text_cell(
             let table = &table.0;
             table
                 .row(at.index())
-                .map(|row| columns::text_of(&table.universe, row, column).to_owned())
+                .map(|row| {
+                    let said = columns::text_of(&table.data.universe, row, column);
+                    let missing = said.is_empty() && column == Column::Class;
+                    if missing { "-" } else { said }.to_owned()
+                })
                 .unwrap_or_default()
         })
     };
@@ -979,6 +1010,7 @@ fn text_cell(
             column,
             at,
         ),
+        Column::Class => tips.watch(cell.text_color(theme::TEXT), column, at),
         Column::Quote => cell.text_size(px(10.0)).text_color(theme::TEXT_MUTED),
         _ => cell.text_color(theme::TEXT),
     }
@@ -999,7 +1031,7 @@ fn number_cell(
         table.with(|table| {
             let table = &table.0;
             table.row(at.index()).map_or(NumberCell::BLANK, |row| {
-                columns::number_cell(&table.universe, row, column)
+                columns::number_cell(&table.data, row, column)
             })
         })
     });
@@ -1162,7 +1194,7 @@ impl Tips {
                     let table = &table.0;
                     table
                         .row(tip.at.index())
-                        .map(|row| columns::tooltip(&table.universe, row, tip.column))
+                        .map(|row| columns::tooltip(&table.data, row, tip.column))
                         .unwrap_or_default()
                 })
             };

@@ -9,8 +9,8 @@
 //!   Funding Rates finds one.
 //! - Settings ([`WatchlistSettings`]): the lists (a name and markets each,
 //!   in order), the one shown, and the screener's column settings beside
-//!   them in the same tab record, shared by every list. Its scope and
-//!   products are never set: the markets choose what is polled.
+//!   them in the same tab record, shared by every list. Its scope,
+//!   products and classes are never set: the markets choose what is polled.
 //! - View: the lists' tabs over the screener's table ([`tabs`]: switch,
 //!   `+ New List`, a ▾ menu per tab to rename or remove it, and a drag to
 //!   move it),
@@ -148,7 +148,7 @@ fn notes(screener: &Screener, refusal: Signal<Option<Refused>>) -> View {
         let total = watched.map_or(0, |watched| watched.with(Vec::len));
         table.with(|table| {
             let table = &table.0;
-            let settled = table.universe.answered && !table.universe.waiting;
+            let settled = table.data.universe.answered && !table.data.universe.waiting;
             (settled && table.missing > 0 && table.missing < total).then_some(table.missing)
         })
     });
@@ -307,8 +307,9 @@ impl From<Value> for WatchlistSettings {
             .remove("activeList")
             .and_then(|active| active.as_u64())
             .map_or(0, |active| active as usize);
-        // The markets choose what is polled: a scope or products mean
-        // nothing here.
+        // The markets choose what is polled and shown: a scope, products or
+        // classes mean nothing here.
+        members.remove("classes");
         members.remove("scope");
         members.remove("visibleProducts");
         Self {

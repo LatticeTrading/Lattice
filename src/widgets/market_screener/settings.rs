@@ -1,7 +1,7 @@
 //! The screener's settings, saved in its tab's record (the old app's
 //! `scope`, `visibleProducts`, `columns`, `columnOrder` and `columnWidths`
 //! tab settings, under the same names), and `linkColor`, the link color its
-//! markets are sent to.
+//! markets are sent to, and `classes`, the classes of markets shown.
 //!
 //! Every member is optional and left out of the saved form while it holds
 //! its default, so a tab nobody configured saves exactly as before settings
@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::columns::Column;
 use crate::{
-    data::ferris::Product,
+    data::ferris::{AssetClass, Product},
     link::{LinkColor, WidgetLink},
     widgets::common::{
         choice::Choice,
@@ -29,6 +29,44 @@ use crate::{
 /// Spot and options have their own metrics and get screeners of their own.
 pub(super) const PRODUCT_CHOICES: [(Product, &str); 2] =
     [(Product::Perp, "Perps"), (Product::Future, "Futures")];
+
+/// The classes of markets the screener can show.
+impl Choice for AssetClass {
+    const ALL: &'static [Self] = &[
+        Self::Crypto,
+        Self::Stock,
+        Self::Index,
+        Self::Commodity,
+        Self::Fx,
+        Self::PreIpo,
+        Self::Rates,
+    ];
+
+    /// The API's name for it.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Crypto => "crypto",
+            Self::Stock => "stock",
+            Self::Index => "index",
+            Self::Commodity => "commodity",
+            Self::Fx => "fx",
+            Self::PreIpo => "preIpo",
+            Self::Rates => "rates",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Crypto => "Crypto",
+            Self::Stock => "Stocks",
+            Self::Index => "Indexes",
+            Self::Commodity => "Commodities",
+            Self::Fx => "FX",
+            Self::PreIpo => "Pre-IPO",
+            Self::Rates => "Rates",
+        }
+    }
+}
 
 /// A column's narrowest and widest width, in points (the old app's).
 pub(super) const MIN_WIDTH: f32 = 24.0;
@@ -46,6 +84,11 @@ pub(crate) struct ScreenerSettings {
     /// None at all is a real choice: the screener shows no rows.
     #[serde(rename = "visibleProducts", skip_serializing_if = "Option::is_none")]
     products: Option<Vec<Product>>,
+    /// The classes of markets shown, in [`AssetClass`]'s order; `None` is
+    /// all of them, and the markets without one too. None at all is a real
+    /// choice, as for the products.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classes: Option<Vec<AssetClass>>,
     /// The columns shown, besides those that always are.
     #[serde(flatten)]
     columns: ColumnChoice<Column>,
@@ -85,6 +128,13 @@ impl From<Value> for ScreenerSettings {
             let chosen: Vec<Product> = choices().filter(|&product| named(product)).collect();
             if products.is_empty() || !chosen.is_empty() {
                 settings = settings.with_products(chosen);
+            }
+        }
+        if let Some(Value::Array(classes)) = members.get("classes") {
+            let known = |id: &Value| AssetClass::from_id(id.as_str()?);
+            let chosen: Vec<AssetClass> = classes.iter().filter_map(known).collect();
+            if classes.is_empty() || !chosen.is_empty() {
+                settings = settings.with_classes(&chosen);
             }
         }
         settings.columns = ColumnChoice::read(&members);
@@ -146,6 +196,34 @@ impl ScreenerSettings {
         }
     }
 
+    /// The classes of markets shown; `None` shows every market.
+    pub(super) fn classes(&self) -> Option<&[AssetClass]> {
+        self.classes.as_deref()
+    }
+
+    /// Whether markets of `class` show.
+    pub(super) fn shows_class(&self, class: AssetClass) -> bool {
+        self.classes()
+            .is_none_or(|classes| classes.contains(&class))
+    }
+
+    /// Shows the markets of `classes`, none included.
+    pub(super) fn with_classes(&self, classes: &[AssetClass]) -> Self {
+        let all = AssetClass::ALL.iter().copied();
+        let chosen: Vec<AssetClass> = all.filter(|class| classes.contains(class)).collect();
+        Self {
+            classes: (chosen.len() < AssetClass::ALL.len()).then_some(chosen),
+            ..self.clone()
+        }
+    }
+
+    /// Markets of `class` shown or hidden.
+    pub(super) fn with_class_toggled(&self, class: AssetClass) -> Self {
+        let shown = |other: &AssetClass| self.shows_class(*other) != (*other == class);
+        let classes: Vec<AssetClass> = AssetClass::ALL.iter().copied().filter(shown).collect();
+        self.with_classes(&classes)
+    }
+
     /// The columns shown, besides those that always are.
     pub(super) fn metrics(&self) -> Vec<Column> {
         self.columns.chosen()
@@ -175,6 +253,11 @@ impl ScreenerSettings {
     /// they are instead of growing to fill its pane.
     pub(super) fn sized(&self) -> bool {
         !self.widths.is_empty()
+    }
+
+    /// Whether `column` shows.
+    pub(super) fn shows(&self, column: Column) -> bool {
+        self.columns.shows(column)
     }
 
     /// Every width the user set.

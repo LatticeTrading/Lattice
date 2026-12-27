@@ -1,7 +1,7 @@
 //! The screener's settings panel (the old app's `MarketScreenerSettings`):
-//! which exchange scope it shows, which products, and which columns. The
-//! pane's gear opens it for the active tab; every change is saved in the
-//! tab record at once.
+//! which exchange scope it shows, which products, which classes of markets,
+//! and which columns. The pane's gear opens it for the active tab; every
+//! change is saved in the tab record at once.
 
 use std::rc::Rc;
 
@@ -10,16 +10,27 @@ use nsh_core::{Checked, prelude::*};
 
 use super::{ScreenerSettings, columns::Column, session::Screener, settings::PRODUCT_CHOICES};
 use crate::{
-    data::ferris::Product,
+    data::ferris::{AssetClass, Product},
     theme,
     ui::{self, Side, Tone},
     widgets::{
         TabContext,
-        common::table::columns::{ColumnChoice, column_list},
+        common::{
+            choice::Choice,
+            table::columns::{ColumnChoice, column_list},
+        },
     },
 };
 
 const PANEL_WIDTH: Points = px(300.0);
+/// The classes' lines beside the row's name, each with room for its names,
+/// and how tall one is.
+const CLASS_LINES: [&[AssetClass]; 3] = [
+    &[AssetClass::Crypto, AssetClass::Stock, AssetClass::Index],
+    &[AssetClass::Commodity, AssetClass::Fx],
+    &[AssetClass::PreIpo, AssetClass::Rates],
+];
+const CLASS_LINE: Points = px(28.0);
 /// What the scope dropdown saves for every exchange.
 const ALL: &str = "all";
 
@@ -40,6 +51,11 @@ pub(super) fn panel(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -
             .child(scope_row(screener.clone(), tab.clone()))
             .child(
                 products_row(screener.clone(), tab.clone())
+                    .border_t_1()
+                    .border_color(theme::BORDER),
+            )
+            .child(
+                classes_row(tab.clone())
                     .border_t_1()
                     .border_color(theme::BORDER),
             )
@@ -116,6 +132,57 @@ fn scope_row(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View 
     ui::label_column_row("Exchange").child(picker)
 }
 
+/// A thing shown or not, called `name`: a cell of a panel's row.
+fn chip(name: &'static str, shown: impl Fn() -> bool + Copy + 'static) -> View {
+    ui::button(name, Tone::Normal)
+        .flex_1()
+        .justify_center()
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .label(format!("Show {name}"))
+        .accessibility_state(move || AccessibilityState {
+            pressed: Some(if shown() {
+                Checked::True
+            } else {
+                Checked::False
+            }),
+            ..Default::default()
+        })
+        .text_color(move || {
+            if shown() {
+                theme::ACCENT.get()
+            } else {
+                theme::TEXT_MUTED.get()
+            }
+        })
+}
+
+/// "Class": what the markets shown are of, each class shown or not. With all
+/// of them, the markets nobody says a class of show too.
+fn classes_row(tab: TabContext<ScreenerSettings>) -> View {
+    let saved = tab.settings;
+    let line = |(at, classes): (usize, &'static [AssetClass])| {
+        let tab = tab.clone();
+        let chips = classes.iter().map(move |&class| {
+            let tab = tab.clone();
+            let shown = move || saved.with(|settings| settings.shows_class(class));
+            chip(class.label(), shown).on_press(move || {
+                tab.save(&saved.get_untracked().with_class_toggled(class));
+            })
+        });
+        let line = view().h(CLASS_LINE).flex_row().children(chips);
+        if at > 0 {
+            line.border_t_1().border_color(theme::BORDER)
+        } else {
+            line
+        }
+    };
+    let lines = CLASS_LINES.into_iter().enumerate().map(line);
+    ui::label_column_row("Class")
+        .h(CLASS_LINE * CLASS_LINES.len() as f32)
+        .child(view().flex_1().flex_col().children(lines))
+}
+
 /// "Products": perpetuals and futures, each shown or not (none is a real
 /// choice: the screener then shows no rows).
 fn products_row(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
@@ -124,58 +191,37 @@ fn products_row(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> Vi
         let shown = move || saved.with(|s| s.products().contains(&product));
         let tab = tab.clone();
         let screener = screener.clone();
-        ui::button(name, Tone::Normal)
-            .flex_1()
-            .justify_center()
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .label(format!("Show {name}"))
-            .accessibility_state(move || AccessibilityState {
-                pressed: Some(if shown() {
-                    Checked::True
-                } else {
-                    Checked::False
-                }),
-                ..Default::default()
-            })
-            .text_color(move || {
-                if shown() {
-                    theme::ACCENT.get()
-                } else {
-                    theme::TEXT_MUTED.get()
-                }
-            })
-            .on_press(move || {
-                let settings = saved.get_untracked();
-                let mut products = settings.products();
-                if products.contains(&product) {
-                    products.retain(|&p| p != product);
-                } else {
-                    products.push(product);
-                }
-                let mut next = settings.with_products(products.clone());
-                // A scope of a product no longer shown goes back to every
-                // exchange.
-                let hidden = settings.scope().is_some_and(|scope| {
-                    screener
-                        .offered
-                        .with_untracked(|offered| {
-                            offered.as_ref().and_then(|offered| {
-                                offered
-                                    .iter()
-                                    .find(|choice| choice.id == scope)
-                                    .map(|choice| choice.product)
-                            })
+        chip(name, shown).on_press(move || {
+            let settings = saved.get_untracked();
+            let mut products = settings.products();
+            if products.contains(&product) {
+                products.retain(|&p| p != product);
+            } else {
+                products.push(product);
+            }
+            let mut next = settings.with_products(products.clone());
+            // A scope of a product no longer shown goes back to every
+            // exchange.
+            let hidden = settings.scope().is_some_and(|scope| {
+                screener
+                    .offered
+                    .with_untracked(|offered| {
+                        offered.as_ref().and_then(|offered| {
+                            offered
+                                .iter()
+                                .find(|choice| choice.id == scope)
+                                .map(|choice| choice.product)
                         })
-                        .is_some_and(|scope: Product| !products.contains(&scope))
-                });
-                if hidden {
-                    next = next.with_scope(None);
-                }
-                // The default sort depends on the products shown.
-                screener.sort.set(None);
-                tab.save(&next);
-            })
+                    })
+                    .is_some_and(|scope: Product| !products.contains(&scope))
+            });
+            if hidden {
+                next = next.with_scope(None);
+            }
+            // The default sort depends on the products shown.
+            screener.sort.set(None);
+            tab.save(&next);
+        })
     });
     ui::label_column_row("Products").children(chips)
 }

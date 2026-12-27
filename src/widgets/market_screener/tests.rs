@@ -6,13 +6,16 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use nsh_core::prelude::*;
-use nsh_testing::{DragOptions, Headless, StubReply, StubResponse, StubRoute};
+use nsh_core::{element::Root, prelude::*};
+use nsh_testing::{DragOptions, Headless, StubNetwork, StubReply, StubResponse, StubRoute};
 use serde_json::json;
 
 use super::ScreenerSettings;
 use crate::{
-    data::ferris::universe::testing::{capabilities, priced, reply, traded},
+    data::ferris::{
+        AssetClass,
+        universe::testing::{capabilities, priced, reply, traded},
+    },
     layout,
     shell::clock::Clock,
     storage::StoredWorkspace,
@@ -20,7 +23,7 @@ use crate::{
         WidgetKind,
         common::{
             choice::Choice,
-            ferris_bench::{FERRIS, answer, services, start_manual},
+            ferris_bench::{self, FERRIS, Routes, answer, services, start_manual, workspace_of},
         },
         picker::Picker,
     },
@@ -72,6 +75,13 @@ fn mark(answer: usize) -> String {
 }
 
 fn start() -> (Headless, Arc<Bybit>) {
+    let (mut app, bybit, _) = start_at(nsh_testing::windowed_root::<Pages>(), Vec::new());
+    app.wait_for(&mark(1)).expect("the first statistics");
+    (app, bybit)
+}
+
+/// The app at `root` over the statistics of a [`Bybit`], and `routes`.
+fn start_at(root: Root, routes: Routes) -> (Headless, Arc<Bybit>, Arc<StubNetwork>) {
     let bybit = Arc::new(Bybit {
         asked: AtomicUsize::new(0),
         down: AtomicBool::new(false),
@@ -106,21 +116,39 @@ fn start() -> (Headless, Arc<Bybit>) {
             );
         }
     };
-    let (mut app, _) = start_manual(
-        nsh_testing::windowed_root::<Pages>(),
-        vec![
-            (
-                format!("GET {FERRIS}/v1/capabilities"),
-                StubRoute::Response(discovered),
-            ),
-            (
-                format!("POST {FERRIS}/v1/fetchMarketStats"),
-                StubRoute::Handler(Arc::new(stats)),
-            ),
-        ],
-    );
-    app.wait_for(&mark(1)).expect("the first statistics");
-    (app, bybit)
+    let mut all = routes;
+    all.extend([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Response(discovered),
+        ),
+        (
+            format!("POST {FERRIS}/v1/fetchMarketStats"),
+            StubRoute::Handler(Arc::new(stats)),
+        ),
+    ]);
+    let (app, network) = start_manual(root, all);
+    (app, bybit, network)
+}
+
+/// A screener with its settings saved as `saved`.
+fn saved_as(saved: serde_json::Value) -> impl IntoElement {
+    let kind = WidgetKind::from_id("market-screener").expect("the screener is registered");
+    workspace_of(kind, Some(saved))
+}
+
+/// A screener of stocks, with what they moved since New York closed.
+#[component]
+fn Stocks() -> impl IntoElement {
+    saved_as(json!({
+        "columns": ["markPrice", "sinceUsClose", "class"], "classes": ["stock"],
+    }))
+}
+
+/// A screener of the mark prices alone.
+#[component]
+fn Marks() -> impl IntoElement {
+    saved_as(json!({ "columns": ["markPrice"] }))
 }
 
 /// Everything sent to be drawn from now on, as text.
@@ -186,6 +214,99 @@ fn prices_that_went_stale_while_a_screener_was_hidden_say_so_when_it_shows() {
     );
 }
 
+#[test]
+fn classes_are_saved_and_read_leniently() {
+    let read = |saved: serde_json::Value| ScreenerSettings::from(saved);
+    let all = read(json!({}));
+    assert_eq!(all.classes(), None);
+    let but_crypto = all.with_class_toggled(AssetClass::Crypto);
+    let saved = json!({
+        "classes": ["stock", "index", "commodity", "fx", "preIpo", "rates"],
+    });
+    assert_eq!(serde_json::to_value(&but_crypto).unwrap(), saved);
+    assert_eq!(read(saved), but_crypto);
+    assert_eq!(but_crypto.with_class_toggled(AssetClass::Crypto), all);
+    // None at all is a choice; one that names nothing known is not.
+    assert_eq!(read(json!({ "classes": [] })).classes(), Some(&[][..]));
+    assert_eq!(read(json!({ "classes": ["meme", 1] })), all);
+    assert_eq!(read(json!({ "classes": "stock" })), all);
+}
+
+#[test]
+fn the_us_close_is_asked_for_while_its_column_shows_and_an_old_server_says_so() {
+    const TOO_OLD: &str = "The server is too old to say what markets are of, so every one is \
+                           hidden while any class is.";
+    let (mut app, _, network) = start_at(nsh_testing::windowed_root::<Stocks>(), Vec::new());
+    // Nothing says what the market is of, nor what it was worth.
+    app.wait_for(TOO_OLD).unwrap();
+    app.wait_for("No markets of the classes selected in settings.")
+        .unwrap();
+    app.wait_until("the close", Duration::from_secs(5), |_| {
+        closes_asked(&network) == 1
+    })
+    .unwrap();
+
+    // The column hidden, and then shown, in a screener that never had it.
+    let close = json!({
+        "closedAt": 1.0, "nextCloseAt": null, "columns": ["marketId", "price"],
+        "prices": [["BTC-USDT", 3500.625]],
+    });
+    let route = StubRoute::Handler(Arc::new(move |_, to| answer(to, 200, &close)));
+    let routes = vec![(format!("GET {FERRIS}/v1/us-close*"), route)];
+    let (mut app, _, network) = start_at(nsh_testing::windowed_root::<Marks>(), routes);
+    app.wait_for("BTC/USDT").unwrap();
+    app.run_for(Duration::from_millis(500)).unwrap();
+    assert_eq!(closes_asked(&network), 0);
+    app.press("Widget settings").unwrap();
+    app.press("label:Since US close").unwrap();
+    app.wait_until("the move", Duration::from_secs(5), |screen| {
+        let texts = screen.texts();
+        texts.iter().any(|text| text.starts_with("+100.0"))
+    })
+    .unwrap();
+    assert_eq!(closes_asked(&network), 1);
+    // A class turned off hides the market of no known class.
+    app.press("label:Show Crypto").unwrap();
+    app.wait_for(TOO_OLD).unwrap();
+    assert!(!app.shows("BTC/USDT"));
+}
+
+#[test]
+fn the_recorded_markets_are_asked_for_while_their_column_shows() {
+    let recorded = json!({
+        "recordedAt": 1.0, "stale": false,
+        "columns": ["exchange", "marketId", "oiUsd", "bids1pctUsd", "asks1pctUsd",
+                    "depthComplete"],
+        "rows": [["bybit", "BTC-USDT", 3.8e9, 1e8, 2e8, true]],
+    });
+    let route = StubRoute::Handler(Arc::new(move |_, to| answer(to, 200, &recorded)));
+    let routes = vec![(format!("GET {FERRIS}/v1/recorder/markets*"), route)];
+    let (mut app, _, network) = start_at(nsh_testing::windowed_root::<Marks>(), routes);
+    let asked = || times_asked(&network, "/v1/recorder/markets?exchange=bybit");
+    app.wait_for("BTC/USDT").unwrap();
+    app.run_for(Duration::from_millis(500)).unwrap();
+    assert_eq!(asked(), 0);
+    app.press("Widget settings").unwrap();
+    app.press("label:OI / Depth").unwrap();
+    app.wait_for("38×").unwrap();
+    assert_eq!(asked(), 1);
+    // Hidden again, it is asked for no more.
+    app.press("label:OI / Depth").unwrap();
+    app.run_for(Duration::from_secs(180)).unwrap();
+    assert_eq!(asked(), 1);
+}
+
+/// How often the close was asked for.
+fn closes_asked(network: &StubNetwork) -> usize {
+    times_asked(network, "/v1/us-close?exchange=bybit")
+}
+
+/// How often `path` was asked for.
+fn times_asked(network: &StubNetwork, path: &str) -> usize {
+    let asked = ferris_bench::asked(network);
+    asked.iter().filter(|asked| *asked == path).count()
+}
+
 /// The titles shown, from left to right.
 fn titles(app: &Headless) -> Vec<String> {
     let mut titles: Vec<(f32, String)> =
@@ -244,7 +365,16 @@ fn saved_columns_open_as_they_were() {
         "columnWidths": { "symbol": 180 },
     });
     let settings = ScreenerSettings::from(saved.clone());
-    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
+    // The columns that came since take their place among those saved.
+    let mut kept = serde_json::to_value(&settings).unwrap();
+    let order = kept["columnOrder"].as_array_mut().unwrap();
+    assert_eq!(order[4], "class");
+    order.retain(|id| {
+        !["class", "sinceUsClose", "oiDepth"]
+            .iter()
+            .any(|new| id == new)
+    });
+    assert_eq!(kept, saved);
     let shown: Vec<&str> = settings.visible().into_iter().map(Choice::id).collect();
     let order = [
         "symbol",

@@ -80,6 +80,23 @@ fn searching_narrows_the_widgets_and_enter_picks_the_first() {
     );
     assert!(!app.shows("No widgets match."));
 
+    // What only a description says is found too, after the titles.
+    let kinds = |query: &str| -> Vec<&str> {
+        let kinds = matching(None, query).into_iter();
+        kinds.map(WidgetKind::title).collect()
+    };
+    assert!(kinds("hashrate").contains(&"Bitcoin Mining"));
+    assert!(kinds("stocks").contains(&"Market Screener"));
+    let mining = kinds("mining");
+    let titled = mining.iter().filter(|title| title.contains("Mining"));
+    assert_eq!(
+        mining
+            .iter()
+            .position(|t| !t.contains("Mining"))
+            .unwrap_or(mining.len()),
+        titled.count()
+    );
+
     app.clear("id:widget-picker-search").unwrap();
     app.type_text("id:widget-picker-search", "zzz").unwrap();
     app.wait_for("No widgets match.").unwrap();

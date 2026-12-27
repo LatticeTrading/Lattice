@@ -49,6 +49,9 @@
 //! - Price pairs ([`price_pair`]): two markets' mid prices sampled
 //!   together from their books, one history shared by every widget
 //!   charting the pair ([`Ferris::price_pair`]).
+//! - New York's close ([`us_close`]): the mark price of each of an
+//!   exchange's markets when the stock exchanges there last closed
+//!   ([`Ferris::us_close_query`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list and one
 //!   protocol's TVL now, by chain and over time, each a shared query
@@ -106,6 +109,7 @@ mod reply;
 pub mod sectors;
 pub mod trades;
 pub mod universe;
+pub mod us_close;
 mod venues;
 
 use std::{fmt, rc::Rc, sync::Arc, time::Duration};
@@ -128,7 +132,9 @@ pub use liquidations::{
 };
 pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Metric, Past};
-pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
+pub use market_stats::{
+    AssetClass, Filed, MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes,
+};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};
 pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
