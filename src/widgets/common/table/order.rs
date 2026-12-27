@@ -22,7 +22,11 @@ pub(crate) trait Rows: 'static {
 
 /// `a` against `b` as `compare` orders what each has; one with nothing
 /// comes last, whichever way `compare` runs.
-fn lacking_last<T>(a: Option<T>, b: Option<T>, compare: impl FnOnce(T, T) -> Ordering) -> Ordering {
+pub(crate) fn lacking_last<T>(
+    a: Option<T>,
+    b: Option<T>,
+    compare: impl FnOnce(T, T) -> Ordering,
+) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => compare(a, b),
         (Some(_), None) => Ordering::Less,

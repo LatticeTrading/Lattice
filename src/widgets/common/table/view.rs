@@ -80,6 +80,8 @@ pub(crate) enum Extra<R> {
     /// What the cell says of its row on hover: how the figure came to be, or
     /// why there is none.
     Says(Box<dyn Fn(&R) -> String>),
+    /// What stands before its text, and what the cell says on hover.
+    LeadSays(View, Box<dyn Fn(&R) -> String>),
     /// A press on the cell does something of its own, which goes before what
     /// one on its row does; and what the cell says on hover.
     Press(RowPress<R>, Box<dyn Fn(&R) -> String>),
@@ -609,6 +611,18 @@ where
             let cell = view().flex_row().items_center().child(lead);
             placed(cell, column, name_width, last)
                 .child(figure.h_full().flex_1().min_w(px(0.0)))
+                .into_element()
+        }
+        Extra::LeadSays(lead, says) => {
+            let cell = view().flex_row().items_center().child(lead);
+            placed(cell, column, name_width, last)
+                .child(figure.h_full().flex_1().min_w(px(0.0)).truncate())
+                .tooltip(ui::hint(move || {
+                    table.with(|table| {
+                        let listed = table.0.row(at.index());
+                        listed.map_or_else(String::new, |listed| says(listed.row))
+                    })
+                }))
                 .into_element()
         }
         Extra::Says(says) => placed(figure, column, name_width, last)
