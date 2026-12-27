@@ -1,5 +1,14 @@
-Live order books are back on Hyperliquid and Aster.
+Where positions get liquidated, what the big wallets are doing, options, and the data behind the prices.
 
-- Order Book, Depth Chart and Book Imbalance: Hyperliquid's books stayed empty, and Aster's stood still as if they were live. Both move again, 20 levels a side for now
-- Book Imbalance shows Apex again
-- A market whose live book cannot be had now says so, where it could show an old copy before
+- Liquidation Map: where the longs and shorts on Hyperliquid, Lighter and Jupiter would be liquidated. Pin a price to see what is forced out on the way there and how far the book gives way. Large Positions and Running TWAPs show who holds, who just changed and who is at work
+- Wallets: names instead of addresses, and a card on every one of them. Anyone's open orders, a notice when a wallet you follow trades, the best traders and vaults, accounts on GMX and Phoenix, and your own account against BTC
+- Options: the chains of Deribit, Binance and Bybit, open interest by strike with max pain, volatility by expiry and strike, and the expected move on the chart
+- Charts: a second symbol, ratios and spreads, many more indicators, key levels and sessions, marks for economic events, and panes for open interest, funding, premium, long/short ratios and liquidations
+- Funding: the Arb Finder counts fees and slippage, shows what was really paid over 7 and 30 days, and finds spot against perpetual too. New are a funding heatmap and Yields beside funding
+- Data Chart: stablecoins, protocol revenue, CME positions, Bitcoin's holder cost, exchange flows, the Coinbase and Korea premiums, treasury companies and much more, beside any price
+- Events, Outcome Markets, Yield Curve, Macro Strip and Futures Curve: what is coming, what it is given for odds, and which exchange has halted something
+- Market Totals, Unusual Activity, Correlation Finder, sectors in the Market Heatmap, and the positioning of all markets at a glance
+- Hyperliquid's books reach 2% from the price in Book Imbalance, Order Book and Depth Chart
+- Market Data shows a contract's leverage tiers, and the Trade Panel the liquidation price before you order
+- A press on a market in any list sends it to the widgets of its color
+- Open interest is counted once on every exchange. Hyperliquid and some others count both sides of a contract, so their figures are about half of what they were
