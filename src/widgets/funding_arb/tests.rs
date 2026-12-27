@@ -1672,6 +1672,86 @@ fn a_book_is_as_old_as_ferris_read_it_however_new_the_reply() {
     );
 }
 
+/// `exchange`'s reply about one market whose book it did not wait for.
+fn late_reply(exchange: &str) -> Value {
+    json!({
+        "sizesUsd": [1000, 5000, 10000, 25000, 50000, 100000],
+        "markets": [{
+            "exchange": exchange, "mid": null, "buyBps": null, "sellBps": null,
+            "fetchedAt": null, "stale": false, "error": "Order book did not arrive in time",
+        }],
+    })
+}
+
+#[test]
+fn a_book_that_came_late_is_asked_for_again_soon_and_is_no_missing_one() {
+    let now = 1_800_000_000_000.0;
+    let after = |seconds: f64| now + seconds * 1_000.0;
+    let market = [Wanted {
+        exchange: "lighterxyz".to_owned(),
+        market_id: "ETH".to_owned(),
+    }];
+    let target = [crate::data::ferris::RestTarget {
+        exchange: "lighterxyz".to_owned(),
+        symbol: "ETH/USDC".to_owned(),
+        params: serde_json::Map::new(),
+    }];
+    let late = impact::read(&late_reply("lighterxyz"), &target).unwrap();
+    let mut books = Books::default();
+    let slip = |books: &Books, now| books.slip("lighterxyz", "ETH", 10_000, true, now);
+    books.take_in(&market, &late, now, now);
+    assert_eq!(slip(&books, now), Slip::Loading);
+    assert_eq!(
+        books.slip("lighterxyz", "ETH", 10_000, false, now),
+        Slip::Unread
+    );
+    assert!(books.due(&market, after(9.0)).is_empty());
+    assert_eq!(books.due(&market, after(10.0)), market);
+
+    // It comes, and is good for as long as any.
+    let mut came = books.clone();
+    let reply = stub_impact(["lighterxyz"].into_iter(), after(10.0));
+    let read = impact::read(&reply, &target).unwrap();
+    came.take_in(&market, &read, after(10.0), after(10.0));
+    assert_eq!(slip(&came, after(11.0)), slips(2.0));
+    assert!(came.due(&market, after(129.0)).is_empty());
+    // One late later on leaves it be, and is asked for again soon.
+    came.take_in(&market, &late, after(131.0), after(131.0));
+    assert_eq!(slip(&came, after(131.0)), slips(2.0));
+    assert_eq!(came.due(&market, after(141.0)), market);
+
+    // One that never comes is said to be missing after a while, and is no
+    // longer asked for so often.
+    for at in [10.0, 60.0, 119.0] {
+        books.take_in(&market, &late, after(at), after(at));
+        assert_eq!(slip(&books, after(at)), Slip::Loading);
+    }
+    books.take_in(&market, &late, after(130.0), after(130.0));
+    assert!(matches!(slip(&books, after(130.0)), Slip::NoBook(why) if why.contains("in time")));
+    assert!(books.due(&market, after(200.0)).is_empty());
+    assert_eq!(books.due(&market, after(250.0)), market);
+}
+
+#[test]
+fn an_exchange_that_fails_keeps_no_other_from_being_asked() {
+    let now = 1_800_000_000_000.0;
+    let wanted = ["bybit", "lighterxyz"].map(|exchange| Wanted {
+        exchange: exchange.to_owned(),
+        market_id: "ETH".to_owned(),
+    });
+    let mut books = Books::default();
+    books.fail("lighterxyz", &ApiError::network("offline"), now);
+    assert_eq!(books.due(&wanted, now), wanted[..1]);
+    assert_eq!(books.slip("bybit", "ETH", 10_000, true, now), Slip::Loading);
+    assert_eq!(
+        books.slip("lighterxyz", "ETH", 10_000, true, now),
+        Slip::Unread
+    );
+    // A server without the route has it for nobody.
+    books.fail("bybit", &ApiError::api(Some(404), "HTTP_ERROR", ""), now);
+    assert!(books.due(&wanted, now + 60_000.0).is_empty());
+}
+
 #[test]
 fn a_volume_said_in_coins_counts_at_the_markets_price() {
     let now = 1_800_000_000_000.0;
@@ -1732,7 +1812,11 @@ fn a_server_from_before_costs_is_said_plainly_and_nothing_reads_as_free() {
     // route leaves them alone, and is not asked again for a while.
     let own = settings.clone().with_own_fee_bps(20);
     let mut books = Books::default();
-    books.fail(&ApiError::api(Some(404), "HTTP_ERROR", "HTTP 404"), now);
+    books.fail(
+        "bybit",
+        &ApiError::api(Some(404), "HTTP_ERROR", "HTTP 404"),
+        now,
+    );
     let (board, wanted) = board_over(&fresh, now, &own, &unsaid, &books);
     assert_eq!(cost_text(&board.rows[0].cost), "20.0+");
     assert_eq!(net_text(board.rows[0].net), "≤ +30.42%");
@@ -1744,7 +1828,7 @@ fn a_server_from_before_costs_is_said_plainly_and_nothing_reads_as_free() {
     assert!(books.due(&wanted, now + 60_000.0).is_empty());
     assert_eq!(books.due(&wanted, now + 601_000.0), wanted);
     // Any other failure is asked again soon, and says what it was.
-    books.fail(&ApiError::network("offline"), now);
+    books.fail("bybit", &ApiError::network("offline"), now);
     let (board, _) = board_over(&fresh, now, &own, &unsaid, &books);
     assert!(board.messages[0].contains("offline"));
     assert_eq!(books.due(&wanted, now + 31_000.0), wanted);
@@ -1988,19 +2072,24 @@ fn the_table_shows_the_best_pair_of_each_asset_and_follows_its_settings() {
         })
         .collect();
     assert!(!polled.is_empty());
-    // The two legs' books are asked for once, as a book is asked for.
-    let measured: Vec<Value> = network
+    // Each exchange is asked for its leg's book once, as a book is asked for.
+    let mut measured: Vec<String> = network
         .requests()
         .iter()
         .filter(|request| request.url.ends_with("/v1/fetchImpact"))
-        .map(trade_bench::body_of)
+        .map(|request| trade_bench::body_of(request).to_string())
         .collect();
+    measured.sort();
+    let of = |exchange: &str, symbol: &str, params: Value| {
+        let market = json!({ "exchange": exchange, "symbol": symbol, "params": params });
+        json!({ "markets": [market] }).to_string()
+    };
     assert_eq!(
         measured,
-        [json!({ "markets": [
-            { "exchange": "bybit", "symbol": "ETH/USDT:USDT", "params": { "category": "linear" } },
-            { "exchange": "hyperliquid", "symbol": "ETH/USDC:USDC", "params": {} },
-        ] })]
+        [
+            of("bybit", "ETH/USDT:USDT", json!({ "category": "linear" })),
+            of("hyperliquid", "ETH/USDC:USDC", json!({})),
+        ]
     );
     assert!(polled.iter().all(|body| {
         body["fields"] == json!(["funding", "markPrice", "volume24h"])
@@ -2261,15 +2350,16 @@ fn a_finder_hidden_while_books_are_read_asks_for_no_more() {
     app.press("id:pane-tab-1-1").unwrap();
     app.wait_for("20.0 …").unwrap();
     app.run_for(Duration::from_secs(1)).unwrap();
+    // One of each exchange.
     let asked = || ferris_bench::asked_times(&network, "/v1/fetchImpact");
-    assert_eq!(asked(), 1);
+    assert_eq!(asked(), 2);
     app.press("id:pane-tab-1-2").unwrap();
     app.run_for(Duration::from_secs(600)).unwrap();
-    assert_eq!(asked(), 1);
+    assert_eq!(asked(), 2);
     // Shown again, it asks at once.
     app.press("id:pane-tab-1-1").unwrap();
     app.run_for(Duration::from_secs(6)).unwrap();
-    assert_eq!(asked(), 2);
+    assert_eq!(asked(), 4);
 }
 
 /// The finder with ETH picked.
@@ -2499,4 +2589,50 @@ fn spot_on_hyperliquid_is_priced_by_its_own_mids() {
     assert!(matches(&app, "label:Long Hyperliquid HYPE/USDC"));
     // The strip names the two markets as the directory lists them.
     assert!(app.shows("PERP USDC-M"));
+}
+
+/// The finder alone.
+#[component]
+fn Alone() -> impl IntoElement {
+    ferris_bench::workspace_of(WidgetKind::FundingArb, None)
+}
+
+#[test]
+fn a_slow_exchange_holds_up_no_other_and_its_late_book_comes() {
+    let capabilities = stub_capabilities();
+    let late = AtomicBool::new(true);
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/fetchImpact"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply| {
+                let body = trade_bench::body_of(&request);
+                let slow = body["markets"][0]["exchange"] == "hyperliquid";
+                if slow && late.swap(false, Ordering::Relaxed) {
+                    return ferris_bench::answer(reply, 200, &late_reply("hyperliquid"));
+                }
+                stub_ferris(request, reply);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ];
+    let (mut app, network) =
+        ferris_bench::start_manual(nsh_testing::windowed_root::<Alone>(), routes);
+    app.wait_for("20.0 …").unwrap();
+    app.run_for(Duration::from_secs(4)).unwrap();
+    let asked = || ferris_bench::asked_times(&network, "/v1/fetchImpact");
+    assert_eq!(asked(), 2);
+    assert!(app.shows("20.0 …"));
+    app.run_for(Duration::from_secs(16)).unwrap();
+    assert!(app.shows("24.0"));
+    // The late one again, and not the one that came.
+    assert_eq!(asked(), 3);
 }

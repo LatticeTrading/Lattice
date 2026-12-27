@@ -891,7 +891,7 @@ pub(super) fn board_of(
             let error = snap.error.as_ref()?;
             Some(format!("{}: {}", snap.label, error.message))
         })
-        .chain(unsaid(&quotes, terms, costs))
+        .chain(unsaid(&quotes, terms, costs, &wanted))
         .collect();
     let board = Board {
         rows: ranked.iter().map(Ranked::keep).collect(),
@@ -910,9 +910,14 @@ pub(super) fn board_of(
     (board, wanted)
 }
 
-/// What the server does not say of the costs of `quotes`' pairs: a line
-/// each.
-fn unsaid(quotes: &[Quote<'_>], terms: &Terms, costs: &Costs<'_>) -> Vec<String> {
+/// What the server does not say of the costs of `quotes`' pairs, the books of
+/// the markets `wanted` among them: a line each.
+fn unsaid(
+    quotes: &[Quote<'_>],
+    terms: &Terms,
+    costs: &Costs<'_>,
+    wanted: &[Wanted],
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut listed = quotes
         .iter()
@@ -929,14 +934,32 @@ fn unsaid(quotes: &[Quote<'_>], terms: &Terms, costs: &Costs<'_>) -> Vec<String>
                 .to_owned(),
         );
     }
-    match costs.books.trouble() {
-        Some(Trouble::Unserved) => lines.push(
-            "Lattice's backend cannot measure slippage yet: costs are fees alone (+).".to_owned(),
-        ),
-        Some(Trouble::Failed(error)) => lines.push(format!(
-            "Could not read the order books ({error}): costs marked + are fees alone."
-        )),
-        None => {}
+    let mut failed: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (exchange, trouble) in costs.books.troubles() {
+        match trouble {
+            Trouble::Unserved => {
+                lines.push(
+                    "Lattice's backend cannot measure slippage yet: costs are fees alone (+)."
+                        .to_owned(),
+                );
+                return lines;
+            }
+            // One nothing is asked of any more is no trouble.
+            Trouble::Failed(_) if !wanted.iter().any(|market| market.exchange == exchange) => {}
+            Trouble::Failed(error) => {
+                let name = exchanges::display_name(exchange);
+                match failed.iter_mut().find(|(why, _)| why == error) {
+                    Some((_, names)) => names.push(name),
+                    None => failed.push((error, vec![name])),
+                }
+            }
+        }
+    }
+    for (error, names) in failed {
+        lines.push(format!(
+            "Could not read the order books of {} ({error}): costs marked + are fees alone.",
+            names.join(", ")
+        ));
     }
     lines
 }

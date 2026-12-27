@@ -10,6 +10,10 @@
 //!   that is an answer ([`Depth::TooThin`]). A book that could not be read is
 //!   another ([`Depth::Unknown`]), and so is anything the reply says that is
 //!   no cost: what is not known never reads as free.
+//! - A venue whose books take long (Lighter's, up to 25 seconds the first
+//!   time) holds up the whole reply, so a request is best of one exchange. A
+//!   market it did not wait for says so ([`Impact::late`]), and the next
+//!   request has it.
 //! - A size between two of the reply's costs what the next larger one does.
 
 use std::time::Duration;
@@ -26,6 +30,11 @@ pub const REFRESH: Duration = Duration::from_secs(120);
 /// How long a request may take: Ferris reads a book of every market it does
 /// not have, three of some.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a reply is shared: a market that came late is asked for again
+/// long before [`REFRESH`], which Ferris answers the rest of from memory.
+const SHARED: Duration = Duration::from_secs(5);
+/// What Ferris says of a book it did not wait for any longer.
+const LATE: &str = "Order book did not arrive in time";
 
 /// What a market's book says of an order of one size.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +58,8 @@ pub struct Impact {
     pub stale: bool,
     /// When Ferris read the book (Unix milliseconds), when it says.
     pub fetched_at_ms: Option<f64>,
+    /// The book had not come when Ferris answered: it will have it soon.
+    pub late: bool,
 }
 
 impl Impact {
@@ -83,6 +94,7 @@ impl Impact {
                 .unwrap_or_else(|| "order book unavailable".to_owned())),
         };
         Self {
+            late: depths.as_ref().is_err_and(|why| why == LATE),
             depths,
             stale: reply::stale(answer),
             fetched_at_ms: reply::number(answer, "fetchedAt"),
@@ -145,6 +157,14 @@ impl Ferris {
                 }))
                 .collect::<Vec<_>>(),
         });
+        let mut exchanges = markets.iter().map(|market| market.exchange.as_str());
+        let first = exchanges.next().unwrap_or_default();
+        // One exchange's, or nobody's.
+        let exchange = if exchanges.all(|exchange| exchange == first) {
+            first.to_owned()
+        } else {
+            String::new()
+        };
         let name = match markets.as_slice() {
             [one] => one.symbol.clone(),
             several => format!("{} markets", several.len()),
@@ -157,8 +177,9 @@ impl Ferris {
             REFRESH,
             move |payload: Value| read(&payload, &markets),
         )
+        .fresh_for(SHARED)
         .subject(Subject {
-            exchange: String::new(),
+            exchange,
             name,
             detail: "Slippage by order size".to_owned(),
         })
@@ -254,6 +275,19 @@ mod tests {
             let depth = of(damaged.clone(), good.clone());
             assert!(matches!(depth, Depth::Unknown(_)), "{damaged}: {depth:?}");
         }
+    }
+
+    #[test]
+    fn a_book_that_came_late_is_told_from_one_that_is_not_there() {
+        let mut reply = example();
+        reply["markets"][1]["error"] = json!("Order book did not arrive in time");
+        let late: Vec<bool> = read(&reply, &asked())
+            .unwrap()
+            .iter()
+            .map(|impact| impact.late)
+            .collect();
+        assert_eq!(late, [false, true]);
+        assert!(!read(&example(), &asked()).unwrap()[1].late);
     }
 
     #[test]
