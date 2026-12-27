@@ -14,11 +14,14 @@
 //!   ([`super::Kind::colored`]).
 //! - Placement: a compact select of where it is drawn ([`Placement`]):
 //!   over the bars, or in a pane of its own below them.
+//! - Order, while another is drawn where it is: Up and Down change its place
+//!   with the one before or after it, which moves its pane or its row, and
+//!   the panel with them ([`Opened`]).
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{COLORS, Indicator, Input, Pick, Placement, change};
+use super::{COLORS, Indicator, Input, Pick, Placement, beside, change, placed, shift};
 use crate::{
     link::LinkColor,
     shell::clock::{self, Clock},
@@ -29,18 +32,47 @@ use crate::{
 
 /// The panel's width.
 const PANEL_WIDTH: Points = px(240.0);
+/// The width of Up and Down together: a compact select's.
+const ORDER: f32 = 90.0;
+
+/// The indicator of a chart's view whose settings panel is open, by its
+/// number.
+#[derive(Clone, Copy)]
+pub(crate) struct Opened(Signal<Option<usize>>);
+
+impl Opened {
+    /// None, under the view's owner.
+    pub fn new() -> Self {
+        Self(signal(None))
+    }
+
+    /// Whether it is that of the indicator `at` (tracked).
+    pub fn is(self, at: usize) -> bool {
+        self.0.get() == Some(at)
+    }
+
+    pub fn toggle(self, at: usize) {
+        self.0
+            .update(|open| *open = (*open != Some(at)).then_some(at));
+    }
+
+    pub fn close(self) {
+        self.0.set(None);
+    }
+}
 
 /// The settings panel of the indicator `at` of the chart in `tab`, below
 /// `anchor` (its row's gear); none once the chart has no such indicator.
-/// Its close button and Escape call `on_close`, as picking its anchor on
-/// the chart (`pick`) does.
+/// Its close button and Escape close it (`opened`), as picking its anchor
+/// on the chart (`pick`) does.
 pub(super) fn panel(
     tab: &TabContext<ChartSettings>,
     at: usize,
     pick: Pick,
+    opened: Opened,
     anchor: &ElementRef,
-    on_close: impl Fn() + Clone + 'static,
 ) -> Option<Overlay> {
+    let on_close = move || opened.close();
     let saved = tab.settings;
     let kind =
         saved.with_untracked(|settings| settings.indicators().get(at).map(Indicator::kind))?;
@@ -50,12 +82,10 @@ pub(super) fn panel(
         .flex_col()
         .py(px(4.0))
         .children(inputs.map(|(number, input)| input_row(tab.clone(), at, number, *input)))
-        .children(
-            kind.anchored()
-                .then(|| anchor_row(tab, at, pick, on_close.clone())),
-        )
+        .children(kind.anchored().then(|| anchor_row(tab, at, pick, on_close)))
         .children(kind.colored().then(|| color_row(tab.clone(), at)))
-        .child(placement_row(tab.clone(), at));
+        .child(placement_row(tab.clone(), at))
+        .child(order_row(tab, at, opened));
     Some(ui::settings_panel(
         anchor,
         Side::Left,
@@ -224,4 +254,51 @@ fn placement_row(tab: TabContext<ChartSettings>, at: usize) -> View {
         "Placement",
     );
     ui::label_edge_row("Placement").child(select)
+}
+
+/// "Order": where the indicator `at` is among those drawn where it is;
+/// nothing while it is the only one. The panel goes with it (`opened`).
+fn order_row(tab: &TabContext<ChartSettings>, at: usize, opened: Opened) -> View {
+    let saved = tab.settings;
+    let way = |up: bool, says: &'static str| {
+        let tab = tab.clone();
+        let there = computed(move || {
+            saved.with(|settings| beside(settings.indicators(), at, up).is_some())
+        });
+        ui::button(says, Tone::Normal)
+            .flex_1()
+            .justify_center()
+            .px(px(0.0))
+            .label(format!("Move {}", says.to_lowercase()))
+            .test_id(&format!("chart-indicator-{}", says.to_lowercase()))
+            .disabled(move || !there.get())
+            .on_press(move || {
+                batch(|| {
+                    if let Some(to) = shift(&tab, at, up) {
+                        opened.0.set(Some(to));
+                    }
+                });
+            })
+    };
+    let alone = move || {
+        saved.with(|settings| {
+            let listed = settings.indicators();
+            let placement = listed.get(at).map(Indicator::placement);
+            placement.is_none_or(|placement| placed(listed, placement).len() < 2)
+        })
+    };
+    ui::label_edge_row("Order")
+        .style_when(alone, |s| s.hidden())
+        .child(
+            view()
+                .w(px(ORDER))
+                .h(px(24.0))
+                .flex_none()
+                .flex_row()
+                .bg(theme::SURFACE)
+                .border_1()
+                .border_color(theme::BORDER)
+                .child(way(true, "Up"))
+                .child(way(false, "Down").border_l_1().border_color(theme::BORDER)),
+        )
 }

@@ -54,6 +54,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     // the drawing tools do.
     let picker = indicators::Picker::new(session, tab, editor.clone());
     let pick = picker.pick();
+    let opened = indicators::Opened::new();
     let title = computed(move || saved.with(heading));
     // How far under the header the indicators' rows reach.
     let legend =
@@ -127,8 +128,8 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
             ),
         )
         .child(not_live(status))
-        .child(indicators::legend(session, tab, pick))
-        .child(indicators::pane_legends(session, tab, pick))
+        .child(indicators::legend(session, tab, pick, opened))
+        .child(indicators::pane_legends(session, tab, pick, opened))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
         .child(indicators::badge(tab, pick, move || lefts.get()[1]))
         .child(fast::badge(tab, move || lefts.get()[2]))
