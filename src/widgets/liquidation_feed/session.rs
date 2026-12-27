@@ -1,6 +1,7 @@
 //! The Liquidation Feed's session ([`Liquidations`]): what it watches, as
 //! its settings and the capabilities say ([`plan`]), one lease per source
-//! of that, the liquidations those brought ([`Kept`]), and what its view
+//! of that, the liquidations those brought ([`Kept`]) and what was recorded
+//! before them ([`super::recorded`]), and what its view
 //! shows of them (the widget's data, described in the parent module).
 
 use std::{
@@ -11,15 +12,18 @@ use std::{
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::settings::{LiquidationFeedSettings, Window};
+use super::{
+    recorded::{Known, Recording, Scopes, pursue},
+    settings::{LiquidationFeedSettings, Window},
+};
 use crate::{
     data::{
         SessionScope,
         ferris::{
-            AmountUnit, Capabilities, Ferris, Forced, LiquidationFeed, LiquidationRow,
+            AmountUnit, Began, Capabilities, Ferris, Forced, LiquidationFeed, LiquidationRow,
             LiquidationSource, MarketKey, MarketSelection, PositionSide, PriceKind, Side,
         },
-        markets::{Finder, Found},
+        markets::{Finder, Found, MarketId},
         net::QueryState,
     },
     exchanges,
@@ -29,9 +33,9 @@ use crate::{
 /// The liquidations the list shows, at most.
 pub(super) const MAX_SHOWN: usize = 200;
 /// The liquidations a session keeps, at most: the oldest go first, and the
-/// totals of a window that reaches further back than the oldest kept count
-/// short.
-pub(super) const MAX_KEPT: usize = 5_000;
+/// totals of a window that reaches further back than the oldest kept say
+/// since when they are.
+pub(super) const MAX_KEPT: usize = 20_000;
 /// The markets a feed gives a subscription of their own, at most: a
 /// connection to the backend allows 200 between every widget of the app,
 /// and a market of an exchange without one stream for all of them takes
@@ -99,7 +103,7 @@ impl Filter {
 
     /// Whether it counts a row of the market the catalog knows as
     /// `market_id` and its venue as `native`.
-    fn admits(&self, market_id: Option<&str>, native: &str) -> bool {
+    pub(super) fn admits(&self, market_id: Option<&str>, native: &str) -> bool {
         match self {
             Self::All => true,
             Self::Market { id: Some(id), .. } => market_id == Some(&**id),
@@ -156,6 +160,8 @@ pub(super) struct Lease {
     exchange: Rc<str>,
     /// The market, for a market's own lease.
     market: Option<Rc<MarketSelection>>,
+    /// Its exchange is recorded: what was before the lease can be asked for.
+    recorded: bool,
 }
 
 /// How an exchange's liquidations reach the feed, for what it says of it.
@@ -187,6 +193,8 @@ pub(super) struct Plan {
     pub topics: usize,
     /// How many of them are past [`MAX_TOPICS`], and not watched.
     pub unwatched: usize,
+    /// The server records some exchange's liquidations.
+    pub records: bool,
 }
 
 /// What watching `markets` and `exchanges` (whole) comes to under
@@ -210,7 +218,11 @@ pub(super) fn plan(
     markets: &[MarketSelection],
     whole: &[String],
 ) -> Plan {
-    let mut plan = Plan::default();
+    let mut exchanges_known = capabilities.exchanges.iter();
+    let mut plan = Plan {
+        records: exchanges_known.any(|known| capabilities.records_liquidations(&known.exchange)),
+        ..Plan::default()
+    };
     let note = |plan: &mut Plan, exchange: &str, source: &LiquidationSource| {
         let name = exchanges::display_name(exchange).to_owned();
         if plan.notes.iter().any(|note| note.exchange == name) {
@@ -256,6 +268,7 @@ pub(super) fn plan(
         let held = Lease {
             exchange: id.clone(),
             market: None,
+            recorded: capabilities.records_liquidations(&id),
         };
         lease(&mut plan, &key, held);
         plan.lines.push(Line {
@@ -297,6 +310,7 @@ pub(super) fn plan(
             let held = Lease {
                 exchange: id.clone(),
                 market: (!matches!(key, LeaseKey::Exchange(_))).then(|| market.clone()),
+                recorded: capabilities.records_liquidations(&id),
             };
             lease(&mut plan, key, held);
         }
@@ -314,7 +328,8 @@ pub(super) fn plan(
 #[derive(Clone, Debug)]
 pub(super) struct Event {
     /// Its lease's slot in the session and its row's number there: what
-    /// keys its row (two leases' rows never share a key).
+    /// keys its row (two leases' rows never share a key). One that only the
+    /// recording has brought is numbered from [`Kept::RECORDED`] on.
     pub(super) slot: u64,
     pub(super) sequence: u64,
     /// The exchange id.
@@ -330,6 +345,8 @@ pub(super) struct Event {
     /// Its market, where its lease is that market's own.
     pub(super) market: Option<Rc<MarketSelection>>,
     pub kind: Forced,
+    /// The side of the forced order.
+    pub(super) side: Side,
     /// The position it closed; `None` for a deleverage, which closes no
     /// one side.
     pub closed: Option<Closed>,
@@ -367,6 +384,15 @@ impl Event {
             (None, Some(id)) => finder.listed(&self.exchange, id),
             (None, None) => finder.held(&self.exchange, &self.native),
         }
+    }
+
+    /// Whether `other`, of the same time, is the same liquidation told by
+    /// the lease's other source.
+    fn is_told_by(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && self.native.eq_ignore_ascii_case(&other.native)
+            && (self.side, self.kind) == (other.side, other.kind)
+            && (self.price, self.amount) == (other.price, other.amount)
     }
 
     /// Whether it is worth `min` or more. One with no worth published is
@@ -462,6 +488,7 @@ impl Event {
             native,
             market: named.map(|named| named.market.clone()),
             kind: found.kind,
+            side: found.side,
             closed,
             price: found.price,
             bankruptcy: found.price_kind == PriceKind::Bankruptcy,
@@ -538,6 +565,20 @@ pub(super) struct Status {
     pub failed: Vec<String>,
     /// The liquidations kept, of whatever size.
     pub kept: usize,
+    /// The last day of some lease is still on its way.
+    pub recalling: bool,
+    /// The exchanges whose last day did not load yet; it is asked for again.
+    pub unrecalled: Vec<String>,
+    /// The exchanges whose recording was interrupted.
+    pub interrupted: Vec<String>,
+    /// The exchanges that are recorded, and since when (Unix ms) where that
+    /// is known.
+    pub recorded: Vec<(String, Option<f64>)>,
+    /// Since when (Unix ms) the totals count an exchange, where that is
+    /// after their window began.
+    pub since: Vec<(String, f64)>,
+    /// The same of all of them, where the oldest went for want of room.
+    pub cut: Option<f64>,
 }
 
 /// A line as the totals read it: the slot of its lease, when it has one.
@@ -546,24 +587,80 @@ pub(super) type Counted = (Option<u64>, Line);
 /// The liquidations a session keeps, oldest first: every one its leases
 /// brought in the longest window, of whatever size (so a change of the
 /// minimum size or of the window needs nothing fetched again).
+///
+/// They come from two sources, the live rows and the recorded ones, which
+/// tell of the same liquidations wherever both reach. One is told by its
+/// market, time, side, price and amount; two alike of one source are two.
+/// So of each there are as many as the source that has the most.
 #[derive(Default)]
 pub(super) struct Kept {
     events: Vec<Event>,
+    /// When the newest of those let go for want of room happened (Unix ms),
+    /// 0 while none was.
+    cut: f64,
 }
 
 impl Kept {
-    /// Keeps `event`, in time order, unless it happened before the longest
-    /// window as of `now`. A new one almost always goes at the end.
+    /// The number recorded rows are counted from, which no live one reaches.
+    pub const RECORDED: u64 = 1 << 63;
+
+    /// Keeps the live row `event`, in time order, unless it happened before
+    /// the longest window as of `now`. One the recording told of already
+    /// takes its place.
     pub fn insert(&mut self, event: Event, now: f64) {
         if event.at < now - Window::LONGEST.millis() {
             return;
         }
-        let at = self
-            .events
-            .iter()
-            .rposition(|kept| kept.at <= event.at)
-            .map_or(0, |before| before + 1);
-        self.events.insert(at, event);
+        let from = self.events.partition_point(|kept| kept.at < event.at);
+        let same = self.events[from..].partition_point(|kept| kept.at <= event.at);
+        let mut told = self.events[from..from + same].iter_mut();
+        let told = told.find(|kept| kept.sequence >= Self::RECORDED && kept.is_told_by(&event));
+        if let Some(told) = told {
+            *told = event;
+            return;
+        }
+        self.events.insert(from + same, event);
+        self.cap();
+    }
+
+    /// Keeps the recorded `rows`, oldest first, but those that are here
+    /// already and those from before the longest window as of `now`.
+    pub fn take(&mut self, rows: impl Iterator<Item = Event>, now: f64) {
+        let oldest = now - Window::LONGEST.millis();
+        let mut rows = rows.filter(|row| row.at >= oldest).peekable();
+        if rows.peek().is_none() {
+            return;
+        }
+        let mut merged = Vec::with_capacity(self.events.len());
+        let mut kept = std::mem::take(&mut self.events).into_iter().peekable();
+        // Whether each of those kept of one time answers for a row.
+        let mut answers: Vec<bool> = Vec::new();
+        loop {
+            let time = match (kept.peek(), rows.peek()) {
+                (Some(kept), Some(row)) => kept.at.min(row.at),
+                (Some(kept), None) => kept.at,
+                (None, Some(row)) => row.at,
+                (None, None) => break,
+            };
+            let first = merged.len();
+            while let Some(event) = kept.next_if(|event| event.at <= time) {
+                merged.push(event);
+            }
+            answers.clear();
+            answers.resize(merged.len() - first, false);
+            while let Some(row) = rows.next_if(|row| row.at <= time) {
+                let told = merged[first..].iter().zip(&mut answers);
+                let told = told
+                    .filter(|(event, answers)| !**answers && event.is_told_by(&row))
+                    .map(|(_, answers)| answers)
+                    .next();
+                match told {
+                    Some(answers) => *answers = true,
+                    None => merged.push(row),
+                }
+            }
+        }
+        self.events = merged;
         self.cap();
     }
 
@@ -583,6 +680,12 @@ impl Kept {
     /// no longer watched.
     pub fn keep_counted(&mut self, lines: &[Counted]) {
         self.events.retain(|event| counted(lines, event));
+    }
+
+    /// The time since which all are here, where the oldest went for want of
+    /// room; 0 where none did.
+    pub fn cut(&self) -> f64 {
+        self.cut
     }
 
     /// How many are kept.
@@ -658,7 +761,9 @@ impl Kept {
     /// Lets go of the oldest beyond [`MAX_KEPT`].
     fn cap(&mut self) {
         let over = self.events.len().saturating_sub(MAX_KEPT);
-        self.events.drain(..over);
+        if let Some(last) = self.events.drain(..over).next_back() {
+            self.cut = self.cut.max(last.at);
+        }
     }
 }
 
@@ -673,9 +778,9 @@ fn counted(lines: &[Counted], event: &Event) -> bool {
 }
 
 /// One lease the session holds.
-struct Source {
+pub(super) struct Source {
     slot: u64,
-    exchange: Rc<str>,
+    pub(super) exchange: Rc<str>,
     /// Its market's names, for a market's own lease.
     market: Option<Named>,
     /// What the feed's status calls it.
@@ -687,12 +792,14 @@ struct Source {
     next: Cell<u64>,
     /// Which of its rows are kept: the filters of the lines that count
     /// them.
-    filters: RefCell<Vec<Filter>>,
+    pub(super) filters: RefCell<Vec<Filter>>,
+    /// What it asks of the rows from before it began, and while it was cut.
+    pub(super) recording: Recording,
 }
 
 impl Source {
     /// The liquidation a channel row is, as this lease's.
-    fn event_of_row(&self, row: &LiquidationRow) -> Event {
+    pub(super) fn event_of_row(&self, row: &LiquidationRow) -> Event {
         Event::of_row(self.slot, &self.exchange, self.market.as_ref(), row)
     }
 
@@ -730,7 +837,15 @@ impl Source {
         self.next.set(next);
     }
 
-    fn loading(&self) -> bool {
+    /// How often its stream began.
+    pub(super) fn began(&self) -> Began {
+        let stream = self.stream.borrow();
+        stream
+            .as_ref()
+            .map_or_else(Began::default, LiquidationFeed::began)
+    }
+
+    pub(super) fn loading(&self) -> bool {
         self.stream
             .borrow()
             .as_ref()
@@ -849,6 +964,32 @@ impl Liquidations {
                 mark();
             });
         }
+        // What was before a lease is asked for once its markets' ids are
+        // known: they are the recording's names for them.
+        {
+            let (watched, kept, mark) = (watched.clone(), kept.clone(), mark.clone());
+            let finder = finder.clone();
+            effect(move || {
+                let Some(plan) = plan.get() else {
+                    return;
+                };
+                watched.with(|held| {
+                    for (key, source) in held {
+                        let mut leases = plan.0.leases.iter();
+                        let lease = leases.find_map(|(of, lease)| (of == key).then_some(lease));
+                        let filters = source.filters.borrow().clone();
+                        let scopes = lease.map_or(Scopes::None, |lease| {
+                            scopes(lease, &filters, |market| finder.market_id(market))
+                        });
+                        untracked(|| {
+                            source.recording.ask_for(scopes);
+                            pursue(source, &kept, &mark);
+                        });
+                    }
+                });
+                mark();
+            });
+        }
         {
             let mark = mark.clone();
             effect(move || {
@@ -870,6 +1011,11 @@ impl Liquidations {
                         let mut kept = kept.borrow_mut();
                         kept.prune(now);
                         let sources = held.iter().map(|(_, source)| source);
+                        let from = now - window.millis();
+                        let recorded = sources
+                            .clone()
+                            .filter(|source| source.recording.asks())
+                            .map(|source| (&*source.exchange, source.recording.known()));
                         let next_status = Status {
                             loading: planned.is_none()
                                 || sources.clone().any(|source| source.loading()),
@@ -878,11 +1024,13 @@ impl Liquidations {
                                 .map(|source| source.name.clone())
                                 .collect(),
                             kept: kept.count(),
+                            cut: Some(kept.cut()).filter(|cut| *cut > from),
+                            ..recalled(recorded, from)
                         };
                         let lines = planned
                             .as_ref()
                             .map_or_else(Vec::new, |plan| counted_lines(&plan.0, held));
-                        let next_totals = kept.totals(&lines, min, now - window.millis());
+                        let next_totals = kept.totals(&lines, min, from);
                         (kept.shown(min), next_totals, next_status)
                     });
                     // Only what changed: a second with no liquidation sets
@@ -931,6 +1079,71 @@ impl Liquidations {
             finder,
         }
     }
+}
+
+/// What `lease`, whose rows `filters` count, asks of the recording, `id`
+/// giving the catalog's id of a market that carries none.
+pub(super) fn scopes(
+    lease: &Lease,
+    filters: &[Filter],
+    id: impl FnOnce(&MarketSelection) -> MarketId,
+) -> Scopes {
+    if !lease.recorded {
+        return Scopes::None;
+    }
+    if let Some(market) = &lease.market {
+        let id = match &market.market_id {
+            Some(id) => MarketId::Known(id.clone()),
+            None => id(market),
+        };
+        return match id {
+            MarketId::Known(id) => Scopes::Of(vec![Some(id.into())]),
+            MarketId::Awaited | MarketId::Failed => Scopes::Awaited,
+            MarketId::Unlisted => Scopes::None,
+        };
+    }
+    // The markets watched, where that is all and each has its id.
+    let ids = filters.iter().map(|filter| match filter {
+        Filter::Market { id, .. } => id.clone(),
+        Filter::All => None,
+    });
+    let ids: Option<Vec<Rc<str>>> = ids.collect();
+    Scopes::Of(ids.map_or_else(|| vec![None], |ids| ids.into_iter().map(Some).collect()))
+}
+
+/// What the status says of the recorded pasts of `leases`, each with its
+/// exchange, the totals reaching back to `from`: each exchange once, since
+/// the latest any of its leases is whole.
+pub(super) fn recalled<'a>(leases: impl Iterator<Item = (&'a str, Known)>, from: f64) -> Status {
+    fn once(names: &mut Vec<String>, name: &str) {
+        if !names.iter().any(|held| held == name) {
+            names.push(name.to_owned());
+        }
+    }
+    let mut status = Status::default();
+    for (exchange, known) in leases {
+        let name = exchanges::display_name(exchange);
+        status.recalling |= known.loading;
+        if known.failed {
+            once(&mut status.unrecalled, name);
+        }
+        if known.stale {
+            once(&mut status.interrupted, name);
+        }
+        match status.recorded.iter_mut().find(|(held, _)| held == name) {
+            Some((_, since)) => *since = since.or(known.since),
+            None => status.recorded.push((name.to_owned(), known.since)),
+        }
+        // Until all of it came it is no less than what came.
+        let whole = Some(known.from).filter(|whole| *whole > from && !known.loading);
+        if let Some(whole) = whole {
+            match status.since.iter_mut().find(|(held, _)| held == name) {
+                Some((_, since)) => *since = since.max(whole),
+                None => status.since.push((name.to_owned(), whole)),
+            }
+        }
+    }
+    status
 }
 
 /// `plan`'s lines, each with the slot of its lease among `held`.
@@ -991,12 +1204,14 @@ fn follow(
                 stream: RefCell::new(None),
                 next: Cell::new(0),
                 filters: RefCell::new(filters_of(key)),
+                recording: Recording::new(ferris),
             });
             let on_change = {
                 let (source, kept, mark) = (Rc::downgrade(&source), kept.clone(), mark.clone());
                 move || {
                     if let Some(source) = source.upgrade() {
                         source.read(&kept, false);
+                        pursue(&source, &kept, &mark);
                     }
                     mark();
                 }
@@ -1017,6 +1232,8 @@ fn follow(
             if *source.filters.borrow() != filters {
                 *source.filters.borrow_mut() = filters;
                 source.read(kept, true);
+                // What they newly count was not kept of the recording either.
+                source.recording.ask_for(Scopes::None);
             }
         }
         kept.borrow_mut().keep_counted(&counted_lines(plan, held));

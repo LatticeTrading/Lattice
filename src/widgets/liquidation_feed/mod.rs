@@ -27,9 +27,12 @@
 //!   is the one source, and nothing is watched until the capabilities
 //!   have answered.
 //!
-//! There is no history: a source brings what the backend still holds of
-//! it (up to 100 rows where someone else was watching) and what happens
-//! from then on. The feed says what it can see, and each source's limits
+//! What was before a source is watched, and while its stream was cut, is
+//! asked for where the backend records the exchange ([`recorded`]): the last
+//! day, joined to the live rows with none twice. The totals say since when
+//! they are where that is not all of their window. Of another exchange there
+//! is what the backend still holds (up to 100 rows where someone else was
+//! watching) and what happens from then on. The feed says what it can see, and each source's limits
 //! as the capabilities state them, wherever it shows nothing and in its
 //! settings panel.
 //!
@@ -57,7 +60,7 @@
 //!   its lease.
 //! - A feed holds its newest rows only, so the session reads the new ones
 //!   as each change arrives, hidden or not, and keeps the liquidations
-//!   among them: the last day's, at most 5,000. A change of the minimum
+//!   among them: the last day's, at most 20,000. A change of the minimum
 //!   size or of the window is answered from those.
 //! - While it shows, the rows and the totals are made again at most once a
 //!   frame after a change, and once a second for what left the window; only
@@ -75,6 +78,7 @@
 //! directory ([`Event::sent`](session::Event::sent)).
 
 mod panel;
+mod recorded;
 mod session;
 mod settings;
 #[cfg(test)]
