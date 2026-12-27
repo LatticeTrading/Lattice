@@ -1386,6 +1386,13 @@ fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
     ];
     assert_eq!(row.0, sides);
 
+    // One that does not say all of it says so.
+    let (metric, mut some) = past(Metric::Liquidations, Some(HistoryInterval::H1), &points);
+    some.partial = true;
+    let output = over(&kind, &bars, two, &beside_bars((metric, some)));
+    let said = "undercounts".to_owned();
+    assert_eq!(output.note, Some(Note::Past { said, from: None }));
+
     // An exchange that does not say the side has one column, of neither.
     let nado = past(
         Metric::Liquidations,

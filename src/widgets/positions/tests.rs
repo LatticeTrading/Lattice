@@ -25,7 +25,7 @@ use crate::{
     },
     notify::{Level, Notifications},
     widgets::{
-        WidgetKind,
+        WalletAlerts, WidgetKind,
         common::{
             accounts::{
                 AccountSettings, Mark, NONE, Tone, WalletNames,
@@ -214,7 +214,7 @@ fn a_position_opened_added_to_reduced_closed_and_flipped_is_told_from_the_second
         [
             vec![],
             vec![],
-            vec![(Did::Closed, "ETH", Long, 20.0)],
+            vec![(Did::Closed, "ETH", Long, 150.0)],
             vec![(Did::Opened, "ETH", Long, 5.0)],
         ]
     );
@@ -279,6 +279,52 @@ fn small_changes_are_left_out_until_they_add_up() {
         ]
     );
     assert_eq!(briefs(100_000.0, &[&[], &eth(40.0), &[]]), [vec![], vec![]]);
+    let closes = |reports: &[&[Position]]| -> Vec<Vec<(Did, f64)>> {
+        told(Notify::OpenAndClose, 100_000.0, reports)
+            .iter()
+            .map(|step| brief(step).iter().map(|told| (told.0, told.3)).collect())
+            .collect()
+    };
+    // Taken down in parts, the last of them worth too little by itself: it
+    // closes all that was held since it was last told.
+    assert_eq!(
+        closes(&[&eth(5_000.0), &eth(900.0), &eth(80.0), &[]]),
+        [vec![], vec![], vec![(Did::Closed, 5_000.0)]]
+    );
+    assert_eq!(
+        brief(
+            &told(
+                Notify::OpenAndClose,
+                100_000.0,
+                &[&eth(5_000.0), &eth(80.0), &eth(-10.0)]
+            )[1]
+        ),
+        [(Did::Flipped, "ETH", Direction::Short, 10.0)]
+    );
+    // Dust there was from the start is told once it has become a position,
+    // and so is what was left of one that grows again, by as much as is
+    // told: around the least it is not told each time.
+    assert_eq!(
+        closes(&[&eth(0.003), &eth(10_000.0), &eth(12_000.0)]),
+        [vec![(Did::Opened, 10_000.0)], vec![]]
+    );
+    assert_eq!(
+        closes(&[
+            &eth(5_000.0),
+            &eth(80.0),
+            &eth(115.0),
+            &eth(80.0),
+            &eth(10_000.0),
+            &[],
+        ]),
+        [
+            vec![],
+            vec![],
+            vec![],
+            vec![(Did::Opened, 10_000.0)],
+            vec![(Did::Closed, 10_000.0)]
+        ]
+    );
     // What an exchange gives no price for is told, not taken for nothing.
     let unpriced = [position("NEW", None)];
     let steps = told(Notify::OpenAndClose, 100_000.0, &[&[], &unpriced]);
@@ -306,7 +352,7 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
         told(Notify::EveryChange, 0.0, &[before, after]).remove(0)
     };
     let opened = step(&[], &[held("ETH", 1_200.0)]);
-    let said = notice(who, venue, &opened, &[], 0.0).unwrap();
+    let said = notice(who, venue, &opened, None, 0.0).unwrap();
     assert_eq!(said.title, "Opened long 1,200 ETH");
     assert_eq!(
         said.body.as_deref(),
@@ -316,7 +362,7 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
 
     // Closed: by itself, unless one of its trades since was a liquidation.
     let closed = step(&[held("ETH", 420.0)], &[]);
-    let of = |fills: &[Fill]| notice(who, venue, &closed, fills, 500.0).unwrap();
+    let of = |fills: &[Fill]| notice(who, venue, &closed, Some(fills), 500.0).unwrap();
     for fills in [
         vec![],
         vec![fill("ETH", 600.0, false)],
@@ -332,9 +378,19 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
         Some("Desk 1 was liquidated: long 420 ETH, worth $420.0K, on Hyperliquid.")
     );
     assert_eq!(liquidated.level, Level::Warning);
+    // Its trades could not be read: what is not known is said.
+    let unchecked = notice(who, venue, &closed, None, 500.0).unwrap();
+    assert_eq!(unchecked.title, "Closed its long of 420 ETH");
+    assert_eq!(
+        unchecked.body.as_deref(),
+        Some(
+            "Desk 1 closed its long of 420 ETH, worth $420.0K, on Hyperliquid. Could not check \
+             for liquidation."
+        )
+    );
     // TxFlow names a position by its pair and a trade by its coin.
     let pair = step(&[held("ETH-USDC", 1.0)], &[]);
-    let said = notice(who, venue, &pair, &[fill("ETH", 600.0, true)], 500.0).unwrap();
+    let said = notice(who, venue, &pair, Some(&[fill("ETH", 600.0, true)]), 500.0).unwrap();
     assert_eq!(said.title, "Liquidated: long 1 ETH-USDC");
 
     // The largest, then the rest in short.
@@ -348,7 +404,7 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
             held("C", 1.0),
         ],
     );
-    let said = notice(who, venue, &several, &[], 0.0).unwrap();
+    let said = notice(who, venue, &several, Some(&[]), 0.0).unwrap();
     assert_eq!(said.title, "Added 20 BTC to its long");
     assert_eq!(
         said.body.as_deref(),
@@ -358,7 +414,7 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
              1 more."
         )
     );
-    assert_eq!(notice(who, venue, &[], &[], 0.0), None);
+    assert_eq!(notice(who, venue, &[], None, 0.0), None);
 }
 
 fn position(instrument: &str, value: Option<f64>) -> Position {
@@ -1879,10 +1935,35 @@ fn a_followed_wallets_exits_and_builder_markets_show_and_nothing_closes_them() {
 /// notification center as the shell provides it, and what that was told.
 #[component]
 fn Telling() -> impl IntoElement {
+    told_by(account(ACCOUNT), 1)
+}
+
+/// The same in two widgets.
+#[component]
+fn TellingTwice() -> impl IntoElement {
+    told_by(account(ACCOUNT), 2)
+}
+
+/// The same of the account's address on TxFlow, where nothing here trades.
+#[component]
+fn TellingOfTxFlow() -> impl IntoElement {
+    told_by(txflow_account(ACCOUNT), 1)
+}
+
+fn told_by(mut saved: serde_json::Value, widgets: usize) -> impl IntoElement {
     let center = Notifications::provide();
-    let mut saved = account(ACCOUNT);
+    WalletAlerts::provide();
     saved["notify"] = json!("every");
     saved["notifyMin"] = json!(500);
+    let shown = view().flex_1().min_h(px(0.0));
+    let shown = if widgets == 2 {
+        shown.child(trade_bench::workspace_of_two(
+            WidgetKind::Positions,
+            Some(saved),
+        ))
+    } else {
+        shown.child(trade_bench::workspace(WidgetKind::Positions, Some(saved)))
+    };
     let names = WalletNames::provide();
     let name = view()
         .flex_none()
@@ -1898,12 +1979,12 @@ fn Telling() -> impl IntoElement {
         });
         format!("told {}: {}", history.len(), last.unwrap_or_default())
     });
-    view().size_full().flex_col().child(told).child(name).child(
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .child(trade_bench::workspace(WidgetKind::Positions, Some(saved))),
-    )
+    view()
+        .size_full()
+        .flex_col()
+        .child(told)
+        .child(name)
+        .child(shown)
 }
 
 #[test]
@@ -2010,4 +2091,68 @@ fn exits_whose_orders_fail_to_come_again_are_said_to_be_old() {
     app.run_for(Duration::from_secs(150)).unwrap();
     app.wait_for_gone("id:positions-exits-report", WAIT)
         .unwrap();
+}
+
+/// The app rooted at `root` over `exchange`, on a clock the test moves, once
+/// the position there shows.
+fn telling_of(root: nsh_core::element::Root, exchange: &Exchange) -> Headless {
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    let clock = Clock::manual(std::time::SystemTime::now());
+    let mut app = start_on(root, 1280.0, exchange, BTreeMap::new(), clock).app;
+    app.wait_for("$610.00").unwrap();
+    app.wait_for("text:told 0: ").unwrap();
+    app.run_for(Duration::from_secs(5)).unwrap();
+    app
+}
+
+/// Whether what was told last starts with `start` (`told 1: `).
+fn last_told(app: &Headless, start: &str) -> bool {
+    let texts = app.screen().texts();
+    texts.iter().any(|text| text.starts_with(start))
+}
+
+#[test]
+fn two_widgets_on_one_wallet_tell_a_change_once() {
+    let exchange = Exchange::new();
+    let mut app = telling_of(nsh_testing::windowed_root::<TellingTwice>(), &exchange);
+    assert_eq!(app.screen().count("id:positions-table").unwrap(), 2);
+    exchange.hold("BTC", "0.03", "60000.0", "1830.0", "30.0");
+    app.run_for(Duration::from_secs(150)).unwrap();
+    assert!(last_told(&app, "told 1: Added 0.02 BTC"));
+    // What closes it is read once for both too.
+    exchange.flat();
+    app.run_for(Duration::from_secs(150)).unwrap();
+    assert!(last_told(&app, "told 2: Closed its long of 0.03 BTC"));
+}
+
+#[test]
+fn a_close_whose_trades_cannot_be_read_says_so() {
+    let exchange = Exchange::new();
+    let mut app = telling_of(nsh_testing::windowed_root::<Telling>(), &exchange);
+    exchange.book.lock().unwrap().fills_fail = true;
+    exchange.flat();
+    app.run_for(Duration::from_secs(150)).unwrap();
+    let texts = app.screen().texts();
+    let mut told = texts.iter();
+    assert!(told.any(|text| {
+        text.starts_with("told 1: Closed its long of 0.01 BTC")
+            && text.ends_with("Could not check for liquidation.")
+    }));
+}
+
+#[test]
+fn the_users_own_account_is_not_told_of_on_an_exchange_nothing_here_trades_on() {
+    let exchange = Exchange::new();
+    let root = nsh_testing::windowed_root::<TellingOfTxFlow>();
+    let mut app = telling_of(root, &exchange);
+    // Somebody's, as far as the app knows.
+    exchange.hold("BTC", "0.03", "60000.0", "1830.0", "30.0");
+    app.run_for(Duration::from_secs(70)).unwrap();
+    assert!(last_told(&app, "told 1: Added 0.02 BTC"));
+    app.press("the wallet connects").unwrap();
+    app.run_for(Duration::from_secs(5)).unwrap();
+    exchange.hold("BTC", "0.09", "60000.0", "5490.0", "90.0");
+    app.run_for(Duration::from_secs(150)).unwrap();
+    app.wait_for("$5,490.00").unwrap();
+    assert!(last_told(&app, "told 1: "));
 }

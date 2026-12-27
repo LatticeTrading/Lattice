@@ -58,7 +58,7 @@ use crate::{
         TabContext,
         common::{
             Ground,
-            access::{Said, Voice, strip, strip_when},
+            access::{Voice, said_strip, strip_when},
             accounts::{NONE, Tone, account_frame, mark_view, report_note, venue_of},
             orders::order_line,
             sends,
@@ -209,7 +209,7 @@ pub(super) fn positions_view(
             "positions on builder markets",
         ))
         .child(exits_strip(session))
-        .child(said_strip(session.said))
+        .child(said_strip(session.said, ID))
         .child(totals_bar(session.totals))
         .child(area);
 
@@ -236,31 +236,6 @@ fn exits_strip(session: &PositionsSession) -> View {
         Voice::Waiting,
     )
     .test_id(&format!("{ID}-exits-report"))
-}
-
-/// What closing a position came to, or why nothing was sent, over the
-/// table, with × which takes it away; hidden with nothing to say.
-fn said_strip(said: Signal<Option<Said>>) -> View {
-    let dismiss = ui::button("×", Reads::Quiet)
-        .w(px(CANCEL_WIDTH))
-        .flex_none()
-        .justify_center()
-        .border_l_1()
-        .border_color(theme::BORDER)
-        .label("Dismiss")
-        .test_id(&format!("{ID}-said-dismiss"))
-        .on_press(move || said.set(None));
-    view()
-        .flex_none()
-        .flex_row()
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .test_id(&format!("{ID}-said"))
-        .style_when(move || said.with(Option::is_none), |s| s.hidden())
-        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
-            said.get().map(|said| strip(said.text, said.voice))
-        })))
-        .child(dismiss)
 }
 
 /// What the positions come to together, over the table: how many there

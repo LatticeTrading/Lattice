@@ -8,6 +8,9 @@
 //! - warnings: what is watched whose stream the server ended, an exchange
 //!   watched that publishes no liquidations (with the backend's reason),
 //!   and the markets past the most a feed watches;
+//! - how the recorded last day stands ([`recorded_text`]): what did not
+//!   load, what was interrupted, and since when the totals are where that is
+//!   not all of their window;
 //! - what the totals leave out, while they leave something out: the
 //!   liquidations with no worth published, and the deleverages;
 //! - while no liquidation shows, a strip saying why: connecting, none of
@@ -38,8 +41,8 @@ use nsh_core::prelude::*;
 use super::{
     panel::{pick_size, pick_window, picker, size_items, window_items},
     session::{
-        Closed, Event, LineTotal, Liquidations, MAX_TOPICS, Note, Plan, Status, Sum, Totals,
-        Watched,
+        Closed, Event, LineTotal, Liquidations, MAX_KEPT, MAX_TOPICS, Note, Plan, Status, Sum,
+        Totals, Watched,
     },
     settings::{LiquidationFeedSettings, Window, size_label},
 };
@@ -110,12 +113,18 @@ const LOGO: LogoStyle = LogoStyle {
     initials_size: 6.0,
     boxed: true,
 };
+/// What it says while the recorded last day is on its way.
+const LOADING_DAY: &str = "Loading the last 24 hours…";
 /// What a figure there is none of reads.
 const NONE: &str = "—";
-/// What the feed can see, said wherever it shows nothing.
+/// What the feed can see, said wherever it shows nothing, of a server that
+/// records nothing ([`what_shows`]).
 pub(super) const WHAT_SHOWS: &str = "Liquidations show for the markets and exchanges watched \
                                      here, from when they are watched: there is no history of \
                                      them.";
+/// The same where some of it is recorded, before since when that is.
+const WHAT_SHOWS_RECORDED: &str = "Liquidations show for the markets and exchanges watched here, \
+                                   with those of the last 24 hours where they are recorded";
 /// What a price marked `BKR` is.
 const BANKRUPTCY: &str = "The bankruptcy price of the position closed, as its exchange publishes \
                           it: not a price anything traded at.";
@@ -332,6 +341,73 @@ fn sentence(text: &str) -> String {
     }
 }
 
+/// What the feed can see: with what was before it is watched where the
+/// server records that (`records`), and since when it does of each of
+/// `recorded`, a time in `date`'s words.
+pub(super) fn what_shows(
+    records: bool,
+    recorded: &[(String, Option<f64>)],
+    date: impl Fn(f64) -> String,
+) -> String {
+    if !records {
+        return WHAT_SHOWS.to_owned();
+    }
+    let since = recorded
+        .iter()
+        .filter_map(|(name, since)| Some(format!("{name} since {}", date((*since)?))));
+    let since: Vec<String> = since.collect();
+    if since.is_empty() {
+        format!("{WHAT_SHOWS_RECORDED}.")
+    } else {
+        format!("{WHAT_SHOWS_RECORDED}: {}.", since.join(", "))
+    }
+}
+
+/// How the recorded last day of what is watched stands, where there is
+/// something to say: each a strip, `time` writing a time.
+pub(super) fn recorded_text(status: &Status, time: impl Fn(f64) -> String) -> Vec<(String, Voice)> {
+    let mut said = Vec::new();
+    if !status.unrecalled.is_empty() {
+        let names = status.unrecalled.join(", ");
+        said.push((
+            format!("The last 24 hours of {names} did not load: trying again."),
+            Voice::Waiting,
+        ));
+    }
+    if !status.interrupted.is_empty() {
+        let names = status.interrupted.join(", ");
+        said.push((
+            format!("The recording of {names} was interrupted: some liquidations may be missing."),
+            Voice::Waiting,
+        ));
+    }
+    // Without a liquidation the feed says so in the place of them.
+    if status.recalling && status.unrecalled.is_empty() && status.kept > 0 {
+        said.push((LOADING_DAY.to_owned(), Voice::Plain));
+    }
+    if let Some(cut) = status.cut {
+        said.push((
+            format!(
+                "The totals are since {}: a feed keeps the newest {} liquidations.",
+                time(cut),
+                format::grouped(MAX_KEPT as f64, 0)
+            ),
+            Voice::Plain,
+        ));
+    } else if !status.since.is_empty() {
+        let since = status.since.iter();
+        let since = since.map(|(name, at)| format!("{} for {name}", time(*at)));
+        said.push((
+            format!(
+                "The totals are since {}.",
+                since.collect::<Vec<_>>().join(", ")
+            ),
+            Voice::Plain,
+        ));
+    }
+    said
+}
+
 /// What each exchange's source of liquidations is and what its limits
 /// are, as the capabilities state them (Binance: at most one liquidation
 /// per market per second; Bybit: a bankruptcy price): a sentence or two
@@ -406,12 +482,14 @@ pub(super) fn left_out_text(totals: &Totals) -> Option<String> {
 }
 
 /// What the feed says while no liquidation shows; `None` once one does.
-/// `notes` are its exchanges' sources.
+/// `notes` are its exchanges' sources, `shows` what it can see
+/// ([`what_shows`]).
 pub(super) fn waiting_text(
     status: &Status,
     shown: usize,
     min_size: u32,
     notes: &[Note],
+    shows: &str,
 ) -> Option<String> {
     if shown > 0 {
         return None;
@@ -429,8 +507,10 @@ pub(super) fn waiting_text(
         )
     } else if status.loading {
         "Connecting to the liquidation streams…".to_owned()
+    } else if status.recalling {
+        LOADING_DAY.to_owned()
     } else {
-        let mut said = vec![format!("No liquidations yet. {WHAT_SHOWS}")];
+        let mut said = vec![format!("No liquidations yet. {shows}")];
         said.extend(sources_text(notes));
         said.join(" ")
     })
@@ -508,7 +588,7 @@ pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSet
         .style_when(move || none.get(), |s| s.hidden())
         .child(bar(totals, window, narrow, tab))
         .child(failed(status))
-        .child(notes(plan, totals))
+        .child(notes(plan, status, totals))
         .child(waiting(status, rows, min_size, plan))
         .child(line_totals(totals, several, tab))
         .child(dynamic(move || titles(layout.get())))
@@ -526,7 +606,7 @@ pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSet
         .text_size(px(11.0))
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .child(content)
-        .child(ask(picking).style_when(move || !none.get(), |s| s.hidden()))
+        .child(ask(picking, plan).style_when(move || !none.get(), |s| s.hidden()))
         .child(open)
 }
 
@@ -669,15 +749,26 @@ fn failed(status: Signal<Status>) -> View {
         }))
 }
 
-/// What is watched and cannot show ([`warnings`]), then what the totals
-/// leave out ([`left_out_text`]): a strip each, while there is any.
-fn notes(plan: Signal<Option<Shared<Plan>>>, totals: Signal<Totals>) -> View {
+/// What is watched and cannot show ([`warnings`]), then how the recorded
+/// last day stands ([`recorded_text`]) and what the totals leave out
+/// ([`left_out_text`]): a strip each, while there is any.
+fn notes(
+    plan: Signal<Option<Shared<Plan>>>,
+    status: Signal<Status>,
+    totals: Signal<Totals>,
+) -> View {
+    let clock = use_context::<Clock>();
     let said = computed(move || {
         let mut said: Vec<(String, Voice)> = plan.with(|plan| {
             let warned = plan.as_ref().map(|plan| warnings(&plan.0));
             let warned = warned.unwrap_or_default().into_iter();
             warned.map(|warning| (warning, Voice::Waiting)).collect()
         });
+        let time = |at: f64| {
+            let prefs = clock.map(Clock::get).unwrap_or_default();
+            clock::format_day_time((at / 1_000.0) as i64, prefs)
+        };
+        said.extend(status.with(|status| recorded_text(status, time)));
         said.extend(
             totals
                 .with(left_out_text)
@@ -704,6 +795,23 @@ fn notes(plan: Signal<Option<Shared<Plan>>>, totals: Signal<Totals>) -> View {
         }))
 }
 
+/// What the feed of `plan` can see ([`what_shows`]), with since when each
+/// exchange is recorded where its `status` is given.
+pub(super) fn shows(
+    plan: Signal<Option<Shared<Plan>>>,
+    status: Option<Signal<Status>>,
+) -> Memo<String> {
+    let clock = use_context::<Clock>();
+    computed(move || {
+        let records = plan.with(|plan| plan.as_ref().is_some_and(|plan| plan.0.records));
+        let recorded = status.map(|status| status.with(|status| status.recorded.clone()));
+        what_shows(records, &recorded.unwrap_or_default(), |at| {
+            let prefs = clock.map(Clock::get).unwrap_or_default();
+            clock::format_date((at / 1_000.0) as i64, prefs)
+        })
+    })
+}
+
 /// Why no liquidation shows, while none does ([`waiting_text`]).
 fn waiting(
     status: Signal<Status>,
@@ -711,11 +819,14 @@ fn waiting(
     min_size: Memo<u32>,
     plan: Signal<Option<Shared<Plan>>>,
 ) -> View {
+    let shows = shows(plan, Some(status));
     let message = computed(move || {
         let shown = rows.with(|rows| rows.0.len());
         plan.with(|plan| {
             let notes = plan.as_ref().map_or(&[][..], |plan| &plan.0.notes);
-            status.with(|status| waiting_text(status, shown, min_size.get(), notes))
+            shows.with(|shows| {
+                status.with(|status| waiting_text(status, shown, min_size.get(), notes, shows))
+            })
         })
     });
     view()
@@ -1053,7 +1164,9 @@ fn time_text(at: f64, clock: Option<Clock>) -> String {
 /// What a feed with nothing to watch shows, in the middle of its body:
 /// "Add a market", which opens the market picker, over what the feed
 /// follows.
-fn ask(picking: Signal<bool>) -> View {
+fn ask(picking: Signal<bool>, plan: Signal<Option<Shared<Plan>>>) -> View {
+    let shows = shows(plan, None);
+    let shows = view().child(dynamic(move || strip(shows.get(), Voice::Plain)));
     let add = ui::button("Add a market", Tone::Normal)
         .h(ui::ROW_HEIGHT)
         .w_full()
@@ -1064,7 +1177,7 @@ fn ask(picking: Signal<bool>) -> View {
             ..Default::default()
         })
         .on_press(move || picking.set(true));
-    let piece = stacked(vec![add, strip(WHAT_SHOWS, Voice::Plain)])
+    let piece = stacked(vec![add, shows])
         .test_id(&format!("{ID}-no-market"))
         .w_full()
         .max_w(px(ASK_WIDTH))

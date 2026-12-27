@@ -140,16 +140,30 @@ impl WalletCard {
 /// `block`, which shows the wallet of `account` and is called `named` for
 /// assistive tech, as a button that opens the wallet's card.
 pub(crate) fn opens_card(block: View, account: &Account, named: String) -> View {
+    let account = account.clone();
+    wallet_button(
+        block,
+        move || named.clone(),
+        move |card| card.open(account.clone()),
+    )
+}
+
+/// [`opens_card`] for a wallet that may not be known until it is asked for,
+/// or whose name changes: `press` hears a press, with the card to open.
+pub(crate) fn wallet_button(
+    block: View,
+    named: impl Fn() -> String + 'static,
+    press: impl Fn(WalletCard) + 'static,
+) -> View {
     let block = block.label(named);
     let Some(card) = WalletCard::try_get() else {
         return block.role(AccessibilityRole::Text);
     };
-    let account = account.clone();
     block
         .role(AccessibilityRole::Button)
         .hover(|style| style.bg(theme::SURFACE))
         .active(|style| style.bg(theme::BORDER))
-        .on_press(move || card.open(account.clone()))
+        .on_press(move || press(card))
 }
 
 /// The card of `account`'s wallet, under its title bar.

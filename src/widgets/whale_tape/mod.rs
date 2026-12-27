@@ -5,6 +5,15 @@
 //!
 //! What it shows of a print:
 //!
+//! - it is one order: a venue prints an order that meets many others as as
+//!   many fills, and where it says which order a fill is of (Hyperliquid
+//!   and Lighter) they are one print, at their average price, until two
+//!   seconds after the last of them. Elsewhere, and for a slice of a TWAP,
+//!   which names no order, a fill is a print;
+//! - on those two exchanges it is also of a wallet, the one that took it,
+//!   named as the user named it ([`traders`]): a press opens its card, and
+//!   the settings can keep the tape to the wallets the user named or
+//!   grouped;
 //! - what it is worth is its price times its amount, in its market's quote
 //!   currency, which is dollars near enough while the markets are quoted in
 //!   dollar stablecoins;
@@ -13,8 +22,9 @@
 //!   whale is a large one's ordinary print);
 //! - with an alert set, a live print worth the alert or more (never less
 //!   than its market's minimum) is told through the notifications
-//!   ([`crate::notify`]), whether the tape shows or not: one notification a
-//!   burst, naming the largest print.
+//!   ([`crate::notify`]), whether the tape shows or not: once an order,
+//!   however it grows, and one notification a burst, naming the largest
+//!   print.
 //!
 //! While the pointer is over the prints the list is paused: it stays as it
 //! is, the bar counts the prints that wait, and they join it when the
@@ -32,13 +42,16 @@
 //!   every market so, in place of its prints).
 //! - A feed holds its newest prints only, so the session reads the new
 //!   ones as each change arrives, hidden or not, and keeps the large ones:
-//!   the newest 200. A lower minimum is answered from those and from what
-//!   the feeds still hold.
+//!   the newest 200. It remembers the newest 200 orders of each market
+//!   whatever they are worth, which a lower minimum is answered from.
+//! - For each wallet named or grouped it asks once which accounts are the
+//!   wallet's, on an exchange whose prints number them.
 //! - While it shows, the rows are made again at most once a frame after a
 //!   change; only what changed is set. A hidden tape makes none.
 //!
 //! Settings ([`WhaleTapeSettings`]: the markets and their minimums, the
-//! tape's minimum, the alert, the link color) are saved in its tab record;
+//! tape's minimum, the alert, whether only followed wallets show, the link
+//! color) are saved in its tab record;
 //! the session keeps a copy the host brings up to date. The pane's gear
 //! opens its settings panel ([`panel`]), whose markets come from the market
 //! picker.
@@ -53,6 +66,7 @@ mod session;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod traders;
 mod view;
 
 use std::rc::Rc;
@@ -90,6 +104,7 @@ impl Widget for WhaleTape {
         Whales::new(
             scope,
             services.ferris.clone(),
+            services.portfolio.clone(),
             Notifications::try_get(),
             settings,
         )

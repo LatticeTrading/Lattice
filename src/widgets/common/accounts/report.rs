@@ -86,6 +86,8 @@ struct Part<T> {
     account: Account,
     /// Its latest report, kept through later failures.
     data: Option<Rc<T>>,
+    /// When that arrived, in Unix milliseconds.
+    updated_at_ms: Option<f64>,
     /// Whether that is only a part of it, the rest being on its way.
     partial: bool,
     standing: Standing,
@@ -96,6 +98,7 @@ impl<T> Clone for Part<T> {
         Self {
             account: self.account.clone(),
             data: self.data.clone(),
+            updated_at_ms: self.updated_at_ms,
             partial: self.partial,
             standing: self.standing.clone(),
         }
@@ -142,6 +145,15 @@ impl<T> Reports<T> {
                 .filter_map(|part| Some((part.account.clone(), part.data.clone()?)))
                 .collect();
             (!arrived.is_empty()).then_some(arrived)
+        })
+    }
+
+    /// When the report of `account` that has arrived did, in Unix
+    /// milliseconds (tracked).
+    pub fn updated_at_ms(&self, account: &Account) -> Option<f64> {
+        self.parts.with(|parts| {
+            let part = parts.iter().find(|part| part.account == *account)?;
+            part.updated_at_ms
         })
     }
 
@@ -307,16 +319,22 @@ pub(crate) fn follow_all<T: 'static>(
             current
                 .iter()
                 .map(|(account, made)| {
-                    let (data, partial, standing) = match made {
-                        Err(unavailable) => (None, false, Standing::Unavailable(*unavailable)),
-                        Ok(state) => state
-                            .with(|state| (state.data.clone(), state.partial, Standing::of(state))),
-                    };
-                    Part {
-                        account: account.clone(),
-                        data,
-                        partial,
-                        standing,
+                    let account = account.clone();
+                    match made {
+                        Err(unavailable) => Part {
+                            account,
+                            data: None,
+                            updated_at_ms: None,
+                            partial: false,
+                            standing: Standing::Unavailable(*unavailable),
+                        },
+                        Ok(state) => state.with(|state| Part {
+                            account,
+                            data: state.data.clone(),
+                            updated_at_ms: state.updated_at_ms,
+                            partial: state.partial,
+                            standing: Standing::of(state),
+                        }),
                     }
                 })
                 .collect::<Vec<_>>()

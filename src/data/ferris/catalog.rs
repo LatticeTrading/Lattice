@@ -31,16 +31,23 @@
 //! ([`MarketSelection::from_catalog`]), each once. One that lists the
 //! markets already held changes nothing.
 //!
-//! A catalog is kept for the app's next run, as its selections. One kept no
-//! longer ago than the request's interval is not asked for at the launch.
+//! A market's trading fees ([`Fees`]) come with its row, and stay with the
+//! [`CatalogMarket`]: a selection is saved in layouts, and a fee changes.
+//!
+//! A catalog is kept for the app's next run, as its selections and their
+//! fees. One kept no longer ago than the request's interval is not asked for
+//! at the launch; one from before fees were kept is not read, so that no fee
+//! stays unknown for the hours a catalog rests.
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
     Availability, Capabilities, Ferris, MarketSelection, MarketType, Operation, Product, Venue,
     protocol::{described, params_label},
+    reply::number,
 };
 use crate::data::net::{ApiError, Kept, QuerySpec, Subject, canonical_json};
 
@@ -187,12 +194,38 @@ pub struct Catalog {
     pub markets: Vec<Rc<CatalogMarket>>,
 }
 
+/// What an exchange charges to trade a market at its basic tier, in basis
+/// points of what is traded. Zero is free; a side the exchange does not say
+/// is none, and is never to be taken for free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fees {
+    /// Taking liquidity. Nothing below zero is believed.
+    pub taker_bps: Option<f64>,
+    /// Adding liquidity; below zero, a rebate.
+    pub maker_bps: Option<f64>,
+}
+
+impl Fees {
+    /// The fees of a catalog's `row`; none when it says nothing of them (a
+    /// server from before it did).
+    fn read(row: &Value) -> Option<Self> {
+        let fees = row.get("fees").filter(|fees| fees.is_object())?;
+        Some(Self {
+            taker_bps: number(fees, "takerBps").filter(|bps| *bps >= 0.0),
+            maker_bps: number(fees, "makerBps"),
+        })
+    }
+}
+
 /// A market a picker can offer: its selection and what finding and
 /// showing it needs, worked out once per reply (the old app's
 /// `DisplayMarket`).
 #[derive(Debug)]
 pub struct CatalogMarket {
     pub selection: MarketSelection,
+    /// What trading it costs; none when the server did not say.
+    pub fees: Option<Fees>,
     /// What tells it from the other choices: the catalog id for
     /// Hyperliquid (deployers can share a route), else where it routes
     /// ([`MarketSelection::route_key`]).
@@ -210,15 +243,15 @@ pub struct CatalogMarket {
     order: [String; 5],
 }
 
-/// By the selection, which everything else is worked out from.
+/// By the selection, which everything else is worked out from, and the fees.
 impl PartialEq for CatalogMarket {
     fn eq(&self, other: &Self) -> bool {
-        self.selection == other.selection
+        self.selection == other.selection && self.fees == other.fees
     }
 }
 
 impl CatalogMarket {
-    fn new(selection: MarketSelection) -> Self {
+    fn new(selection: MarketSelection, fees: Option<Fees>) -> Self {
         let key = match &selection.market_id {
             Some(id) if Venue::of(&selection.exchange).catalog_keys_by_id => {
                 format!("{}:{id}", selection.exchange)
@@ -242,6 +275,7 @@ impl CatalogMarket {
             lower,
             order,
             selection,
+            fees,
         }
     }
 }
@@ -270,29 +304,46 @@ pub(crate) fn parse(payload: &Value, exchange: &str) -> Result<Catalog, ApiError
     let markets = rows
         .iter()
         .filter(|row| row.get("active") != Some(&Value::Bool(false)))
-        .filter_map(|row| MarketSelection::from_catalog(row, exchange))
-        .filter(|market| market.kind != MarketType::Option && market.is_routable())
-        .map(|market| Rc::new(CatalogMarket::new(market)))
+        .filter_map(|row| Some((MarketSelection::from_catalog(row, exchange)?, row)))
+        .filter(|(market, _)| market.kind != MarketType::Option && market.is_routable())
+        .map(|(market, row)| Rc::new(CatalogMarket::new(market, Fees::read(row))))
         .collect();
     Ok(Catalog {
         markets: merge([markets].iter()),
     })
 }
 
-/// `catalog` as it is kept for the next run: its selections, in order.
+/// A market as it is kept for the next run.
+#[derive(Serialize)]
+struct KeptMarket<'a> {
+    #[serde(flatten)]
+    selection: &'a MarketSelection,
+    fees: Option<Fees>,
+}
+
+/// `catalog` as it is kept for the next run: its markets, in order.
 fn write(catalog: &Catalog) -> Option<Vec<u8>> {
-    let markets = catalog.markets.iter().map(|market| &market.selection);
+    let markets = catalog.markets.iter().map(|market| KeptMarket {
+        selection: &market.selection,
+        fees: market.fees,
+    });
     serde_json::to_vec(&markets.collect::<Vec<_>>()).ok()
 }
 
-/// The markets [`write`] kept, those that can be streamed.
+/// The markets [`write`] kept, those that can be streamed; none of a catalog
+/// kept before fees were.
 fn read(bytes: &[u8]) -> Option<Vec<CatalogMarket>> {
     let rows: Vec<Value> = serde_json::from_slice(bytes).ok()?;
-    let markets = rows.iter().filter_map(MarketSelection::from_value);
+    if rows.iter().any(|row| row.get("fees").is_none()) {
+        return None;
+    }
+    let markets = rows
+        .iter()
+        .filter_map(|row| Some((MarketSelection::from_value(row)?, Fees::read(row))));
     Some(
         markets
-            .filter(MarketSelection::is_routable)
-            .map(CatalogMarket::new)
+            .filter(|(market, _)| market.is_routable())
+            .map(|(market, fees)| CatalogMarket::new(market, fees))
             .collect(),
     )
 }
@@ -387,9 +438,12 @@ mod tests {
             row(
                 "eth",
                 "perp",
-                json!({ "dex": "xyz", "contractType": "linear" })
+                json!({
+                    "dex": "xyz", "contractType": "linear",
+                    "fees": { "takerBps": 0.9, "makerBps": -0.5 },
+                })
             ),
-            row("BTC", "perp", json!({})),
+            row("BTC", "perp", json!({ "fees": { "takerBps": null } })),
             row(
                 "BTC",
                 "spot",
@@ -413,7 +467,52 @@ mod tests {
                 assert_eq!(format!("{kept:?}"), format!("{market:?}"));
             }
         }
-        assert!(read(b"[{\"exchange\": 5}]").is_some_and(|markets| markets.is_empty()));
+        let unreadable = b"[{\"exchange\": 5, \"fees\": null}]";
+        assert!(read(unreadable).is_some_and(|markets| markets.is_empty()));
         assert!(read(b"[{").is_none());
+        // One kept by an app that knew no fees is asked for afresh: its
+        // selections alone would leave every fee unknown for hours.
+        let before = parse(&rows, "bybit").unwrap();
+        let selections: Vec<_> = before.markets.iter().map(|m| &m.selection).collect();
+        assert!(read(&serde_json::to_vec(&selections).unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_fee_nobody_said_is_unknown_and_never_free() {
+        let fees = |fees: Value| Fees::read(&json!({ "fees": fees }));
+        let said = |taker_bps, maker_bps| {
+            Some(Fees {
+                taker_bps,
+                maker_bps,
+            })
+        };
+        assert_eq!(
+            fees(json!({ "takerBps": 5.5, "makerBps": 2.0 })),
+            said(Some(5.5), Some(2.0))
+        );
+        assert_eq!(
+            fees(json!({ "takerBps": 0, "makerBps": 0 })),
+            said(Some(0.0), Some(0.0))
+        );
+        for unknown in [json!({}), json!({ "takerBps": null, "makerBps": "2" })] {
+            assert_eq!(fees(unknown), said(None, None));
+        }
+        assert_eq!(fees(json!({ "takerBps": -1 })), said(None, None));
+        // A server from before fees says nothing of them.
+        assert_eq!(Fees::read(&json!({ "symbol": "BTC/USDT" })), None);
+        assert_eq!(fees(Value::Null), None);
+    }
+
+    #[test]
+    fn a_catalog_whose_fees_changed_is_another_one() {
+        let of = |taker: f64| {
+            let row = json!({
+                "symbol": "BTC/USDT:USDT", "base": "BTC", "quote": "USDT", "settle": "USDT",
+                "type": "perp", "marketId": "BTC", "fees": { "takerBps": taker },
+            });
+            parse(&json!([row]), "bybit").unwrap()
+        };
+        assert_eq!(of(5.5), of(5.5));
+        assert_ne!(of(5.5), of(11.0));
     }
 }

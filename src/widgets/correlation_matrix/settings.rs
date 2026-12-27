@@ -42,7 +42,7 @@ use crate::{
 pub(crate) const MAX_MARKETS: usize = 8;
 
 /// The bars a matrix can look back over: at least enough to give a figure
-/// ([`MIN_SAMPLES`](super::correlation::MIN_SAMPLES) returns and the bars
+/// ([`MIN_SAMPLES`](crate::widgets::common::correlation::MIN_SAMPLES) returns and the bars
 /// a quiet market skips), at most the newest bars a candle feed asks for
 /// first, so a matrix is whole after one reply a market.
 pub(crate) const BARS: RangeInclusive<u16> = 30..=500;

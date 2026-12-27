@@ -8,10 +8,18 @@
 //!   for those whose topic the server refused, and, while no print shows,
 //!   a strip saying why: connecting, or none worth the minimum yet;
 //! - the prints, newest first, under titles: when, the venue (its
-//!   exchange's logo and name), the market (with several), the side (`BUY`
-//!   in the buy color, `SELL` in the sell color), the price, the size and
-//!   what it was worth, in its side's color. Narrower panes drop the size,
-//!   then the price, and with several markets the venue's name ([`Tier`]).
+//!   exchange's logo and name), the market (with several), the trader who
+//!   took it (while a market's exchange says who trades), the side (`BUY`
+//!   in the buy color, `SELL` in the sell color, with `TWAP` beside it for
+//!   a slice of one), the price, the size and what it was worth, in its
+//!   side's color. Of an order that filled in several prints the last three
+//!   say how many in their tooltip. Narrower panes drop the size, then the
+//!   trader, then the price, and with several markets the venue's name
+//!   ([`Tier`]).
+//!
+//! The trader is what the user calls the wallet, else its address in short,
+//! or its number on Lighter until whose it is is known. A press on it opens
+//! the wallet's card, and one on the rest of the row sends its market.
 //!
 //! The list is paused while the pointer is over the prints: the session
 //! holds it as it is and counts what waits.
@@ -29,11 +37,12 @@ use nsh_core::prelude::*;
 
 use super::{
     panel::{alert_id, alert_items, alert_label, minimum_items, pick_alert, pick_minimum, picker},
-    session::{Print, Status, Whales, print_price_text, value_text},
-    settings::{WhaleTapeSettings, level_label},
+    session::{Print, Status, Whales, fills_text, price_text, print_price_text, value_text},
+    settings::{Watched, WhaleTapeSettings, level_label},
+    traders::Traders,
 };
 use crate::{
-    data::ferris::{MarketSelection, Side},
+    data::ferris::{MarketSelection, Party, Side, names_traders},
     exchanges, format,
     shell::clock::{self, Clock},
     theme::{self, Role},
@@ -42,7 +51,8 @@ use crate::{
         TabContext,
         common::{
             Ground, LogoStyle, Shared,
-            access::{Voice, stacked, strip},
+            access::{Voice, said_strip, stacked, strip},
+            accounts::{NONE, wallet_button},
             books::{quick_select, shown_text},
             exchange_logo, market_name, sends, tag_text,
         },
@@ -62,6 +72,9 @@ const ALERT_SELECT_WIDTH: f32 = 96.0;
 const NARROW: f32 = 420.0;
 /// At or under this width the prints have no Size column.
 const NO_SIZE_WIDTH: f32 = 560.0;
+/// The same for a tape with a Trader column, which has it over
+/// [`NO_SIZE_WIDTH`].
+const NO_SIZE_BESIDE_TRADER_WIDTH: f32 = 680.0;
 /// At or under this width they have no Price column either, and with
 /// several markets the venue is its logo alone.
 const NO_PRICE_WIDTH: f32 = 420.0;
@@ -81,7 +94,9 @@ const TIME_WIDTH: f32 = 66.0;
 const TIME_WIDTH_12H: f32 = 86.0;
 const LOGO_WIDTH: f32 = 26.0;
 const SIDE_WIDTH: f32 = 40.0;
-const VALUE_WIDTH: f32 = 64.0;
+/// The side's where a print can be a slice of a TWAP, which it then says.
+const TAGGED_SIDE_WIDTH: f32 = 72.0;
+const VALUE_WIDTH: f32 = 72.0;
 /// The widest the piece in the middle of a tape with nothing to watch is,
 /// and the room around it.
 const ASK_WIDTH: f32 = 360.0;
@@ -110,11 +125,17 @@ enum Tier {
 }
 
 impl Tier {
-    /// The tier of a tape `width` points wide.
-    fn of(width: f32) -> Self {
+    /// The tier of a tape `width` points wide, whose prints say who traded
+    /// or not (`named`).
+    fn of(width: f32, named: bool) -> Self {
+        let no_size = if named {
+            NO_SIZE_BESIDE_TRADER_WIDTH
+        } else {
+            NO_SIZE_WIDTH
+        };
         if width <= NO_PRICE_WIDTH {
             Self::Compact
-        } else if width <= NO_SIZE_WIDTH {
+        } else if width <= no_size {
             Self::Medium
         } else {
             Self::Wide
@@ -129,15 +150,24 @@ struct Layout {
     /// Several markets show, so each print names its market.
     multiple: bool,
     tier: Tier,
+    /// A market's exchange says who trades.
+    named: bool,
+    /// The prints have a Trader column.
+    trader: bool,
     /// The clock reads in 12-hour time, which is longer.
     hour12: bool,
 }
 
 impl Layout {
     /// Whether a venue is its logo alone: there is no room for its name
-    /// beside the market's.
+    /// beside the market's, and the trader's.
     fn logo_only(self) -> bool {
-        self.multiple && self.tier == Tier::Compact
+        self.multiple
+            && match self.tier {
+                Tier::Compact => true,
+                Tier::Medium => self.trader,
+                Tier::Wide => false,
+            }
     }
 }
 
@@ -147,6 +177,7 @@ enum Column {
     Time,
     Venue,
     Market,
+    Trader,
     Side,
     Price,
     Size,
@@ -160,6 +191,7 @@ impl Column {
             Self::Venue if layout.logo_only() => "",
             Self::Venue => "Venue",
             Self::Market => "Market",
+            Self::Trader => "Trader",
             Self::Side => "Side",
             Self::Price => "Price",
             Self::Size => "Size",
@@ -174,15 +206,20 @@ impl Column {
             Self::Time if layout.hour12 => Some(TIME_WIDTH_12H),
             Self::Time => Some(TIME_WIDTH),
             Self::Venue if layout.logo_only() => Some(LOGO_WIDTH),
+            Self::Side if layout.named => Some(TAGGED_SIDE_WIDTH),
             Self::Side => Some(SIDE_WIDTH),
             Self::Value => Some(VALUE_WIDTH),
-            Self::Venue | Self::Market | Self::Price | Self::Size => None,
+            Self::Venue | Self::Market | Self::Trader | Self::Price | Self::Size => None,
         }
     }
 
     /// How much of the room left over it takes, against the others'.
     fn share(self) -> f32 {
-        if self == Self::Market { 1.2 } else { 1.0 }
+        match self {
+            Self::Trader => 1.4,
+            Self::Market => 1.2,
+            _ => 1.0,
+        }
     }
 
     /// Whether it is a figure, set against its column's right edge.
@@ -196,6 +233,9 @@ fn columns(layout: Layout) -> Vec<Column> {
     let mut columns = vec![Column::Time, Column::Venue];
     if layout.multiple {
         columns.push(Column::Market);
+    }
+    if layout.trader {
+        columns.push(Column::Trader);
     }
     columns.push(Column::Side);
     if layout.tier != Tier::Compact {
@@ -293,13 +333,49 @@ pub(super) fn unsupported_text(markets: &[Rc<MarketSelection>], every: bool) -> 
     ))
 }
 
+/// What the tape says of the markets whose exchange does not say who
+/// trades, while only the prints of followed wallets show; `None` without
+/// such a market.
+pub(super) fn unnamed_text(markets: &[Rc<MarketSelection>]) -> Option<String> {
+    if markets.is_empty() {
+        return None;
+    }
+    let (verb, pronoun) = if markets.len() == 1 {
+        ("does", "its")
+    } else {
+        ("do", "their")
+    };
+    Some(format!(
+        "{} {verb} not say who trades, so none of {pronoun} prints show while only wallets you \
+         follow do.",
+        names(markets)
+    ))
+}
+
 /// What the tape says while no print shows; `None` once one does.
-pub(super) fn waiting_text(status: &Status, shown: usize, minimum: u32) -> Option<String> {
+/// `followed` is how many wallets the user follows, while only theirs show.
+pub(super) fn waiting_text(
+    status: &Status,
+    shown: usize,
+    minimum: u32,
+    followed: Option<usize>,
+) -> Option<String> {
     if shown > 0 {
         return None;
     }
     Some(if status.loading {
         "Connecting to the markets' trades…".to_owned()
+    } else if followed == Some(0) {
+        "Only the prints of wallets you follow show, and no wallet has a name or is in an \
+         address group yet. Uncheck “Only wallets I follow” in the settings \
+         to see every trader: a press on one opens its card, where it is named or put in a \
+         group."
+            .to_owned()
+    } else if followed.is_some() {
+        format!(
+            "No print worth {} or more by a wallet you follow yet.",
+            level_label(minimum)
+        )
     } else {
         format!(
             "No print worth {} or more yet. Prints show from when the tape starts watching a \
@@ -340,11 +416,22 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
     // Unmeasured counts as wide, so the first frame is the full layout.
     let width = signal(f32::INFINITY);
     let narrow = computed(move || width.get() <= NARROW);
-    let tier = computed(move || Tier::of(width.get()));
+    let named = computed(move || {
+        saved.with(|settings| {
+            let watched = settings.watched();
+            watched
+                .iter()
+                .any(|watched| names_traders(&watched.market().exchange))
+        })
+    });
+    let tier = computed(move || Tier::of(width.get(), named.get()));
+    let trader = computed(move || named.get() && width.get() > NO_SIZE_WIDTH);
     let hour12 = use_context::<Clock>().map(|clock| computed(move || clock.get().hour12));
     let layout = computed(move || Layout {
         multiple: multiple.get(),
         tier: tier.get(),
+        named: named.get(),
+        trader: trader.get(),
         hour12: hour12.is_some_and(|hour12| hour12.get()),
     });
 
@@ -365,8 +452,26 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
         })
     };
 
+    // While only the prints of followed wallets show: how many there are,
+    // and the markets that have none to show.
+    let only = computed(move || saved.with(WhaleTapeSettings::followed_only));
+    let wallets = whales.traders.followed;
+    let followed = computed(move || only.get().then(|| wallets.with(|wallets| wallets.count())));
+    let unnamed = computed(move || {
+        let watched = only.get().then(|| saved.with(WhaleTapeSettings::watched));
+        let markets: Vec<Rc<MarketSelection>> = watched
+            .into_iter()
+            .flatten()
+            .map(Watched::into_market)
+            .filter(|market| !names_traders(&market.exchange))
+            .map(Rc::new)
+            .collect();
+        unnamed_text(&markets)
+    });
+
     // The titles and the prints: the pointer over them pauses the list.
     let sender = tab.clone();
+    let traders = whales.traders.clone();
     let prints = view()
         .test_id(&format!("{ID}-prints"))
         .flex_1()
@@ -382,7 +487,7 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .relative()
-                .child(dynamic(move || list(rows, layout.get(), &sender))),
+                .child(dynamic(move || list(rows, layout.get(), &sender, &traders))),
         );
     let content = view()
         .flex_1()
@@ -391,11 +496,13 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
         .flex_col()
         .style_when(move || asking.get(), |s| s.hidden())
         .child(bar(whales, narrow, tab))
+        .child(said_strip(whales.traders.said, ID))
         .child(notice(
             "unsupported",
             Voice::Waiting,
             computed(move || unsupported.with(|markets| unsupported_text(markets, false))),
         ))
+        .child(notice("unnamed", Voice::Waiting, unnamed))
         .child(notice(
             "failed",
             Voice::Waiting,
@@ -421,7 +528,7 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
                 if waiting.get() > 0 {
                     return None;
                 }
-                status.with(|status| waiting_text(status, shown, minimum.get()))
+                status.with(|status| waiting_text(status, shown, minimum.get(), followed.get()))
             }),
         ))
         .child(prints);
@@ -592,30 +699,45 @@ fn list(
     rows: Signal<Shared<Vec<Print>>>,
     layout: Layout,
     tab: &TabContext<WhaleTapeSettings>,
+    traders: &Rc<Traders>,
 ) -> impl IntoElement + use<> {
-    let (clock, tab) = (use_context::<Clock>(), tab.clone());
+    let (clock, tab, traders) = (use_context::<Clock>(), tab.clone(), traders.clone());
     scroll()
         .absolute()
         .inset_0()
         .child(view().flex_col().child(each(
             move || rows.with(|rows| Vec::clone(&rows.0)),
             Print::key,
-            move |print, _| row(&print.get_untracked(), layout, clock, &tab),
+            move |print, _| row(&print.get_untracked(), layout, clock, &tab, &traders),
         )))
 }
 
-/// One print: when, its venue, its market when several show, the side that
-/// took it, and its price, size and worth as the layout has room for. A
+/// One print: when, its venue, its market when several show, who took it
+/// where there is a column for it, the side that did, and its price, size and worth as the layout has room for. A
 /// press sends its market to the link color.
 fn row(
     print: &Print,
     layout: Layout,
     clock: Option<Clock>,
     tab: &TabContext<WhaleTapeSettings>,
+    traders: &Rc<Traders>,
 ) -> View {
-    let trade = &print.trade.trade;
-    let side = print.side();
+    let side = print.side;
     let figure = |content: Text| content.number_of_lines(1).tabular_nums();
+    // A figure of the whole order, which says of how many fills it is.
+    let summed = |content: Text| {
+        let content = figure(content).text_size(px(12.0));
+        match fills_text(print.fills) {
+            Some(fills) => {
+                let said = print.price.map_or_else(
+                    || fills.clone(),
+                    |price| format!("{fills}, {} on average", price_text(price)),
+                );
+                content.tooltip(ui::hint(move || said.clone()))
+            }
+            None => content,
+        }
+    };
     let line = view()
         .h(px(ROW_HEIGHT))
         .w_full()
@@ -630,7 +752,7 @@ fn row(
     columns(layout).into_iter().fold(line, |line, column| {
         let content = match column {
             Column::Time => {
-                let at = print.at();
+                let at = print.at;
                 figure(text(move || time_text(at, clock))).text_color(theme::TEXT_MUTED)
             }
             Column::Venue => return line.child(venue_cell(&print.market, layout)),
@@ -638,18 +760,97 @@ fn row(
                 .truncate()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM),
-            Column::Side => tag_text(text(side_label(side))).text_color(color(side)),
-            Column::Price => figure(text(print_price_text(trade))).text_size(px(12.0)),
-            Column::Size => figure(text(format::quantity(trade.amount)))
-                .text_size(px(12.0))
-                .text_color(theme::TEXT_MUTED),
-            Column::Value => figure(text(value_text(print.notional())))
-                .text_size(px(12.0))
+            Column::Trader => return line.child(trader_cell(print, layout, traders)),
+            Column::Side => return line.child(side_cell(print, layout)),
+            Column::Price => summed(text(print_price_text(print.price))),
+            Column::Size => {
+                summed(text(format::quantity(print.amount))).text_color(theme::TEXT_MUTED)
+            }
+            Column::Value => summed(text(value_text(print.notional)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(side)),
         };
         line.child(cell(content, column, layout))
     })
+}
+
+/// The side that took a print, and that it is a slice of a TWAP.
+fn side_cell(print: &Print, layout: Layout) -> View {
+    let side = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(tag_text(text(side_label(print.side))).text_color(color(print.side)));
+    let side = if print.twap {
+        side.child(tag_text(text("TWAP")).text_color(theme::TEXT_MUTED))
+            .tooltip(ui::hint(|| {
+                "A slice of a TWAP: a larger order the exchange spreads over time".to_owned()
+            }))
+    } else {
+        side
+    };
+    cell(side, Column::Side, layout)
+}
+
+/// Who took a print, as high as its row: a press opens the wallet's card. A
+/// dash where the exchange does not say who.
+fn trader_cell(print: &Print, layout: Layout, traders: &Rc<Traders>) -> View {
+    let exchange = exchanges::display_name(&print.market.exchange).to_owned();
+    let block = cell(view(), Column::Trader, layout)
+        .h_full()
+        .flex_row()
+        .items_center();
+    let Some(taker) = print.taker else {
+        return block
+            .text_color(theme::TEXT_FAINT)
+            .tooltip(ui::hint(move || {
+                format!("{exchange} does not say who trades")
+            }))
+            .child(text(NONE));
+    };
+    // The color of a name the user gave is that of what is read.
+    let named = {
+        let traders = traders.clone();
+        move || {
+            if traders.name(taker).is_some() {
+                theme::TEXT.get()
+            } else {
+                theme::TEXT_MUTED.get()
+            }
+        }
+    };
+    let whole = {
+        let traders = traders.clone();
+        move || match (traders.address(taker), taker) {
+            (Some(address), _) => address,
+            (None, Party::Account(number)) => {
+                format!("{exchange} account {number}: press to see whose it is")
+            }
+            (None, Party::Wallet(_)) => String::new(),
+        }
+    };
+    let called = {
+        let traders = traders.clone();
+        move || traders.called(taker)
+    };
+    let (label, traders, venue) = (
+        called.clone(),
+        traders.clone(),
+        print.market.exchange.clone(),
+    );
+    wallet_button(
+        block,
+        move || format!("Trader {}", label()),
+        move |card| traders.open(taker, &venue, card),
+    )
+    .tooltip(ui::hint(whole))
+    .child(
+        text(called)
+            .min_w(px(0.0))
+            .truncate()
+            .tabular_nums()
+            .text_color(named),
+    )
 }
 
 /// A print's venue: its exchange's logo and, with room, its name, with the

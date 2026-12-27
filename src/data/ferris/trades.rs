@@ -39,6 +39,13 @@
 //! (Lighter's deleverages): [`Trade::price`] is then `None`, never zero,
 //! so it is placed on no candle or tick line and reads as no price in a
 //! column.
+//!
+//! Two venues say who traded in every public print ([`names_traders`]):
+//! Hyperliquid both wallets, Lighter both accounts by their numbers. Their
+//! prints carry the buyer, the seller and the order of the side that took
+//! liquidity ([`OrderId`]), so the fills of one order can be told from
+//! another's. No other venue's do: TxFlow's name two wallets too, and which
+//! of them bought is not checked.
 
 use std::{
     cell::{Cell, RefCell},
@@ -47,6 +54,7 @@ use std::{
     time::Duration,
 };
 
+use alloy::primitives::{Address, B256};
 use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::{Value, json};
 
@@ -109,6 +117,30 @@ impl Forced {
     }
 }
 
+/// Who traded, as the venue's public prints name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Party {
+    /// A wallet, by its address.
+    Wallet(Address),
+    /// An account, by its number on its venue, which says whose it is when
+    /// asked.
+    Account(u64),
+}
+
+/// The order a print filled, as its venue tells it from others. Two prints
+/// of one order have one id and one taker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OrderId {
+    /// The transaction it came in.
+    Transaction(B256),
+    Number(u64),
+}
+
+/// Whether `exchange`'s public prints say who traded.
+pub fn names_traders(exchange: &str) -> bool {
+    matches!(exchange, "hyperliquid" | "lighterxyz")
+}
+
 /// One print, as Ferris's unified trade shape gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trade {
@@ -127,6 +159,14 @@ pub struct Trade {
     pub timestamp: f64,
     /// Why its venue forced it (`forced`); `None` for an ordinary print.
     pub forced: Option<Forced>,
+    /// Who bought and who sold, where the venue says ([`names_traders`]).
+    pub buyer: Option<Party>,
+    pub seller: Option<Party>,
+    /// The order that took liquidity, where the venue tells it.
+    pub order: Option<OrderId>,
+    /// Whether it is a slice of a TWAP: a piece of a large order its venue
+    /// spreads over time, which names no order.
+    pub twap: bool,
 }
 
 impl Trade {
@@ -173,7 +213,48 @@ impl Trade {
             cost: number(trade.get("cost")).filter(|cost| *cost > 0.0),
             timestamp,
             forced: marker.and_then(Value::as_str).and_then(Forced::parse),
+            buyer: None,
+            seller: None,
+            order: None,
+            twap: false,
         })
+    }
+
+    /// The trade with who traded it, from the venue's own record of it
+    /// (`info`), for a venue whose prints say ([`names_traders`]).
+    ///
+    /// Hyperliquid's: `users`, the buyer's address and the seller's (checked
+    /// 2026-12-27 against the fills of both), and the `hash` of the taker's
+    /// transaction, which is all zeros for a slice of a TWAP. Lighter's: an
+    /// account number and an order number for each side.
+    fn with_traders(mut self, info: &Value) -> Self {
+        if let Some(Value::Array(users)) = info.get("users") {
+            let user = |at: usize| Some(Party::Wallet(users.get(at)?.as_str()?.parse().ok()?));
+            (self.buyer, self.seller) = (user(0), user(1));
+            let hash = info.get("hash").and_then(Value::as_str);
+            if let Some(hash) = hash.and_then(|hash| hash.parse::<B256>().ok()) {
+                self.twap = hash.is_zero();
+                self.order = (!self.twap).then_some(OrderId::Transaction(hash));
+            }
+            return self;
+        }
+        let number = |name: &str| info.get(name).and_then(Value::as_u64);
+        self.buyer = number("bid_account_id").map(Party::Account);
+        self.seller = number("ask_account_id").map(Party::Account);
+        let order = match self.side {
+            Side::Buy => number("bid_id"),
+            Side::Sell => number("ask_id"),
+        };
+        self.order = order.filter(|id| *id != 0).map(OrderId::Number);
+        self
+    }
+
+    /// Who took liquidity, where the venue says.
+    pub fn taker(&self) -> Option<Party> {
+        match self.side {
+            Side::Buy => self.buyer,
+            Side::Sell => self.seller,
+        }
     }
 
     /// What it is placed at on a candle made of prints, when it is: its price,
@@ -567,11 +648,18 @@ fn done(feed: &Feed) {
     drop(ended);
 }
 
-/// The prints in `payload`, a print without a time being of `now`.
-fn read(payload: &Value, now: f64) -> Vec<Trade> {
+/// `market`'s prints in `payload`, a print without a time being of `now`.
+fn read(payload: &Value, now: f64, market: &MarketSelection) -> Vec<Trade> {
+    let named = names_traders(&market.exchange);
     trades_in(payload)
         .iter()
-        .filter_map(|trade| Trade::from_value(trade, now))
+        .filter_map(|record| {
+            let trade = Trade::from_value(record, now)?;
+            Some(match record.get("info").filter(|_| named) {
+                Some(info) => trade.with_traders(info),
+                None => trade,
+            })
+        })
         .collect()
 }
 
@@ -584,13 +672,12 @@ fn receive(feed: &Feed, payload: &Value) {
         let mut changed = state.loading || state.failed;
         state.loading = false;
         state.failed = false;
-        let trades = read(payload, now);
+        let trades = read(payload, now, &feed.state().market);
         if let Some((oldest, _)) = span(&trades) {
             state.seams.streamed(oldest);
         }
         for trade in trades {
             if state.seams.admits_live(trade.timestamp) && state.keep(trade, true) {
-                state.trim();
                 changed = true;
                 state.arrivals.push_back(now);
             }
@@ -601,6 +688,9 @@ fn receive(feed: &Feed, payload: &Value) {
     if changed {
         feed.notify();
     }
+    // Only now: one large order can fill in more prints than the feed keeps,
+    // all in one frame, and whoever adds them up has just read every one.
+    feed.state().state.borrow_mut().trim();
 }
 
 /// Takes in a snapshot's prints, those the stream left out.
@@ -608,7 +698,7 @@ fn fill(feed: &Feed, payload: &Value) {
     let changed = {
         let mut state = feed.state().state.borrow_mut();
         let mut changed = std::mem::replace(&mut state.loading, false);
-        let trades = read(payload, unix_ms());
+        let trades = read(payload, unix_ms(), &feed.state().market);
         let shared = trades
             .iter()
             .any(|trade| state.seen.contains(&trade.identity()));
@@ -793,5 +883,89 @@ impl TradeFeed {
         let mut state = self.0.state().state.borrow_mut();
         state.prune_arrivals(now);
         state.arrivals.len() as f64 / (RATE_WINDOW_MS / 1_000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on(exchange: &str) -> MarketSelection {
+        MarketSelection {
+            exchange: exchange.into(),
+            ..MarketSelection::bybit_btc_usdt()
+        }
+    }
+
+    fn one(record: Value, exchange: &str) -> Trade {
+        read(&json!([record]), 0.0, &on(exchange)).remove(0)
+    }
+
+    // As Ferris gave them on 2026-12-27.
+    fn hyperliquid(side: &str, hash: &str) -> Value {
+        json!({
+            "id": "425095646788654", "side": side, "price": 49_370.0, "amount": 0.00024,
+            "timestamp": 1_798_355_353_052_u64, "cost": 11.8488,
+            "info": {
+                "coin": "BTC", "side": if side == "buy" { "B" } else { "A" },
+                "px": "49370.0", "sz": "0.00024", "hash": hash, "tid": 425_095_646_788_654_u64,
+                "users": [
+                    "0x01a66607e2f13f89c1af094e7bac50082f094686",
+                    "0xbb160cb61e694570f9d570f9fcde7c61dd2143ad"
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn a_print_names_its_traders_and_its_takers_order_where_the_venue_does() {
+        const HASH: &str = "0x4f695c18b4b6f71750e3044bde166201f10073fe4fba15e9f332076b73bad101";
+        let wallet = |address: &str| Some(Party::Wallet(address.parse().unwrap()));
+        let buyer = wallet("0x01a66607e2f13f89c1af094e7bac50082f094686");
+        let seller = wallet("0xbb160cb61e694570f9d570f9fcde7c61dd2143ad");
+        let bought = one(hyperliquid("buy", HASH), "hyperliquid");
+        assert_eq!((bought.buyer, bought.seller), (buyer, seller));
+        assert_eq!(bought.taker(), buyer);
+        assert_eq!(
+            bought.order,
+            Some(OrderId::Transaction(HASH.parse().unwrap()))
+        );
+        assert!(!bought.twap);
+        assert_eq!(
+            one(hyperliquid("sell", HASH), "hyperliquid").taker(),
+            seller
+        );
+
+        // An all-zero hash is no order's: a slice of a TWAP.
+        let slice = one(
+            hyperliquid("buy", &format!("0x{}", "0".repeat(64))),
+            "hyperliquid",
+        );
+        assert_eq!((slice.order, slice.twap), (None, true));
+        assert_eq!(slice.taker(), buyer);
+
+        // Lighter numbers its accounts and orders; the taker's are read.
+        let lighter = json!({
+            "id": "43081075746", "side": "sell", "price": 49_385.2, "amount": 0.03035,
+            "info": {
+                "ask_id": 562_954_822_204_445_u64, "bid_id": 844_419_991_843_686_u64,
+                "ask_account_id": 729_618, "bid_account_id": 772_467, "is_maker_ask": false
+            }
+        });
+        let sold = one(lighter.clone(), "lighterxyz");
+        assert_eq!(sold.buyer, Some(Party::Account(772_467)));
+        assert_eq!(sold.taker(), Some(Party::Account(729_618)));
+        assert_eq!(sold.order, Some(OrderId::Number(562_954_822_204_445)));
+
+        // What is not there, or is of a venue whose record is not checked,
+        // is not said.
+        let bare = one(
+            json!({ "id": "1", "price": 1.0, "amount": 1.0, "info": {} }),
+            "lighterxyz",
+        );
+        for unnamed in [bare, one(hyperliquid("buy", HASH), "txflow")] {
+            assert_eq!((unnamed.taker(), unnamed.order), (None, None));
+            assert!(!unnamed.twap);
+        }
     }
 }

@@ -24,7 +24,7 @@ use nsh_core::prelude::timer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
-use super::{Channel, Ferris, Operation, Timeframe};
+use super::{Channel, Ferris, Metric, Operation, Timeframe};
 use crate::data::net::{ApiError, Kept, QuerySpec, Subject, Watch};
 
 /// How long the other requests that waited for the document let a chart's
@@ -72,6 +72,16 @@ pub struct HistoryOffer {
     pub intervals: Vec<String>,
     #[serde(default)]
     pub products: Vec<Product>,
+}
+
+impl HistoryOffer {
+    /// Whether there is such a past.
+    pub(super) fn is_given(&self) -> bool {
+        matches!(
+            self.state,
+            CapabilityState::Supported | CapabilityState::Partial
+        )
+    }
 }
 
 /// The metrics that read as a [`HistoryOffer`]; one that does not is
@@ -322,6 +332,16 @@ impl Capabilities {
             }
             streamed => streamed,
         }
+    }
+
+    /// Whether the last days of `exchange`'s liquidations can be asked for
+    /// ([`Ferris::recorded_liquidations`]): it has a history of them.
+    pub fn records_liquidations(&self, exchange: &str) -> bool {
+        let listed = self.exchange(exchange);
+        let history = listed.and_then(|listed| listed.history.as_ref());
+        history
+            .and_then(|history| history.get(Metric::Liquidations.id()))
+            .is_some_and(HistoryOffer::is_given)
     }
 
     /// Where `exchange`'s liquidations are read from (for markets of

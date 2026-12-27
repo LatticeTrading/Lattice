@@ -16,12 +16,19 @@ use super::{
         streams, value_text,
     },
     settings::{ALERTS, MINIMUMS, Watched, WhaleTapeSettings, alerts_above, level_label},
-    view::{state_text, unsupported_text, waiting_text},
+    traders::Followed,
+    view::{state_text, unnamed_text, unsupported_text, waiting_text},
 };
 use crate::{
     data::{
-        DataServices,
-        ferris::{Capabilities, FerrisConfig, MarketSelection, MarketType, Side, Trade, TradeRow},
+        DataConfig, DataServices,
+        ferris::{
+            Capabilities, FerrisConfig, MarketSelection, MarketType, OrderId, Party, Side, Trade,
+            TradeRow,
+        },
+        lighter::LighterConfig,
+        net::ScriptedSocket,
+        portfolio::Account,
     },
     layout,
     link::LinkColor,
@@ -29,7 +36,12 @@ use crate::{
     shell::clock::Clock,
     storage::StoredWorkspace,
     widgets::{
-        Category, WidgetKind, WidgetSettings, common::books::testing::FERRIS, picker::Picker,
+        Category, WidgetKind, WidgetSettings,
+        common::{
+            accounts::{AddressGroups, WalletCard, WalletNames},
+            books::testing::FERRIS,
+        },
+        picker::Picker,
     },
 };
 
@@ -296,6 +308,13 @@ fn settings_save_only_what_differs_and_read_leniently() {
         [on("okx")]
     );
 
+    // Followed wallets alone, off until told otherwise.
+    assert!(!defaults.followed_only());
+    let followed = defaults.clone().with_followed_only(true);
+    assert_eq!(saved(&followed), json!({ "followedOnly": true }));
+    assert_eq!(WhaleTapeSettings::from(saved(&followed)), followed);
+    assert_eq!(followed.with_followed_only(false), defaults);
+
     // Everything at once reads back as it was saved.
     let full = own
         .clone()
@@ -320,6 +339,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "minNotional": "big",
         "alertNotional": true,
         "linkColor": 7,
+        "followedOnly": "yes",
     }));
     assert_eq!(damaged, defaults);
     let unreadable = WhaleTapeSettings::from(json!({ "markets": [null, 7] }));
@@ -364,6 +384,10 @@ fn print(sequence: u64, ago: f64, side: Side, price: f64, amount: f64) -> Rc<Tra
             cost: None,
             timestamp: NOW - ago,
             forced: None,
+            buyer: None,
+            seller: None,
+            order: None,
+            twap: false,
         },
         sequence,
         live: true,
@@ -381,11 +405,13 @@ fn list(tape: &mut Tape) -> Vec<Print> {
 
 /// What each print `tape` shows is worth, newest first.
 fn worth(tape: &mut Tape) -> Vec<f64> {
-    list(tape).iter().map(Print::notional).collect()
+    list(tape).iter().map(|print| print.notional).collect()
 }
 
+/// Each print's market slot and the number of its first fill.
 fn keys(prints: &[Print]) -> Vec<(u64, u64)> {
-    prints.iter().map(Print::key).collect()
+    let first = |(slot, sequence, _)| (slot, sequence);
+    prints.iter().map(|print| first(print.key())).collect()
 }
 
 /// The minimums of the markets in slots 0 and 1.
@@ -425,10 +451,10 @@ fn prints_show_when_they_are_worth_their_markets_minimum() {
     assert_eq!(keys(&shown), [(0, 2), (0, 1)]);
     assert_eq!(worth(&mut tape), [610_000.0, 120_000.0]);
     assert_eq!(
-        shown.iter().map(Print::side).collect::<Vec<_>>(),
+        shown.iter().map(|print| print.side).collect::<Vec<_>>(),
         [Side::Buy, Side::Sell]
     );
-    assert_eq!(shown[0].at(), NOW - 30_000.0);
+    assert_eq!(shown[0].at, NOW - 30_000.0);
     assert!(Rc::ptr_eq(&shown[0].market, &btc));
 
     // What was read is not read again, whatever the minimum is by then; a
@@ -456,25 +482,20 @@ fn prints_show_when_they_are_worth_their_markets_minimum() {
     tape.read(&mut other, &alt, &small, rule(1_000, None));
     assert_eq!(worth(&mut tape), [3_000.0, 610_000.0, 100_000.0, 120_000.0]);
     let shown = list(&mut tape);
-    assert_eq!((shown[0].key(), shown[1].key()), ((1, 2), (0, 2)));
+    assert_eq!(keys(&shown[..2]), [(1, 2), (0, 2)]);
     assert_ne!(shown[0], shown[1]);
     assert!(Rc::ptr_eq(&shown[0].market, &alt));
 
     // A higher minimum lets go of what is worth less, in its market alone.
     tape.refilter(minimums_of(500_000, 1_000));
     assert_eq!(worth(&mut tape), [3_000.0, 610_000.0]);
-    // A lower one brings back what the feed still holds, with the prints
+    // A lower one brings back what the reader remembers, with the prints
     // that were never worth enough before: each once, where it printed.
-    let held = || prints.iter().chain(&late[1..]);
     tape.refilter(minimums_of(50_000, 1_000));
-    tape.rescan(&reader, &btc, held(), 50_000);
+    tape.rescan(&reader, 50_000);
     let all = [3_000.0, 61_000.0, 610_000.0, 100_000.0, 120_000.0];
     assert_eq!(worth(&mut tape), all);
-    tape.rescan(&reader, &btc, held(), 50_000);
-    assert_eq!(worth(&mut tape), all);
-    // What the feed holds that was not read yet is left for its read.
-    let unread = [print(9, 1_000.0, Side::Buy, 60_000.0, 5.0)];
-    tape.rescan(&reader, &btc, &unread, 50_000);
+    tape.rescan(&reader, 50_000);
     assert_eq!(worth(&mut tape), all);
 
     // A market no longer watched goes with its prints.
@@ -489,8 +510,7 @@ fn prints_show_when_they_are_worth_their_markets_minimum() {
     tape.read(&mut busy, &btc, &many, rule(1_000, None));
     let shown = list(&mut tape);
     assert_eq!(shown.len(), MAX_SHOWN);
-    assert_eq!(shown[0].key(), (1, 2));
-    assert_eq!(shown[1].key(), (2, MAX_SHOWN as u64 + 9));
+    assert_eq!(keys(&shown[..2]), [(1, 2), (2, MAX_SHOWN as u64 + 9)]);
 }
 
 #[test]
@@ -499,7 +519,7 @@ fn an_alert_tells_of_the_live_prints_worth_its_level() {
     let mut tape = Tape::default();
     let mut reader = Reader::new(0);
     let alerting = rule(100_000, Some(500_000));
-    let told = |loud: &[Print]| notice(loud, alerting);
+    let told = |loud: &[Print]| notice(loud, alerting, |_| unreachable!("nobody is named"));
 
     // The prints a feed starts with are no news, however large: the first
     // read that brings any tells of none, and keeps them.
@@ -553,7 +573,7 @@ fn an_alert_tells_of_the_live_prints_worth_its_level() {
                 .origin("Whale Tape")
         )
     );
-    let pair = notice(&loud[..2], alerting).unwrap();
+    let pair = told(&loud[..2]).unwrap();
     assert!(
         pair.body
             .is_some_and(|body| body.ends_with("1 more print of 500K or more came with it."))
@@ -619,6 +639,186 @@ fn an_alert_tells_of_the_live_prints_worth_its_level() {
     );
     let quiet = WhaleTapeSettings::default();
     assert_eq!(rule_of(&quiet, &quiet.watched()[0]), rule(100_000, None));
+}
+
+/// The wallets of the tests below, by number.
+fn wallet(number: u8) -> Party {
+    Party::Wallet([number; 20].into())
+}
+
+/// `row` as a fill `taker` took of its order in transaction `hash`; zero is
+/// a slice of a TWAP.
+fn fill(row: &Rc<TradeRow>, taker: Party, hash: u8) -> Rc<TradeRow> {
+    let mut trade = row.trade.clone();
+    match trade.side {
+        Side::Buy => (trade.buyer, trade.seller) = (Some(taker), Some(wallet(99))),
+        Side::Sell => (trade.buyer, trade.seller) = (Some(wallet(99)), Some(taker)),
+    }
+    trade.twap = hash == 0;
+    trade.order = (hash != 0).then(|| OrderId::Transaction([hash; 32].into()));
+    Rc::new(TradeRow {
+        trade,
+        sequence: row.sequence,
+        live: row.live,
+    })
+}
+
+#[test]
+fn the_fills_of_one_order_are_one_print_and_one_alert() {
+    let btc = Rc::new(on("hyperliquid"));
+    let mut tape = Tape::default();
+    let mut reader = Reader::new(0);
+    let alerting = rule(100_000, Some(1_000_000));
+    // What the feed starts with.
+    let first = [print(0, 60_000.0, Side::Buy, 60_000.0, 0.1)];
+    tape.read(&mut reader, &btc, &first, alerting);
+
+    // 54 fills of 30K each, none of them worth the minimum: 1.62M.
+    let sweep = |from: u64, count: u64, ago: f64| -> Vec<_> {
+        (from..from + count)
+            .map(|at| {
+                let price = if at % 2 == 0 { 59_000.0 } else { 61_000.0 };
+                let row = print(at, ago, Side::Sell, price, 30_000.0 / price);
+                fill(&row, wallet(1), 7)
+            })
+            .collect()
+    };
+    let loud = tape.read(&mut reader, &btc, &sweep(1, 54, 30_000.0), alerting);
+    let shown = list(&mut tape);
+    assert_eq!(shown.len(), 1);
+    let whole = &shown[0];
+    assert_eq!((whole.fills, whole.taker), (54, Some(wallet(1))));
+    assert!((whole.notional - 1_620_000.0).abs() < 0.01);
+    // Its price is the average of what it traded, not of its fills' prices.
+    let average = whole.price.unwrap();
+    assert!((average * whole.amount - 1_620_000.0).abs() < 0.01);
+    assert!(average < 60_000.0, "{average}");
+    // One alert, of the whole order and with whose it is.
+    assert_eq!(keys(&loud), [(0, 1)]);
+    let told = notice(&loud, alerting, |taker| {
+        assert_eq!(taker, wallet(1));
+        "Desk whale".to_owned()
+    })
+    .unwrap();
+    assert_eq!(told.title, "BTC/USDT sell of 1.620M");
+    let body = told.body.unwrap();
+    assert!(body.contains(" sold by Desk whale at "), "{body}");
+    assert!(body.ends_with(" in 54 fills, worth 1.620M."), "{body}");
+
+    // More of it a moment later joins it: the row is another one (it is made
+    // again), in the same place, no new arrival and no second alert.
+    let before = whole.key();
+    let more = sweep(55, 3, 28_500.0);
+    assert!(tape.read(&mut reader, &btc, &more, alerting).is_empty());
+    assert_eq!(tape.frame(true).waiting, 0);
+    let shown = list(&mut tape);
+    assert_eq!((shown.len(), shown[0].fills), (1, 57));
+    assert_ne!(shown[0].key(), before);
+    assert_eq!(shown[0].at, NOW - 30_000.0);
+
+    // Two seconds after its last fill it is over: what comes then is
+    // another print, too small to show.
+    let late = sweep(58, 1, 28_500.0 - 2_001.0);
+    tape.read(&mut reader, &btc, &late, alerting);
+    assert_eq!(list(&mut tape)[0].fills, 57);
+    // A lower minimum brings it, whole orders as they were.
+    tape.rescan(&reader, 10_000);
+    let fills: Vec<u32> = list(&mut tape).iter().map(|print| print.fills).collect();
+    assert_eq!(fills, [1, 57]);
+}
+
+#[test]
+fn only_the_fills_of_one_order_are_added_up() {
+    let btc = Rc::new(on("hyperliquid"));
+    let mut tape = Tape::default();
+    let mut reader = Reader::new(0);
+    let buy = |sequence: u64| print(sequence, 10_000.0, Side::Buy, 60_000.0, 1.0);
+    let sell = |sequence: u64| print(sequence, 10_000.0, Side::Sell, 60_000.0, 1.0);
+    let rows = [
+        // Two slices of a TWAP: no order's, so two prints.
+        fill(&buy(0), wallet(1), 0),
+        fill(&buy(1), wallet(1), 0),
+        // Two prints of a venue that names no order.
+        buy(2),
+        buy(3),
+        // One transaction can bring a buy and a sell, and an order of
+        // another's is another's.
+        fill(&buy(4), wallet(1), 7),
+        fill(&sell(5), wallet(1), 7),
+        fill(&buy(6), wallet(2), 7),
+        fill(&buy(7), wallet(1), 8),
+        // And these two are one, though others came between.
+        fill(&buy(8), wallet(1), 7),
+    ];
+    tape.read(&mut reader, &btc, &rows, rule(50_000, None));
+    let mut shown: Vec<_> = list(&mut tape)
+        .iter()
+        .map(|print| (print.key().1, print.fills, print.twap))
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        [
+            (0, 1, true),
+            (1, 1, true),
+            (2, 1, false),
+            (3, 1, false),
+            (4, 2, false),
+            (5, 1, false),
+            (6, 1, false),
+            (7, 1, false),
+        ]
+    );
+}
+
+#[test]
+fn a_tape_of_followed_wallets_keeps_and_tells_of_theirs_alone() {
+    let market = Rc::new(on("lighterxyz"));
+    let mut tape = Tape::default();
+    let mut reader = Reader::new(0);
+    let alerting = rule(100_000, Some(250_000));
+    const ADDRESS: &str = "0x0101010101010101010101010101010101010101";
+    let followed = |numbers: &[u64]| {
+        let owner = |number: &u64| {
+            let account = Account {
+                venue: "lighterxyz".to_owned(),
+                address: ADDRESS.to_owned(),
+            };
+            (*number, account)
+        };
+        let owners = numbers.iter().map(owner).collect();
+        Rc::new(Followed::of([ADDRESS, "not an address"], &owners))
+    };
+    // A wallet by its address, and by the accounts known to be its.
+    let one = followed(&[7]);
+    assert_eq!(one.count(), 1);
+    assert!(one.has(wallet(1)) && one.has(Party::Account(7)));
+    assert!(!one.has(wallet(2)) && !one.has(Party::Account(8)));
+
+    tape.follow(Some(one));
+    let large = |sequence: u64| print(sequence, 5_000.0, Side::Buy, 60_000.0, 5.0);
+    tape.read(&mut reader, &market, &[large(0)], alerting);
+    let rows = [
+        fill(&large(1), Party::Account(7), 1),
+        fill(&large(2), Party::Account(8), 2),
+        // Nobody says whose this is.
+        large(3),
+    ];
+    let loud = tape.read(&mut reader, &market, &rows, alerting);
+    assert_eq!(keys(&loud), [(0, 1)]);
+    assert_eq!(keys(&list(&mut tape)), [(0, 1)]);
+
+    // Another of its accounts becomes known: its prints come, untold.
+    tape.follow(Some(followed(&[7, 8])));
+    tape.rescan(&reader, 100_000);
+    assert_eq!(keys(&list(&mut tape)), [(0, 2), (0, 1)]);
+    // Followed no more they go; everybody's come back.
+    tape.follow(Some(Rc::default()));
+    tape.refilter(|_| Some(100_000));
+    assert!(list(&mut tape).is_empty());
+    tape.follow(None);
+    tape.rescan(&reader, 100_000);
+    assert_eq!(list(&mut tape).len(), 4);
 }
 
 #[test]
@@ -735,13 +935,29 @@ fn figures_and_messages_read_as_the_tape_writes_them() {
         loading,
         ..Status::default()
     };
-    assert_eq!(waiting_text(&status(true), 3, 100_000), None);
+    assert_eq!(waiting_text(&status(true), 3, 100_000, None), None);
     assert_eq!(
-        waiting_text(&status(true), 0, 100_000).as_deref(),
+        waiting_text(&status(true), 0, 100_000, Some(0)).as_deref(),
         Some("Connecting to the markets' trades…")
     );
-    let none = waiting_text(&status(false), 0, 250_000).unwrap();
-    assert!(none.starts_with("No print worth 250K or more yet."));
+    let none = |followed| waiting_text(&status(false), 0, 250_000, followed).unwrap();
+    assert!(none(None).starts_with("No print worth 250K or more yet."));
+    assert_eq!(
+        none(Some(2)),
+        "No print worth 250K or more by a wallet you follow yet."
+    );
+    assert!(none(Some(0)).contains("no wallet has a name or is in an address group yet"));
+
+    // Which exchanges do not say who trades, while only followed wallets
+    // show.
+    assert_eq!(unnamed_text(&[]), None);
+    assert_eq!(
+        unnamed_text(&[Rc::new(bybit())]).as_deref(),
+        Some(
+            "Bybit BTC/USDT does not say who trades, so none of its prints show while only \
+             wallets you follow do."
+        )
+    );
 
     // And which markets cannot stream, alone or beside others.
     let (quiet, other) = (Rc::new(on("quietdex")), Rc::new(on("mutedex")));
@@ -1156,4 +1372,244 @@ fn a_narrow_tape_keeps_what_matters_most() {
         .unwrap();
     app.wait_for("VENUE").unwrap();
     assert!(app.shows("Bybit") && !app.shows("MARKET") && !app.shows("PRICE"));
+}
+
+/// The wallet that sweeps Hyperliquid's book in the tests below, and one on
+/// Lighter, whose accounts there are 787770 and 42.
+const SWEEPER: &str = "0x01a66607e2f13f89c1af094e7bac50082f094686";
+const LIT: &str = "0xb1fb83209c67012f83a7283a8f35db8122b77ca0";
+const LIGHTER: &str = "https://lighter.test";
+
+/// A print as Ferris sends Hyperliquid's: a buy of 30K by `user`, in the
+/// transaction `hash`.
+fn hyperliquid_print(id: u64, user: &str, hash: char, amount: f64) -> Value {
+    json!({
+        "id": id.to_string(), "side": "buy", "price": 60_000.0, "amount": amount,
+        "timestamp": unix_ms() - 5_000.0,
+        "info": {
+            "hash": format!("0x{}", hash.to_string().repeat(64)),
+            "users": [user, "0xbb160cb61e694570f9d570f9fcde7c61dd2143ad"],
+        }
+    })
+}
+
+/// And Lighter's: a sell worth 120K by the account `account`.
+fn lighter_print(id: u64, account: u64) -> Value {
+    json!({
+        "id": id.to_string(), "side": "sell", "price": 60_000.0, "amount": 2.0,
+        "timestamp": unix_ms() - 4_000.0,
+        "info": {
+            "ask_id": id, "bid_id": 9_000 + id, "ask_account_id": account, "bid_account_id": 1,
+        }
+    })
+}
+
+/// Answers a subscription to a market's trades with two frames: a small
+/// print, then the large ones. The sweep is more fills than a feed keeps.
+fn speaking(frame: &str) -> Vec<String> {
+    let frame: Value = serde_json::from_str(frame).unwrap_or_default();
+    if frame["op"] != "subscribe" || frame["channel"] != "trades" {
+        return Vec::new();
+    }
+    let topic = json!({
+        "exchange": frame["exchange"], "symbol": frame["symbol"], "params": frame["params"],
+    });
+    let (first, then) = if frame["exchange"] == "hyperliquid" {
+        let sweep = (1..=250).map(|id| hyperliquid_print(id, SWEEPER, 'a', 0.1));
+        let slices = (251..=252).map(|id| {
+            hyperliquid_print(id, "0x522b92bcc19d01fe7585a9823435fe8204bde0e0", '0', 5.0)
+        });
+        (
+            hyperliquid_print(0, SWEEPER, 'b', 0.001),
+            sweep.chain(slices).collect::<Vec<_>>(),
+        )
+    } else {
+        (
+            json!({ "id": "0", "side": "buy", "price": 1.0, "amount": 1.0, "info": {} }),
+            vec![
+                lighter_print(1, 787_770),
+                lighter_print(2, 42),
+                lighter_print(3, 5),
+            ],
+        )
+    };
+    let mut frames = vec![
+        json!({ "type": "subscribed", "op": "subscribe", "channel": "trades", "topic": topic }),
+    ];
+    for data in [vec![first], then] {
+        frames.push(json!({ "type": "trades", "topic": topic, "data": data }));
+    }
+    frames.iter().map(Value::to_string).collect()
+}
+
+/// A tape of Hyperliquid's and Lighter's BTC with an alert at 1M, beside one
+/// that watches nothing, which takes any market sent to the color both
+/// have; and what was told and sent.
+#[component]
+fn Named() -> impl IntoElement {
+    let center = Notifications::provide();
+    let services = DataServices::provide_with(DataConfig {
+        ferris: FerrisConfig {
+            http_base: FERRIS.to_owned(),
+            ws_url: "wss://ferris.test/v1/ws".to_owned(),
+            transport: Some(ScriptedSocket::new(speaking).transport()),
+            ..FerrisConfig::production()
+        },
+        lighter: LighterConfig {
+            http_base: LIGHTER.to_owned(),
+            transport: Some(ScriptedSocket::new(|_| Vec::new()).transport()),
+            ..LighterConfig::production()
+        },
+        ..DataConfig::default()
+    });
+    provide_context(Clock::restore());
+    AddressGroups::provide();
+    WalletNames::provide();
+    let card = WalletCard::provide();
+    let mut workspace = StoredWorkspace::default();
+    layout::normalize(&mut workspace);
+    let named = WhaleTapeSettings::default()
+        .replacing(&bybit().identity(), on("hyperliquid"))
+        .adding(on("lighterxyz"))
+        .with_alert(Some(1_000_000));
+    let idle = WhaleTapeSettings::default().without(&bybit().identity());
+    for settings in [named, idle] {
+        layout::spawn_with(&mut workspace, WidgetSettings::WhaleTape(settings));
+    }
+    let workspace = signal(workspace);
+    services
+        .sessions
+        .follow(move || layout::widget_ids(&workspace.get()));
+    let state = text(move || {
+        let sent = workspace.with(|workspace| {
+            let saved = serde_json::to_value(workspace).unwrap_or_default();
+            let idle = &saved["pages"][0]["grid"]["layouts"][4][1]["tabs"][0];
+            idle["settings"]["markets"].as_array().map_or(0, Vec::len)
+        });
+        format!("told {}, sent {sent}", center.history().len())
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(state)
+        .child(layout::workspace(workspace, Picker::new()))
+        .child(card.view(workspace, services.portfolio.clone()))
+}
+
+/// Answers Lighter's `account`: whose an index is, or an address's accounts.
+fn stub_accounts(request: HttpRequest, reply: StubReply) {
+    let account = |index: u64| json!({ "index": index, "account_type": 0, "l1_address": LIT });
+    let accounts = if request.url.contains("by=index&value=787770&") {
+        vec![account(787_770)]
+    } else if request.url.contains("by=index&value=5&") {
+        let nobody = format!("0x{}", "0".repeat(40));
+        vec![json!({ "index": 5, "account_type": 3, "l1_address": nobody })]
+    } else if request.url.ends_with(&format!("by=l1_address&value={LIT}")) {
+        vec![account(787_770), account(42)]
+    } else {
+        Vec::new()
+    };
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(&json!({ "accounts": accounts })).expect("JSON");
+    reply.send(response);
+}
+
+#[test]
+fn a_print_names_its_trader_whose_card_a_press_opens() {
+    let every = json!({ "state": "supported", "supportedProducts": ["perp", "spot", "future"] });
+    let exchange = |id: &str| {
+        json!({
+            "exchange": id,
+            "features": { "fetchMarkets": every, "realtime": { "trades": every } },
+        })
+    };
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&json!({
+        "exchanges": [exchange("hyperliquid"), exchange("lighterxyz")],
+    }))
+    .unwrap();
+    let network = Arc::new(StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Response(discovered),
+        ),
+        (
+            format!("POST {FERRIS}/v1/fetchTrades"),
+            StubRoute::Handler(Arc::new(stub_trades)),
+        ),
+        (
+            format!("GET {LIGHTER}/api/v1/account*"),
+            StubRoute::Handler(Arc::new(stub_accounts)),
+        ),
+    ]));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Named>());
+    config.viewport = Size::new(px(1900.0), px(900.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+
+    // 250 fills of 6K are one print and one alert; the two slices of a TWAP
+    // are two, and say so. Each names who took it.
+    app.wait_for("1.500M").unwrap();
+    app.wait_for("told 1, sent 0").unwrap();
+    app.wait_for("label:Live: 6 prints").unwrap();
+    assert_eq!(app.screen().count("text:TWAP").unwrap(), 2);
+    assert!(app.shows("TRADER"));
+    for trader in ["0x01a6…4686", "#787770", "#42", "#5"] {
+        assert!(app.shows(trader), "{trader}");
+    }
+
+    // A press on the trader opens the wallet's card, and sends no market.
+    app.press("label:Trader 0x01a6…4686").unwrap();
+    app.wait_for("id:wallet-card").unwrap();
+    assert!(app.shows(SWEEPER));
+    // The name typed there is the print's at once.
+    app.type_text("id:wallet-card-name", "Sweeper").unwrap();
+    app.wait_for("label:Trader Sweeper").unwrap();
+
+    // Lighter says whose a number is when it is pressed.
+    app.press("label:Trader #787770").unwrap();
+    app.wait_until("the owner", WAIT, |screen| screen.shows(LIT))
+        .unwrap();
+    app.wait_for("label:Trader 0xb1fb…7ca0").unwrap();
+    // Named, every account of the address is: one request says which.
+    app.clear("id:wallet-card-name").unwrap();
+    app.type_text("id:wallet-card-name", "Lit").unwrap();
+    app.wait_until("both accounts", WAIT, |screen| {
+        screen.count("label:Trader Lit") == Ok(2)
+    })
+    .unwrap();
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone("id:wallet-card", WAIT).unwrap();
+    let asked = |what: &str| {
+        let requests = network.requests();
+        let same = |request: &&HttpRequest| request.url.contains(what);
+        requests.iter().filter(same).count()
+    };
+    assert_eq!(asked("by=index&value=787770"), 1);
+
+    // One that is nobody's opens nothing, and says why.
+    app.press("label:Trader #5").unwrap();
+    app.wait_for("#5 is Lighter's own account: it has no wallet.")
+        .unwrap();
+    assert!(!on_screen(&app, "id:wallet-card"));
+    app.press("id:whale-tape-said-dismiss").unwrap();
+    app.wait_for("told 1, sent 0").unwrap();
+
+    // Kept to the wallets named, the others' prints go.
+    app.press("Widget settings >> nth=0").unwrap();
+    app.wait_for("id:whale-tape-settings").unwrap();
+    app.press("role:checkbox[Only wallets I follow]").unwrap();
+    app.wait_for("label:Live: 3 prints").unwrap();
+    assert!(!app.shows("#5") && !app.shows("TWAP"));
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone("id:whale-tape-settings", WAIT).unwrap();
+
+    // The rest of a row still sends its market.
+    app.press("1.500M").unwrap();
+    app.wait_for("told 1, sent 1").unwrap();
 }

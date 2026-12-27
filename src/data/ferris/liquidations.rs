@@ -14,9 +14,8 @@
 //!
 //! The server answers a subscription with one snapshot frame (the rows the
 //! shared topic still retains: at most 100, oldest first, none when nobody
-//! else was watching) and then update frames of new rows only. There is no
-//! history and nothing to fetch: a feed holds what the server kept and
-//! what arrived since. It keeps the newest [`MAX_ROWS`] in time order,
+//! else was watching) and then update frames of new rows only. A feed holds
+//! what the server kept and what arrived since. It keeps the newest [`MAX_ROWS`] in time order,
 //! numbered in arrival order, so a consumer that remembers the last number
 //! it read finds what is new.
 //!
@@ -27,6 +26,13 @@
 //! counted, so two alike in a snapshot are two unless two alike are kept
 //! already. An update's rows are new by the server's word, and only one
 //! with an id already kept is dropped.
+//!
+//! What came before, or while the socket was cut, is there where Ferris
+//! records the exchange
+//! ([`Capabilities::records_liquidations`](super::Capabilities::records_liquidations)):
+//! a page at a time ([`Ferris::recorded_liquidations`]). A feed says when it
+//! began anew and when it last heard anything before that
+//! ([`LiquidationFeed::began`]), which is what a consumer asks for.
 //!
 //! What a row is ([`Liquidation`]), with nothing made up: a price only
 //! where the venue gives one (Lighter's deleverages have none), a notional
@@ -50,12 +56,17 @@ use std::{
 use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::Value;
 
-use super::{AmountUnit, Channel, Ferris, FerrisPush, FerrisTopic, Forced, MarketSelection, Side};
-use crate::data::net::{ApiError, FeedLease, FeedNode, TaskHandle, TopicPhase};
+use super::{
+    AmountUnit, Channel, Ferris, FerrisPush, FerrisTopic, Forced, MarketSelection, Side,
+    reply::{number, stale},
+};
+use crate::data::net::{ApiError, FeedLease, FeedNode, Request, TaskHandle, TopicPhase};
 
 /// The rows a feed keeps: five snapshots' worth, so a burst on a stream of
 /// every market is read before it is gone.
 pub const MAX_ROWS: usize = 500;
+/// The recorded rows asked for at once: the most Ferris gives.
+const PAGE: u32 = 5_000;
 /// How long a feed reads as loading with no frame.
 const LOADING_FOR: Duration = Duration::from_secs(5);
 
@@ -204,6 +215,51 @@ pub struct LiquidationRow {
     pub sequence: u64,
 }
 
+/// How often a feed's topic began to stream, and what it heard before.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Began {
+    /// How many times so far: the socket was cut before each but the first.
+    pub times: u64,
+    /// When its last frame before the latest of them came (Unix ms): what
+    /// happened from then on may have been missed.
+    pub heard: Option<f64>,
+}
+
+/// One page of the liquidations Ferris recorded of an exchange.
+#[derive(Debug, Default, PartialEq)]
+pub struct RecordedPage {
+    /// Oldest first.
+    pub rows: Vec<Liquidation>,
+    /// The oldest of the rows' times (Unix ms), of what reads as one or not.
+    pub oldest: Option<f64>,
+    /// Older ones of the time asked for were cut off.
+    pub more: bool,
+    /// When the recording began (Unix ms).
+    pub since: Option<f64>,
+    /// The recording is interrupted now: the newest may be missing.
+    pub stale: bool,
+}
+
+impl RecordedPage {
+    fn read(reply: &Value, now: f64) -> Result<Self, ApiError> {
+        let rows = reply.get("rows").and_then(Value::as_array);
+        let rows = rows.ok_or_else(|| {
+            ApiError::invalid_response("the recorded liquidations reply has no rows")
+        })?;
+        let times = rows.iter().filter_map(|row| number(row, "timestamp"));
+        Ok(Self {
+            oldest: times.reduce(f64::min),
+            rows: rows
+                .iter()
+                .filter_map(|row| Liquidation::from_value(row, now))
+                .collect(),
+            more: reply.get("more").and_then(Value::as_bool) == Some(true),
+            since: number(reply, "recordedSince"),
+            stale: stale(reply),
+        })
+    }
+}
+
 /// A feed's buffer and status.
 struct State {
     /// The newest rows, oldest first.
@@ -213,6 +269,9 @@ struct State {
     loading: bool,
     /// The server ended the topic, or it could not be made.
     failed: bool,
+    began: Began,
+    /// When its last frame came (Unix ms).
+    heard: Option<f64>,
 }
 
 impl State {
@@ -290,6 +349,8 @@ impl Rows {
                 sequence: 0,
                 loading: true,
                 failed: false,
+                began: Began::default(),
+                heard: None,
             }),
             subscription: RefCell::new(None),
             deadline: RefCell::new(None),
@@ -363,7 +424,14 @@ fn receive(feed: &Feed, push: &FerrisPush) {
         let settled = state.loading || state.failed;
         state.loading = false;
         state.failed = false;
-        state.take(rows, snapshot) || settled
+        let heard = state.heard.replace(now);
+        if snapshot {
+            state.began = Began {
+                times: state.began.times + 1,
+                heard,
+            };
+        }
+        state.take(rows, snapshot) || settled || snapshot
     };
     if changed {
         feed.notify();
@@ -420,6 +488,35 @@ impl Ferris {
         self.liquidation_feed(topic, label, on_change)
     }
 
+    /// The newest [`PAGE`] liquidations Ferris recorded of `exchange` from
+    /// `since` on, or of the one market its catalog calls `market_id`:
+    /// those before `until` (none: up to now), times in Unix milliseconds.
+    /// To page back, `until` is the page's oldest time and one more, for
+    /// others may have the same time: what comes twice is the caller's to
+    /// tell.
+    pub async fn recorded_liquidations(
+        &self,
+        exchange: &str,
+        market_id: Option<&str>,
+        since: f64,
+        until: Option<f64>,
+    ) -> Result<RecordedPage, ApiError> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("exchange", exchange);
+        if let Some(market_id) = market_id {
+            query.append_pair("marketId", market_id);
+        }
+        query.append_pair("since", &format!("{since:.0}"));
+        if let Some(until) = until {
+            query.append_pair("until", &format!("{until:.0}"));
+        }
+        query.append_pair("limit", &PAGE.to_string());
+        let path = format!("/v1/liquidations?{}", query.finish());
+        let request = Request::get(path).can_wait(Duration::ZERO);
+        let reply = self.http.send::<Value>(request).await?;
+        RecordedPage::read(&reply, unix_ms())
+    }
+
     fn liquidation_feed(
         &self,
         topic: Result<FerrisTopic, ApiError>,
@@ -456,6 +553,11 @@ impl LiquidationFeed {
     /// Waiting for its first frame (at most a few seconds).
     pub fn loading(&self) -> bool {
         self.0.state().state.borrow().loading
+    }
+
+    /// How often its topic began to stream.
+    pub fn began(&self) -> Began {
+        self.0.state().state.borrow().began
     }
 
     /// The server ended its topic, or it could not be asked for.
@@ -504,7 +606,27 @@ mod tests {
             sequence: 0,
             loading: true,
             failed: false,
+            began: Began::default(),
+            heard: None,
         }
+    }
+
+    #[test]
+    fn a_recorded_page_says_how_far_it_goes() {
+        let mut strange = bybit_row();
+        strange["kind"] = json!("someday");
+        strange["timestamp"] = json!(1_796_856_000_000.0);
+        let reply = json!({
+            "source": "bybit", "stale": true, "recordedSince": 1_796_000_000_000_u64,
+            "partial": false, "more": true, "rows": [strange, bybit_row()],
+        });
+        let page = RecordedPage::read(&reply, 5.0).unwrap();
+        assert_eq!(page.rows, [read(&bybit_row()).unwrap()]);
+        // Paged back from the oldest there is, read or not.
+        assert_eq!(page.oldest, Some(1_796_856_000_000.0));
+        assert_eq!(page.since, Some(1_796_000_000_000.0));
+        assert!(page.more && page.stale);
+        assert!(RecordedPage::read(&json!({ "more": false }), 5.0).is_err());
     }
 
     #[test]

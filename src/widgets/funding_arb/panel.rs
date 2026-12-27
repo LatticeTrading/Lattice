@@ -5,12 +5,18 @@
 //!
 //! - Link Color: none or one of the five link colors, the same choice as
 //!   the pane header's link button ([`crate::link`]).
-//! - Fee (bps): what opening and closing both legs costs.
-//! - Hold (days): how long a pair is held, which the fee is spread over.
+//! - Fees: each exchange's own, or a total of the user's own; that total is
+//!   then the row under it, Fee (bps), what opening and closing both legs
+//!   costs.
+//! - Size: what each leg is opened with, which its slippage is measured for.
+//! - Hold (days): how long a pair is held, which its cost is spread over.
+//! - Minimum volume: the least a leg trades a day.
+//! - Largest price gap (bps): how far apart a pair's mark prices may be.
 //! - Assets: the base assets shown, apart by commas; empty is every asset.
 //! - Exchanges: a row per exchange that serves funding for all its
 //!   perpetuals, checked while a leg can be on it; then the exchanges that
-//!   serve none, which can never be one.
+//!   serve none, which can never be one, and those that say nothing of what
+//!   their perpetuals trade, which a minimum volume leaves out.
 
 use std::rc::Rc;
 
@@ -19,7 +25,9 @@ use nsh_core::{Checked, prelude::*};
 
 use super::{
     session::Arb,
-    settings::{FEE_BPS, FundingArbSettings, HOLD_DAYS},
+    settings::{
+        FEE_BPS, FEES, FundingArbSettings, GAP_BPS, HOLD_DAYS, MIN_VOLUME, OWN_FEE_BPS, SIZE,
+    },
 };
 use crate::{
     exchanges,
@@ -28,7 +36,7 @@ use crate::{
     ui::{self, Side},
     widgets::{
         TabContext,
-        common::{LogoStyle, exchange_logo, number_field},
+        common::{LogoStyle, choice::choice_row, exchange_logo, number_field},
     },
 };
 
@@ -51,8 +59,12 @@ pub(super) fn panel(arb: &Rc<Arb>, tab: TabContext<FundingArbSettings>) -> Overl
         .flex_col()
         .py(px(4.0))
         .child(link_row(tab.clone()))
+        .child(choice_row(&tab, &FEES))
         .child(fee_row(tab.clone()))
+        .child(choice_row(&tab, &SIZE))
         .child(hold_row(tab.clone()))
+        .child(choice_row(&tab, &MIN_VOLUME))
+        .child(gap_row(tab.clone()))
         .child(assets_row(tab.clone()))
         .child(venues(arb, tab.clone()));
     let close = {
@@ -99,23 +111,32 @@ fn link_row(tab: TabContext<FundingArbSettings>) -> View {
     ui::label_edge_row("Link Color").child(select)
 }
 
-/// "Fee (bps)": what opening and closing both legs costs, in basis points
-/// of the position.
+/// "Fee (bps)": the user's own total for opening and closing both legs, in
+/// basis points of the position; hidden while the fees are the exchanges'.
 fn fee_row(tab: TabContext<FundingArbSettings>) -> View {
     let saved = tab.settings;
     let field = number_field(
-        move || saved.with(FundingArbSettings::fee_bps),
+        move || {
+            saved
+                .with(FundingArbSettings::own_fee_bps)
+                .unwrap_or(OWN_FEE_BPS)
+        },
         FEE_BPS,
         1,
-        move |next| tab.save(&saved.get_untracked().with_fee_bps(next)),
+        move |next| tab.save(&saved.get_untracked().with_own_fee_bps(next)),
     )
     .label("Fee (bps)")
     .hint("0 to 1000 basis points for opening and closing both legs")
     .test_id("funding-arb-fee");
-    ui::label_edge_row("Fee (bps)").child(field)
+    ui::label_edge_row("Fee (bps)")
+        .style_when(
+            move || saved.with(|settings| settings.own_fee_bps().is_none()),
+            |s| s.hidden(),
+        )
+        .child(field)
 }
 
-/// "Hold (days)": how long a pair is held, which the fee is spread over.
+/// "Hold (days)": how long a pair is held, which its cost is spread over.
 fn hold_row(tab: TabContext<FundingArbSettings>) -> View {
     let saved = tab.settings;
     let field = number_field(
@@ -125,9 +146,24 @@ fn hold_row(tab: TabContext<FundingArbSettings>) -> View {
         move |next| tab.save(&saved.get_untracked().with_hold_days(next)),
     )
     .label("Hold (days)")
-    .hint("1 to 365 days the fee is spread over")
+    .hint("1 to 365 days the cost is spread over")
     .test_id("funding-arb-hold");
     ui::label_edge_row("Hold (days)").child(field)
+}
+
+/// "Largest price gap (bps)": how far apart a pair's mark prices may be.
+fn gap_row(tab: TabContext<FundingArbSettings>) -> View {
+    let saved = tab.settings;
+    let field = number_field(
+        move || saved.with(FundingArbSettings::max_gap_bps),
+        GAP_BPS,
+        10,
+        move |next| tab.save(&saved.get_untracked().with_max_gap_bps(next)),
+    )
+    .label("Largest price gap (bps)")
+    .hint("Pairs marked further apart are often two coins of one name")
+    .test_id("funding-arb-gap");
+    ui::label_edge_row("Largest price gap (bps)").child(field)
 }
 
 /// "Assets": the base assets shown, typed apart by commas. Enter or
@@ -211,6 +247,17 @@ fn venues(arb: &Rc<Arb>, tab: TabContext<FundingArbSettings>) -> View {
                         note(format!("No funding statistics: {}.", names.join(", ")))
                             .test_id("funding-arb-unserved"),
                     );
+                }
+                let silent: Vec<&str> = venues
+                    .without_volume
+                    .iter()
+                    .map(|id| exchanges::display_name(id))
+                    .collect();
+                if !silent.is_empty() {
+                    rows.push(note(format!(
+                        "No 24h volume, so left out unless Minimum volume is Off: {}.",
+                        silent.join(", ")
+                    )));
                 }
                 rows
             }

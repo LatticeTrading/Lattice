@@ -21,29 +21,27 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::prelude::*;
 
 use super::{
-    changes::{Did, Tracker, notice},
+    alerts::{Tells, tell_changes},
     settings::{Notify, PositionsSettings},
 };
 use crate::{
     data::{
         Portfolio, Prices, SessionScope, Trading,
         markets::Finder,
-        net::{TaskSet, Watch, deadline},
+        net::{TaskSet, Watch},
         portfolio::{Account, Direction, MarginAccount, Position},
         prices::{PriceFeed, PriceKind},
         trading::{Access, Exits, Following, Instruments, OpenOrders, OrderRequest, Side},
     },
     format,
-    notify::Notifications,
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
         accounts::{
-            AccountSettings, Mark, Reports, Standing, Tone, WalletNames, follow_all, made, shown,
-            venue_name,
+            AccountSettings, Mark, Reports, Standing, Tone, follow_all, made, shown, venue_name,
         },
         orders::{placed_line, typed},
     },
@@ -486,98 +484,6 @@ pub(in crate::widgets) fn follow_prices(
     });
 }
 
-/// How long what a closed position was closed by is waited for before the
-/// close is told without it.
-const FILLS_WITHIN: Duration = Duration::from_secs(20);
-/// How long before the report a change is measured from its trades are read:
-/// what the exchange lists may be moments behind, and a clock here off.
-const FILLS_BEFORE_MS: f64 = 60_000.0;
-
-/// A report the changes since are measured from.
-struct Seen {
-    tracker: Tracker,
-    report: Rc<MarginAccount>,
-    /// When it was made: as it says itself, or when it came.
-    at_ms: f64,
-}
-
-/// Tells the center what the accounts `followed` do to their positions, as
-/// each of their `reports` says it ([`super::changes`]), while the current
-/// owner lives: what `settings` ask for, one notification an account and
-/// report, which calls a wallet as the user does, or by its address in
-/// short. The first report of each says where it stands, and so does the
-/// one held when the settings change.
-fn tell_changes(
-    portfolio: &Portfolio,
-    (center, names): (Notifications, WalletNames),
-    followed: Memo<Vec<Account>>,
-    reports: [Reports<MarginAccount>; 2],
-    settings: Signal<PositionsSettings>,
-) {
-    let wanted = computed(move || settings.with(|settings| (settings.notify(), settings.least())));
-    let (portfolio, tasks) = (portfolio.clone(), TaskSet::default());
-    // By account, and which of the reports it is.
-    let seen: RefCell<HashMap<(Account, usize), Seen>> = RefCell::default();
-    let before = Cell::new(None);
-    effect(move || {
-        let (wanted, followed) = (wanted.get(), followed.get());
-        let mut seen = seen.borrow_mut();
-        if before.replace(Some(wanted)) != Some(wanted) {
-            seen.clear();
-        }
-        seen.retain(|(account, _), _| followed.contains(account));
-        let (notify, least) = wanted;
-        // A sum of dollars is far below what a float counts exactly.
-        #[expect(clippy::cast_precision_loss)]
-        let least = least as f64;
-        for (which, reports) in reports.iter().enumerate() {
-            for (account, report) in reports.arrived().unwrap_or_default() {
-                if !followed.contains(&account) {
-                    continue;
-                }
-                let at_ms = report.time_ms.unwrap_or_else(unix_ms);
-                let seen = seen.entry((account.clone(), which));
-                let seen = seen.or_insert_with(|| {
-                    let mut tracker = Tracker::default();
-                    tracker.read(&report.positions, notify, least);
-                    Seen {
-                        tracker,
-                        report: report.clone(),
-                        at_ms,
-                    }
-                });
-                if Rc::ptr_eq(&seen.report, &report) {
-                    continue;
-                }
-                let changes = seen.tracker.read(&report.positions, notify, least);
-                let since_ms = (seen.at_ms - FILLS_BEFORE_MS).max(0.0);
-                (seen.report, seen.at_ms) = (report, at_ms);
-                let name = untracked(|| names.name_of(&account.address));
-                let who = name.unwrap_or_else(|| account.short_address());
-                let venue = venue_name(&portfolio, &account.venue);
-                if !changes.iter().any(|change| change.did == Did::Closed) {
-                    if let Some(notice) = notice(&who, &venue, &changes, &[], since_ms) {
-                        center.post(notice);
-                    }
-                    continue;
-                }
-                let portfolio = portfolio.clone();
-                tasks.spawn(async move {
-                    // Whole milliseconds since 1970 fit a `u64` for good.
-                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let since = since_ms as u64;
-                    let fills = portfolio.fills_since(&account, since);
-                    let fills = deadline(FILLS_WITHIN, fills).await.flatten();
-                    let fills = fills.as_deref().map_or(&[][..], |fills| &fills.0);
-                    if let Some(notice) = notice(&who, &venue, &changes, fills, since_ms) {
-                        center.post(notice);
-                    }
-                });
-            }
-        }
-    });
-}
-
 /// How much of a position a press starts closing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Take {
@@ -630,16 +536,15 @@ pub(crate) struct PositionsSession {
 
 impl PositionsSession {
     /// A session following `settings`, the session's copy of the tab's,
-    /// which tells the center of `tells` what the accounts do while those
-    /// say so, by the names it comes with (nobody, where there is no center:
-    /// a widget rendered on its own).
+    /// which has `tells` told what the accounts do while those say so
+    /// (nobody, where there is none: a widget rendered on its own).
     pub(super) fn new(
         scope: SessionScope,
         portfolio: Portfolio,
         prices: Prices,
         trading: Trading,
         finder: Finder,
-        tells: Option<(Notifications, WalletNames)>,
+        tells: Option<Tells>,
         settings: Signal<PositionsSettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -695,11 +600,17 @@ impl PositionsSession {
         // the settings say so, shown or not. Their reports are then asked
         // for as often as their exchange affords for that many.
         if let Some(tells) = tells {
-            let portfolio = portfolio.clone();
+            let (portfolio, trading) = (portfolio.clone(), trading.clone());
             let work = move || {
+                let mine = trading.clone();
                 let followed = computed(move || {
                     let mut followed = accounts.get();
-                    own.with(|own| followed.retain(|account| !own.contains(account)));
+                    // The connected wallet's own, on every exchange: one that
+                    // trading does not know is as much the user's.
+                    followed.retain(|account| {
+                        let own = mine.account(&account.venue);
+                        !own.is_some_and(|own| own.address.eq_ignore_ascii_case(&account.address))
+                    });
                     followed
                 });
                 let watching =
@@ -732,7 +643,7 @@ impl PositionsSession {
                         );
                     });
                 });
-                tell_changes(&portfolio, tells, followed, [reports, builders], settings);
+                tell_changes(&portfolio, &tells, followed, [reports, builders], settings);
             };
             scope.run_while(
                 move || settings.with(|settings| settings.notify() != Notify::Off),

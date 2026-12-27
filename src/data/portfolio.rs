@@ -56,7 +56,7 @@ pub use model::{
 pub use source::{ALERT_REFRESH, AccountSource};
 
 use super::{
-    net::{QuerySpec, Watch},
+    net::{ApiError, QuerySpec, Urgency, Watch},
     trading::OpenOrders,
 };
 
@@ -125,12 +125,18 @@ impl Portfolio {
     }
 
     /// `account`'s trades from `since_ms` (Unix milliseconds) on, asked for
-    /// now ([`AccountSource::fills_since_query`]); `None` where its venue
-    /// does not say them, or could not.
-    pub async fn fills_since(&self, account: &Account, since_ms: u64) -> Option<Rc<Fills>> {
+    /// now, as urgently as `urgency` says
+    /// ([`AccountSource::fills_since_query`]); `None` where its venue does
+    /// not say them, or could not.
+    pub async fn fills_since(
+        &self,
+        account: &Account,
+        since_ms: u64,
+        urgency: Urgency,
+    ) -> Option<Rc<Fills>> {
         let source = self.source(&account.venue)?;
         let spec = source.fills_since_query(&account.address, since_ms)?;
-        source.queries().get(spec).await.ok()
+        source.queries().get(spec.urgency(urgency)).await.ok()
     }
 
     /// Watches `account`'s open positions on the exchanges others run on its
@@ -219,6 +225,30 @@ impl Portfolio {
     /// Watches what `account` pays to trade.
     pub fn watch_fees(&self, account: &Account) -> Result<Watch<Fees>, Unavailable> {
         self.watch(account, |source, address| source.fees_query(address))
+    }
+
+    /// Watches the numbers `account`'s address goes by in its venue's public
+    /// trades ([`AccountSource::numbers_query`]).
+    pub fn watch_numbers(&self, account: &Account) -> Result<Watch<Vec<u64>>, Unavailable> {
+        self.watch(account, |source, address| source.numbers_query(address))
+    }
+
+    /// Whose the account `number` of `venue` is, asked at once: what a press
+    /// on it waits for. `None` when it is no wallet's.
+    pub async fn owner(&self, venue: &str, number: u64) -> Result<Option<Account>, ApiError> {
+        let asked = self
+            .source(venue)
+            .and_then(|source| Some((source, source.owner_query(number)?)));
+        let Some((source, spec)) = asked else {
+            return Err(ApiError::invalid_request(
+                "this exchange's accounts are not available",
+            ));
+        };
+        let owner = source.queries().get(spec).await?;
+        Ok(owner.as_ref().as_ref().map(|address| Account {
+            venue: venue.to_owned(),
+            address: address.clone(),
+        }))
     }
 
     /// Watches `account`'s latest trades.

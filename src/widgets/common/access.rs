@@ -14,7 +14,8 @@
 //!   up again the line says so, and there is nothing to do but wait.
 //! - [`strip`], what either says ([`Voice`]), and [`stacked`], which lays
 //!   rows in one stack with one line between each; [`Said`] is what a
-//!   widget that acts says of what it was asked to do, in a strip.
+//!   widget that acts says of what it was asked to do, in a strip
+//!   ([`said_strip`]).
 //!   [`strip_when`] is the strip over a widget's content that says how its
 //!   data stands as that changes, and [`warning`] the one that warns.
 //!
@@ -41,6 +42,8 @@ use crate::{
 const WALLET_ROW: Points = px(30.0);
 /// The width of an exchange's action at its row's far edge.
 const ACTION_WIDTH: Points = px(60.0);
+/// The width of the × that takes away what a widget said.
+const DISMISS_WIDTH: Points = px(28.0);
 /// How an exchange's row draws its logo.
 const LOGO: LogoStyle = LogoStyle {
     size: 14.0,
@@ -72,6 +75,31 @@ pub(crate) struct Said {
 /// and the tint when it is more than something to know.
 pub(crate) fn strip(said: impl Into<String>, voice: Voice) -> View {
     voiced(text(said.into()), voice)
+}
+
+/// What a widget that acts last `said` over its content, with × which takes
+/// it away; hidden with nothing to say. Its test ids start with `id`.
+pub(crate) fn said_strip(said: Signal<Option<Said>>, id: &str) -> View {
+    let dismiss = ui::button("×", Tone::Quiet)
+        .w(DISMISS_WIDTH)
+        .flex_none()
+        .justify_center()
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .label("Dismiss")
+        .test_id(&format!("{id}-said-dismiss"))
+        .on_press(move || said.set(None));
+    view()
+        .flex_none()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .test_id(&format!("{id}-said"))
+        .style_when(move || said.with(Option::is_none), |s| s.hidden())
+        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
+            said.get().map(|said| strip(said.text, said.voice))
+        })))
+        .child(dismiss)
 }
 
 /// A [`strip`] over a widget's content for what is to be said of it as it
