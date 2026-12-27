@@ -231,6 +231,7 @@ fn table<R: Row, C: Column<Row = R>>(
 fn opens<R: 'static>(person: fn(&R) -> Option<&Person>) -> RowPress<R> {
     let page = move |row: &R| person(row).and_then(|person| person.profile_url.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(move |row| page(row).is_some()),
         press: Box::new(move |row| {
             if let Some(page) = page(row) {

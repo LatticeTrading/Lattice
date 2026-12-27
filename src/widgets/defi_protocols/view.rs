@@ -258,6 +258,7 @@ fn opens(
 ) -> RowPress<Chain> {
     let (typed, tab) = (session.search, tab.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(|_| true),
         press: Box::new(move |chain| {
             typed.set(String::new());

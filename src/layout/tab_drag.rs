@@ -4,7 +4,7 @@
 //!
 //! A tab dragged past a slop is picked up ([`Held`]): it dims where it was,
 //! its title follows the pointer, and the pane under the pointer shows where
-//! it would go, outlined, with a bar at the gap among its tabs: before the
+//! it would go, outlined, with the half of a tab it would go to filled: before the
 //! first tab whose middle is past the pointer while it is over them, after
 //! the last one anywhere else on the pane. Lifting the pointer there moves
 //! the tab ([`super::move_tab`]); lifting it off every pane, Escape, or a
@@ -24,7 +24,7 @@ use std::{cell::Cell, rc::Rc};
 use nsh_core::prelude::*;
 
 use super::{StoredWorkspace, active_grid, grid::Tab, move_tab, persist};
-use crate::theme;
+use crate::{theme, ui};
 
 /// How far a tab is dragged before it is picked up rather than pressed.
 const SLOP: f32 = 6.0;
@@ -41,8 +41,6 @@ const GRID_STEP: f32 = 10.0;
 /// Where the pointer is in the title that follows it, from its top left
 /// corner (the old app's drag image).
 const GRIP: f32 = 16.0;
-/// The bar that marks a gap.
-const BAR: f32 = 3.0;
 
 /// The tab in hand.
 #[derive(Clone, Debug, PartialEq)]
@@ -460,7 +458,7 @@ impl PaneDrag {
 
     /// Makes `view` the pane's next tab, `tab`: one a drag picks up
     /// (`overflows`: the pane's tabs reach past their room), dimmed while it
-    /// is in hand, with the bar of the gap before it (and of the one after
+    /// is in hand, with the fill of the gap before it (and of the one after
     /// it on the `last` tab) while the tab in hand would go there. A press
     /// that ends a drag is none of the tab: `on_press` hears the others.
     pub(super) fn tab(
@@ -531,8 +529,8 @@ impl PaneDrag {
     }
 }
 
-/// The bar that marks gap `gap` of pane `pane` while `shown`: over the
-/// leading edge of the tab after the gap, or the trailing edge of the last
+/// The fill that marks gap `gap` of pane `pane` while `shown`: the
+/// leading half of the tab after the gap, or the trailing half of the last
 /// tab (`after`). It takes no room: the tabs stay where they are.
 fn bar(pane: usize, gap: usize, after: bool, shown: impl Fn() -> bool + 'static) -> If {
     when(shown, move || {
@@ -540,8 +538,8 @@ fn bar(pane: usize, gap: usize, after: bool, shown: impl Fn() -> bool + 'static)
             .absolute()
             .top(px(0.0))
             .bottom(px(0.0))
-            .w(px(BAR))
-            .bg(theme::ACCENT)
+            .w(relative(0.5))
+            .bg(ui::DROP)
             .pointer_events(PointerEvents::None)
             .test_id(&format!("pane-drop-{pane}-{gap}"));
         if after {

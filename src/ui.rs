@@ -103,6 +103,13 @@ pub fn progress_fill(fraction: impl Fn() -> Option<f32> + 'static) -> View {
         .bg(theme::ACCENT.opacity(0.10))
 }
 
+/// The fill of the row the keyboard is on (which the pointer moves too), in
+/// a list a key picks from: it stands out from a panel in every theme.
+pub const KEYED: theme::Role = theme::ACCENT.opacity(0.14);
+
+/// The fill of the half of a title or a tab that a dragged one would go to.
+pub const DROP: theme::Role = theme::ACCENT.opacity(0.3);
+
 /// How a [`button`] reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {

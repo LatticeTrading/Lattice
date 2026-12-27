@@ -8,7 +8,7 @@
 //! - [`ColumnChoice`] (`columns`): the columns shown, of those that can be
 //!   hidden ([`Arranged`]). A widget with a switch per column has its own;
 //! - [`Moves`]: a title dragged sideways goes to the half of the title it is
-//!   dropped on, with a bar where that is; the title with the keyboard's
+//!   dropped on, which is filled meanwhile; the title with the keyboard's
 //!   focus goes a place at a time with Shift and an arrow, and an assistive
 //!   technology has an action for each way. The settings change once, when
 //!   the title is there.
@@ -37,8 +37,6 @@ use crate::{
 /// of being pressed, and how far up or down gives it up.
 const SLOP: f32 = 6.0;
 const GIVE_UP: f32 = 30.0;
-/// The bar where a dragged title would go.
-const DROP_BAR: f32 = 3.0;
 /// What a title says of how to move it.
 pub(crate) const HOW_TO_MOVE: &str = "Drag, or Shift + ← →, to move.";
 
@@ -434,9 +432,9 @@ impl<C: Copy + PartialEq + 'static> Moves<C> {
         }
     }
 
-    /// The bar at `side` of `column`'s title while a dragged one would go
-    /// there.
-    fn bar(&self, column: C, side: Side) -> View {
+    /// The fill of the half of `column`'s title at `side` while a dragged one
+    /// would go there.
+    fn half(&self, column: C, side: Side) -> View {
         let dragging = self.dragging;
         let here =
             move || dragging.with(|drag| drag.and_then(|drag| drag.target)) == Some((column, side));
@@ -444,8 +442,8 @@ impl<C: Copy + PartialEq + 'static> Moves<C> {
             .absolute()
             .top(px(0.0))
             .bottom(px(0.0))
-            .w(px(DROP_BAR))
-            .bg(theme::ACCENT)
+            .w(relative(0.5))
+            .bg(ui::DROP)
             .pointer_events(PointerEvents::None)
             .style_when(move || !here(), |s| s.hidden());
         match side {
@@ -521,8 +519,8 @@ impl<C: Copy + PartialEq + 'static> Moves<C> {
                 }
             })
             .on_responder_terminate(move |_: &ResponderEvent| dragging.set(None))
-            .child(self.bar(column, Side::Before))
-            .child(self.bar(column, Side::After))
+            .child(self.half(column, Side::Before))
+            .child(self.half(column, Side::After))
     }
 }
 

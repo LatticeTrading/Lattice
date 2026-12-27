@@ -4,8 +4,8 @@
 //!   while there is one, which a press lets go, and the group select;
 //! - what is wrong with the list, as a strip hidden while nothing is;
 //! - the table ([`table`], the widgets' shared one). A question's outcomes
-//!   are indented under it, the row charted has an edge at its left, and
-//!   every cell says on hover what its figure is or why there is none;
+//!   are indented under it, the row charted is filled, its name in the
+//!   accent, and every cell says on hover what its figure is or why there is none;
 //! - the chart of one outcome's price, in a pane tall enough for both, under
 //!   a line with what it is of, its latest price and how far that moved;
 //! - its strip: how many markets show, that they are thinly traded and when
@@ -49,8 +49,7 @@ use crate::{
 const ID: &str = "outcome-markets";
 /// The group select's width in the bar.
 const SELECT_WIDTH: f32 = 120.0;
-/// The edge of the row charted, and how far an outcome is indented.
-const EDGE: f32 = 2.0;
+/// How far an outcome is indented.
 const INDENT: f32 = 14.0;
 /// The chart's part of the room the table and it share, the least and the
 /// most of it, and the least room that has a chart.
@@ -332,6 +331,7 @@ fn rows(
     let (table, saved, typed) = (session.table, tab.settings, session.search);
     let clock = use_context::<Clock>();
     let prefs = move || clock.map(Clock::get).unwrap_or_default();
+    let picked = session.picked;
     let press = {
         let (finds, session) = (session.clone(), session.clone());
         let (linked, tab) = (tab.clone(), tab.clone());
@@ -348,9 +348,12 @@ fn rows(
                     tab.link_market(&market);
                 }
             }),
+            chosen: Some(Box::new(move |row| {
+                let id = row.outcome().map(|outcome| &outcome.id);
+                charts.get() && id.is_some() && picked.with(|picked| picked.as_ref() == id)
+            })),
         }
     };
-    let picked = session.picked;
     let shown = Shown {
         id: ID,
         label: "Outcome markets",
@@ -372,46 +375,26 @@ fn rows(
         move |column, at| {
             let says = Box::new(move |row: &Row| said_of(row, column, prefs(), unix_ms()));
             match column {
-                Column::Market => Extra::LeadSays(lead(table, picked, charts, at), says),
+                Column::Market => Extra::LeadSays(lead(table, at), says),
                 _ => Extra::Says(says),
             }
         },
     )
 }
 
-/// What stands before the name in the row at `at`: an edge while its outcome
-/// is the one charted, and the room an outcome is indented by.
-fn lead(
-    table: Signal<Shared<Table<List>>>,
-    picked: Signal<Option<String>>,
-    charts: Memo<bool>,
-    at: Position,
-) -> View {
-    let row = move |read: &dyn Fn(&Row) -> bool| {
+/// The room the name in the row at `at` is indented by: an outcome's, under
+/// its question.
+fn lead(table: Signal<Shared<Table<List>>>, at: Position) -> View {
+    let under = computed(move || {
         table.with(|table| {
-            table
-                .0
-                .row(at.index())
-                .is_some_and(|listed| read(listed.row))
+            let listed = table.0.row(at.index());
+            listed.is_some_and(|listed| matches!(listed.row.part, Part::Outcome(_)))
         })
-    };
-    let charted = computed(move || {
-        charts.get()
-            && picked.with(|picked| {
-                row(&|row| {
-                    let id = row.outcome().map(|outcome| &outcome.id);
-                    id.is_some() && id == picked.as_ref()
-                })
-            })
     });
-    let under = computed(move || row(&|row| matches!(row.part, Part::Outcome(_))));
     view()
         .h_full()
         .flex_none()
-        .w(move || px(if under.get() { INDENT } else { EDGE }))
-        .border_l(px(EDGE))
-        .border_l_color(theme::ACCENT.opacity(0.0))
-        .style_when(move || charted.get(), |s| s.border_l_color(theme::ACCENT))
+        .w(move || px(if under.get() { INDENT } else { 0.0 }))
 }
 
 /// The chart of the outcome charted, in percent, or for one that `implies` a

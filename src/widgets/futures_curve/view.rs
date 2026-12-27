@@ -432,6 +432,7 @@ fn rows(session: &Rc<CurveSession>, tab: &TabContext<CurveSettings>) -> View {
         standing: session.standing,
         says: [LOADING, "", "No contracts."],
         press: Some(RowPress {
+            chosen: None,
             offered: Box::new(move |row| {
                 link.link_color().is_some() && finds.market(row).is_some()
             }),

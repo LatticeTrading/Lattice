@@ -1,8 +1,8 @@
 //! The shell's side of the notifications ([`crate::notify`]):
 //!
 //! - [`block`] is how one is drawn, the same in the bell's list
-//!   (`everything_bar/bell.rs`) and in a popup: an edge in the color of
-//!   how much it matters, its title with who says it and when at the far
+//!   (`everything_bar/bell.rs`) and in a popup: its title in the color
+//!   of how much it matters, with who says it and when at the far
 //!   edge, and the particulars under it;
 //! - [`popups`] are the ones popped up now, in the corner of the window
 //!   the user chose: one bordered stack of blocks, the newest nearest the
@@ -39,13 +39,11 @@ const EDGE: f32 = 16.0;
 const UNDER_BAR: f32 = 8.0 + BAR_HEIGHT.0 + 8.0;
 /// How long a popup shows before it goes by itself.
 const POPUP_FOR: Duration = Duration::from_secs(6);
-/// The width of the level's edge, as a strip's.
-const LEVEL_EDGE: Points = px(3.0);
 
-/// The color of `level`'s edge.
-const fn edge(level: Level) -> theme::Role {
+/// The color of a title of `level`.
+const fn tone(level: Level) -> theme::Role {
     match level {
-        Level::Info => theme::TEXT_FAINT,
+        Level::Info => theme::TEXT,
         Level::Success => theme::SUCCESS,
         Level::Warning => theme::WARNING,
         Level::Danger => theme::DANGER,
@@ -62,7 +60,7 @@ fn note(content: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// One notification: `posted` as the list and a popup both draw it, its
-/// time read on `clock`. It has no line of its own but the level's edge:
+/// time read on `clock`. It has no line of its own:
 /// what holds it draws the seams.
 pub(super) fn block(posted: &Posted, clock: Clock) -> View {
     let notice = &posted.notice;
@@ -78,7 +76,7 @@ pub(super) fn block(posted: &Posted, clock: Clock) -> View {
                 .min_w(px(0.0))
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::TEXT),
+                .text_color(tone(notice.level)),
         )
         .children(notice.origin.clone().map(note))
         .child(note(move || clock::format_time(at, clock.get())).tabular_nums());
@@ -92,8 +90,6 @@ pub(super) fn block(posted: &Posted, clock: Clock) -> View {
         .gap(px(2.0))
         .px(px(10.0))
         .py(px(6.0))
-        .border_l(LEVEL_EDGE)
-        .border_l_color(edge(notice.level))
         .text_size(px(11.0))
         .role(if notice.level == Level::Danger {
             AccessibilityRole::Alert

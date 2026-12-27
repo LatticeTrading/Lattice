@@ -244,7 +244,7 @@ fn category_button(
         .text_size(px(10.0))
         .text_color(move || {
             if active() {
-                theme::TEXT.get()
+                theme::ACCENT.get()
             } else {
                 theme::TEXT_MUTED.get()
             }
@@ -268,16 +268,6 @@ fn category_button(
         .active(|style| style.bg(theme::BORDER))
         .on_press(move || filter.set(category))
         .child(text(name))
-        .child(
-            view()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .h(px(2.0))
-                .bg(theme::ACCENT)
-                .style_when(move || !active(), |style| style.hidden()),
-        )
 }
 
 /// `kinds`, the widgets shown while `category` is picked.
@@ -302,7 +292,7 @@ fn list(
     list
 }
 
-/// One widget: its name, a bar at its left edge while hovered, and its
+/// One widget: its name, filled while hovered or focused, and its
 /// description beside it (or under the name in a narrow window).
 fn row(
     kind: WidgetKind,
@@ -311,7 +301,6 @@ fn row(
     on_pick: impl Fn(WidgetKind) + 'static,
 ) -> View {
     let anchor = element_ref();
-    let hovered = signal(false);
     view()
         .element_ref(&anchor)
         .relative()
@@ -333,23 +322,10 @@ fn row(
         .label(format!("Add {}", kind.title()))
         .hint(kind.description())
         .test_id(&format!("widget-picker-{}", kind.id()))
-        .hover(|style| style.bg(theme::SURFACE))
+        .hover(|style| style.bg(ui::KEYED))
+        .focus_visible(|style| style.bg(ui::KEYED))
         .active(|style| style.bg(theme::BORDER))
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .on_press(move || on_pick(kind))
-        // Not every theme's hover fill stands out from its panel; the bar
-        // does.
-        .child(
-            view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(px(2.0))
-                .bg(theme::ACCENT)
-                .style_when(move || !hovered.get(), |style| style.hidden()),
-        )
         .child(
             text(kind.title())
                 .text_size(px(12.0))

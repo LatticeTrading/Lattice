@@ -30,8 +30,6 @@ use crate::{
 const ROW_HEIGHT: f32 = 20.0;
 /// The rows' and titles' side padding.
 const PADDING: f32 = 12.0;
-/// The left edge a row marks its side with while hovered.
-const SIDE_EDGE: f32 = 2.0;
 /// How the header and rows draw exchange logos.
 const LOGO: LogoStyle = LogoStyle {
     size: 12.0,
@@ -408,23 +406,14 @@ fn print_row(
             right: true,
         })
     };
-    let (market, link) = (row.market.clone(), tab.clone());
+    let market = row.market.clone();
     let line = view()
         .h(px(ROW_HEIGHT))
         .flex_none()
         .flex_row()
         .items_center()
         .gap(px(gap(layout)))
-        .pl(px(PADDING - SIDE_EDGE))
-        .pr(px(PADDING))
-        .border_l(px(SIDE_EDGE))
-        .border_color(theme::BACKGROUND)
-        .hover(move |s| {
-            s.style_when(
-                move || link.link_color().is_some(),
-                |s| s.border_color(side),
-            )
-        });
+        .px(px(PADDING));
     let mut line = sends(line, Ground::Rows, tab, move || Some(market.clone()));
     if layout.multiple {
         line = line.child(market_cell(&row.market, next()));

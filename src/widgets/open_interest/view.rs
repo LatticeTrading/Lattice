@@ -465,12 +465,9 @@ pub(super) fn note(content: impl Fn() -> Option<String> + 'static) -> View {
         )
 }
 
-/// A [`note`] that warns: the warning color, on a tint of it, behind a
-/// thick left edge.
+/// A [`note`] that warns: the warning color, on a tint of it.
 fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
     note(content)
-        .border_l(px(3.0))
-        .border_l_color(theme::WARNING)
         .bg(theme::WARNING.opacity(0.1))
         .text_color(theme::WARNING)
 }

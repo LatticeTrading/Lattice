@@ -59,8 +59,6 @@ const LIST_ROWS: f32 = 12.0;
 const AROUND_LIST: f32 = 160.0;
 /// A row's inset at its right edge: clear of the list's scrollbar.
 const BESIDE_BAR: f32 = 16.0;
-/// The bar at the left edge of the row the keyboard is on.
-const EDGE: f32 = 2.0;
 
 /// What the badge and the menu are named.
 const NAME: &str = "Indicators";
@@ -331,8 +329,7 @@ fn title(group: Group) -> View {
 }
 
 /// One kind of the menu, its row number `index`: its whole name, and its
-/// short one at the row's far edge; filled, with a bar at its left edge,
-/// while it is the row the keyboard or the pointer is on (`at`). A press
+/// short one at the row's far edge; filled while it is the row the keyboard or the pointer is on (`at`). A press
 /// adds one (`choose`).
 fn entry(kind: Kind, index: usize, at: Signal<usize>, choose: Rc<dyn Fn(Kind)>) -> View {
     let current = move || at.get() == index;
@@ -352,20 +349,10 @@ fn entry(kind: Kind, index: usize, at: Signal<usize>, choose: Rc<dyn Fn(Kind)>) 
             ..Default::default()
         })
         .test_id(&format!("chart-indicator-add-{}", kind.id()))
-        .style_when(current, |s| s.bg(theme::SURFACE))
+        .style_when(current, |s| s.bg(ui::KEYED))
         .active(|s| s.bg(theme::BORDER))
         .on_mouse_enter(move |_: &MouseEvent| at.set(index))
         .on_press(move || choose(kind))
-        .child(
-            view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(px(EDGE))
-                .bg(theme::ACCENT)
-                .style_when(move || !current(), |s| s.hidden()),
-        )
         .child(text(kind.name()).flex_1().min_w(px(0.0)).truncate())
         .child(
             text(kind.label())

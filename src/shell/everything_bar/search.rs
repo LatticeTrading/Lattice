@@ -76,8 +76,6 @@ const ICON_CELL: f32 = 32.0;
 /// A result's exchange cell, and the type cell at its other end.
 const LOGO_CELL: f32 = 40.0;
 const TYPE_CELL: f32 = 52.0;
-/// The keyboard row's mark at its left edge.
-const ROW_EDGE: f32 = 2.0;
 /// How a result draws its exchange's logo.
 const LOGO: LogoStyle = LogoStyle {
     size: 16.0,
@@ -562,8 +560,7 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
 
 /// One result, in the old search result's blocks: its exchange's logo in a
 /// cell, its pair, then its detail (`USDT-M`, an expiry) and its type
-/// (`PERP`) in cells at the far edge. Shaded with a bar at its left edge
-/// while it is the keyboard's row, which the pointer moves too. The last
+/// (`PERP`) in cells at the far edge. Filled while it is the keyboard's row, which the pointer moves too. The last
 /// row has no divider under it.
 fn row(
     at: Position,
@@ -612,7 +609,7 @@ fn row(
         })
         .bg(move || {
             if highlighted() {
-                theme::SURFACE.get()
+                ui::KEYED.get()
             } else {
                 theme::PANEL.get()
             }
@@ -639,16 +636,6 @@ fn row(
                 pick(&market);
             }
         })
-        .child(
-            view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(px(ROW_EDGE))
-                .bg(theme::ACCENT)
-                .style_when(move || !highlighted(), |s| s.hidden()),
-        )
         .child(
             cell()
                 .w(px(LOGO_CELL))

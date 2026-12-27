@@ -777,15 +777,13 @@ pub(super) fn pointer_box(frame: &Frame, pointer: (f64, f64), colors: &Colors) -
                 .scale(scale as f32, scale as f32)
         });
         // Inside the box's edge: the first line's shade, ruled off from the
-        // books, and a band a side with a bar of its color over the edge.
+        // books, and a band a side in a tint of its color.
         pen.fill(faded(colors.text, HEAD));
         pen.rect(1.0, 1.0, box_width - 2.0, head - 1.0);
         pen.line(1.0, head + 0.5, box_width - 1.0, head + 0.5);
         for (_, color, _, top) in sides {
             pen.fill(faded(color, SIDE));
             pen.rect(1.0, top, box_width - 2.0, band);
-            pen.fill(color);
-            pen.rect(0.0, top, 3.0, band);
         }
         // What each line is about, and after it the distance or the price it
         // is about.

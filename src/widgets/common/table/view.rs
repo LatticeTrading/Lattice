@@ -87,19 +87,25 @@ pub(crate) enum Extra<R> {
     /// A press on the cell does something of its own, which goes before what
     /// one on its row does; and what the cell says on hover.
     Press(RowPress<R>, Box<dyn Fn(&R) -> String>),
-    /// A mark its widget places in its box (a share's bar).
+    /// A mark its widget places in its box, under its text (a share's fill).
     Mark(View),
 }
+
+/// Whether a row is what it asks (tracked).
+type Tells<R> = Box<dyn Fn(&R) -> bool>;
 
 /// What a press on a row does, as its widget says: sends its market to the
 /// widget's link color, opens what the row names.
 pub(crate) struct RowPress<R> {
     /// Whether a press on the row does anything now (tracked): one it does
     /// nothing on is no button.
-    pub offered: Box<dyn Fn(&R) -> bool>,
+    pub offered: Tells<R>,
     /// Hears the row a press went down on, whatever its place shows by the
     /// release.
     pub press: Box<dyn Fn(&R)>,
+    /// Whether the row is the one pressed last that still counts (tracked):
+    /// the one charted. It is filled, with its name in the accent.
+    pub chosen: Option<Tells<R>>,
 }
 
 /// What a cell reads and how it is toned, for the row and the column it is
@@ -524,9 +530,31 @@ where
         .border_color(theme::BORDER)
         .child(shown);
     match &cells.press {
-        Some(press) => pressed(row, cells.table, at, press.clone()),
+        Some(press) => {
+            let row = match chosen(cells, at) {
+                Some(chosen) => row.style_when(move || chosen.get(), |s| s.bg(theme::SURFACE)),
+                None => row,
+            };
+            pressed(row, cells.table, at, press.clone())
+        }
         None => row.hover(|s| s.bg(theme::ACCENT.opacity(0.06))),
     }
+}
+
+/// Whether the row at `at` is the one chosen, in a table that has one.
+fn chosen<L: Rows, C>(cells: &Cells<L, C>, at: Position) -> Option<Memo<bool>> {
+    let (table, press) = (cells.table, cells.press.clone()?);
+    press.chosen.is_some().then(|| {
+        computed(move || {
+            table.with(|table| {
+                let listed = table.0.row(at.index());
+                let chosen = press.chosen.as_ref();
+                listed
+                    .zip(chosen)
+                    .is_some_and(|(listed, chosen)| chosen(listed.row))
+            })
+        })
+    })
 }
 
 /// `row` as the button `press` makes of it, while a press on the row at its
@@ -579,6 +607,10 @@ where
         // A cell is as tall as its row.
         .inline_style(ui::middle())
         .text_color(move || shown.with(|(_, tone)| tone.color()));
+    let figure = match chosen(cells, at).filter(|_| column == C::NAME) {
+        Some(chosen) => figure.style_when(move || chosen.get(), |s| s.text_color(theme::ACCENT)),
+        None => figure,
+    };
     let figure = if column.numeric() {
         figure.text_right().tabular_nums()
     } else {
@@ -660,8 +692,8 @@ where
                 .into_element()
         }
         Extra::Mark(mark) => placed(view().relative(), column, name_width, last)
-            .child(figure.size_full())
             .child(mark)
+            .child(figure.size_full())
             .into_element(),
     }
 }
@@ -747,6 +779,7 @@ mod tests {
             read: Rc::new(|listed, _| ((*listed.row).to_owned(), Tone::Plain)),
             extra: Box::new(|_, _| Extra::None),
             press: Some(Rc::new(RowPress {
+                chosen: None,
                 offered: Box::new(move |name| linked.get() && *name != "unknown"),
                 press: Box::new(move |name| heard.update(|heard| heard.push(*name))),
             })),

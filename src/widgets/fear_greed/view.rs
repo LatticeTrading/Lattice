@@ -84,7 +84,7 @@ pub(super) fn index_view(
 }
 
 /// The strip over the body saying how the index stands, with a line under
-/// it, behind a thick left edge: a hint in muted text about an index that
+/// it: a hint in muted text about an index that
 /// shows, the warning color on a tint of it when there is none to show.
 /// Hidden while there is nothing to say.
 fn notice(standing: Memo<Standing>) -> View {
@@ -101,18 +101,12 @@ fn notice(standing: Memo<Standing>) -> View {
         .py(px(5.0))
         .border_b_1()
         .border_color(theme::BORDER)
-        .border_l(px(3.0))
-        .border_l_color(theme::TEXT_FAINT)
         .bg(theme::SURFACE)
         .text_size(px(11.0))
         .text_color(theme::TEXT_MUTED)
         .style_when(
             move || failed.get(),
-            |s| {
-                s.border_l_color(theme::WARNING)
-                    .bg(theme::WARNING.opacity(0.1))
-                    .text_color(theme::WARNING)
-            },
+            |s| s.bg(theme::WARNING.opacity(0.1)).text_color(theme::WARNING),
         )
         .role(move || {
             if failed.get() {

@@ -179,6 +179,7 @@ fn placed(row: &Pool, prefs: ClockPrefs) -> String {
 /// A press on a row opens the pool's page, where it has one.
 fn opens_page() -> RowPress<Pool> {
     RowPress {
+        chosen: None,
         offered: Box::new(|row| row.url.is_some()),
         press: Box::new(|row| {
             if let Some(page) = row.url.clone() {
