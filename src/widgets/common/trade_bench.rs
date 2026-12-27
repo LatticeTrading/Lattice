@@ -37,6 +37,7 @@ use crate::{
         hyperliquid::HyperliquidConfig,
         net::ScriptedSocket,
         trading::paper::{self, Paper},
+        txflow::TxFlowConfig,
         wallet::{Event, Reach, WalletConfig, testing::StandIn},
     },
     layout,
@@ -47,6 +48,9 @@ use crate::{
 
 /// A Hyperliquid no test reaches: its HTTP is the test's stub network.
 pub(crate) const HYPERLIQUID: &str = "https://hyperliquid.test";
+/// A TxFlow no test reaches: every address holds there what the stubbed
+/// Hyperliquid's account does.
+const TXFLOW: &str = "https://txflow.test";
 /// The account the stand-in wallet shares, whole and in short.
 pub(crate) const ACCOUNT: &str = "0x14791697260e4c9a71f18484c9f997b308e59325";
 pub(crate) const ACCOUNT_SHORT: &str = "0x1479…9325";
@@ -113,6 +117,8 @@ pub(crate) struct Book {
     /// Whether no price is said: a subscription to a context or a best bid
     /// and offer is acknowledged, and nothing follows.
     pub(crate) hushed: bool,
+    /// Whether the connection is lost before it says the trades since a time.
+    pub(crate) fills_fail: bool,
     /// Whether the connection is lost before it says the open orders.
     pub(crate) orders_fail: bool,
     /// Whether the connection is lost before it says which agents it lists.
@@ -328,6 +334,7 @@ impl Exchange {
             quoted: HashSet::new(),
             hushed: false,
             mishaps: VecDeque::new(),
+            fills_fail: false,
             orders_fail: false,
             unlisted: false,
         }));
@@ -559,6 +566,11 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
         "frontendOpenOrders" => {
             let user = body["user"].as_str().unwrap_or_default();
             Value::Array(open_orders(&book, user, body["dex"] == "ALL_DEXS"))
+        }
+        "userFillsByTime" if book.fills_fail => {
+            response.error = Some("the connection was lost".to_owned());
+            reply.send(response);
+            return;
         }
         "userFillsByTime" => {
             let from = body["startTime"].as_u64().unwrap();
@@ -810,7 +822,7 @@ pub(crate) fn stub_exchange(exchange: &Exchange, request: &HttpRequest, reply: S
 /// enables trading on Hyperliquid (where that stands is said beside it),
 /// and the wallet changes its account.
 pub(crate) fn workspace(kind: WidgetKind, saved: Option<Value>) -> impl IntoElement {
-    workspace_over(kind, saved, false)
+    workspace_over(kind, saved, false, 1)
 }
 
 /// [`workspace`] over services that also list Paper
@@ -818,7 +830,7 @@ pub(crate) fn workspace(kind: WidgetKind, saved: Option<Value>) -> impl IntoElem
 /// has nothing a venue may leave out: what shows that a widget knows no
 /// exchange. The account enables trading there with a control of its own.
 pub(crate) fn workspace_with_paper(kind: WidgetKind, saved: Option<Value>) -> impl IntoElement {
-    workspace_over(kind, saved, true)
+    workspace_over(kind, saved, true, 1)
 }
 
 /// Where the app finds the test's exchange, and the wallets of `wallets`.
@@ -834,6 +846,10 @@ pub(crate) fn config(wallets: &StandIn) -> DataConfig {
             transport: Some(Exchange::of_this_app().socket.transport()),
             ..HyperliquidConfig::production()
         },
+        txflow: TxFlowConfig {
+            http_base: TXFLOW.to_owned(),
+            ..TxFlowConfig::production()
+        },
         wallet: WalletConfig {
             connector: Some(Rc::new(wallets.clone())),
         },
@@ -841,7 +857,17 @@ pub(crate) fn config(wallets: &StandIn) -> DataConfig {
     }
 }
 
-fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> impl IntoElement {
+/// [`workspace`] of two such widgets, side by side.
+pub(crate) fn workspace_of_two(kind: WidgetKind, saved: Option<Value>) -> impl IntoElement {
+    workspace_over(kind, saved, false, 2)
+}
+
+fn workspace_over(
+    kind: WidgetKind,
+    saved: Option<Value>,
+    with_paper: bool,
+    widgets: usize,
+) -> impl IntoElement {
     let extra = with_paper.then(|| {
         let make: Rc<MakesExchange> = Rc::new(|status| {
             let paper = Paper::new(status);
@@ -860,14 +886,14 @@ fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> i
     AddressGroups::provide();
     let mut stored = StoredWorkspace::default();
     layout::normalize(&mut stored);
-    layout::spawn(&mut stored, kind);
+    for _ in 0..widgets {
+        layout::spawn(&mut stored, kind);
+    }
     if let Some(saved) = saved {
-        let widget = layout::widget_ids(&stored)
-            .into_iter()
-            .next()
-            .expect("the widget just added");
         let settings = WidgetSettings::read(kind, saved);
-        assert!(layout::set_tab_settings(&mut stored, widget, &settings));
+        for widget in layout::widget_ids(&stored) {
+            assert!(layout::set_tab_settings(&mut stored, widget, &settings));
+        }
     }
     let stored = signal(stored);
     let picker = Picker::new();
@@ -967,6 +993,7 @@ pub(crate) fn start_live(root: Root) -> Bench {
 
 /// What answers the requests made of `exchange`.
 pub(crate) fn routes(exchange: &Exchange) -> Vec<(String, StubRoute)> {
+    let held = exchange.clone();
     let (info, acts) = (exchange.clone(), exchange.clone());
     vec![
         (
@@ -979,6 +1006,17 @@ pub(crate) fn routes(exchange: &Exchange) -> Vec<(String, StubRoute)> {
             format!("POST {HYPERLIQUID}/exchange"),
             StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
                 stub_exchange(&acts, &request, reply);
+            })),
+        ),
+        (
+            format!("POST {TXFLOW}/info"),
+            StubRoute::Handler(Arc::new(move |_: HttpRequest, reply: StubReply| {
+                let state = account_state(&held.book.lock().unwrap());
+                let mut response = StubResponse::default();
+                response.status = 200;
+                let answer = json!({ "success": true, "code": 0, "data": state });
+                response.body = serde_json::to_vec(&answer).unwrap();
+                reply.send(response);
             })),
         ),
     ]

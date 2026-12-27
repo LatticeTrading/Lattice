@@ -38,13 +38,15 @@ pub(super) struct Change {
     pub instrument: String,
     /// Which way the position faces, or faced when it was closed.
     pub direction: Direction,
-    /// How much was opened, added, taken off or closed; how much is held
-    /// the other way now, of one that was turned round.
+    /// How much was opened, added, taken off or closed (the most that was
+    /// held since it was last told); how much is held the other way now, of
+    /// one that was turned round.
     pub size: f64,
     /// What that is worth, when its exchange gave a price.
     pub worth: Option<f64>,
-    /// What was traded for it is worth: the largest change is told first.
-    /// More than [`Self::worth`] for one that was turned round.
+    /// What was traded for it is worth: the largest change is told first,
+    /// and it has to be worth what is asked for. More than [`Self::worth`]
+    /// for one that was turned round.
     traded: Option<f64>,
 }
 
@@ -83,14 +85,22 @@ impl Change {
 /// What is known of a position between two reports.
 #[derive(Clone, Copy, Debug)]
 struct Known {
-    /// How much was held when it was last told, or first seen.
+    /// How much was held when it was last told, or first seen, or since a
+    /// change that is not asked for.
     told: f64,
-    /// How much is held, and what one of it is priced at.
-    size: f64,
+    /// The most that was held since it was last told: what closes is judged
+    /// by that, since a large position is taken down, and liquidated, in
+    /// parts.
+    peak: f64,
+    /// What one of it is priced at.
     price: Option<f64>,
-    /// It was opened worth too little to tell, which is told once it has
-    /// grown to be worth it.
+    /// It was opened, or first seen, worth too little to tell, which is told
+    /// once it has grown to be worth it.
     untold: bool,
+    /// It was told and what is left is worth too little: growing again by
+    /// what is worth telling is told as an opening, where additions are not
+    /// asked for.
+    left: bool,
 }
 
 /// The positions one instrument is held in, the long and the short.
@@ -133,12 +143,21 @@ impl Tracker {
         let now = sizes(positions);
         let known = |(size, price): (f64, Option<f64>), untold| Known {
             told: size,
-            size,
+            peak: size,
             price,
             untold,
+            left: false,
+        };
+        let large = |worth: Option<f64>| worth.is_none_or(|worth| worth >= least);
+        // Where additions are not asked for, a position too small to tell is
+        // as good as none: it is told once it is large.
+        let quiet = |size: f64, price: Option<f64>| {
+            notify == Notify::OpenAndClose && !large(price.map(|price| size * price))
         };
         let Some(before) = self.held.take() else {
-            let stand = |sides: Sides<_>| sides.map(|side| side.map(|side| known(side, false)));
+            let stand = |sides: Sides<(f64, Option<f64>)>| {
+                sides.map(|side| side.map(|side| known(side, quiet(side.0, side.1))))
+            };
             let held = now.into_iter().map(|(name, sides)| (name, stand(sides)));
             self.held = Some(held.collect());
             return Vec::new();
@@ -148,7 +167,6 @@ impl Tracker {
             Notify::OpenAndClose => !matches!(did, Did::Added | Did::Reduced),
             Notify::EveryChange => true,
         };
-        let large = |worth: Option<f64>| worth.is_none_or(|worth| worth >= least);
         let mut changes = Vec::new();
         let mut held = BTreeMap::new();
         let mut names: Vec<&String> = before.keys().chain(now.keys()).collect();
@@ -178,7 +196,7 @@ impl Tracker {
             });
             if let Some((was, to, (size, price))) = turned {
                 let worth = price.map(|price| size * price);
-                let closed = was.price.map(|price| was.size * price);
+                let closed = was.price.map(|price| was.peak * price);
                 let traded = worth.zip(closed).map(|(worth, closed)| worth + closed);
                 let told = tell(Did::Flipped, to, size, worth, traded);
                 keeps[to] = Some(known((size, price), wants(Did::Flipped) && !told));
@@ -192,29 +210,35 @@ impl Tracker {
                             Some(known((size, price), !told))
                         }
                         (Some(was), None) => {
-                            let worth = was.price.map(|price| was.size * price);
-                            tell(Did::Closed, at, was.size, worth, worth);
+                            let worth = was.price.map(|price| was.peak * price);
+                            tell(Did::Closed, at, was.peak, worth, worth);
                             None
                         }
                         (Some(was), Some((size, price))) => {
                             let by = size - was.told;
-                            let now = Known { size, price, ..was };
+                            let now = Known {
+                                price,
+                                peak: was.peak.max(size),
+                                left: was.left || (!was.untold && quiet(size, price)),
+                                ..was
+                            };
                             // To a millionth: what a float makes of a tenth.
                             let small = by.abs() / was.told < LEAST - 1e-6;
-                            let (did, by, worth_of) = match (was.untold, by > 0.0) {
-                                (true, true) => (Did::Opened, size, size),
-                                (_, true) => (Did::Added, by, by),
-                                (_, false) => (Did::Reduced, -by, -by),
+                            let worth = |size: f64| price.map(|price| size * price);
+                            let (did, by, traded) = match by > 0.0 {
+                                true if was.untold => (Did::Opened, size, size),
+                                true if now.left => (Did::Opened, size, by),
+                                true => (Did::Added, by, by),
+                                false => (Did::Reduced, -by, -by),
                             };
-                            let worth = price.map(|price| worth_of * price);
                             if small {
                                 Some(now)
-                            } else if tell(did, at, by, worth, worth) {
+                            } else if tell(did, at, by, worth(by), worth(traded)) {
                                 Some(known((size, price), false))
                             } else if !wants(did) || (was.untold && did == Did::Reduced) {
                                 // Nothing that will be told: it counts from
-                                // here.
-                                Some(known((size, price), was.untold))
+                                // here, but for what closes.
+                                Some(Known { told: size, ..now })
                             } else {
                                 Some(now)
                             }
@@ -245,16 +269,17 @@ fn capital(line: &str) -> String {
 
 /// What the wallet called `who` did on `venue` between two reports, as one notification: the largest of `changes`, which are in that
 /// order, then the rest in short. One closed by a liquidation among `fills`
-/// from `since_ms` on says so. `None` of no changes.
+/// from `since_ms` on says so; without the fills (`None`: they could not be
+/// read) a close says that it was not checked for. `None` of no changes.
 pub(super) fn notice(
     who: &str,
     venue: &str,
     changes: &[Change],
-    fills: &[Fill],
+    fills: Option<&[Fill]>,
     since_ms: f64,
 ) -> Option<Notice> {
     let (first, rest) = changes.split_first()?;
-    let liquidated = |change: &Change| change.liquidated(fills, since_ms);
+    let liquidated = |change: &Change| change.liquidated(fills.unwrap_or_default(), since_ms);
     let line = first.line(liquidated(first));
     let mut body = format!("{who} {line}");
     if let Some(worth) = first.worth {
@@ -277,6 +302,9 @@ pub(super) fn notice(
             also.push(format!("{} more", rest.len() - BESIDES));
         }
         body.push_str(&format!(" Also {}.", also.join("; ")));
+    }
+    if fills.is_none() && changes.iter().any(|change| change.did == Did::Closed) {
+        body.push_str(" Could not check for liquidation.");
     }
     let level = if changes.iter().any(liquidated) {
         Level::Warning

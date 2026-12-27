@@ -63,8 +63,9 @@
 //!
 //! - While the settings say so ([`Notify`](settings::Notify)) it tells what
 //!   the accounts did to their positions between two reports, through the
-//!   app's notifications ([`changes`]): each wallet but the connected one,
-//!   one notification a report, shown or not. Their margin reports are then
+//!   app's notifications ([`changes`], [`alerts`]): each wallet but the
+//!   connected one, one notification a report whichever widgets watch it,
+//!   shown or not. Their margin reports are then
 //!   asked for about every minute, as their exchange affords
 //!   ([`Portfolio::alert_every`](crate::data::Portfolio::alert_every)), and
 //!   polled, not streamed: Hyperliquid streams ten accounts at most to one
@@ -86,6 +87,7 @@
 //! ([`crate::data::trading`]), and what every account widget shares is in
 //! [`crate::widgets::common::accounts`].
 
+mod alerts;
 mod changes;
 mod panel;
 pub(in crate::widgets) mod session;
@@ -98,13 +100,13 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use self::{session::PositionsSession, settings::PositionsSettings};
+pub(crate) use self::alerts::Alerts;
+use self::{alerts::Tells, session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    notify::Notifications,
     widgets::{
         Category, Linking, TabContext,
-        common::accounts::{AccountSettings, WalletNames},
+        common::accounts::AccountSettings,
         host::{Widget, WithAccount},
     },
 };
@@ -133,7 +135,7 @@ impl Widget for Positions {
             services.prices.clone(),
             services.trading.clone(),
             services.markets.finder(),
-            Notifications::try_get().map(|center| (center, WalletNames::get())),
+            Tells::try_get(),
             settings,
         )
     }
