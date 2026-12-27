@@ -19,8 +19,8 @@
 //! ([`stats`]), how two series of returns move together ([`correlation`]),
 //! a sortable table of a list's rows ([`table`]), how the figures of the
 //! published series are written ([`units`]) and their newest values
-//! compared with earlier ones ([`latest`]), and what
-//! published series are written ([`units`]), and what
+//! compared with earlier ones ([`latest`]), which options chain a widget
+//! shows and the selects that pick it ([`options`]), and what
 //! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
 //! ([`ethos`]) share (their tests share [`ferris_bench`], a stubbed
 //! Ferris each source's bench gives its routes to: [`defillama`],
@@ -61,6 +61,9 @@ mod market_chooser;
 mod market_picker;
 mod market_tags;
 mod number_field;
+// The Options Chain is the first widget to use it.
+#[allow(dead_code)]
+pub(crate) mod options;
 pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
