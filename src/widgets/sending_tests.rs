@@ -299,6 +299,21 @@ impl Beside {
                 })),
             ),
             (
+                format!("GET {FERRIS}/v1/census*"),
+                StubRoute::Handler(Arc::new(|request: HttpRequest, reply: StubReply| {
+                    let market = json!({ "market": "ETH", "base": "ETH", "markPrice": 3_000.0 });
+                    let body = if request.url.contains("/positions") {
+                        json!({ "columns": ["market", "address", "size"],
+                                "positions": [["ETH", USER, 100.0]] })
+                    } else {
+                        json!({ "venues": [
+                            { "exchange": "hyperliquid", "markets": [market] },
+                        ] })
+                    };
+                    answer(reply, 200, &body);
+                })),
+            ),
+            (
                 format!("GET {FERRIS}/v1/market-totals?*"),
                 StubRoute::Handler(Arc::new(|_: HttpRequest, reply: StubReply| {
                     let largest = ether().market_id;
@@ -440,6 +455,12 @@ fn plain() -> Vec<(WidgetKind, Value, &'static str, &'static str)> {
         ),
         (WidgetKind::CorrelationMatrix, json!({}), "ETH", bybit),
         (WidgetKind::CorrelationFinder, json!({}), "0.87", bybit),
+        (
+            WidgetKind::LargePositions,
+            json!({}),
+            "$300.0K",
+            hyperliquid,
+        ),
         (
             WidgetKind::MarketTotals,
             json!({ "by": "coin" }),

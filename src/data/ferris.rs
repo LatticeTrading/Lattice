@@ -59,16 +59,20 @@
 //! - Hyperliquid's wallets and vaults ranked by what they earn
 //!   ([`rankings`]): the top of either list in one order, each a shared
 //!   query ([`Ferris::watch_ranked`]).
+//! - Hyperliquid's TWAP orders in progress ([`twaps`]): everybody's, with how
+//!   much of each is filled ([`Ferris::watch_twaps`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
-//!   (TVL), which Ferris proxies and caches: the protocol list and one
-//!   protocol's TVL now, by chain and over time, each a shared query
-//!   ([`Ferris::defillama_protocols_query`],
-//!   [`Ferris::defillama_protocol_query`]).
+//!   (TVL), which Ferris proxies and caches: the protocol list, a shared
+//!   query ([`Ferris::defillama_protocols_query`]).
 //! - Series ([`series`]): published figures over time from many sources in
 //!   one catalog (protocols' revenue, stablecoins, yields): what there is,
 //!   one series' past, and the newest values of several
 //!   ([`Ferris::series_catalog_query`], [`Ferris::series_query`],
 //!   [`Ferris::series_latest_query`]).
+//! - Options ([`options`]): what Deribit, Bybit and Binance list, and one
+//!   underlying's chain with its expiries' volatilities and max pain, in one
+//!   shape for all three ([`Ferris::options_list_query`],
+//!   [`Ferris::options_chain_query`]).
 //! - Ethos Network ([`ethos`]): reputation markets and people's
 //!   credibility scores, which Ferris proxies and caches: every market,
 //!   one market's price over time, one person and their score's history,
@@ -115,6 +119,7 @@ mod market;
 pub mod market_history;
 pub mod market_stats;
 pub mod market_totals;
+pub mod options;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
@@ -124,6 +129,7 @@ mod reply;
 pub mod sectors;
 pub mod series;
 pub mod trades;
+pub mod twaps;
 pub mod universe;
 pub mod us_close;
 mod venues;

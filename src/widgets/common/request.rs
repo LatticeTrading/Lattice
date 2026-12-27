@@ -93,15 +93,16 @@ where
     feed
 }
 
-/// Whether `error` says that the server does not have what was asked for at
-/// all: it is older than that, or its source is switched off there.
-pub(crate) fn unserved(error: &ApiError) -> bool {
-    error.status == Some(404) || error.code == "SOURCE_OFF"
-}
-
 /// What `state` last got, whatever came after (tracked).
 pub(crate) fn data_of<T: 'static>(state: State<T>) -> Option<Rc<T>> {
     state.and_then(|state| state.with(|state| state.data.clone()))
+}
+
+/// Whether `error` says that the server does not have what was asked for at
+/// all: it is older than the route, or the part behind it is switched off
+/// there.
+pub(crate) fn unserved(error: &ApiError) -> bool {
+    error.status == Some(404) || error.code == "SOURCE_OFF"
 }
 
 /// How a watched request stands: what a widget says of it.
@@ -204,9 +205,9 @@ impl Standing {
 /// The words the widgets of one source warn of its requests in
 /// ([`Standing::warning`]): the source's name, and the two turns of phrase
 /// its widgets have of their own.
-pub(crate) struct Words {
+pub(crate) struct Words<'a> {
     /// What the source is called: `DefiLlama`.
-    pub source: &'static str,
+    pub source: &'a str,
     /// What says that Ferris's last copy shows, up to what it is of:
     /// `this is the last` (TVL Lattice's backend has).
     pub last: &'static str,
@@ -215,10 +216,10 @@ pub(crate) struct Words {
     pub kept: &'static str,
 }
 
-impl Words {
+impl<'a> Words<'a> {
     /// The words about `source` for a request named as one thing (`TVL`,
     /// `list`, `index`).
-    pub const fn about(source: &'static str) -> Self {
+    pub const fn about(source: &'a str) -> Self {
         Self {
             source,
             last: "this is the last",

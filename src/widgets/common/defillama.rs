@@ -10,22 +10,8 @@ use serde_json::{Value, json};
 
 use super::ferris_bench::{FERRIS, Routes, answer, member, route_of};
 
-/// A day, in milliseconds.
-const DAY_MS: u64 = 86_400_000;
-/// The start of the stubbed Hyperliquid's latest day, and its latest
-/// reading (later that day, as the live history's last point is).
-const LATEST_DAY_MS: u64 = 1_795_219_200_000;
+/// When the stubbed Ferris got its list.
 pub(crate) const LATEST_MS: u64 = 1_795_268_687_000;
-/// The days of history the stubbed Hyperliquid has, its TVL `days` days
-/// before its latest day ([`day_tvl`]), and its latest reading.
-pub(crate) const DAYS: u64 = 400;
-pub(crate) const LATEST_TVL: f64 = 7_151_116_329.0;
-
-/// The stubbed Hyperliquid's TVL at the start of the day `ago` days
-/// before its latest.
-pub(crate) fn day_tvl(ago: u64) -> f64 {
-    7_000_000_000.0 - ago as f64 * 10_000_000.0
-}
 
 /// A row of the stubbed list.
 fn row(slug: &str, name: &str, symbol: Value, category: &str, tvl: Value, parent: Value) -> Value {
@@ -170,84 +156,13 @@ fn chains_reply() -> Value {
     })
 }
 
-/// What the stubbed Ferris says of the protocol `slug`; `None` for one
-/// DefiLlama does not list.
-fn protocol_reply(slug: &str) -> Option<Value> {
-    let (name, category, parent, tvl, chains, extras, history) = match slug {
-        "hyperliquid" => {
-            let mut history: Vec<Value> = (0..DAYS)
-                .rev()
-                .map(|ago| json!([LATEST_DAY_MS - ago * DAY_MS, day_tvl(ago)]))
-                .collect();
-            history.push(json!([LATEST_MS, LATEST_TVL]));
-            (
-                "Hyperliquid",
-                Value::Null,
-                true,
-                json!(LATEST_TVL),
-                json!({ "Arbitrum": 76_910_273.0, "Hyperliquid L1": 7_074_206_055.0 }),
-                json!({ "borrowed": 355_967_352.0 }),
-                history,
-            )
-        }
-        "binance-cex" => (
-            "Binance CEX",
-            json!("CEX"),
-            false,
-            json!(109_473_098_813.0),
-            json!({ "Ethereum": 60_000_000_000.0, "Bitcoin": 49_473_098_813.0 }),
-            json!({ "OwnTokens": 19_995_827_123.6 }),
-            vec![
-                json!([LATEST_DAY_MS - DAY_MS, 120_000_000_000.0]),
-                json!([LATEST_DAY_MS, 110_000_000_000.0]),
-                json!([LATEST_MS, 109_473_098_813.0]),
-            ],
-        ),
-        "variational" => (
-            "Variational",
-            json!("Derivatives"),
-            false,
-            Value::Null,
-            json!({}),
-            json!({}),
-            Vec::new(),
-        ),
-        _ => return None,
-    };
-    Some(json!({
-        "source": "defillama",
-        "sourceUrl": format!("https://defillama.com/protocol/{slug}"),
-        "fetchedAt": LATEST_MS,
-        "stale": false,
-        "protocol": {
-            "slug": slug, "name": name, "symbol": null, "category": category,
-            "chains": [], "description": "A stubbed protocol.", "parentSlug": null,
-            "isParent": parent, "mcap": null,
-        },
-        "tvl": tvl,
-        "chainTvls": chains,
-        "extraTvls": extras,
-        "tvlHistory": history,
-    }))
-}
-
 /// Answers the stubbed Ferris's DefiLlama routes.
 fn stub(request: HttpRequest, reply: StubReply) {
     let (path, query) = route_of(&request);
-    let (status, body) = match path.strip_prefix("/v1/defillama/protocol/") {
-        _ if path == "/v1/defillama/protocols" => (200, list_reply(&query)),
-        _ if path == "/v1/defillama/chains" => (200, chains_reply()),
-        Some(slug) => match protocol_reply(slug) {
-            Some(body) => (200, body),
-            None => (
-                404,
-                json!({
-                    "code": "PROTOCOL_NOT_FOUND",
-                    "message": format!("protocol `{slug}` is not listed on DefiLlama"),
-                }),
-            ),
-        },
-        None => (
+    let (status, body) = match path.as_str() {
+        "/v1/defillama/protocols" => (200, list_reply(&query)),
+        "/v1/defillama/chains" => (200, chains_reply()),
+        _ => (
             404,
             json!({ "code": "NOT_FOUND", "message": "no such route" }),
         ),

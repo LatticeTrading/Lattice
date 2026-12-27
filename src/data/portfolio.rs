@@ -36,7 +36,8 @@
 //! their settings, and a report it does not make reads as not reported.
 //! Hyperliquid's ([`super::hyperliquid`]) is the first, Lighter's
 //! ([`super::lighter`]) the second, TxFlow's ([`super::txflow`]) the
-//! third.
+//! third; GMX's ([`super::gmx`]) and Phoenix's ([`super::phoenix`]) report
+//! positions and orders alone.
 
 mod account;
 mod combine;
@@ -46,7 +47,7 @@ mod source;
 
 use std::{rc::Rc, time::Duration};
 
-pub use account::{Account, AddressError, evm_address, short_address};
+pub use account::{Account, AddressError, evm_address, short_address, solana_address};
 pub(in crate::data) use history::{joined, since};
 pub use model::{
     Balance, Balances, Direction, Fees, Fill, Fills, Leverage, Link, LinkKind, Links,

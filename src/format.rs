@@ -224,6 +224,18 @@ pub fn usd(value: f64) -> String {
     }
 }
 
+/// A time left as a countdown shows it: `07:59:05`, to the second above.
+pub fn countdown(left_ms: f64) -> String {
+    // `as` saturates, and makes zero of what is no number.
+    let seconds = (left_ms / 1000.0).ceil().max(0.0) as u64;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 /// The sizes [`compact_usd`] counts in, largest first, and their letters.
 const USD_UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")];
 

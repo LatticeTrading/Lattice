@@ -21,7 +21,7 @@ use crate::{
         Shared,
         accounts::{Called, WalletNames},
         figures::Sign,
-        request::{self, Standing, Words, unserved},
+        request::{self, Standing, Words},
         table::{self, Rows, Table, TableSettings, Tone, none},
     },
 };
@@ -51,7 +51,7 @@ impl Rows for Vaults {
 }
 
 /// A list as the widget shows it.
-pub(super) trait Listing: Ranked + Rows {
+pub(in crate::widgets) trait Listing: Ranked + Rows {
     fn head(&self) -> &Head;
 }
 
@@ -68,12 +68,12 @@ impl Listing for Vaults {
 }
 
 /// An amount of US dollars as a cell writes it.
-fn dollars(amount: Option<f64>) -> (String, Tone) {
+pub(in crate::widgets) fn dollars(amount: Option<f64>) -> (String, Tone) {
     amount.map_or_else(none, |amount| (format::compact_usd(amount), Tone::Plain))
 }
 
 /// What was made, signed and toned by what shows of it.
-fn made(amount: Option<f64>) -> (String, Tone) {
+pub(in crate::widgets) fn made(amount: Option<f64>) -> (String, Tone) {
     let Some(amount) = amount else {
         return none();
     };
@@ -191,7 +191,7 @@ impl<L: Listing> Board<L> {
         });
         let trouble = computed(move || {
             let gone = feed.get().is_some_and(|state| {
-                state.with(|state| state.error.as_ref().is_some_and(unserved))
+                state.with(|state| state.error.as_ref().is_some_and(request::unserved))
             });
             if gone {
                 return Some(UNAVAILABLE.to_owned());

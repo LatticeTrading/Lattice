@@ -173,7 +173,7 @@ impl<R: PartialEq + 'static> SeriesPlot<R> {
 /// When a plot starts over on the whole of its series: another series
 /// (`K` names it) does; the same one grown is followed until the user
 /// looks elsewhere.
-struct Refit<K>(RefCell<Option<(K, usize, u64)>>);
+pub(crate) struct Refit<K>(RefCell<Option<(K, usize, u64)>>);
 
 impl<K> Default for Refit<K> {
     fn default() -> Self {
@@ -183,7 +183,7 @@ impl<K> Default for Refit<K> {
 
 impl<K: PartialEq> Refit<K> {
     /// Fits `plot` to the `points` of `series` when it should start over.
-    fn fit(&self, plot: &Plot, series: K, points: usize) {
+    pub fn fit(&self, plot: &Plot, series: K, points: usize) {
         let refit = match &*self.0.borrow() {
             None => true,
             Some((last, had, moves)) => {

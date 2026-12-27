@@ -31,6 +31,7 @@ mod book_imbalance;
 mod chart;
 mod correlation_finder;
 mod correlation_matrix;
+mod data_chart;
 mod defi_protocols;
 mod depth_chart;
 mod ethos_market;
@@ -41,6 +42,7 @@ mod funding_arb;
 mod funding_heatmap;
 mod funding_rates;
 mod futures_curve;
+mod large_positions;
 mod liquidation_feed;
 mod liquidation_map;
 mod macro_strip;
@@ -56,9 +58,9 @@ mod positions;
 mod premium_arb_chart;
 mod price_alerts;
 mod price_delta_monitor;
-mod protocol_tvl;
 mod relative_performance;
 mod risk_monitor;
+mod running_twaps;
 mod top_traders;
 mod trade_history;
 mod trade_panel;
@@ -66,7 +68,7 @@ mod trade_stream;
 mod whale_tape;
 mod yield_curve;
 
-pub(crate) use self::positions::Alerts as WalletAlerts;
+pub(crate) use self::{data_chart::of_protocol_tvl, positions::Alerts as WalletAlerts};
 
 pub(crate) use host::{Category, Linking, SettingsPanel, TabContext, TabHandle};
 
@@ -82,6 +84,7 @@ registry::registry! {
     chart::Chart,
     correlation_finder::CorrelationFinder,
     correlation_matrix::CorrelationMatrix,
+    data_chart::DataChart,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
     ethos_market::EthosMarket,
@@ -92,6 +95,7 @@ registry::registry! {
     funding_heatmap::FundingHeatmap,
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
+    large_positions::LargePositions,
     liquidation_feed::LiquidationFeed,
     liquidation_map::LiquidationMap,
     macro_strip::MacroStrip,
@@ -108,9 +112,9 @@ registry::registry! {
     premium_arb_chart::PremiumArbChart,
     price_alerts::PriceAlerts,
     price_delta_monitor::PriceDeltaMonitor,
-    protocol_tvl::ProtocolTvl,
     relative_performance::RelativePerformance,
     risk_monitor::RiskMonitor,
+    running_twaps::RunningTwaps,
     top_traders::TopTraders,
     trade_history::TradeHistory,
     trade_panel::TradePanel,

@@ -3,20 +3,14 @@
 //!
 //! Ferris proxies DefiLlama's free API behind cached `GET` routes and
 //! projects their replies down to what a client shows; the app never asks
-//! DefiLlama itself.
+//! DefiLlama itself. One protocol's figures over time are series
+//! ([`super::series`]).
 //!
 //! - `GET /v1/defillama/protocols` ([`Ferris::defillama_protocols_query`]):
 //!   protocols by TVL, largest first, filtered by `category`, `chain`,
 //!   `parent` and `search` and cut to `limit` rows (500 unless asked, 10,000
 //!   at most); `total` counts every match. Rows are products: a parent
 //!   (`hyperliquid`) is not a row, its children name it (`parentSlug`).
-//! - `GET /v1/defillama/protocol/{slug}` ([`Ferris::defillama_protocol_query`]):
-//!   one protocol or parent: what it is, its TVL now, by chain
-//!   (`chainTvls`, which add up to it) and apart from it (`extraTvls`:
-//!   borrowed, staking, a CEX's own tokens), and its history, a point a UTC
-//!   day in milliseconds, the last one the latest reading. A slug DefiLlama
-//!   does not list is `404 PROTOCOL_NOT_FOUND`.
-//!
 //! - `GET /v1/defillama/chains` ([`Ferris::watch_defillama_chains`]): every
 //!   chain by TVL, largest first, with its DEX volume, its fees and its
 //!   dollar stablecoins; what a chain is missing is `null`. An older Ferris
@@ -30,27 +24,24 @@
 //! Every reply carries `source`, `sourceUrl`, `fetchedAt` and `stale`
 //! (`true` while Ferris serves its last good copy because DefiLlama did not
 //! answer). DefiLlama asks to be credited: a view of this data names it and
-//! opens [`Credit::source_url`] / [`ProtocolTvl::source_url`].
+//! opens [`Credit::source_url`].
 //!
 //! Ferris keeps each reply for 30 minutes and DefiLlama recomputes TVL
 //! hourly, so a watched request is asked again every ten minutes
-//! ([`REFRESH`]) and never sooner. A protocol with no TVL (one listed for
-//! its volume only: `variational`) reads as no figure and an empty history,
-//! not as an error. For a CEX, the "TVL" is the assets in the exchange's
-//! known wallets ([`ProtocolRow::is_cex`], [`ProtocolInfo::is_cex`]); a
-//! view names it so.
+//! ([`REFRESH`]) and never sooner. For a CEX, the "TVL" is the assets in the
+//! exchange's known wallets ([`ProtocolRow::is_cex`]); a view names it so.
 //!
-//! Replies are read leniently, member by member: a figure of the wrong
-//! type is no figure, a row without a slug or a name is left out, and only
-//! a reply without its list or its protocol fails.
+//! Replies are read leniently, member by member: a figure of the wrong type is
+//! no figure, a row without a slug or a name is left out, and only a reply
+//! without its list fails.
 
 use std::time::Duration;
 
 use serde_json::Value;
 
 use super::{
-    Credit, Ferris, VENUES, Venue,
-    reply::{Site, encoded, number, stale, string},
+    Credit, Ferris,
+    reply::{Site, number, string},
 };
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
@@ -63,8 +54,6 @@ const SITE: Site = Site {
     within: SOURCE_URL,
     home: SOURCE_URL,
 };
-/// The code Ferris answers a slug DefiLlama does not list with (`404`).
-pub const NOT_FOUND: &str = "PROTOCOL_NOT_FOUND";
 /// The most chains Ferris sends, which is more than there are (426 on
 /// 2026-12-27).
 const CHAINS_LIMIT: u32 = 500;
@@ -341,115 +330,6 @@ impl Chain {
     }
 }
 
-/// What a protocol is, beside its figures.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ProtocolInfo {
-    pub slug: String,
-    pub name: String,
-    pub symbol: Option<String>,
-    /// DefiLlama's category; a parent has none.
-    pub category: Option<String>,
-    pub description: Option<String>,
-    /// Its parent protocol's slug, when it is one product of several.
-    pub parent_slug: Option<String>,
-    /// It is the parent of several products, and its figures are theirs
-    /// together with what they share counted once.
-    pub is_parent: bool,
-    /// Its token's market capitalization in US dollars.
-    pub mcap: Option<f64>,
-}
-
-impl ProtocolInfo {
-    fn read(value: &Value) -> Option<Self> {
-        Some(Self {
-            slug: string(value, "slug")?,
-            name: string(value, "name")?,
-            symbol: string(value, "symbol"),
-            category: string(value, "category"),
-            description: string(value, "description"),
-            parent_slug: string(value, "parentSlug"),
-            is_parent: value
-                .get("isParent")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            mcap: number(value, "mcap"),
-        })
-    }
-
-    /// Whether it is a centralized exchange, whose "TVL" is the assets in
-    /// its known wallets.
-    pub fn is_cex(&self) -> bool {
-        self.category.as_deref() == Some(CEX)
-    }
-}
-
-/// A figure under a name: a chain's share of a protocol's TVL.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Share {
-    pub name: String,
-    pub usd: f64,
-}
-
-/// A protocol's TVL at one time.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TvlPoint {
-    /// In Unix milliseconds: a UTC day's start, or for the last point the
-    /// latest reading.
-    pub time_ms: f64,
-    pub usd: f64,
-}
-
-/// One protocol's TVL: now, by chain and over time.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ProtocolTvl {
-    pub protocol: ProtocolInfo,
-    /// Its TVL now, the history's last point; `None` for a protocol with
-    /// no TVL.
-    pub tvl: Option<f64>,
-    /// Its TVL by chain, largest first; together they are [`Self::tvl`].
-    pub chains: Vec<Share>,
-    /// What DefiLlama counts apart from its TVL (`borrowed`, `staking`,
-    /// `Binance-OwnTokens`), largest first.
-    pub extras: Vec<Share>,
-    /// Its TVL over time, oldest first, each time later than the last.
-    pub history: Vec<TvlPoint>,
-    /// Ferris is serving its last good copy: DefiLlama did not answer.
-    pub stale: bool,
-    /// The protocol's page on DefiLlama, which it is credited to.
-    pub source_url: String,
-}
-
-impl ProtocolTvl {
-    /// The protocol in `reply`; an error when it names none.
-    pub fn read(reply: &Value) -> Result<Self, ApiError> {
-        let protocol = reply
-            .get("protocol")
-            .and_then(ProtocolInfo::read)
-            .ok_or_else(|| ApiError::invalid_response("the reply names no protocol"))?;
-        let mut history: Vec<TvlPoint> = Vec::new();
-        let points = reply.get("tvlHistory").and_then(Value::as_array);
-        for point in points.into_iter().flatten() {
-            let read = |at: usize| point.get(at)?.as_f64().filter(|value| value.is_finite());
-            let (Some(time_ms), Some(usd)) = (read(0), read(1)) else {
-                continue;
-            };
-            // Oldest first, as the plot reads a series.
-            if history.last().is_none_or(|last| time_ms > last.time_ms) {
-                history.push(TvlPoint { time_ms, usd });
-            }
-        }
-        Ok(Self {
-            protocol,
-            tvl: number(reply, "tvl"),
-            chains: shares(reply, "chainTvls"),
-            extras: shares(reply, "extraTvls"),
-            history,
-            stale: stale(reply),
-            source_url: SITE.source_url(reply),
-        })
-    }
-}
-
 /// The texts of the list `value` holds as `name`.
 fn strings(value: &Value, name: &str) -> Vec<String> {
     let items = value.get(name).and_then(Value::as_array);
@@ -458,39 +338,6 @@ fn strings(value: &Value, name: &str) -> Vec<String> {
         .flatten()
         .filter_map(|item| item.as_str().map(str::to_owned))
         .collect()
-}
-
-/// The figures of the map `value` holds as `name`, largest first (equal
-/// ones by name, so their order never depends on the reply's).
-fn shares(value: &Value, name: &str) -> Vec<Share> {
-    let members = value.get(name).and_then(Value::as_object);
-    let mut shares: Vec<Share> = members
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, usd)| {
-            let usd = usd.as_f64().filter(|usd| usd.is_finite())?;
-            Some(Share {
-                name: name.clone(),
-                usd,
-            })
-        })
-        .collect();
-    shares.sort_by(|a, b| b.usd.total_cmp(&a.usd).then_with(|| a.name.cmp(&b.name)));
-    shares
-}
-
-/// A slug as requests and keys name it: DefiLlama's slugs are lower case,
-/// and its routes take any case.
-pub fn normalized(slug: &str) -> String {
-    slug.trim().to_lowercase()
-}
-
-/// The exchanges Lattice shows that DefiLlama lists, in the venue table's
-/// order, each with its slug there ([`Venue::defillama`]).
-pub fn venues() -> impl Iterator<Item = (&'static Venue, &'static str)> {
-    VENUES
-        .iter()
-        .filter_map(|venue| venue.defillama.map(|slug| (venue, slug)))
 }
 
 impl Ferris {
@@ -529,33 +376,6 @@ impl Ferris {
                 detail: "Every chain by TVL".to_owned(),
             });
         self.queries.watch(query)
-    }
-
-    /// The TVL of the protocol (or parent) `slug` names: shared by
-    /// everything showing it, and asked again every [`REFRESH`] while
-    /// watched.
-    pub fn defillama_protocol_query(&self, slug: &str) -> QuerySpec<ProtocolTvl> {
-        let slug = normalized(slug);
-        let path = if slug.is_empty() {
-            Err(ApiError::invalid_request(
-                "no protocol to ask DefiLlama for",
-            ))
-        } else {
-            Ok(format!("/v1/defillama/protocol/{}", encoded(&slug)))
-        };
-        let key = format!("ferris:defillama:protocol:{slug}");
-        self.get_query(key, path, ProtocolTvl::read)
-            .refresh_every(REFRESH)
-            .subject(Subject {
-                exchange: String::new(),
-                name: format!("DefiLlama {slug}"),
-                detail: "TVL and its history".to_owned(),
-            })
-    }
-
-    /// Watches the TVL of the protocol `slug` names.
-    pub fn watch_defillama_protocol(&self, slug: &str) -> Watch<ProtocolTvl> {
-        self.queries.watch(self.defillama_protocol_query(slug))
     }
 }
 
@@ -597,10 +417,6 @@ mod tests {
             "/v1/defillama/protocols?chain=Hyperliquid+L1"
         );
         assert_eq!(on("BSC").detail(), "By TVL · BSC");
-        // A slug is one segment of its path, whatever it holds.
-        assert_eq!(encoded("dinero-(pxeth)"), "dinero-%28pxeth%29");
-        assert_eq!(encoded("aave-v3"), "aave-v3");
-        assert_eq!(normalized(" Hyperliquid "), "hyperliquid");
     }
 
     #[test]
@@ -680,59 +496,5 @@ mod tests {
         assert!(bsc.matches("bsc") && bsc.matches("binance") && bsc.matches("bnb"));
         assert!(!bsc.matches("sol"));
         assert!(Chains::read(&json!({ "total": 0 })).is_err());
-    }
-
-    #[test]
-    fn a_protocol_reads_its_chains_largest_first_and_its_history_in_order() {
-        let tvl = ProtocolTvl::read(&json!({
-            "sourceUrl": "https://defillama.com/protocol/hyperliquid",
-            "fetchedAt": 1_795_273_959_072_u64,
-            "stale": false,
-            "protocol": { "slug": "hyperliquid", "name": "Hyperliquid", "symbol": "HYPE",
-                "category": null, "isParent": true, "mcap": 14_331_169_332.6 },
-            "tvl": 7_151_116_329.0,
-            "chainTvls": { "Arbitrum": 76_910_273.0, "Hyperliquid L1": 7_074_206_055.0, "Odd": "x" },
-            "extraTvls": { "borrowed": 355_967_352.0 },
-            "tvlHistory": [
-                [1_686_268_800_000_u64, 3_578_746.0],
-                [1_686_355_200_000_u64, 4_000_000.0],
-                [1_686_355_200_000_u64, 5_000_000.0],
-                ["later", 1.0],
-                [1_795_268_687_000_u64, 7_151_116_329.0],
-            ],
-        }))
-        .unwrap();
-        assert!(tvl.protocol.is_parent && !tvl.protocol.is_cex());
-        let chains: Vec<&str> = tvl.chains.iter().map(|chain| chain.name.as_str()).collect();
-        assert_eq!(chains, ["Hyperliquid L1", "Arbitrum"]);
-        assert_eq!(tvl.extras.len(), 1);
-        // A point no later than the one before, or that is no pair of
-        // numbers, is left out.
-        assert_eq!(tvl.history.len(), 3);
-        assert_eq!(tvl.history[1].usd, 4_000_000.0);
-        assert_eq!(tvl.source_url, "https://defillama.com/protocol/hyperliquid");
-
-        // One listed for its volume only: no figure, no history, no error.
-        let none = ProtocolTvl::read(&json!({
-            "sourceUrl": "https://example.com/protocol/variational",
-            "protocol": { "slug": "variational", "name": "Variational", "category": "Derivatives" },
-            "tvl": null, "chainTvls": {}, "extraTvls": {}, "tvlHistory": [],
-        }))
-        .unwrap();
-        assert_eq!((none.tvl, none.history.len()), (None, 0));
-        // A page that is not DefiLlama's is never what a press opens.
-        assert_eq!(none.source_url, SOURCE_URL);
-        assert!(ProtocolTvl::read(&json!({ "tvl": 1.0 })).is_err());
-    }
-
-    #[test]
-    fn the_venues_defillama_lists_have_their_slug() {
-        let listed: Vec<(&str, &str)> = venues().map(|(venue, slug)| (venue.id, slug)).collect();
-        assert!(listed.contains(&("hyperliquid", "hyperliquid")));
-        assert!(listed.contains(&("binance", "binance-cex")));
-        assert!(listed.contains(&("apex", "apex-protocol")));
-        assert!(listed.contains(&("lighterxyz", "lighter")));
-        // A slug is as requests name it already.
-        assert!(listed.iter().all(|(_, slug)| normalized(slug) == *slug));
     }
 }

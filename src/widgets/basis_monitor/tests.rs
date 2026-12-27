@@ -286,11 +286,11 @@ fn the_countdown_runs_to_the_next_multiple_of_the_interval_from_midnight_utc() {
     // Eight hours pay at 00:00, 08:00 and 16:00: next at midnight.
     let eight = scheduled_payment(8.0 * HOUR, AT).unwrap();
     assert_eq!(eight, 1_700_006_400_000.0);
-    assert_eq!(session::countdown_text(eight - AT), "01:46:40");
+    assert_eq!(crate::format::countdown(eight - AT), "01:46:40");
     // An hour pays at the top of the hour: next at 23:00.
     let hour = scheduled_payment(HOUR, AT).unwrap();
     assert_eq!(hour, 1_700_002_800_000.0);
-    assert_eq!(session::countdown_text(hour - AT), "00:46:40");
+    assert_eq!(crate::format::countdown(hour - AT), "00:46:40");
     // Four hours: 00:00 again. At a payment's moment, the one after it.
     assert_eq!(scheduled_payment(4.0 * HOUR, AT), Some(eight));
     assert_eq!(scheduled_payment(HOUR, hour), Some(hour + HOUR));
@@ -300,10 +300,10 @@ fn the_countdown_runs_to_the_next_multiple_of_the_interval_from_midnight_utc() {
     assert_eq!(scheduled_payment(f64::NAN, AT), None);
 
     // To the second above, never negative.
-    assert_eq!(session::countdown_text(8.0 * HOUR), "08:00:00");
-    assert_eq!(session::countdown_text(59_001.0), "00:01:00");
-    assert_eq!(session::countdown_text(400.0), "00:00:01");
-    assert_eq!(session::countdown_text(-5.0), "00:00:00");
+    assert_eq!(crate::format::countdown(8.0 * HOUR), "08:00:00");
+    assert_eq!(crate::format::countdown(59_001.0), "00:01:00");
+    assert_eq!(crate::format::countdown(400.0), "00:00:01");
+    assert_eq!(crate::format::countdown(-5.0), "00:00:00");
 }
 
 /// What a stubbed exchange supports: catalogs, and statistics of its

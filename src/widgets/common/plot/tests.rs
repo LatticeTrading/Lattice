@@ -936,6 +936,41 @@ fn the_gpu_draws_a_line_through_the_closes() {
 }
 
 #[test]
+fn a_line_drawn_may_begin_after_the_series_and_end_before_it() {
+    let bars: Vec<Candle> = (0..12)
+        .map(|at| candle(f64::from(at), 5.0, 5.0, 5.0, 5.0))
+        .collect();
+    let mut drawn = bars.clone();
+    for at in [0, 1, 9, 10, 11] {
+        let time = bars[at].time;
+        drawn[at] = candle(time, f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let build = |width: f32| {
+        let view = Viewport::showing(12.0);
+        Scene::build_with(
+            &bars,
+            Some(&drawn),
+            &view,
+            Mode::Line,
+            width,
+            64.0,
+            |_, _, _| None,
+        )
+    };
+    let scene = build(96.0);
+    let tile = &scene.tiles[0];
+    assert_eq!(tile.count, 7);
+    assert!(tile.values.iter().all(|value| value.is_finite()));
+    // The first of its values is of bar 2, two slots in.
+    let whole = Scene::build(&bars, &Viewport::showing(12.0), Mode::Line, 96.0, 64.0);
+    assert_eq!(tile.first, whole.tiles[0].first - 2.0);
+    assert!(scene.fit.is_valid());
+    // Merged with the bar after its last, that one still shows.
+    let merged = build(4.0);
+    assert_eq!((merged.bucket, merged.tiles[0].count), (3, 3));
+}
+
+#[test]
 fn bars_drawn_another_way_are_fitted_and_cut_while_the_series_stays() {
     // Four bars from 10 to 20, each drawn twice as far from 15.
     let bars = [

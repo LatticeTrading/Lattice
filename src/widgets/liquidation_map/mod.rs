@@ -25,6 +25,13 @@
 //! exchanges stand on each other by how far a price is from each one's own
 //! mark, in percent; the axis has the first one's prices.
 //!
+//! A press on a price pins a move there: the bars it takes out stay filled,
+//! and a line an exchange says what closing them would do to the price, by
+//! the exchange's order book, and whom that would force out next
+//! ([`cascade`]). The pin is the session's and is not saved. Escape, a second
+//! press on it or another coin takes it away, and only while there is one are
+//! the books followed.
+//!
 //! Settings ([`LiquidationMapSettings`]) are saved in its tab record. Its own
 //! bar picks the coin and the range, and the pane's gear opens the rest
 //! ([`panel`]).
@@ -32,9 +39,10 @@
 //! Linking: a market sent to its color is mapped by its coin, whichever
 //! exchange it is on.
 
+mod cascade;
 mod panel;
-mod session;
-mod settings;
+pub(in crate::widgets) mod session;
+pub(in crate::widgets) mod settings;
 mod tally;
 #[cfg(test)]
 mod tests;
@@ -56,8 +64,8 @@ pub(crate) struct LiquidationMap;
 impl Widget for LiquidationMap {
     const ID: &'static str = "liquidation-map";
     const TITLE: &'static str = "Liquidation Map";
-    const DESCRIPTION: &'static str =
-        "See at which prices the large open positions of a coin would be liquidated.";
+    const DESCRIPTION: &'static str = "See at which prices a coin's large open positions would be liquidated. Press a price to \
+         see what a move there would set off.";
     const CATEGORY: Category = Category::OrderFlow;
 
     type Settings = LiquidationMapSettings;

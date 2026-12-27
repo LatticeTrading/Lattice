@@ -14,7 +14,8 @@
 //!   the same buckets afterwards. A drawn bar depends on the ones before
 //!   it, so making them from buckets would change them with the zoom; made
 //!   first, a bucket is the same bars and the same drawn bars wherever the
-//!   plot looks.
+//!   plot looks. A drawn line may begin after the series and end before it:
+//!   closes that are no number at its ends are not drawn.
 //! - Tiles: a shader view takes 4096 bytes of uniforms, 250 candles, so the
 //!   bars are cut into tiles ([`super::roll`], which says how a pan moves
 //!   them), each given the buckets under it and one more on each side (a
@@ -29,8 +30,10 @@ use super::{
     viewport::{Prices, Viewport},
 };
 use crate::{
-    data::ferris::Candle,
-    format::{price_text, ratio_text},
+    data::ferris::{Candle, series::SeriesUnit},
+    format::{price_text, ratio_text, signed_percent},
+    theme::Role,
+    widgets::common::units,
 };
 
 /// A candle's narrowest slot, in points; narrower slots are merged.
@@ -83,6 +86,10 @@ pub(crate) enum Figures {
     Ratio,
     /// Percent.
     Percent,
+    /// A published series'.
+    Of(SeriesUnit),
+    /// How far something moved, as a fraction of what it began at.
+    Change,
 }
 
 impl Figures {
@@ -92,6 +99,8 @@ impl Figures {
             Self::Price | Self::Spread => price_text,
             Self::Ratio => ratio_text,
             Self::Percent => |value| format!("{value:+.3}%"),
+            Self::Of(unit) => units::written(unit),
+            Self::Change => signed_percent,
         }
     }
 
@@ -198,6 +207,10 @@ pub(crate) struct Scene {
     /// The price a signed line ([`Mode::is_signed`]) is colored about: 0
     /// until told otherwise.
     pub baseline: f64,
+    /// What a plain line ([`Mode::Line`], [`Mode::Area`]) and its newest
+    /// value are drawn in ([`Self::with_ink`]); none for a plot's usual
+    /// color.
+    pub ink: Option<Role>,
 }
 
 impl Scene {
@@ -374,7 +387,13 @@ impl Scene {
                 let stop = index(u1.floor() + 2.0)
                     .saturating_sub(first_bucket)
                     .clamp(start, painted.len());
-                let shown = &painted[start..stop];
+                // No number is no point: a line drawn may begin after the
+                // series, and end before it.
+                let absent = |bar: &&Candle| bar.close.is_nan();
+                let held = &painted[start..stop];
+                let start = start + held.iter().take_while(absent).count();
+                let stop = stop - held.iter().rev().take_while(absent).count();
+                let shown = &painted[start..stop.max(start)];
                 let shown = &shown[..shown.len().min(capacity)];
                 let values = match mode {
                     Mode::Candles | Mode::Hollow | Mode::Bars => shown
@@ -423,6 +442,7 @@ impl Scene {
             }),
             figures: None,
             baseline: 0.0,
+            ink: None,
         }
         .with_baseline(0.0)
     }
@@ -453,6 +473,13 @@ impl Scene {
     #[must_use]
     pub fn with_figures(mut self, figures: Figures) -> Self {
         self.figures = Some(figures);
+        self
+    }
+
+    /// The scene whose line is drawn in `ink`.
+    #[must_use]
+    pub fn with_ink(mut self, ink: Option<Role>) -> Self {
+        self.ink = ink;
         self
     }
 
@@ -692,7 +719,10 @@ fn merged(bars: &[Candle]) -> Candle {
     for bar in &bars[1..] {
         bucket.high = bucket.high.max(bar.high);
         bucket.low = bucket.low.min(bar.low);
-        bucket.close = bar.close;
+        // The line drawn may end within the bucket.
+        if !bar.close.is_nan() {
+            bucket.close = bar.close;
+        }
         bucket.volume = match (bucket.volume, bar.volume) {
             (Some(sum), Some(more)) => Some(sum + more),
             (sum, more) => sum.or(more),
