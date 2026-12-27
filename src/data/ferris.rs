@@ -103,6 +103,7 @@ pub mod price_pair;
 mod protocol;
 pub mod recorder;
 mod reply;
+pub mod sectors;
 pub mod trades;
 pub mod universe;
 mod venues;

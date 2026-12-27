@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::{
     board::{Board, Cell, FULL_CHANGE, Label, Tone, strength},
     change::{change, day_ago},
-    settings::{HeatmapSettings, Measure, PRODUCTS},
+    settings::{Grouping, HeatmapSettings, Measure, PRODUCTS},
     view::place,
 };
 use crate::{
@@ -28,7 +28,9 @@ use crate::{
         DataServices,
         ferris::{
             Candle, Capabilities, FerrisConfig, MarketSelection, Product, StatsFieldName,
-            StatsSnapshot, stats_scopes,
+            StatsSnapshot,
+            sectors::Sectors,
+            stats_scopes,
             universe::{FeedSnap, Universe},
         },
     },
@@ -82,11 +84,21 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "linkColor": "blue",
     });
     assert_eq!(HeatmapSettings::from(written), defaults);
+    // One saved before there were sectors opens ungrouped, and is saved as
+    // it was.
+    let before = json!({ "exchange": "binance", "count": 50 });
+    let opened = HeatmapSettings::from(before.clone());
+    assert_eq!(opened.grouping(), Grouping::None);
+    assert_eq!(serde_json::to_value(&opened).unwrap(), before);
+    assert_eq!(
+        HeatmapSettings::from(json!({ "groupBy": "none" })),
+        defaults
+    );
 
     // Every member, under its saved name, and back.
     let saved = json!({
-        "exchange": "binance", "product": "future", "sizeBy": "openInterest", "count": 50,
-        "linkColor": "red",
+        "exchange": "binance", "product": "future", "sizeBy": "openInterest",
+        "groupBy": "sector", "count": 50, "linkColor": "red",
     });
     let settings = HeatmapSettings::from(saved.clone());
     assert_eq!(
@@ -105,6 +117,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
             Some(LinkColor::Red)
         )
     );
+    assert_eq!(settings.grouping(), Grouping::Sector);
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
     // Linked to no color is saved as the Chart saves it.
     let unlinked = defaults.clone().with_link(None);
@@ -121,7 +134,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
     // default; an exchange's id is read whatever its case.
     let damaged = HeatmapSettings::from(json!({
         "exchange": 7, "product": "option", "sizeBy": "marketCap", "count": 33,
-        "linkColor": "teal",
+        "groupBy": "color", "linkColor": "teal",
     }));
     assert_eq!(damaged, defaults);
     assert_eq!(HeatmapSettings::from(json!("heatmap")), defaults);
@@ -530,7 +543,9 @@ fn placed_tiles_cover_the_map_and_a_point_past_its_far_edges() {
         &HashMap::new(),
         &HashMap::new(),
     );
-    let tiles = place(&board.cells, 600.0, 400.0);
+    let map = place(&board, 600.0, 400.0);
+    assert!(map.titles.is_empty());
+    let tiles = map.tiles;
     assert_eq!(tiles.len(), 3);
     // Whole points, from the map's corner to a point past its far edges,
     // where the tiles' own lines fall.
@@ -550,8 +565,164 @@ fn placed_tiles_cover_the_map_and_a_point_past_its_far_edges() {
     assert_eq!((tiles[0].left, tiles[0].top), (0.0, 0.0));
     assert_eq!(tiles[0].label, Label::Large);
     // No room, no tiles.
-    assert!(place(&board.cells, 0.0, 400.0).is_empty());
-    assert!(place(&board.cells, 600.0, 0.5).is_empty());
+    assert!(place(&board, 0.0, 400.0).tiles.is_empty());
+    assert!(place(&board, 600.0, 0.5).tiles.is_empty());
+}
+
+/// Ferris's reply about `exchange`'s sectors: BTC and SOL are in Layer 1,
+/// DOGE in AI, and ETH in none.
+fn stub_sectors(exchange: &str) -> Value {
+    let id = |base: &str| format!("{exchange}:perp:{base}USDT");
+    json!({
+        "exchange": exchange,
+        "listVersion": 1,
+        "fetchedAt": RECEIVED,
+        "stale": false,
+        "sectors": [
+            { "id": "layer1", "name": "Layer 1" },
+            { "id": "ai", "name": "AI" },
+            { "id": "stocks", "name": "Stocks" },
+        ],
+        "markets": { id("BTC"): "layer1", id("SOL"): "layer1", id("DOGE"): "ai" },
+    })
+}
+
+#[test]
+fn a_group_holds_a_sectors_markets_and_its_change_counts_each_by_its_size() {
+    let bybit = universe("bybit", Product::Perp);
+    let id = |base: &str| -> Rc<str> { format!("bybit:perp:{base}USDT").into() };
+    // BTC rose by a fifth; SOL fell by a tenth; nothing is known of ETH's
+    // day.
+    let was = [(id("BTC"), 50_000.0), (id("SOL"), 100.0 / 0.9)].into();
+    let mut board = Board::project(&bybit, Measure::Volume, 10, &HashMap::new(), &was);
+    let ungrouped = names(&board).join(" ");
+    board.group(&Sectors::read(&stub_sectors("bybit")).unwrap());
+    // The same markets in the same order, whatever they are grouped by.
+    assert_eq!(names(&board).join(" "), ungrouped);
+    let [first, other] = board.groups.as_slice() else {
+        panic!("{:?}", board.groups);
+    };
+    // BTC at 5B and SOL at 0.5B: (5 × 20% − 0.5 × 10%) / 5.5.
+    assert_eq!(
+        (&*first.name, first.cells.as_slice()),
+        ("Layer 1", &[0, 2][..])
+    );
+    assert_eq!((first.weight, first.unmeasured), (5.5e9, 0));
+    assert_eq!(first.change_text(), "+17.27%");
+    assert_eq!(
+        first.said(Measure::Volume),
+        "Layer 1: 2 markets shown, $5.500B 24h volume together. +17.27% in 24 hours, each \
+         market counted by its size."
+    );
+    // A market in no sector is in Other, and one whose change is not known
+    // counts as none: not as one that did not move.
+    assert_eq!((&*other.name, other.cells.as_slice()), ("Other", &[1][..]));
+    assert_eq!((other.change, other.unmeasured), (None, 1));
+    assert_eq!(other.change_text(), "—");
+    assert_eq!(board.cells[1].tags_text(), "PERP · Other");
+
+    // Beside others it is left out of the sum, and said to be.
+    let mut board = Board::project(&bybit, Measure::Volume, 10, &HashMap::new(), &was);
+    let together = json!({
+        "sectors": [{ "id": "all", "name": "All" }],
+        "markets": {
+            "bybit:perp:BTCUSDT": "all", "bybit:perp:ETHUSDT": "all", "bybit:perp:SOLUSDT": "all",
+        },
+    });
+    board.group(&Sectors::read(&together).unwrap());
+    assert_eq!(board.groups.len(), 1);
+    assert_eq!(board.groups[0].change_text(), "+17.27%");
+    assert!(
+        board.groups[0]
+            .said(Measure::Volume)
+            .ends_with("by its size; 1 without a change left out.")
+    );
+}
+
+#[test]
+fn grouped_tiles_and_their_titles_fill_the_map_without_overlap() {
+    // Fifty markets of very different sizes, in five sectors.
+    let one = Board::project(
+        &universe("bybit", Product::Perp),
+        Measure::Volume,
+        1,
+        &HashMap::new(),
+        &HashMap::new(),
+    );
+    let cells: Vec<Cell> = (0..50_u32)
+        .map(|at| Cell {
+            id: format!("m{at}").into(),
+            weight: 1e10 / f64::from(1 + at * at),
+            ..one.cells[0].clone()
+        })
+        .collect();
+    let sectors = ["Layer 1", "DeFi", "AI", "Stocks"];
+    let markets: Map<String, Value> = (0..50)
+        .filter_map(|at| Some((format!("m{at}"), json!(sectors.get(at * 7 % 5)?))))
+        .collect();
+    let reply = json!({
+        "sectors": sectors.map(|name| json!({ "id": name, "name": name })),
+        "markets": markets,
+    });
+    let mut board = Board {
+        cells,
+        ..Board::default()
+    };
+    board.group(&Sectors::read(&reply).unwrap());
+    assert_eq!(board.groups.len(), 5);
+
+    let mut titled = Vec::new();
+    for (width, height) in [
+        (1280.0, 720.0),
+        (600.0, 400.0),
+        (320.0, 900.0),
+        (900.0, 90.0),
+        (60.0, 50.0),
+    ] {
+        let map = place(&board, width, height);
+        assert_eq!(map.tiles.len(), 50);
+        let boxes: Vec<[f32; 4]> = map
+            .tiles
+            .iter()
+            .map(|tile| [tile.left, tile.top, tile.width, tile.height])
+            .chain(
+                map.titles
+                    .iter()
+                    .map(|title| [title.left, title.top, title.width, 16.0]),
+            )
+            .collect();
+        let covered: f32 = boxes.iter().map(|[_, _, wide, high]| wide * high).sum();
+        assert_eq!(
+            covered,
+            (width + 1.0) * (height + 1.0),
+            "{width} by {height}"
+        );
+        for (at, one) in boxes.iter().enumerate() {
+            assert!(one[0] >= 0.0 && one[0] + one[2] <= width + 1.0, "{one:?}");
+            assert!(one[1] >= 0.0 && one[1] + one[3] <= height + 1.0, "{one:?}");
+            for edge in one {
+                assert_eq!(*edge, edge.round());
+            }
+            for other in &boxes[at + 1..] {
+                let across = (one[0] + one[2]).min(other[0] + other[2]) - one[0].max(other[0]);
+                let down = (one[1] + one[3]).min(other[1] + other[3]) - one[1].max(other[1]);
+                assert!(across <= 0.0 || down <= 0.0, "{one:?} over {other:?}");
+            }
+        }
+        // Every tile of a titled sector is under its title.
+        for title in &map.titles {
+            for tile in title.group.cells.iter().map(|&at| &map.tiles[at]) {
+                if tile.width * tile.height > 0.0 {
+                    assert!(tile.left >= title.left && tile.top >= title.top + 16.0);
+                    assert!(tile.left + tile.width <= title.left + title.width);
+                }
+            }
+        }
+        titled.push(map.titles.len());
+    }
+    // A block too small for its title does without.
+    assert_eq!(titled[0], 5);
+    assert_eq!(titled[4], 0);
 }
 
 /// A Ferris no test reaches: its HTTP is the test's stub network, and
@@ -836,6 +1007,108 @@ fn the_map_shows_an_exchanges_markets_and_reads_out_the_tile_pointed_at() {
     app.wait_for_gone("id:market-heatmap-scale", WAIT).unwrap();
     let strip = bounds(&app, "market-heatmap-strip");
     assert_eq!(strip[3], 29.0);
+}
+
+#[test]
+fn a_map_is_grouped_once_its_settings_say_so_and_says_when_it_cannot_be() {
+    let mut discovered = StubResponse::default();
+    discovered.status = 200;
+    discovered.body = serde_json::to_vec(&capabilities()).expect("the capabilities are JSON");
+    let mut sectors = StubResponse::default();
+    sectors.status = 200;
+    sectors.body = serde_json::to_vec(&stub_sectors("bybit")).expect("the sectors are JSON");
+    // An older Ferris does not know the route.
+    let mut unknown = StubResponse::default();
+    unknown.status = 404;
+    let network = Arc::new(StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Response(discovered),
+        ),
+        (
+            format!("GET {FERRIS}/v1/sectors?exchange=bybit"),
+            StubRoute::Response(sectors),
+        ),
+        (
+            format!("GET {FERRIS}/v1/sectors?exchange=binance"),
+            StubRoute::Response(unknown),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ]));
+    let asked = {
+        let network = network.clone();
+        move || {
+            let requests = network.requests().into_iter();
+            requests
+                .filter(|request| request.url.contains("/v1/sectors"))
+                .count()
+        }
+    };
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).unwrap();
+
+    // As new it is not grouped, and asks for no sectors.
+    app.wait_for("+20.00%").unwrap();
+    assert_eq!(asked(), 0);
+    assert!(!app.shows("Layer 1"));
+
+    // Grouped: Layer 1 holds BTC and SOL under its title, ETH is in Other.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-heatmap-settings").unwrap();
+    app.press("id:market-heatmap-settings >> label:Group By")
+        .unwrap();
+    app.press("role:option[Sector]").unwrap();
+    app.wait_for("Layer 1").unwrap();
+    app.wait_for("Other").unwrap();
+    // (5B × 20% + 0.5B × 0%) / 5.5B.
+    app.wait_for("id:market-heatmap-sector-0 >> text:+18.18%")
+        .unwrap();
+    assert_eq!(asked(), 1);
+    let title = bounds(&app, "market-heatmap-sector-0");
+    let [btc, eth, sol] = [0, 1, 2].map(|at| bounds(&app, &format!("market-heatmap-tile-{at}")));
+    assert_eq!(title[3], 16.0);
+    for tile in [btc, sol] {
+        assert!(tile[1] >= title[1] + 16.0 && tile[0] + tile[2] <= title[0] + title[2]);
+    }
+    assert!(eth[0] >= title[0] + title[2] || eth[1] >= btc[1] + btc[3]);
+    app.press("label:Close Market Heatmap settings").unwrap();
+    app.wait_for_gone("id:market-heatmap-settings", WAIT)
+        .unwrap();
+    // The readout names the sector.
+    app.hover("id:market-heatmap-tile-1").unwrap();
+    app.wait_for("PERP USDT-M · OTHER").unwrap();
+
+    // An exchange whose sectors the server does not have: the same markets,
+    // ungrouped, and why.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-heatmap-settings").unwrap();
+    app.press("id:market-heatmap-settings >> label:Exchange")
+        .unwrap();
+    app.press("role:option[Binance]").unwrap();
+    app.wait_for(
+        "Sectors could not be loaded: this server does not serve them yet. The map is not grouped.",
+    )
+    .unwrap();
+    app.wait_for("id:market-heatmap-tile-0").unwrap();
+    assert!(!app.shows("Layer 1"));
+
+    // Ungrouped again, nothing is said of sectors.
+    app.press("id:market-heatmap-settings >> label:Group By")
+        .unwrap();
+    app.press("role:option[None]").unwrap();
+    app.wait_for_gone(
+        "Sectors could not be loaded: this server does not serve them yet. The map is not grouped.",
+        WAIT,
+    )
+    .unwrap();
 }
 
 /// When the stubbed statistics of the tests below were received.

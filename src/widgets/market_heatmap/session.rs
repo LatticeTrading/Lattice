@@ -10,20 +10,25 @@ use nsh_core::{prelude::*, time::unix_ms};
 use super::{
     board::Board,
     change::{DayAgo, Wanted},
-    settings::{HeatmapSettings, PRODUCTS},
+    settings::{Grouping, HeatmapSettings, PRODUCTS},
 };
 use crate::{
     data::{
         Markets, SessionScope,
         ferris::{
             Availability, Capabilities, Ferris, MarketSelection, MarketStatsScope, Operation,
-            Product, Requirement, StatsFieldName, StatsSnapshot, stats_scopes,
+            Product, Requirement, StatsFieldName, StatsSnapshot,
+            sectors::Sectors,
+            stats_scopes,
             universe::{FeedSnap, Universe},
         },
         markets::MarketsLease,
         net::{ApiError, QueryState, Watch},
     },
-    widgets::common::{Keyed, Shared},
+    widgets::common::{
+        Keyed, Shared,
+        request::{self, State},
+    },
 };
 
 /// An exchange the settings can choose, and the products it has
@@ -103,6 +108,9 @@ pub(crate) struct Heatmap {
     /// Whether the exchange chosen publishes the candles a change is
     /// measured from (true until the capabilities say it does not).
     pub(super) dated: Memo<bool>,
+    /// The sectors of the exchange chosen, asked for only while the map is
+    /// grouped by them.
+    pub(super) sectors: Signal<State<Sectors>>,
     /// What the view lays out, updated while the widget is visible.
     pub(super) board: Signal<Shared<Board>>,
 }
@@ -163,6 +171,19 @@ impl Heatmap {
                 })
             })
         });
+
+        let sectors = {
+            let of = computed(move || {
+                settings.with(|settings| {
+                    (settings.grouping() == Grouping::Sector)
+                        .then(|| settings.exchange().to_owned())
+                })
+            });
+            let ferris = ferris.clone();
+            request::follow_some(scope, of, move |exchange: &String| {
+                ferris.queries().watch(ferris.sectors_query(exchange))
+            })
+        };
 
         // The markets whose price a day ago is asked for: the board's.
         let wanted = signal(Shared::new(Vec::<Wanted>::new()));
@@ -228,8 +249,11 @@ impl Heatmap {
                 } else {
                     HashMap::new()
                 };
-                let next = listed
+                let mut next = listed
                     .with(|listed| Board::project(&universe.0, measure, count, &listed.0, &was));
+                if let Some(sectors) = request::data_of(sectors.get()) {
+                    next.group(&sectors);
+                }
                 // Asked for again only when the markets shown change, not
                 // each time their statistics do.
                 let asks = next.wanted();
@@ -251,6 +275,7 @@ impl Heatmap {
             offered,
             status,
             dated,
+            sectors,
             board,
         }
     }

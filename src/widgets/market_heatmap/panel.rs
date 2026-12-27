@@ -8,6 +8,7 @@
 //! - Exchange: the exchanges with statistics of the product shown.
 //! - Product: perpetuals or futures.
 //! - Size By: what a tile's area measures.
+//! - Group By: nothing, or a block per sector.
 //! - Markets: how many the map shows, the largest first.
 
 use std::rc::Rc;
@@ -17,7 +18,7 @@ use nsh_core::prelude::*;
 
 use super::{
     session::Heatmap,
-    settings::{COUNTS, HeatmapSettings, Measure, PRODUCTS, product_label},
+    settings::{COUNTS, Grouping, HeatmapSettings, Measure, PRODUCTS, product_label},
 };
 use crate::{
     exchanges,
@@ -41,6 +42,7 @@ pub(super) fn panel(session: &Rc<Heatmap>, tab: TabContext<HeatmapSettings>) -> 
         .child(exchange_row(session, tab.clone()))
         .child(product_row(tab.clone()))
         .child(measure_row(tab.clone()))
+        .child(grouping_row(tab.clone()))
         .child(count_row(tab.clone()));
     let close = {
         let tab = tab.clone();
@@ -162,6 +164,28 @@ fn measure_row(tab: TabContext<HeatmapSettings>) -> View {
         "Size By",
     );
     ui::label_edge_row("Size By").child(select)
+}
+
+/// "Group By": what the tiles are put together by.
+fn grouping_row(tab: TabContext<HeatmapSettings>) -> View {
+    let saved = tab.settings;
+    let select = ui::compact_dropdown(
+        || {
+            Grouping::ALL
+                .iter()
+                .map(|grouping| SelectItem::new(grouping.id(), grouping.label()))
+                .collect()
+        },
+        move || SharedString::from(saved.with(|settings| settings.grouping().id())),
+        move || saved.with(|settings| settings.grouping().label().to_owned()),
+        move |id| {
+            if let Some(grouping) = Grouping::from_id(id) {
+                tab.save(&saved.get_untracked().with_grouping(grouping));
+            }
+        },
+        "Group By",
+    );
+    ui::label_edge_row("Group By").child(select)
 }
 
 /// "Markets": how many the map shows.
