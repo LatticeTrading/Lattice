@@ -1,6 +1,6 @@
 //! The Relative Performance's session ([`RelativePerformanceSession`]): a
-//! lease on each market's candles, the lines worked out of them
-//! ([`Chart`]), their labels, and the plot (the widget's data, described in
+//! lease on each market's candles, the lines or the rotation worked out of
+//! them ([`Chart`]), their labels, and the plot (the widget's data, described in
 //! the parent module).
 
 use std::{
@@ -12,7 +12,8 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     performance::{self, Close},
-    settings::{Refused, RelativePerformanceSettings, Tagged},
+    rotation::{self, Reach},
+    settings::{Compared, Refused, RelativePerformanceSettings, Tagged},
 };
 use crate::{
     data::{
@@ -43,6 +44,9 @@ pub(super) const LABEL_SIZE: f32 = 10.0;
 pub(super) const LABEL_EDGE: f32 = 16.0;
 /// The most of the plot's width left to the labels.
 const LABEL_SHARE: f64 = 0.4;
+/// How many times the bars a rotation needs are looked through for them:
+/// exchanges leave out bars nothing traded in.
+const SPARSE: f64 = 2.0;
 /// How opaque the quieter half of the palette is.
 const QUIET: f32 = 0.55;
 
@@ -150,8 +154,12 @@ pub(super) enum Standing {
     /// It has a line.
     Ready,
     /// It has candles in the range, but the markets that have share no
-    /// time to start from.
+    /// time to start from; in a rotation, the benchmark has too few to
+    /// measure it by.
     Apart,
+    /// It has fewer candles than a rotation takes ([`Reach::needed`]), or
+    /// shares fewer with the benchmark.
+    Short,
     /// Its exchange publishes no candle history for markets of its kind,
     /// as the capabilities say: none is asked for.
     Unsupported,
@@ -203,6 +211,18 @@ pub(super) struct Line {
     pub values: Vec<Option<f64>>,
     /// Its change at its newest close.
     pub latest: Option<f64>,
+    /// Where a rotation has it, oldest first, ending where it is now
+    /// ([`rotation::tail`]); none of a chart of lines, or while it is not
+    /// [`Standing::Ready`].
+    pub tail: Vec<(f64, f64)>,
+}
+
+/// What a chart that is a rotation is measured by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Turned {
+    /// Which of the chart's lines the benchmark is.
+    pub benchmark: usize,
+    pub reach: Reach,
 }
 
 /// The lines as last worked out.
@@ -215,12 +235,16 @@ pub(super) struct Chart {
     pub start: Option<i64>,
     /// A line per market, in the settings' order.
     pub lines: Vec<Line>,
+    /// Set for a rotation, whose markets have a tail and no line.
+    pub turned: Option<Turned>,
 }
 
 /// What the plot says while it has no line.
 pub(super) const LOADING: &str = "Loading candles…";
 pub(super) const APART: &str = "These markets have no candle at the same time in this range.";
 pub(super) const NOTHING: &str = "No candles for these markets in this range.";
+pub(super) const NO_BENCHMARK: &str = "The benchmark has too few candles for this range.";
+pub(super) const TOO_FEW: &str = "These markets have too few candles for this range.";
 
 impl Chart {
     /// No market, no line.
@@ -229,6 +253,7 @@ impl Chart {
             timeframe: Timeframe::H1,
             start: None,
             lines: Vec::new(),
+            turned: None,
         }
     }
 
@@ -278,6 +303,7 @@ impl Chart {
                     standing,
                     latest: performance::value_by(&values, values.len().saturating_sub(1)),
                     values,
+                    tail: Vec::new(),
                 }
             })
             .collect();
@@ -285,20 +311,106 @@ impl Chart {
             timeframe,
             start: aligned.start,
             lines,
+            turned: None,
         };
         (chart, bars)
+    }
+
+    /// The rotation of `watched` in bars of `timeframe`, as `turned` says,
+    /// each drawn in its `tints`' and standing as its `loaded` says, whose
+    /// closes are to reach back [`Reach::needed`] bars. One with none since
+    /// `since` (Unix seconds), where the range begins, has no place now.
+    pub fn turned(
+        watched: &[Watched],
+        tints: &[Tint],
+        loaded: &[Loaded],
+        timeframe: Timeframe,
+        turned: Turned,
+        since: f64,
+    ) -> Self {
+        let Turned { benchmark, reach } = turned;
+        let closes = |at: usize| loaded.get(at).map_or(&[][..], |held| &held.closes);
+        // How a market stands by its own candles alone.
+        let own = |at: usize| match loaded.get(at) {
+            Some(held) if !held.supported => Standing::Unsupported,
+            Some(held)
+                if held
+                    .closes
+                    .last()
+                    .is_some_and(|(at, _)| *at as f64 >= since) =>
+            {
+                if held.closes.len() >= reach.needed() {
+                    Standing::Ready
+                } else {
+                    Standing::Short
+                }
+            }
+            Some(held) if !held.loading => Standing::Unavailable,
+            _ => Standing::Loading,
+        };
+        let measure = own(benchmark);
+        let markets: Vec<Rc<MarketSelection>> = watched
+            .iter()
+            .map(|watched| watched.market.clone())
+            .collect();
+        let lines = watched
+            .iter()
+            .zip(names(&markets))
+            .enumerate()
+            .map(|(at, (watched, name))| {
+                let (standing, tail) = match own(at) {
+                    Standing::Ready if at == benchmark => (Standing::Ready, vec![(0.0, 0.0)]),
+                    Standing::Ready if measure == Standing::Ready => {
+                        match rotation::tail(closes(at), closes(benchmark), reach) {
+                            Some(tail) => (Standing::Ready, tail),
+                            None => (Standing::Short, Vec::new()),
+                        }
+                    }
+                    Standing::Ready => (Standing::Apart, Vec::new()),
+                    other => (other, Vec::new()),
+                };
+                Line {
+                    key: watched.key.clone(),
+                    market: watched.market.clone(),
+                    name,
+                    tint: tints.get(at).copied().unwrap_or(Tint::Palette(at)),
+                    standing,
+                    values: Vec::new(),
+                    latest: None,
+                    tail,
+                }
+            })
+            .collect();
+        Self {
+            timeframe,
+            start: None,
+            lines,
+            turned: Some(turned),
+        }
     }
 
     fn any(&self, standing: Standing) -> bool {
         self.lines.iter().any(|line| line.standing == standing)
     }
 
-    /// What the plot says about its data: nothing while a line shows.
+    /// Whether it draws a market: in a rotation, one besides the benchmark.
+    pub fn draws(&self) -> bool {
+        let benchmark = self.turned.map(|turned| turned.benchmark);
+        let mut lines = self.lines.iter().enumerate();
+        lines.any(|(at, line)| line.standing == Standing::Ready && Some(at) != benchmark)
+    }
+
+    /// What the plot says about its data: nothing while a market shows.
     pub fn status(&self) -> &'static str {
-        if self.any(Standing::Ready) {
+        if self.draws() {
             ""
         } else if self.any(Standing::Loading) || self.lines.is_empty() {
             LOADING
+        } else if let Some(turned) = self.turned {
+            match self.lines[turned.benchmark].standing {
+                Standing::Ready => TOO_FEW,
+                _ => NO_BENCHMARK,
+            }
         } else if self.any(Standing::Apart) {
             APART
         } else {
@@ -307,8 +419,9 @@ impl Chart {
     }
 
     /// What the widget warns of over its plot: the markets whose exchange
-    /// publishes no candles, and those with none in the range at its
-    /// interval. `None` while every market has a line or is loading.
+    /// publishes no candles, those with none in the range at its interval,
+    /// and those with too few for a rotation. `None` while every market
+    /// shows or is loading.
     pub fn notice(&self) -> Option<String> {
         let named = |standing: Standing| -> Vec<String> {
             self.lines
@@ -333,6 +446,15 @@ impl Chart {
                 unavailable.join(", ")
             ));
         }
+        let short = named(Standing::Short);
+        if let Some(turned) = self.turned.filter(|_| !short.is_empty()) {
+            said.push(format!(
+                "Rotation over this range takes {} {} candles, more than there are for {}.",
+                turned.reach.needed(),
+                self.timeframe,
+                short.join(", ")
+            ));
+        }
         (!said.is_empty()).then(|| said.join(" "))
     }
 
@@ -345,7 +467,7 @@ impl Chart {
             .filter(|line| line.standing == Standing::Loading)
             .map(|line| short_name(&line.market))
             .collect();
-        (!names.is_empty() && self.any(Standing::Ready))
+        (!names.is_empty() && self.draws())
             .then(|| format!("Loading candles for {}…", names.join(", ")))
     }
 }
@@ -516,6 +638,13 @@ impl RelativePerformanceSession {
         let colors = computed(move || lines.with(|lines| tints(lines)));
         let timeframe = computed(move || settings.with(RelativePerformanceSettings::timeframe));
         let span = computed(move || settings.with(RelativePerformanceSettings::span_seconds));
+        // The benchmark's place among the markets, in a rotation.
+        let benchmark = computed(move || {
+            settings.with(|settings| match settings.view() {
+                Compared::Lines => None,
+                Compared::Rotation => Some(settings.benchmark()),
+            })
+        });
         // Whether each market's exchange publishes candles, in `watched`'s
         // order: all of them while the capabilities are not known.
         let supported = computed(move || {
@@ -560,12 +689,13 @@ impl RelativePerformanceSession {
                 plot.mark();
             });
         }
-        // Another range of the same interval, or another color, is another
-        // chart of the same bars.
+        // Another range of the same interval, another color, view or
+        // benchmark, is another chart of the same bars.
         {
             let plot = plot.clone();
             effect(move || {
                 span.get();
+                benchmark.get();
                 colors.with(|_| ());
                 plot.mark();
             });
@@ -582,8 +712,16 @@ impl RelativePerformanceSession {
                 plot.drive(move || {
                     let plot = &drawn;
                     let (timeframe, span) = (timeframe.get_untracked(), span.get_untracked());
-                    let (from, until) =
-                        performance::window(unix_ms() / 1_000.0, span, timeframe.seconds());
+                    let step = timeframe.seconds();
+                    let (start, until) = performance::window(unix_ms() / 1_000.0, span, step);
+                    let turned = benchmark.get_untracked().map(|benchmark| Turned {
+                        benchmark,
+                        reach: Reach::of(span, step),
+                    });
+                    let from = match turned {
+                        Some(turned) => until - turned.reach.needed() as f64 * step * SPARSE,
+                        None => start,
+                    };
                     let (watched, served) = (watched.get_untracked(), supported.get_untracked());
                     let loaded: Vec<Loaded> = feeds.with(|held| {
                         watched
@@ -621,8 +759,18 @@ impl RelativePerformanceSession {
                             })
                             .collect()
                     });
-                    let (next, bars) =
-                        Chart::of(&watched, &colors.get_untracked(), &loaded, timeframe);
+                    let tints = colors.get_untracked();
+                    if let Some(turned) = turned {
+                        let next =
+                            Chart::turned(&watched, &tints, &loaded, timeframe, turned, start);
+                        let said = next.status();
+                        batch(|| {
+                            chart.try_set(Shared::new(next));
+                            status.try_set(said);
+                        });
+                        return;
+                    }
+                    let (next, bars) = Chart::of(&watched, &tints, &loaded, timeframe);
 
                     // Another series starts over on the whole of it; the
                     // same one is followed, as it grows and as the plot is
