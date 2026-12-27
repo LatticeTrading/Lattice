@@ -49,8 +49,42 @@ pub struct ExchangeCapabilities {
     /// raw until the statistics service types it.
     #[serde(default)]
     pub market_stats: Value,
+    /// What it has a past of, by the metric's name
+    /// ([`Metric::id`](super::Metric::id)); `None` where the server does not
+    /// say (an older one, which has none).
+    #[serde(
+        default,
+        deserialize_with = "histories",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub history: Option<BTreeMap<String, HistoryOffer>>,
+}
+
+/// The past an exchange has of one metric.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HistoryOffer {
+    pub state: CapabilityState,
+    /// Why it is as it is, for people.
     #[serde(default)]
-    pub funding_rate_history: Value,
+    pub reason: Option<String>,
+    /// The steps it comes in, shortest first; none for one of events.
+    #[serde(default)]
+    pub intervals: Vec<String>,
+    #[serde(default)]
+    pub products: Vec<Product>,
+}
+
+/// The metrics that read as a [`HistoryOffer`]; one that does not is
+/// skipped, and what is no object is no list.
+fn histories<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, HistoryOffer>>, D::Error> {
+    let Value::Object(listed) = Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let listed = listed.into_iter();
+    let read = |(name, value)| Some((name, serde_json::from_value(value).ok()?));
+    Ok(Some(listed.filter_map(read).collect()))
 }
 
 /// Operations and realtime channels, by name.
@@ -511,6 +545,14 @@ mod tests {
                 },
             },
             "marketStats": { "fields": { "perp": ["funding"] }, "pollIntervalMs": 15_000 },
+            "history": {
+                "openInterest": {
+                    "state": "partial", "reason": "recorded by Ferris", "from": 1_798_700_000_000_i64,
+                    "intervals": ["5m", "2d"], "products": ["perp"],
+                },
+                "mood": { "state": "someday" },
+                "unread": 5,
+            },
         }, { "exchange": "bare" }] }))
         .unwrap();
         let kept = serde_json::to_vec(&document).unwrap();
@@ -521,6 +563,8 @@ mod tests {
         // What it says is told from what it does not.
         let bybit = &document.exchanges[0].features;
         assert_eq!((bybit.snapshot.len(), bybit.realtime.len()), (2, 2));
+        let pasts = |at: usize| document.exchanges[at].history.as_ref().map(BTreeMap::len);
+        assert_eq!((pasts(0), pasts(1)), (Some(2), None));
         // The bar lengths it can read, none of a product it leaves out, and
         // nothing said where there is no such list.
         let listed = |name: &str, product| bybit.realtime[name].timeframes(product);

@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use super::{pivots, vwap};
+use super::{interest, margin, pivots, ratio, vwap};
 
 /// A number an indicator is computed with (its length, a multiplier): what
 /// it is called, what it starts as, and the values it takes, every `step`
@@ -261,6 +261,42 @@ impl Input {
         most: (pivots::METHODS.len() - 1) as f64,
         step: 1.0,
         names: &pivots::METHODS,
+    };
+
+    /// Whose positions a long/short ratio is of: one of [`ratio::OF`], by
+    /// its number.
+    pub const OF: Self = Self {
+        id: "of",
+        label: "Of",
+        default: 0.0,
+        least: 0.0,
+        most: (ratio::OF.len() - 1) as f64,
+        step: 1.0,
+        names: &ratio::OF,
+    };
+    /// Which side margin positions are of: one of [`margin::SIDES`].
+    pub const SIDE: Self = Self {
+        id: "side",
+        label: "Side",
+        most: (margin::SIDES.len() - 1) as f64,
+        names: &margin::SIDES,
+        ..Self::OF
+    };
+    /// What open interest is counted in, and whether its level or its change
+    /// is drawn: one of [`interest::UNITS`] and one of [`interest::SHOWS`].
+    pub const UNIT: Self = Self {
+        id: "unit",
+        label: "Unit",
+        most: (interest::UNITS.len() - 1) as f64,
+        names: &interest::UNITS,
+        ..Self::OF
+    };
+    pub const SHOW: Self = Self {
+        id: "show",
+        label: "Show",
+        most: (interest::SHOWS.len() - 1) as f64,
+        names: &interest::SHOWS,
+        ..Self::OF
     };
 
     /// `value` as one it takes: the nearest of its steps within its range,
