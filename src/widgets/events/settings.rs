@@ -257,7 +257,8 @@ impl EventsSettings {
     /// The coin of [`Self::market`].
     pub fn coin(&self) -> Option<String> {
         self.market().map(|market| {
-            let native = Some(market.exchange_symbol.as_str());
+            let native = market.exchange_market_id.as_deref();
+            let native = native.or(Some(market.exchange_symbol.as_str()));
             coin::coin_of(&market.exchange, native, &market.base).coin
         })
     }

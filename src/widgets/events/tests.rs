@@ -394,19 +394,19 @@ fn it_counts_down_tells_once_and_moves_what_is_out() {
     app.run_for(Duration::from_millis((CPI - NOW) as u64 - 181_000 - 1_000))
         .unwrap();
     assert!(reads(&app, "events-next", "00:00:01"));
-    assert!(app.shows("id:events-list >> text:US CPI, December"));
+    assert!(reads(&app, "events-list", "US CPI, December"));
     app.run_for(Duration::from_secs(2)).unwrap();
     app.wait_until("the next one", WAIT, |screen| {
         screen.matches("id:events-next >> text:Jan 26").unwrap()
     })
     .unwrap();
-    assert!(!app.shows("id:events-list >> text:US CPI, December"));
+    assert!(!reads(&app, "events-list", "US CPI, December"));
 
     app.press("id:events >> label:View").unwrap();
     app.press("role:option[Latest]").unwrap();
     app.wait_for("id:events-list >> text:US CPI, December")
         .unwrap();
-    assert!(app.shows("text:0m ago"));
+    assert!(app.shows("0m ago"));
     assert!(app.shows("told 2: Maintenance (Bybit); US CPI, December in 15m (Jan 13 13:30)"));
 }
 
@@ -440,7 +440,7 @@ fn a_linked_market_leaves_its_coins_events_until_it_is_cleared() {
         events().last().is_some_and(|path| path == "/v1/events")
     })
     .unwrap();
-    assert!(!app.shows("id:events-coin >> text:BTC"));
+    assert!(!reads(&app, "events-coin", "BTC"));
 }
 
 #[component]
