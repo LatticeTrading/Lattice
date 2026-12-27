@@ -1,5 +1,5 @@
 //! The Events' settings, saved in its tab's record: `view` (what its list is
-//! of: `upcoming` or `latest`), `kinds` (the kinds shown), `importance` (the
+//! of: `upcoming`, `latest` or `exchanges`), `kinds` (the kinds shown), `importance` (the
 //! least that matters: `low`, `medium` or `high`), `venues` (the exchanges
 //! whose events show; every one's until one is taken out), `notifyBefore` (how
 //! many minutes before an event of high importance it tells of it: `5`, `15`
@@ -31,15 +31,18 @@ pub(crate) enum List {
     #[default]
     Upcoming,
     Latest,
+    /// How the exchanges themselves are doing.
+    Exchanges,
 }
 
 impl Choice for List {
-    const ALL: &'static [Self] = &[Self::Upcoming, Self::Latest];
+    const ALL: &'static [Self] = &[Self::Upcoming, Self::Latest, Self::Exchanges];
 
     fn id(self) -> &'static str {
         match self {
             Self::Upcoming => "upcoming",
             Self::Latest => "latest",
+            Self::Exchanges => "exchanges",
         }
     }
 
@@ -47,6 +50,7 @@ impl Choice for List {
         match self {
             Self::Upcoming => "Upcoming",
             Self::Latest => "Latest",
+            Self::Exchanges => "Exchanges",
         }
     }
 }

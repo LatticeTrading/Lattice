@@ -7,12 +7,14 @@
 //! - the list, a line an event: when, its kind, the exchange or the coins it is
 //!   about, its title, and how long until it or since. Under a release a second
 //!   line says its figures. A press opens the event's page;
+//! - or, in their place, a line an exchange: how it says it is doing, since when
+//!   and how many of its coins cannot be moved. A press opens those below it;
 //! - its strip: how many show, and where they are from.
 //!
 //! Every line is as tall as the others, the second ones too: the list is a
 //! virtual one ([`RowScroll`]).
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -24,9 +26,15 @@ use super::{
     },
     session::{EventsSession, ends_text},
     settings::{EventsSettings, LIST, List},
+    status::{
+        direction_text, halted_text, ordered, state_color, state_text, status_says, status_summary,
+    },
 };
 use crate::{
-    data::ferris::events::{Event, Events, Importance, Kind, Precision},
+    data::ferris::{
+        events::{Event, Events, Importance, Kind, Precision},
+        exchange_status::{ExchangeStatus, Halted},
+    },
     exchanges, format,
     shell::clock::{self, Clock, ClockPrefs},
     theme,
@@ -34,11 +42,11 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle, Shared,
+            Ground, LogoStyle, Shared,
             access::{Voice, strip_when, warning},
             choice::choice_select,
-            exchange_logo, foot_strip, opens_page,
-            request::{as_of_ms, data_of},
+            exchange_logo, foot_strip, opens_page, pressable,
+            request::{Standing, as_of_ms, data_of},
             strip_cell, table, tag_text,
         },
     },
@@ -55,6 +63,9 @@ const TIME_WIDTH_12H: f32 = 116.0;
 const KIND_WIDTH: f32 = 78.0;
 const WHO_WIDTH: f32 = 72.0;
 const LEFT_WIDTH: f32 = 90.0;
+/// How wide an exchange's state is, and `since` with a time on either clock.
+const STATE_WIDTH: f32 = 104.0;
+const SINCE_WIDTH: f32 = 40.0;
 /// At or under these widths the lines have no kind, and no time left.
 const NO_KIND_WIDTH: f32 = 520.0;
 const NO_LEFT_WIDTH: f32 = 400.0;
@@ -104,6 +115,9 @@ enum Line {
     Event(Rc<Event>),
     /// What a release says, under its event.
     Figures(Rc<Event>, String),
+    /// How an exchange is doing, and whether its halted coins show under it.
+    Exchange(Rc<ExchangeStatus>, bool),
+    Halted(Halted),
 }
 
 /// What the list shows of `board`.
@@ -111,6 +125,7 @@ fn lines(board: &Board, list: List, now: f64) -> Vec<Line> {
     let events = match list {
         List::Upcoming => &board.upcoming,
         List::Latest => &board.latest,
+        List::Exchanges => return Vec::new(),
     };
     let lines = events.iter().flat_map(|event| {
         let figures = figures_text(event, now);
@@ -178,6 +193,7 @@ pub(super) fn summary(events: &Events, shown: usize, list: List) -> String {
     let said = match list {
         List::Upcoming => format!("{count} event{s} ahead"),
         List::Latest => format!("{count} event{s} so far"),
+        List::Exchanges => String::new(),
     };
     if events.cut {
         format!("{said}, the nearest: there are more")
@@ -206,10 +222,16 @@ pub(super) fn events_view(session: &Rc<EventsSession>, tab: &TabContext<EventsSe
     let list = computed(move || saved.with(EventsSettings::list));
     let trouble = {
         let session = session.clone();
-        move || session.trouble()
+        move || match list.get() {
+            List::Exchanges => session.status_trouble(),
+            _ => session.trouble(),
+        }
     };
     let (events, now) = (session.events, session.now);
     let ends = move || {
+        if list.get() == List::Exchanges {
+            return None;
+        }
         let events = data_of(events.get())?;
         ends_text(&events, now.get(), |at| {
             clock::format_date((at / 1000.0) as i64, ClockPrefs::default())
@@ -350,7 +372,13 @@ fn coin_cell(tab: &TabContext<EventsSettings>) -> View {
 /// The lines, in the room there is.
 fn event_list(session: &Rc<EventsSession>, list: Memo<List>, clock: Option<Clock>) -> View {
     let (board, now) = (session.board, session.now);
+    let (statuses, opened) = (session.statuses, session.opened);
     let shown = computed(move || {
+        if list.get() == List::Exchanges {
+            let statuses = data_of(statuses.get())?;
+            let lines = opened.with(|opened| exchange_lines(&ordered(&statuses), opened));
+            return Some(Shared::new(lines));
+        }
         board.with(|board| {
             let board = board.as_ref()?;
             // The figures under a release change as it is out, when the board
@@ -371,14 +399,18 @@ fn event_list(session: &Rc<EventsSession>, list: Memo<List>, clock: Option<Clock
     vertical.bind_keys(move || hovered.get());
     let standing = {
         let session = session.clone();
-        computed(move || session.standing())
+        computed(move || match list.get() {
+            List::Exchanges => Standing::read(session.statuses.get(), |_| false),
+            _ => session.standing(),
+        })
     };
     let empty = move || {
-        let none = match list.get() {
-            List::Upcoming => "Nothing ahead that shows here.",
-            List::Latest => "Nothing so far that shows here.",
+        let (loading, none) = match list.get() {
+            List::Upcoming => ("Loading events…", "Nothing ahead that shows here."),
+            List::Latest => ("Loading events…", "Nothing so far that shows here."),
+            List::Exchanges => ("Loading exchanges…", "No exchange says how it is doing."),
         };
-        standing.with(|standing| standing.said(false, ["Loading events…", "", none]))
+        standing.with(|standing| standing.said(false, [loading, "", none]))
     };
     let made = session.clone();
     let rows = vertical
@@ -448,6 +480,8 @@ fn line_view(
     match line {
         Line::Event(event) => event_line(session, &event, list.get_untracked(), clock),
         Line::Figures(event, said) => figures_line(session, &event, said, clock),
+        Line::Exchange(status, open) => exchange_line(session, &status, open, clock),
+        Line::Halted(halted) => halted_line(&halted),
     }
 }
 
@@ -465,7 +499,7 @@ fn event_line(
     let time = cell(
         text(move || match list {
             List::Upcoming => ahead_text(&timed, now.get(), prefs()),
-            List::Latest => said_text(&timed, prefs()),
+            _ => said_text(&timed, prefs()),
         }),
         0.0,
     )
@@ -506,7 +540,7 @@ fn event_line(
     let left = cell(
         text(move || match list {
             List::Upcoming => left_text(&left, now.get(), prefs()),
-            List::Latest => ago_text(&left, now.get()),
+            _ => ago_text(&left, now.get()),
         }),
         LEFT_WIDTH,
     )
@@ -606,14 +640,17 @@ fn foot(
     list: Memo<List>,
     prefs: impl Fn() -> ClockPrefs + 'static,
 ) -> View {
-    let (board, events) = (session.board, session.events);
+    let (board, events, statuses) = (session.board, session.events, session.statuses);
     let says = move || {
+        if list.get() == List::Exchanges {
+            return data_of(statuses.get()).map(|statuses| status_summary(&statuses));
+        }
         board.with(|board| {
             let (board, events) = (board.as_ref()?, data_of(events.get())?);
             let list = list.get();
             let shown = match list {
                 List::Upcoming => board.0.upcoming.len(),
-                List::Latest => board.0.latest.len(),
+                _ => board.0.latest.len(),
             };
             Some(summary(&events, shown, list))
         })
@@ -622,9 +659,155 @@ fn foot(
         strip_cell(text(move || says().unwrap_or_default()).tabular_nums())
             .test_id(&format!("{ID}-summary"))
             .tooltip(ui::hint(move || {
+                if list.get() == List::Exchanges {
+                    return "What each exchange publishes of itself, read once a minute."
+                        .to_owned();
+                }
                 data_of(events.get())
                     .map_or_else(String::new, |events| sources_text(&events, prefs()))
             })),
     )
-    .style_when(move || board.with(Option::is_none), |s| s.hidden())
+    .style_when(
+        move || match list.get() {
+            List::Exchanges => data_of(statuses.get()).is_none(),
+            _ => board.with(Option::is_none),
+        },
+        |s| s.hidden(),
+    )
+}
+
+/// The lines of the exchanges, with the halted coins of those `opened`.
+fn exchange_lines(statuses: &[Rc<ExchangeStatus>], opened: &HashSet<String>) -> Vec<Line> {
+    let lines = statuses.iter().flat_map(|status| {
+        let open = opened.contains(&status.exchange);
+        let transfers = status.transfers.as_ref().filter(|_| open);
+        let halted = transfers
+            .into_iter()
+            .flat_map(|transfers| &transfers.halted);
+        std::iter::once(Line::Exchange(status.clone(), open))
+            .chain(halted.cloned().map(Line::Halted))
+    });
+    lines.collect()
+}
+
+/// One exchange: a press shows which of its coins cannot be moved.
+fn exchange_line(
+    session: &Rc<EventsSession>,
+    status: &Rc<ExchangeStatus>,
+    open: bool,
+    clock: Option<Clock>,
+) -> View {
+    let width = session.width;
+    let prefs = move || clock.map(Clock::get).unwrap_or_default();
+    let halted = status.transfers.as_ref().map(|transfers| transfers.coins());
+    let opens = halted.is_some_and(|coins| coins > 0);
+    let name = view()
+        .h_full()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(CELL_PADDING))
+        .child(exchange_logo(&status.exchange, LOGO))
+        .child(
+            text(exchanges::display_name(&status.exchange).to_owned())
+                .flex_none()
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(
+            text(status.message.clone().unwrap_or_default())
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .truncate()
+                .text_color(theme::TEXT_MUTED),
+        );
+    let state =
+        cell(text(state_text(status.trading)), STATE_WIDTH).text_color(state_color(status.trading));
+    let since_at = status.since;
+    let since = cell(
+        text(move || {
+            since_at.map_or_else(String::new, |at| {
+                format!("since {}", time_text(at, Precision::Minute, prefs()))
+            })
+        }),
+        0.0,
+    )
+    .w(move || px(SINCE_WIDTH + time_width(prefs())))
+    .tabular_nums()
+    .text_color(theme::TEXT_MUTED)
+    .style_when(move || width.get() <= NO_KIND_WIDTH, |s| s.hidden());
+    let mark = match (opens, open) {
+        (false, _) => "",
+        (true, false) => " ▸",
+        (true, true) => " ▾",
+    };
+    let coins = cell(
+        text(format!("{}{mark}", halted_text(status))),
+        LEFT_WIDTH + 12.0,
+    )
+    .text_right()
+    .tabular_nums()
+    .text_color(if opens {
+        theme::TEXT
+    } else {
+        theme::TEXT_FAINT
+    });
+    let line = view()
+        .size_full()
+        .flex_row()
+        .items_center()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .child(name)
+        .child(state)
+        .child(since)
+        .child(coins);
+    let (session, pressed, said) = (session.clone(), status.clone(), status.clone());
+    let line = pressable(
+        line,
+        Ground::Rows,
+        move || opens.then_some(()),
+        move |()| session.toggle(&pressed.exchange),
+    );
+    let line = if opens {
+        line.accessibility_state(move || AccessibilityState {
+            expanded: Some(open),
+            ..Default::default()
+        })
+    } else {
+        line
+    };
+    line.test_id(&format!("{ID}-exchange-{}", status.exchange))
+        .tooltip(ui::hint(move || status_says(&said, prefs())))
+}
+
+/// A coin that cannot be moved, under its exchange.
+fn halted_line(halted: &Halted) -> View {
+    let network = halted.network.clone();
+    view()
+        .size_full()
+        .flex_row()
+        .items_center()
+        .pl(px(LOGO.size + 6.0))
+        .bg(theme::SURFACE)
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .child(cell(text(halted.asset.clone()), WHO_WIDTH + 12.0).font_weight(FontWeight::MEDIUM))
+        .child(
+            text(network.unwrap_or_else(|| "Every network".to_owned()))
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(CELL_PADDING))
+                .truncate()
+                .text_color(theme::TEXT_MUTED),
+        )
+        .child(
+            text(direction_text(halted))
+                .flex_none()
+                .px(px(CELL_PADDING))
+                .number_of_lines(1)
+                .text_color(theme::WARNING),
+        )
 }

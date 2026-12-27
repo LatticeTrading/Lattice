@@ -10,22 +10,25 @@ use serde_json::{Value, json};
 
 use super::{
     board::{Board, ago_text, ahead_text, countdown, figures_text, left_text, said_text},
-    session::{UNAVAILABLE, ends_text, stale_text},
+    session::{STATUS_UNAVAILABLE, UNAVAILABLE, ends_text, stale_text},
     settings::{Before, EventsSettings, List},
+    status::{halted_text, ordered, state_color, state_text},
     tell::Teller,
 };
 use crate::{
     data::ferris::{
         MarketSelection,
         events::{DAY_MS, Event, Events, Kind},
+        exchange_status::{ExchangeStatuses, Trading},
     },
     link::LinkColor,
     notify::Notifications,
     shell::clock::ClockPrefs,
+    theme,
     widgets::{
         WidgetKind,
         common::ferris_bench::{
-            FERRIS, Routes, answer, asked, reads, start_manual_at, workspace_of,
+            self, FERRIS, Routes, answer, asked, asked_times, reads, start_manual_at, workspace_of,
         },
     },
 };
@@ -457,4 +460,110 @@ fn a_server_without_events_is_said_to_have_none() {
         app.wait_for(&format!("text:{UNAVAILABLE}")).unwrap();
         assert!(!app.shows("Nothing ahead that shows here."));
     }
+}
+
+/// An Events of the exchanges themselves.
+#[component]
+fn Exchanges() -> impl IntoElement {
+    workspace_of(WidgetKind::Events, Some(json!({ "view": "exchanges" })))
+}
+
+fn status_routes(status: u16, body: Value) -> Routes {
+    let mut routes = routes(200, Arc::new(Mutex::new(reply())));
+    routes.push((
+        format!("GET {FERRIS}/v1/exchange-status"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, status, &body))),
+    ));
+    routes
+}
+
+#[test]
+fn an_exchange_with_a_problem_comes_first_and_one_that_says_nothing_is_not_well() {
+    let exchange = |id: &str, state: &str, reported: bool, halted: Value| {
+        json!({
+            "exchange": id, "state": state, "reported": reported, "message": null,
+            "since": null, "checkedAt": NOW, "lastDataAt": NOW, "transfers": halted,
+        })
+    };
+    let halted = json!({ "fetchedAt": NOW, "stale": false, "halted": [
+        { "asset": "USDT", "network": "TON", "deposit": true, "withdraw": false },
+    ] });
+    let body = json!({ "timestamp": NOW, "exchanges": [
+        exchange("binance", "normal", true, Value::Null),
+        exchange("aster", "unknown", false, Value::Null),
+        exchange("kucoin", "limited", true, halted),
+        exchange("nado", "maintenance", true, Value::Null),
+    ] });
+    let statuses = ExchangeStatuses::read(&body).unwrap();
+    let ordered = ordered(&statuses);
+    let shown: Vec<(&str, &str)> = ordered
+        .iter()
+        .map(|status| (status.exchange.as_str(), state_text(status.trading)))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("nado", "Maintenance"),
+            ("kucoin", "Limited"),
+            ("aster", "Not published"),
+            ("binance", "Normal")
+        ]
+    );
+    assert_ne!(state_color(Trading::Unpublished), theme::SUCCESS);
+    assert_ne!(state_color(Trading::Unknown), theme::SUCCESS);
+    // What an exchange does not say of its coins is not that all can be moved.
+    assert_eq!(halted_text(&ordered[3]), "—");
+
+    let (mut app, network) = ferris_bench::start_manual(
+        nsh_testing::windowed_root::<Exchanges>(),
+        status_routes(200, body),
+    );
+    app.wait_for("id:events-exchange-aster >> text:Not published")
+        .unwrap();
+    assert!(reads(
+        &app,
+        "events-summary",
+        "4 exchanges · 2 with a problem · 1 publishes no status"
+    ));
+    let top = |id: &str| {
+        let nodes = app.screen().layout_nodes();
+        let node = nodes
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some(id));
+        node.unwrap().bounds.origin.y.0
+    };
+    assert!(top("events-exchange-nado") < top("events-exchange-aster"));
+    // A press shows the coins that cannot be moved, and hides them.
+    assert!(!app.shows("No withdrawals"));
+    app.press("id:events-exchange-kucoin").unwrap();
+    app.wait_for("No withdrawals").unwrap();
+    assert!(app.shows("USDT") && app.shows("TON"));
+    app.press("id:events-exchange-kucoin").unwrap();
+    app.wait_until("them hidden", WAIT, |screen| {
+        !screen.texts().iter().any(|text| *text == "No withdrawals")
+    })
+    .unwrap();
+
+    // It is asked for only while that view shows.
+    app.press("id:events >> label:View").unwrap();
+    app.press("role:option[Upcoming]").unwrap();
+    app.wait_for("id:events-list >> text:US CPI, December")
+        .unwrap();
+    let so_far = asked_times(&network, "/v1/exchange-status");
+    app.run_for(Duration::from_secs(70)).unwrap();
+    assert_eq!(asked_times(&network, "/v1/exchange-status"), so_far);
+}
+
+#[test]
+fn a_server_without_the_exchanges_status_still_has_its_events() {
+    let none = json!({ "error": { "code": "NOT_FOUND", "message": "no such route" } });
+    let (mut app, _) = ferris_bench::start_manual(
+        nsh_testing::windowed_root::<Exchanges>(),
+        status_routes(404, none),
+    );
+    app.wait_for(&format!("text:{STATUS_UNAVAILABLE}")).unwrap();
+    app.press("id:events >> label:View").unwrap();
+    app.press("role:option[Upcoming]").unwrap();
+    app.wait_for("id:events-list").unwrap();
+    assert!(!app.shows(STATUS_UNAVAILABLE));
 }
