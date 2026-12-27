@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
-    link::LinkColor,
+    link::{LinkColor, WidgetLink},
     widgets::common::choice::{Choice, Offer},
 };
 
@@ -121,15 +121,9 @@ pub(crate) struct ChartSettings {
     /// `Some(false)` hides the hovered bar's prices; `None` shows them.
     #[serde(rename = "showOhlcOnHover", skip_serializing_if = "Option::is_none")]
     show_ohlc: Option<bool>,
-    /// The link color whose picks the chart takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`,
-    /// the old app's "None").
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the chart takes.
+    #[serde(flatten)]
+    link: WidgetLink,
     /// What was drawn on the chart, each on the market it names: the ones
     /// of the market charted show.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -150,15 +144,6 @@ pub(crate) struct ChartSettings {
     style: Option<Style>,
 }
 
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
-}
-
 impl From<Value> for ChartSettings {
     fn from(value: Value) -> Self {
         let Value::Object(members) = value else {
@@ -175,13 +160,7 @@ impl From<Value> for ChartSettings {
             )
             .with_grid(shown("showGrid"))
             .with_ohlc(shown("showOhlcOnHover"))
-            .with_link(match members.get("linkColor") {
-                // The old app's "None".
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
             .with_drawings(Drawing::read_all(members.get("drawings")))
             .with_tools(shown("showDrawingTools"))
             .with_indicators(Indicator::read_all(members.get("indicators")))
@@ -261,12 +240,12 @@ impl ChartSettings {
 
     /// The link color whose picks the chart takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 

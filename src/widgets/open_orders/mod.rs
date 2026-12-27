@@ -69,7 +69,7 @@ use nsh_core::prelude::*;
 use self::{session::OpenOrdersSession, settings::OpenOrdersSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Open Orders, as the registry lists it.
@@ -110,4 +110,11 @@ impl Widget for OpenOrders {
     ) -> Option<Overlay> {
         Some(panel::panel(tab))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<OpenOrdersSettings>> = Some(Linking {
+        link: OpenOrdersSettings::link,
+        with_link: OpenOrdersSettings::with_link,
+        with_market: None,
+    });
 }

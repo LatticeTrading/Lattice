@@ -69,17 +69,19 @@ fn a_linked_market_goes_to_the_widgets_of_its_color_on_every_page() {
     normalize(&mut saved);
     super::spawn(&mut saved, WidgetKind::Chart);
     super::spawn(&mut saved, WidgetKind::Chart);
+    super::spawn(&mut saved, WidgetKind::EthosMarkets);
+    // It sends the markets it lists, so it has a color, and takes none.
     super::spawn(&mut saved, WidgetKind::MarketScreener);
     add_page(&mut saved);
     super::spawn(&mut saved, WidgetKind::Chart);
     let widget = |page: usize, pane: usize| saved.pages[page].grid.layouts[4][pane].tabs[0].widget;
-    let (blue, red, screener, other_page) =
-        (widget(0, 0), widget(0, 1), widget(0, 2), widget(1, 0));
+    let (blue, red, table, other_page) = (widget(0, 0), widget(0, 1), widget(0, 2), widget(1, 0));
 
-    // Charts are linked to blue until told otherwise; a screener cannot be.
+    // Charts are linked to blue until told otherwise; a table of no
+    // exchange's markets cannot be.
     assert_eq!(link_counts(&saved), [0, 0, 3, 0, 0]);
     assert!(set_link(&mut saved, red, Some(LinkColor::Red)));
-    assert!(!set_link(&mut saved, screener, Some(LinkColor::Red)));
+    assert!(!set_link(&mut saved, table, Some(LinkColor::Red)));
     assert_eq!(link_counts(&saved), [0, 1, 2, 0, 0]);
 
     // A market sent to blue is the market of both blue charts, on either
@@ -91,7 +93,7 @@ fn a_linked_market_goes_to_the_widgets_of_its_color_on_every_page() {
         request_symbol: "BTC/USDC:USDC".into(),
         ..MarketSelection::bybit_btc_usdt()
     };
-    assert_eq!(link_market(&mut saved, LinkColor::Blue, &market), 2);
+    assert_eq!(link_market(&mut saved, LinkColor::Blue, &market, None), 2);
     for widget in [blue, other_page] {
         let copies = saved_settings(&saved, widget);
         assert_eq!(copies.len(), 5);
@@ -103,7 +105,7 @@ fn a_linked_market_goes_to_the_widgets_of_its_color_on_every_page() {
     for copy in saved_settings(&saved, red) {
         assert_eq!(copy, serde_json::json!({ "linkColor": "red" }));
     }
-    assert_eq!(link_market(&mut saved, LinkColor::Green, &market), 0);
+    assert_eq!(link_market(&mut saved, LinkColor::Green, &market, None), 0);
 
     // A chart linked to no color takes no market, and counts for none.
     assert!(set_link(&mut saved, other_page, None));
@@ -112,7 +114,8 @@ fn a_linked_market_goes_to_the_widgets_of_its_color_on_every_page() {
         link_market(
             &mut saved,
             LinkColor::Blue,
-            &MarketSelection::bybit_btc_usdt()
+            &MarketSelection::bybit_btc_usdt(),
+            None
         ),
         1
     );
@@ -126,6 +129,109 @@ fn a_linked_market_goes_to_the_widgets_of_its_color_on_every_page() {
     let imported = import_code(&code).unwrap();
     assert_eq!(link_counts(&imported), [0, 1, 1, 0, 0]);
     assert_eq!(export_code(&imported).unwrap(), code);
+}
+
+/// A blue screener, a blue chart and a red one, and on a second page
+/// another blue chart, with a button for each thing the test does: the
+/// screener's tab sends a market, is linked to none and to blue again, and
+/// the app restarts. Each tab's saved settings are written out.
+#[component]
+fn Sending() -> impl IntoElement {
+    let mut saved = StoredWorkspace::default();
+    normalize(&mut saved);
+    super::spawn(&mut saved, WidgetKind::MarketScreener);
+    super::spawn(&mut saved, WidgetKind::Chart);
+    super::spawn(&mut saved, WidgetKind::Chart);
+    let red = saved.pages[0].grid.layouts[4][2].tabs[0].widget;
+    add_page(&mut saved);
+    super::spawn(&mut saved, WidgetKind::Chart);
+    set_link(&mut saved, red, Some(LinkColor::Red));
+
+    let state = signal(saved);
+    let screener = move || state.with(|state| state.pages[0].grid.layouts[4][0].tabs[0].clone());
+    let tab = computed(screener);
+    let widget = tab.with_untracked(|tab| tab.widget);
+    let copy = signal(tab.get_untracked());
+    effect(move || copy.set(tab.get()));
+    let handle = tab_handle(
+        copy.read_only(),
+        WidgetKind::MarketScreener,
+        computed(|| true),
+        state,
+        SettingsPanel {
+            open: signal(false),
+            anchor: element_ref(),
+        },
+    );
+    let button = |name: &'static str| ui::button(name, ui::Tone::Normal);
+    let link = move |color| {
+        state.update(|state| {
+            set_link(state, widget, color);
+        })
+    };
+    let reads = move || {
+        let state = state.get();
+        let mut read = Vec::new();
+        for (page, pane) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
+            let tab = &state.pages[page].grid.layouts[4][pane].tabs[0];
+            let TabWidget::Known(settings) = &tab.settings else {
+                unreachable!("each is a widget of this build");
+            };
+            let saved = settings.to_value();
+            let link = saved["linkColor"].as_str().unwrap_or("-").to_owned();
+            read.push(format!(
+                "{link}/{}",
+                saved["market"]["exchange"].as_str().unwrap_or("-")
+            ));
+        }
+        read.join(" ")
+    };
+    let sends = |exchange: &str| MarketSelection {
+        exchange: exchange.into(),
+        ..MarketSelection::bybit_btc_usdt()
+    };
+    let (okx, aster) = (sends("okx"), sends("aster"));
+    let send = handle.send.clone();
+    view()
+        .child(text(reads))
+        .child(button("Send okx").on_press(move || send(&okx)))
+        .child(button("Send aster").on_press(move || (handle.send)(&aster)))
+        .child(button("Unlink").on_press(move || link(None)))
+        .child(button("Link").on_press(move || link(Some(LinkColor::Blue))))
+        .child(button("Restart").on_press(move || {
+            state.set(StoredWorkspace::default());
+            let mut saved = storage::load();
+            normalize(&mut saved);
+            state.set(saved);
+        }))
+}
+
+#[test]
+fn a_widget_sends_a_market_to_the_others_of_its_color() {
+    let mut app = Headless::start(EngineConfig {
+        storage: Some(nsh_testing::MemoryStorage::new([])),
+        ..EngineConfig::new(nsh_testing::windowed_root::<Sending>())
+    })
+    .unwrap();
+    app.wait_for("-/- -/- red/- -/-").unwrap();
+    // Linked to none, it sends nothing.
+    app.press("Unlink").unwrap();
+    app.wait_for("/- -/- red/- -/-").unwrap();
+    app.press("Send aster").unwrap();
+    app.wait(std::time::Duration::from_millis(50)).unwrap();
+    assert!(app.shows("/- -/- red/- -/-"));
+    // Blue, it moves the blue charts of both pages; the red one and its
+    // own settings stay as they were.
+    app.press("Link").unwrap();
+    app.wait_for("-/- -/- red/- -/-").unwrap();
+    app.press("Send okx").unwrap();
+    app.wait_for("-/- -/okx red/- -/okx").unwrap();
+    // The button that unlinks saves nothing, so what the restart opens is
+    // what sending saved.
+    app.press("Unlink").unwrap();
+    app.wait_for("/- -/okx red/- -/okx").unwrap();
+    app.press("Restart").unwrap();
+    app.wait_for("-/- -/okx red/- -/okx").unwrap();
 }
 
 fn gesture(saved: &StoredWorkspace, resize: bool) -> DragState {
@@ -506,7 +612,12 @@ fn a_narrow_pane_keeps_its_controls_and_scrolls_its_tabs() {
 
     // The controls are whole, at the pane's right edge.
     let mut left = pane_right - 1.0;
-    for control in ["pane-close-1", "pane-move-1", "pane-settings-1"] {
+    for control in [
+        "pane-close-1",
+        "pane-move-1",
+        "pane-settings-1",
+        "pane-link-1",
+    ] {
         let (x, width) = span(&app, control);
         assert_eq!(width, 32.0, "{control}");
         assert!(x + width <= left && x > pane_left, "{control} at {x}");

@@ -18,10 +18,13 @@
 //! asset the exchange does not list is said so in the panel, and nothing
 //! can be sent for it.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::{data::ferris::MarketSelection, link::LinkColor};
+use crate::{
+    data::ferris::MarketSelection,
+    link::{LinkColor, WidgetLink},
+};
 
 /// What is traded until something else is picked.
 pub(super) const DEFAULT_INSTRUMENT: &str = "BTC";
@@ -37,26 +40,12 @@ pub(crate) struct TradePanelSettings {
     /// What is traded; `None` is [`DEFAULT_INSTRUMENT`].
     #[serde(skip_serializing_if = "Option::is_none")]
     instrument: Option<String>,
-    /// The link color whose picks the panel takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the panel takes.
+    #[serde(flatten)]
+    link: WidgetLink,
     /// `Some(false)` sends an order at the first press; `None` asks again.
     #[serde(rename = "confirmOrders", skip_serializing_if = "Option::is_none")]
     confirm: Option<bool>,
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
 }
 
 /// `name` as an instrument is kept: without the space around it, cut to a
@@ -75,12 +64,7 @@ impl From<Value> for TradePanelSettings {
         Self::default()
             .with_venue(text("venue"))
             .with_instrument(text("instrument").unwrap_or_default())
-            .with_link(match members.get("linkColor") {
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
             .with_confirm(
                 members
                     .get("confirmOrders")
@@ -103,7 +87,7 @@ impl TradePanelSettings {
 
     /// The link color whose picks the panel takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// Whether an order is asked for again before it is sent.
@@ -125,7 +109,7 @@ impl TradePanelSettings {
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 

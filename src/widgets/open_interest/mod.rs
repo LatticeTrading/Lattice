@@ -97,6 +97,6 @@ impl Widget for OpenInterest {
     const LINKING: Option<Linking<OpenInterestSettings>> = Some(Linking {
         link: OpenInterestSettings::link,
         with_link: OpenInterestSettings::with_link,
-        with_market: OpenInterestSettings::with_linked_market,
+        with_market: Some(OpenInterestSettings::with_linked_market),
     });
 }

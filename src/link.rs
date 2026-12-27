@@ -9,12 +9,19 @@
 //! the bar's search shows it on every widget linked to the bar's color, on
 //! every page ([`crate::layout::link_market`]), and on no other.
 //!
+//! A widget that lists markets has a color to send to: a market pressed in
+//! it ([`TabContext::link_market`](crate::widgets::TabContext::link_market))
+//! shows on every other widget of its color, whatever the bar's own is.
+//! Every linkable widget's settings hold its color as a [`WidgetLink`].
+//!
 //! The pick is written into those widgets' saved settings, so a linked
 //! widget's settings panel names the market it shows and a restart keeps
 //! it. (The old app kept one market per color beside the widgets'
 //! settings, which a widget's own market setting silently overrode.)
 
 use nsh_core::prelude::*;
+use serde::{Serialize, Serializer};
+use serde_json::{Map, Value};
 
 use crate::{
     storage,
@@ -91,6 +98,53 @@ impl LinkColor {
     }
 }
 
+/// A widget's link color as its settings hold it and its tab record saves
+/// it: `linkColor`, a color's id or `""` for none, left out while it is the
+/// default one. Settings hold one with `#[serde(flatten)]` beside their own
+/// members.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WidgetLink {
+    /// The color the widget is linked to, if any.
+    #[serde(
+        rename = "linkColor",
+        skip_serializing_if = "is_default",
+        serialize_with = "by_id"
+    )]
+    pub color: Option<LinkColor>,
+}
+
+fn is_default(color: &Option<LinkColor>) -> bool {
+    *color == WidgetLink::default().color
+}
+
+fn by_id<S: Serializer>(color: &Option<LinkColor>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(color.map_or("", LinkColor::id))
+}
+
+impl Default for WidgetLink {
+    fn default() -> Self {
+        Self {
+            color: Some(LinkColor::DEFAULT),
+        }
+    }
+}
+
+impl WidgetLink {
+    /// The link saved among `members`, read leniently: `""` is none, as is
+    /// the old app's `null`, and what names no color is the default one.
+    pub fn read(members: &Map<String, Value>) -> Self {
+        let color = match members.get("linkColor") {
+            Some(Value::Null) => None,
+            Some(Value::String(id)) if id.is_empty() => None,
+            saved => saved
+                .and_then(Value::as_str)
+                .and_then(LinkColor::from_id)
+                .or(Self::default().color),
+        };
+        Self { color }
+    }
+}
+
 /// The Everything Bar's link color: where its search sends a pick.
 #[derive(Clone, Copy)]
 pub(crate) struct ActiveLink(Signal<LinkColor>);
@@ -129,5 +183,61 @@ impl ActiveLink {
         if let Err(error) = storage::save_settings(&settings) {
             log::warn!("Lattice: unable to save settings: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        data::ferris::MarketSelection,
+        widgets::{WidgetKind, WidgetSettings},
+    };
+
+    /// The widgets that send the markets they list and take none.
+    const SENDERS: [WidgetKind; 11] = [
+        WidgetKind::MarketScreener,
+        WidgetKind::Watchlist,
+        WidgetKind::Positions,
+        WidgetKind::OpenOrders,
+        WidgetKind::TradeHistory,
+        WidgetKind::FundingRates,
+        WidgetKind::TradeStream,
+        WidgetKind::LiquidationFeed,
+        WidgetKind::PriceDeltaMonitor,
+        WidgetKind::CorrelationMatrix,
+        WidgetKind::MarketHeatmap,
+    ];
+
+    #[test]
+    fn a_widget_that_lists_markets_saves_the_color_it_sends_them_to() {
+        for kind in SENDERS {
+            let read = |saved: Value| WidgetSettings::read(kind, saved);
+            // A tab saved before it had a color is blue, and saves none.
+            let old = read(json!({}));
+            assert_eq!(old.link(), Some(Some(LinkColor::Blue)), "{kind:?}");
+            assert_eq!(old.to_value(), json!({}), "{kind:?}");
+            assert!(old.is_default(), "{kind:?}");
+
+            // Another color, or none, is saved and read back.
+            for (color, id) in [(Some(LinkColor::Red), "red"), (None, "")] {
+                let linked = old.with_link(color).unwrap();
+                assert_eq!(linked.to_value(), json!({ "linkColor": id }), "{kind:?}");
+                let again = read(linked.to_value());
+                assert_eq!(again.link(), Some(color), "{kind:?}");
+                assert_eq!(again, linked, "{kind:?}");
+                assert_eq!(again.with_link(Some(LinkColor::Blue)), Some(old.clone()));
+            }
+
+            // What names no color is the default one.
+            assert_eq!(read(json!({ "linkColor": "teal" })), old, "{kind:?}");
+            assert_eq!(read(json!({ "linkColor": 7 })), old, "{kind:?}");
+
+            assert!(!old.takes_market(), "{kind:?}");
+            assert_eq!(old.with_market(&MarketSelection::bybit_btc_usdt()), None);
+        }
+        assert!(WidgetSettings::new(WidgetKind::Chart).takes_market());
     }
 }

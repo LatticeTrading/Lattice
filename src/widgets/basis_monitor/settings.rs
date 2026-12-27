@@ -16,12 +16,12 @@
 //! Any market can be watched, so one sent by a link color always shows: a
 //! market with no basis (a spot market) gets a row that says so.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
     data::ferris::{MarketKey, MarketSelection},
-    link::LinkColor,
+    link::{LinkColor, WidgetLink},
 };
 
 /// The most markets watched: each is a row, and each exchange among them a
@@ -108,14 +108,9 @@ pub(crate) struct BasisMonitorSettings {
     /// The markets watched, each once; `None` is the default markets.
     #[serde(skip_serializing_if = "Option::is_none")]
     markets: Option<Vec<MarketSelection>>,
-    /// The link color whose picks the widget takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the widget takes.
+    #[serde(flatten)]
+    link: WidgetLink,
     /// Each switch: `None` is its default.
     #[serde(rename = "showLastPrice", skip_serializing_if = "Option::is_none")]
     last: Option<bool>,
@@ -123,15 +118,6 @@ pub(crate) struct BasisMonitorSettings {
     settled: Option<bool>,
     #[serde(rename = "showInterval", skip_serializing_if = "Option::is_none")]
     interval: Option<bool>,
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
 }
 
 impl From<Value> for BasisMonitorSettings {
@@ -148,12 +134,7 @@ impl From<Value> for BasisMonitorSettings {
                 settings = settings.with_markets(markets);
             }
         }
-        settings = settings.with_link(match members.get("linkColor") {
-            Some(Value::Null) => None,
-            Some(Value::String(id)) if id.is_empty() => None,
-            Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-            _ => Some(LinkColor::DEFAULT),
-        });
+        settings = settings.with_link(WidgetLink::read(&members).color);
         for toggle in Toggle::ALL {
             let on = members
                 .get(toggle.name())
@@ -234,12 +215,12 @@ impl BasisMonitorSettings {
 
     /// The link color whose picks the widget takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 

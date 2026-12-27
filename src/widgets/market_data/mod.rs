@@ -103,6 +103,6 @@ impl Widget for MarketData {
     const LINKING: Option<Linking<MarketDataSettings>> = Some(Linking {
         link: MarketDataSettings::link,
         with_link: MarketDataSettings::with_link,
-        with_market: MarketDataSettings::with_linked_market,
+        with_market: Some(MarketDataSettings::with_linked_market),
     });
 }

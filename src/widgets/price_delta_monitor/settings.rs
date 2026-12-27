@@ -1,10 +1,11 @@
 //! The Price Delta Monitor's settings, saved in its tab's record under the
 //! old app's names: `baseMarket` (the market the others are measured
-//! against) and `comparisonMarkets` (the markets compared with it).
+//! against), `comparisonMarkets` (the markets compared with it) and
+//! `linkColor` (the link color its markets are sent to).
 //!
-//! Both are left out of the saved form while they hold their defaults
+//! Each is left out of the saved form while it holds its default
 //! (Hyperliquid's BTC/USDC perpetual, the old app's base, against Bybit's
-//! and Binance's BTC/USDT perpetuals) and read leniently:
+//! and Binance's BTC/USDT perpetuals; blue) and read leniently:
 //!
 //! - a base that is missing or cannot be read is the default one: the
 //!   widget always has a base;
@@ -26,7 +27,10 @@ use std::collections::HashSet;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::{MarketKey, MarketSelection};
+use crate::{
+    data::ferris::{MarketKey, MarketSelection},
+    link::{LinkColor, WidgetLink},
+};
 
 /// The base until told otherwise (the old app's `DEFAULT_BASE_MARKET`):
 /// Hyperliquid's BTC/USDC perpetual.
@@ -61,6 +65,9 @@ pub(crate) struct PriceDeltaSettings {
     /// they were added; `None` is the default ones.
     #[serde(rename = "comparisonMarkets", skip_serializing_if = "Option::is_none")]
     comparisons: Option<Vec<MarketSelection>>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for PriceDeltaSettings {
@@ -79,7 +86,7 @@ impl From<Value> for PriceDeltaSettings {
             let markets = list.iter().filter_map(MarketSelection::from_value);
             settings = settings.with_comparisons(markets.collect());
         }
-        settings
+        settings.with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -151,5 +158,16 @@ impl PriceDeltaSettings {
             .filter(|kept| kept.identity() != *key)
             .collect();
         self.with_comparisons(markets)
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
+        self
     }
 }

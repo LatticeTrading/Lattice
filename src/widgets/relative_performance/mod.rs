@@ -118,6 +118,6 @@ impl Widget for RelativePerformance {
     const LINKING: Option<Linking<RelativePerformanceSettings>> = Some(Linking {
         link: RelativePerformanceSettings::link,
         with_link: RelativePerformanceSettings::with_link,
-        with_market: RelativePerformanceSettings::with_linked_market,
+        with_market: Some(RelativePerformanceSettings::with_linked_market),
     });
 }

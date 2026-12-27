@@ -40,7 +40,7 @@ use crate::{
 };
 
 #[test]
-fn the_registry_lists_the_heatmap_as_a_linkable_market_widget() {
+fn the_registry_lists_the_heatmap_as_a_market_widget_that_sends_to_a_color() {
     let kind = WidgetKind::from_id("market-heatmap").expect("the heatmap is registered");
     assert_eq!(kind, WidgetKind::MarketHeatmap);
     assert_eq!(kind.title(), "Market Heatmap");
@@ -51,10 +51,9 @@ fn the_registry_lists_the_heatmap_as_a_linkable_market_widget() {
     let red = settings.with_link(Some(LinkColor::Red)).unwrap();
     assert_eq!(red.link(), Some(Some(LinkColor::Red)));
     assert_eq!(red.with_link(None).unwrap().link(), Some(None));
-    // A market sent to its color changes nothing of it: it shows an
-    // exchange's markets, not one.
-    let sent = red.with_market(&MarketSelection::binance_btc_usdt());
-    assert_eq!(sent, Some(red));
+    // It takes no market sent to its color: it shows an exchange's markets,
+    // not one.
+    assert_eq!(red.with_market(&MarketSelection::binance_btc_usdt()), None);
 }
 
 #[test]

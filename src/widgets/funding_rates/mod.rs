@@ -38,7 +38,7 @@ use nsh_core::prelude::*;
 use self::{session::Funding, settings::FundingRatesSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Funding Rates, as the registry lists it.
@@ -69,4 +69,11 @@ impl Widget for FundingRates {
     fn panel(_funding: &Rc<Funding>, tab: &TabContext<FundingRatesSettings>) -> Option<Overlay> {
         Some(panel::panel(tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<FundingRatesSettings>> = Some(Linking {
+        link: FundingRatesSettings::link,
+        with_link: FundingRatesSettings::with_link,
+        with_market: None,
+    });
 }

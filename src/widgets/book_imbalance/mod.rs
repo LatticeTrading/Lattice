@@ -99,6 +99,6 @@ impl Widget for BookImbalance {
     const LINKING: Option<Linking<BookImbalanceSettings>> = Some(Linking {
         link: BookImbalanceSettings::link,
         with_link: BookImbalanceSettings::with_link,
-        with_market: BookImbalanceSettings::with_linked_market,
+        with_market: Some(BookImbalanceSettings::with_linked_market),
     });
 }

@@ -155,6 +155,6 @@ impl Widget for Chart {
     const LINKING: Option<Linking<ChartSettings>> = Some(Linking {
         link: ChartSettings::link,
         with_link: ChartSettings::with_link,
-        with_market: ChartSettings::with_linked_market,
+        with_market: Some(ChartSettings::with_linked_market),
     });
 }
