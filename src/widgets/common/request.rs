@@ -258,12 +258,6 @@ pub(crate) fn warnings(words: &Words, parts: &[(&Standing, &str)]) -> Option<Str
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// Whether `error` says that the server does not have a route: it is older
-/// than it, or the route's source is switched off there.
-pub(crate) fn unserved(error: &ApiError) -> bool {
-    error.status == Some(404) || error.code == "SOURCE_OFF"
-}
-
 /// When Ferris got a reply from its source, on the clock `prefs` set:
 /// `as of Dec 20 09:32`; nothing for a reply that does not say.
 pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
