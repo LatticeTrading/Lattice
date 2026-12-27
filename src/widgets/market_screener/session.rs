@@ -8,22 +8,23 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     ScreenerSettings,
-    columns::{self, Sort, default_sort},
+    columns::{self, Answer, Beside, Column, Data, Sort, default_sort},
 };
 use crate::{
     data::{
         SessionScope,
         ferris::{
-            Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
-            StatsSnapshot,
+            AssetClass, Capabilities, Ferris, Filed, MarketSelection, MarketStatsScope, Product,
+            StatsFieldName, StatsSnapshot,
             market_stats::StatsMarket,
             stats_scopes,
             universe::{self, FeedSnap, Universe},
+            us_close::UsClose,
         },
         markets::{Finder, Found},
         net::{ApiError, QueryState, Watch},
     },
-    exchanges,
+    exchanges, format,
     widgets::common::{Keyed, Shared},
 };
 
@@ -136,23 +137,45 @@ impl Input {
 /// was made for.
 type Watches = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>>;
 
+/// An exchange's prices at the last New York close, by its id.
+type Closes = Vec<(String, ReadSignal<QueryState<UsClose>>)>;
+
 /// What the table shows: the rows that match the search, in order.
 pub(super) struct Table {
-    pub universe: Rc<Universe>,
+    pub data: Rc<Data>,
     /// Indices into the universe's rows.
     pub order: Vec<usize>,
     /// How many watched markets no row shows, search aside (a watchlist's;
     /// a screener's is 0).
     pub missing: usize,
+    /// How many markets are hidden because nobody says their class, search
+    /// aside: only while some classes are.
+    pub unfiled: usize,
+}
+
+/// Which of the universe's markets a table shows.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    /// A watchlist's.
+    Watched(&'a [WatchKey]),
+    /// Those of these classes; every one for `None`.
+    Classes(Option<&'a [AssetClass]>),
 }
 
 impl Table {
-    /// The rows of `universe` (those `watched`, for a watchlist), sorted by
-    /// `sort`.
-    fn sorted(universe: Rc<Universe>, sort: Sort, watched: Option<&[WatchKey]>) -> Self {
+    /// The rows `of` the statistics in `data`, sorted by `sort`.
+    fn sorted(data: Rc<Data>, sort: Sort, of: Of<'_>) -> Self {
+        let universe = &data.universe;
         let mut order: Vec<usize> = (0..universe.rows.len()).collect();
-        let mut missing = 0;
-        if let Some(watched) = watched {
+        let (mut missing, mut unfiled) = (0, 0);
+        if let Of::Classes(Some(classes)) = of {
+            order.retain(|&index| {
+                let class = universe.market(&universe.rows[index]).asset_class.class();
+                unfiled += usize::from(class.is_none());
+                class.is_some_and(|class| classes.contains(&class))
+            });
+        }
+        if let Of::Watched(watched) = of {
             let wanted: HashSet<(&str, &str)> = watched
                 .iter()
                 .map(|key| (key.exchange.as_str(), key.market_id.as_str()))
@@ -173,11 +196,12 @@ impl Table {
             });
             missing = wanted.len().saturating_sub(found.len());
         }
-        columns::sort_rows(&universe, &mut order, sort);
+        columns::sort_rows(&data, &mut order, sort);
         Self {
-            universe,
+            data,
             order,
             missing,
+            unfiled,
         }
     }
 
@@ -192,29 +216,52 @@ impl Table {
         // own for every market.
         let mut text = String::new();
         let matches = |index: &usize| {
-            searched(&mut text, self.universe.market(&self.universe.rows[*index]));
+            searched(
+                &mut text,
+                self.data.universe.market(&self.data.universe.rows[*index]),
+            );
             text.contains(&query)
         };
         let order = self.order.iter().copied().filter(matches).collect();
         Rc::new(Self {
-            universe: self.universe.clone(),
+            data: self.data.clone(),
             order,
             missing: self.missing,
+            unfiled: self.unfiled,
+        })
+    }
+
+    /// What to say of the markets hidden because nobody says their class.
+    pub fn unfiled(&self) -> Option<String> {
+        let (hidden, universe) = (self.unfiled, &self.data.universe);
+        let unsaid = |row: &universe::Row| universe.market(row).asset_class == Filed::Unsaid;
+        Some(match hidden {
+            0 => return None,
+            _ if universe.rows.iter().all(unsaid) => {
+                "The server is too old to say what markets are of, so every one is hidden \
+                 while any class is."
+                    .to_owned()
+            }
+            1 => "1 market whose class is not known is hidden.".to_owned(),
+            _ => format!(
+                "{} markets whose class is not known are hidden.",
+                format::grouped(hidden as f64, 0)
+            ),
         })
     }
 
     /// The universe row shown at `position`, if there is one.
     pub fn row(&self, position: usize) -> Option<&universe::Row> {
-        self.universe.rows.get(*self.order.get(position)?)
+        self.data.universe.rows.get(*self.order.get(position)?)
     }
 
     /// The market shown at `position`, as a watchlist keeps it.
     pub fn key(&self, position: usize) -> Option<WatchKey> {
         let row = self.row(position)?;
-        let feed = self.universe.feed(row);
+        let feed = self.data.universe.feed(row);
         Some(WatchKey {
             exchange: feed.scope.exchange.clone(),
-            market_id: self.universe.market(row).market_id.clone(),
+            market_id: self.data.universe.market(row).market_id.clone(),
             product: feed.scope.partition.product,
         })
     }
@@ -288,19 +335,28 @@ impl Screener {
         // What the feeds said when the widget last showed: a view made again
         // starts from it, and from the table made of it.
         let universe = signal(Shared::new(Universe::empty()));
+        // What the columns of their own requests read, kept as the universe
+        // is.
+        let beside = signal(Beside::default());
         let products = computed(move || settings.with(ScreenerSettings::products));
+        let classes =
+            computed(move || settings.with(|settings| settings.classes().map(<[_]>::to_vec)));
         // Sorted before it is searched: another key typed reads the rows in
         // the order they are in.
         let sorted = computed(move || {
-            let universe = universe.get();
+            let data = Rc::new(Data {
+                universe: universe.get().0,
+                beside: beside.get(),
+            });
             let sort = sort
                 .get()
                 .unwrap_or_else(|| products.with(|p| default_sort(p)));
             Shared::new(match watched {
                 Some(watched) => {
-                    watched.with(|watched| Table::sorted(universe.0, sort, Some(watched)))
+                    watched.with(|watched| Table::sorted(data, sort, Of::Watched(watched)))
                 }
-                None => Table::sorted(universe.0, sort, None),
+                None => classes
+                    .with(|classes| Table::sorted(data, sort, Of::Classes(classes.as_deref()))),
             })
         });
         let table = computed(move || {
@@ -308,6 +364,8 @@ impl Screener {
             Shared(search.with(|search| sorted.0.matching(search)))
         });
 
+        let closes = signal(Closes::new());
+        follow_closes(scope, ferris.clone(), settings, feeds, closes);
         follow_scopes(
             scope,
             ferris,
@@ -332,6 +390,26 @@ impl Screener {
                         })
                         .collect::<Vec<_>>()
                 })
+            });
+            let answers = computed(move || Beside {
+                closes: closes.with(|closes| {
+                    let answer = |state: &ReadSignal<QueryState<UsClose>>| {
+                        state.with(|state| Answer {
+                            data: state.data.clone(),
+                            error: state.error.clone(),
+                        })
+                    };
+                    let closes = closes.iter();
+                    closes
+                        .map(|(exchange, state)| (exchange.clone(), answer(state)))
+                        .collect()
+                }),
+            });
+            effect(move || {
+                let next = answers.get();
+                if beside.with_untracked(|held| *held != next) {
+                    beside.set(next);
+                }
             });
             // Bumped when a value goes stale with no new data.
             let tick = signal(0.0_f64);
@@ -389,8 +467,8 @@ impl Screener {
             let table = &table.0;
             let row = table.row(position)?;
             self.finder.listed(
-                &table.universe.feed(row).scope.exchange,
-                &table.universe.market(row).market_id,
+                &table.data.universe.feed(row).scope.exchange,
+                &table.data.universe.market(row).market_id,
             )
         })
     }
@@ -486,6 +564,48 @@ fn demand(
             )
         }),
     })
+}
+
+/// Keeps one request a polled exchange for its prices at the last New York
+/// close, while the column of them shows, and `closes` listing them. Runs
+/// under the session, so they live as long as it does.
+fn follow_closes(
+    session: SessionScope,
+    ferris: Ferris,
+    settings: Signal<ScreenerSettings>,
+    feeds: Signal<Vec<Feed>>,
+    closes: Signal<Closes>,
+) {
+    let exchanges = computed(move || {
+        if !settings.with(|settings| settings.shows(Column::SinceUsClose)) {
+            return Vec::new();
+        }
+        let mut exchanges: Vec<String> = feeds.with(|feeds| {
+            let of = |feed: &Feed| feed.scope.exchange.clone();
+            feeds.iter().map(of).collect()
+        });
+        exchanges.sort();
+        exchanges.dedup();
+        exchanges
+    });
+    let watches: Keyed<String, Watch<UsClose>> = Keyed::default();
+    effect(move || {
+        let exchanges = exchanges.get();
+        untracked(|| {
+            watches.follow(
+                exchanges
+                    .into_iter()
+                    .map(|exchange| (exchange.clone(), exchange)),
+                |_, _| true,
+                |exchange| session.run(|| ferris.queries().watch(ferris.us_close_query(exchange))),
+            );
+            closes.set(watches.with(|held| {
+                held.iter()
+                    .map(|(exchange, watch)| (exchange.clone(), watch.state()))
+                    .collect()
+            }));
+        });
+    });
 }
 
 /// Keeps one statistics watch per scope the capabilities offer that the
@@ -591,16 +711,20 @@ mod tests {
     fn table(markets: Vec<Value>, watched: Option<&[WatchKey]>) -> Rc<Table> {
         let feed = FeedSnap::new(scope("bybit:linear-perp"), Some(snapshot(markets)), None);
         let sort = Sort {
-            column: columns::Column::Symbol,
+            column: Column::Symbol,
             descending: false,
         };
-        let universe = Rc::new(Universe::build(vec![feed], RECEIVED));
-        Rc::new(Table::sorted(universe, sort, watched))
+        let data = Data {
+            universe: Rc::new(Universe::build(vec![feed], RECEIVED)),
+            beside: Beside::default(),
+        };
+        let of = watched.map_or(Of::Classes(None), Of::Watched);
+        Rc::new(Table::sorted(Rc::new(data), sort, of))
     }
 
     fn symbols(table: &Table) -> Vec<&str> {
         (0..table.order.len())
-            .filter_map(|at| Some(table.universe.market(table.row(at)?).symbol.as_str()))
+            .filter_map(|at| Some(table.data.universe.market(table.row(at)?).symbol.as_str()))
             .collect()
     }
 
@@ -630,6 +754,80 @@ mod tests {
         assert!(found("nothing").is_empty());
         // Nothing searched is the table itself, not a copy.
         assert!(Rc::ptr_eq(&table, &table.clone().matching("  ")));
+    }
+
+    #[test]
+    fn with_crypto_off_the_stocks_are_left_and_sort_by_their_move_since_new_york_closed() {
+        let of = |base: &str, class: Value, mark: &str| {
+            let mut market = traded("hyperliquid", base, "USDC", mark, 1.0);
+            market["assetClass"] = class;
+            market
+        };
+        let markets = vec![
+            of("BTC", "crypto".into(), "100"),
+            of("xyz:TSLA", "stock".into(), "202"),
+            of("xyz:GOLD", "commodity".into(), "90"),
+            of("xyz:NVDA", "stock".into(), "110"),
+            of("xyz:NEW", "stock".into(), "5"),
+            // Nobody says, and a class this version does not know.
+            of("ODD", Value::Null, "1"),
+            of("ETF", "fund".into(), "1"),
+        ];
+        let feed = FeedSnap::new(scope("hyperliquid:linear-perp"), Some(snapshot(markets)), None);
+        let close = UsClose::read(&serde_json::json!({
+            "closedAt": RECEIVED, "columns": ["marketId", "price"],
+            "prices": [
+                ["BTC-USDC", 1.0], ["xyz:TSLA-USDC", 200.0], ["xyz:GOLD-USDC", 100.0],
+                ["xyz:NVDA-USDC", 100.0],
+            ],
+        }));
+        let answer = Answer {
+            data: close.ok().map(Rc::new),
+            error: None,
+        };
+        let data = Rc::new(Data {
+            universe: Rc::new(Universe::build(vec![feed], RECEIVED)),
+            beside: Beside {
+                closes: vec![("hyperliquid".to_owned(), answer)],
+            },
+        });
+        let sort = Sort {
+            column: Column::SinceUsClose,
+            descending: true,
+        };
+        let but_crypto = ScreenerSettings::default().with_class_toggled(AssetClass::Crypto);
+        let table = Table::sorted(data.clone(), sort, Of::Classes(but_crypto.classes()));
+        let stocks = [
+            "xyz:NVDA/USDC",
+            "xyz:TSLA/USDC",
+            "xyz:GOLD/USDC",
+            "xyz:NEW/USDC",
+        ];
+        assert_eq!(symbols(&table), stocks);
+        assert_eq!(
+            table.unfiled().as_deref(),
+            Some("2 markets whose class is not known are hidden.")
+        );
+        let cell = |at: usize| {
+            let row = table.row(at).expect("a row");
+            let cell = columns::number_cell(&data, row, Column::SinceUsClose);
+            (
+                cell.text,
+                columns::tooltip(&data, row, Column::SinceUsClose),
+            )
+        };
+        assert_eq!(cell(1).0, "+1.00");
+        assert_eq!(cell(2).0, "-10.00");
+        // Listed since: a dash that says why.
+        let (text, why) = cell(3);
+        assert_eq!(text, "-");
+        assert!(
+            why.contains("No price of this market was recorded"),
+            "{why}"
+        );
+        // With every class on, those without one show too.
+        let table = Table::sorted(data, sort, Of::Classes(None));
+        assert_eq!((table.order.len(), table.unfiled()), (7, None));
     }
 
     #[test]

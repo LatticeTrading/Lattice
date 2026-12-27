@@ -20,7 +20,7 @@
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
@@ -463,6 +463,50 @@ pub struct SourceFailure {
     pub message: String,
 }
 
+/// What a market is a price of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetClass {
+    Crypto,
+    /// A company's share, or a fund of them.
+    Stock,
+    Index,
+    Commodity,
+    Fx,
+    /// A company that is not listed yet.
+    PreIpo,
+    Rates,
+}
+
+/// What a market's statistics say of its [`AssetClass`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filed {
+    As(AssetClass),
+    /// Its exchange does not say.
+    Unknown,
+    /// Nothing: the server is older than the classes.
+    #[default]
+    Unsaid,
+}
+
+impl Filed {
+    pub fn class(self) -> Option<AssetClass> {
+        match self {
+            Self::As(class) => Some(class),
+            Self::Unknown | Self::Unsaid => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Filed {
+    /// Leniently: a class of another name is one not known here, never a
+    /// snapshot that fails.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(AssetClass::deserialize(value).map_or(Self::Unknown, Self::As))
+    }
+}
+
 /// One market and its statistics.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -478,6 +522,9 @@ pub struct StatsMarket {
     pub active: bool,
     #[serde(default)]
     pub category: Option<String>,
+    /// What it is a price of: crypto, a stock, a commodity.
+    #[serde(default)]
+    pub asset_class: Filed,
     /// The settlement asset (`USDT`; the base for inverse contracts).
     #[serde(default)]
     pub settle: Option<String>,

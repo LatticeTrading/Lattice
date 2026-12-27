@@ -3,8 +3,8 @@
 //! Tab"), the Everything Bar's New Widget to make a pane with the widget
 //! picked ("Create Widget"). The app has one ([`Picker`]), so opening it
 //! from another button moves it there. A search field, focused on opening,
-//! narrows the widgets to those whose name has every word typed (Enter
-//! picks the first); a strip of categories ("All", then each category that
+//! narrows the widgets to those whose name or description has every word
+//! typed, those whose name has first (Enter picks the first); a strip of categories ("All", then each category that
 //! has a widget) narrows them further. The list scrolls past
 //! [`LIST_HEIGHT`], less in a window too short for that. Pressing a widget
 //! picks it and closes the picker.
@@ -183,19 +183,28 @@ fn panel(
     ui::centered_panel(PANEL_WIDTH, title, on_close, body)
 }
 
-/// The widgets of `category` (every widget for `None`) whose title has
-/// every word of `query`, ignoring case.
+/// The widgets of `category` (every widget for `None`) that say every word of
+/// `query`, ignoring case: first those whose title does, then those that need
+/// their description for it.
 fn matching(category: Option<Category>, query: &str) -> Vec<WidgetKind> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    WidgetKind::ALL
+    let says = |text: &str| words.iter().all(|word| text.contains(word.as_str()));
+    let kinds = WidgetKind::ALL
         .iter()
         .copied()
-        .filter(|kind| category.is_none_or(|category| kind.category() == category))
-        .filter(|kind| {
-            let title = kind.title().to_lowercase();
-            words.iter().all(|word| title.contains(word.as_str()))
-        })
-        .collect()
+        .filter(|kind| category.is_none_or(|category| kind.category() == category));
+    let mut described = Vec::new();
+    let mut found = Vec::new();
+    for kind in kinds {
+        let title = kind.title().to_lowercase();
+        if says(&title) {
+            found.push(kind);
+        } else if says(&format!("{title} {}", kind.description().to_lowercase())) {
+            described.push(kind);
+        }
+    }
+    found.append(&mut described);
+    found
 }
 
 /// "All", then every category with a widget in it.

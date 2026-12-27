@@ -176,13 +176,6 @@ impl Finder {
         self.find(|directory| directory.market(exchange, market_id))
     }
 
-    /// What the catalog of its exchange calls `market`.
-    pub fn market_id(&self, market: &MarketSelection) -> MarketId {
-        self.0
-            .directory()
-            .with(|directory| directory.0.market_id(market))
-    }
-
     /// The perpetual or future a position in what `venue` calls
     /// `instrument` is held in.
     pub fn held(&self, venue: &str, instrument: &str) -> Option<Found> {
