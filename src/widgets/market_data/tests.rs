@@ -458,9 +458,15 @@ fn stub_exchange(id: &str) -> Value {
     })
 }
 
+/// Bybit; Binance, whose open interest lasts longer than its prices do; and
+/// KuCoin without open interest.
 fn capabilities() -> Capabilities {
+    let mut binance = stub_exchange("binance");
+    binance["marketStats"]["fieldStaleAfterMs"] = json!({ "openInterest": 660_000 });
+    let mut kucoin = stub_exchange("kucoin");
+    kucoin["marketStats"]["fields"]["perp"]["openInterest"]["state"] = json!("unsupported");
     serde_json::from_value(json!({
-        "exchanges": [stub_exchange("bybit"), stub_exchange("binance")],
+        "exchanges": [stub_exchange("bybit"), binance, kucoin],
     }))
     .unwrap()
 }
@@ -509,7 +515,7 @@ fn stub_stats(exchange: &str, base: &str, last: &str, received: f64) -> Value {
 }
 
 /// The stubbed statistics of `exchange`'s perpetuals, received at
-/// `received`. Binance's carry no open interest: it is not asked for.
+/// `received`. Binance's have no open interest read yet.
 fn stub_snapshot(exchange: &str, received: f64) -> Value {
     let mut markets = vec![
         stub_stats(exchange, "BTC", "61000", received),
@@ -517,10 +523,10 @@ fn stub_snapshot(exchange: &str, received: f64) -> Value {
     ];
     if exchange == "binance" {
         for market in &mut markets {
-            market["fields"]
-                .as_object_mut()
-                .expect("its fields")
-                .remove("openInterest");
+            market["fields"]["openInterest"] = json!({
+                "state": "unavailable", "value": null, "reason": "not-read-yet",
+                "receivedTimestamp": null,
+            });
         }
     }
     json!({
@@ -643,6 +649,25 @@ fn statistics_read_as_the_exchange_reports_them() {
     assert_eq!(read(&kept, Figure::Volume).2, Standing::Stale);
     assert_eq!(kept.trouble, None);
 
+    // Binance's open interest is read market by market, some of it every
+    // five minutes: that old, it is not stale beside a price that is.
+    let binance = market("binance", "BTC", "USDT", "perp");
+    let swept = |mut snapshot: Value| {
+        snapshot["markets"][0]["fields"]["openInterest"] = json!({
+            "state": "available",
+            "value": { "openInterestAmount": 100_200.0, "openInterestValue": null },
+            "receivedTimestamp": AT,
+        });
+        Some(snapshot)
+    };
+    let feeds = snaps(&binance, swept, None);
+    let stats = stats_of(&binance, &Discovery::Known, &feeds, AT + 300_000.0);
+    assert_eq!(
+        read(&stats, Figure::OpenInterest),
+        ("100.2K", "BTC", Standing::Fresh)
+    );
+    assert_eq!(read(&stats, Figure::Mark).2, Standing::Stale);
+
     // A spot market has its volume alone; a dated future no funding.
     assert_eq!(Figure::of(MarketType::Spot), [Figure::Volume]);
     assert!(!Figure::of(MarketType::Future).contains(&Figure::Funding));
@@ -663,20 +688,30 @@ fn a_statistic_there_is_none_of_is_absent_never_zero() {
         hint(stats, figure).to_owned()
     };
 
-    // Binance publishes no open interest for all its markets at once: it
-    // is not asked for, and reads as absent beside what it does publish.
-    let binance = market("binance", "BTC", "USDT", "perp");
-    let feeds = snaps(&binance, Some, None);
+    // An exchange without open interest is not asked for it.
+    let kucoin = market("kucoin", "BTC", "USDT", "perp");
+    let feeds = snaps(&kucoin, Some, None);
     assert!(!feeds.is_empty());
     assert!(
         feeds
             .iter()
             .all(|feed| !feed.scope.fields.contains(&StatsFieldName::OpenInterest))
     );
+    let stats = stats_of(&kucoin, &Discovery::Known, &feeds, AT);
+    assert_eq!(
+        absent(&stats, Figure::OpenInterest),
+        "KuCoin does not publish open interest."
+    );
+
+    // Binance's, before Ferris has read this market's: absent beside what
+    // is there, and on its way.
+    let binance = market("binance", "BTC", "USDT", "perp");
+    let feeds = snaps(&binance, Some, None);
     let stats = stats_of(&binance, &Discovery::Known, &feeds, AT);
     assert_eq!(
         absent(&stats, Figure::OpenInterest),
-        "Binance does not publish open interest for all its markets at once."
+        "No open interest from Binance: not read yet; it comes in the first minutes, the \
+         largest markets first"
     );
     assert_eq!(
         read(&stats, Figure::Volume),
@@ -1104,8 +1139,8 @@ fn the_tile_shows_its_market_and_follows_its_link_and_its_pane() {
     assert!(app.shows("+2.06%") && app.shows("5,950.00") && app.shows("6,200.00"));
     assert!(!app.shows("BTC/USDT"));
 
-    // Its bar opens the market picker; Binance's open interest is absent,
-    // not zero, beside the statistics Binance does publish.
+    // Its bar opens the market picker; Binance's open interest, not read
+    // yet, is absent, not zero, beside the statistics that are there.
     app.press("id:market-data-market").unwrap();
     app.wait_for("id:market-picker").unwrap();
     app.wait_for("Binance BTC/USDT PERP USDT-M").unwrap();

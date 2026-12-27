@@ -381,7 +381,7 @@ fn number(text: &str) -> Option<f64> {
 /// when it has one.
 fn quote_of<'a>(snap: &'a FeedSnap, market: &'a StatsMarket, now: f64) -> Option<Quote<'a>> {
     let field = market.fields.funding.as_ref()?;
-    let state = snap.effective(Some(field.meta()), now);
+    let state = snap.effective(market, StatsFieldName::Funding, now);
     if !matches!(state, FieldState::Available | FieldState::Stale) {
         return None;
     }

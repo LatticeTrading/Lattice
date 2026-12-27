@@ -71,9 +71,9 @@ impl Listing {
                 products.is_none_or(|products| products.contains(&product))
                     && requirement.availability(document, id, product) != Availability::Unsupported
                     && served.as_ref().is_none_or(|(field, contract)| {
-                        contract.as_ref().is_some_and(|contract| {
-                            !contract.bulk_fields(id, product, &[*field]).is_empty()
-                        })
+                        contract
+                            .as_ref()
+                            .is_some_and(|contract| contract.serves(product, *field))
                     })
             };
             if !PRODUCTS.into_iter().any(offered) {

@@ -26,10 +26,10 @@
 //!   asset's dollar rate.
 //!
 //! A market without the measure is left out and counted
-//! ([`Board::left_out`]), never drawn as nothing. An exchange that serves no
-//! open interest for all its markets at once (Binance) has none to size by:
-//! the map is then sized by volume and says so ([`Board::sized_by`],
-//! [`Board::unserved`]).
+//! ([`Board::left_out`]), never drawn as nothing; those whose open interest
+//! Ferris has yet to read are told apart ([`Board::awaited`]). An exchange
+//! that publishes no open interest has none to size by: the map is then
+//! sized by volume and says so ([`Board::sized_by`], [`Board::unserved`]).
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -37,7 +37,7 @@ use super::{change, settings::Measure};
 use crate::{
     data::ferris::{
         MarketSelection, Product, StatsFieldName,
-        market_stats::{StatsField, StatsMarket, bulk_unsupported},
+        market_stats::{FieldMeta, StatsField, StatsMarket},
         universe::{DayStat, Derived, Family, Row, Universe},
     },
     format,
@@ -158,13 +158,14 @@ pub(super) struct Board {
     /// What the tiles are sized by: the measure asked for, or volume when
     /// the exchange serves none of it ([`Self::unserved`]).
     pub sized_by: Measure,
-    /// The exchange serves no open interest for all its markets at once,
-    /// which was asked for.
+    /// The exchange publishes no open interest, which was asked for.
     pub unserved: bool,
     /// The markets the statistics list.
     pub listed: usize,
     /// How many of them have nothing to be sized by, and are left out.
     pub left_out: usize,
+    /// How many of those only wait for Ferris to read their open interest.
+    pub awaited: usize,
     /// What the statistics report besides their markets: a failed refresh,
     /// incomplete coverage.
     pub messages: Vec<String>,
@@ -189,9 +190,7 @@ impl Board {
         was: &HashMap<Rc<str>, f64>,
     ) -> Self {
         let served = universe.feeds.iter().any(|feed| {
-            !feed.absent()
-                && feed.scope.fields.contains(&StatsFieldName::OpenInterest)
-                && !bulk_unsupported(&feed.scope.exchange, StatsFieldName::OpenInterest)
+            !feed.absent() && feed.scope.fields.contains(&StatsFieldName::OpenInterest)
         });
         let polled = universe.feeds.iter().any(|feed| !feed.absent());
         let unserved = measure == Measure::OpenInterest && polled && !served;
@@ -203,6 +202,18 @@ impl Board {
             .filter_map(|row| cell(universe, row, sized_by, listed, was))
             .collect();
         let left_out = universe.rows.len() - cells.len();
+        let awaited = match sized_by {
+            Measure::Volume => 0,
+            Measure::OpenInterest => universe
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let fields = &universe.market(row).fields;
+                    fields.meta(StatsFieldName::OpenInterest)
+                })
+                .filter(FieldMeta::not_read_yet)
+                .count(),
+        };
         cells.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| a.id.cmp(&b.id)));
         cells.truncate(count);
         let unread = cells.iter().filter(|cell| cell.unread.is_some()).count();
@@ -216,6 +227,7 @@ impl Board {
             unserved,
             listed: universe.rows.len(),
             left_out,
+            awaited,
             messages: universe.messages.clone(),
             waiting: universe.waiting,
             answered: universe.answered,
@@ -365,12 +377,6 @@ fn dollar_rate(universe: &Universe, row: &Row) -> Option<f64> {
 
 /// `row`'s open interest, in US dollars.
 fn interest(universe: &Universe, row: &Row) -> Option<f64> {
-    if bulk_unsupported(
-        &universe.feed(row).scope.exchange,
-        StatsFieldName::OpenInterest,
-    ) {
-        return None;
-    }
     let market = universe.market(row);
     let interest = market
         .fields

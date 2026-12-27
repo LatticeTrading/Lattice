@@ -350,7 +350,7 @@ pub(super) fn rows_of(watched: &[Watched], snaps: &[FeedSnap], now: f64) -> Vec<
 fn row(watched: &Watched, snaps: &[FeedSnap], now: f64) -> Row {
     let field = statistics(snaps, &watched.market).and_then(|(snap, stats)| {
         let field = stats.fields.funding.as_ref()?;
-        Some((snap.effective(Some(field.meta()), now), field))
+        Some((snap.effective(stats, StatsFieldName::Funding, now), field))
     });
     let value = field.and_then(|(_, field)| field.value.as_ref());
     let equivalents = field
