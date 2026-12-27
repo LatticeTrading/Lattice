@@ -33,13 +33,14 @@ use super::{
 use crate::{
     data::portfolio::Period,
     theme::{self, Role},
+    ui,
     widgets::{
         TabContext,
         common::{
             Pen, Shared,
             accounts::{Tone, account_badge, bare_account_frame},
             choice::choice_badge,
-            plot::{self, LINE, PlotLook, Times, figure, plot_block},
+            plot::{self, LINE, PlotLook, Times, UNDER_HEADER, figure, plot_block},
         },
     },
 };
@@ -50,6 +51,8 @@ const ID: &str = "account-performance";
 /// which its figure is drawn in too.
 const BTC_WIDTH: f32 = 1.0;
 const BTC_COLOR: Role = theme::ACCENT;
+/// How the return is counted.
+const RETURN_HINT: &str = "Deposits count from the start of the step they came in.";
 
 /// The Account Performance of `session`, as its tab's settings say.
 pub(super) fn performance_view(
@@ -96,7 +99,10 @@ fn plot(
     let saved = tab.settings;
     let readout = session.plotted.readout;
     let (layers, figures) = if compares {
-        (vec![btc_line(session)], compared_figures(readout))
+        let line = view().h(px(LINE)).flex_none();
+        let mut figures = compared_figures(readout);
+        figures.insert(0, line);
+        (vec![btc_line(session)], figures)
     } else {
         (Vec::new(), figures(readout))
     };
@@ -133,6 +139,31 @@ fn plot(
         vec![account_badge(tab, &session.portfolio), period_badge],
         figures,
     )
+    .children(compares.then(|| returned(readout)))
+}
+
+/// The account's return, on the first line under the header: over the
+/// plot's surfaces, as its badges are, so the pointer over it is told how it
+/// is counted.
+fn returned(readout: Signal<Readout>) -> View {
+    let made = move || {
+        readout.with(|readout| {
+            let compared = readout.compared.as_ref();
+            compared.map_or_else(String::new, |compared| compared.made.clone())
+        })
+    };
+    let tone = move || Tone::color(readout.with(|readout| readout.compared.as_ref()?.tone));
+    let (left, top) = UNDER_HEADER;
+    view()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .text_size(px(11.0))
+        .child(
+            figure("Return", made, tone)
+                .test_id(&format!("{ID}-return"))
+                .tooltip(ui::hint(|| RETURN_HINT.to_owned())),
+        )
 }
 
 /// BTC's return over the plot's area, at each of the account's samples:
@@ -168,8 +199,8 @@ fn btc_line(session: &Rc<AccountPerformanceSession>) -> View {
     )
 }
 
-/// What the account and BTC returned over the window, and the account's beta
-/// and correlation, a line each under the header.
+/// What BTC returned over the window, and the account's beta and correlation,
+/// a line each under the account's return ([`returned`]).
 fn compared_figures(readout: Signal<Readout>) -> Vec<View> {
     let read = move |of: fn(&Compared) -> &String| {
         move || {
@@ -181,10 +212,8 @@ fn compared_figures(readout: Signal<Readout>) -> Vec<View> {
                 .unwrap_or_default()
         }
     };
-    let tone = move || Tone::color(readout.with(|readout| readout.compared.as_ref()?.tone));
     let text = || theme::TEXT.get();
     vec![
-        figure("Return", read(|compared| &compared.made), tone).test_id(&format!("{ID}-return")),
         figure("BTC", read(|compared| &compared.btc), || BTC_COLOR.get())
             .test_id(&format!("{ID}-btc")),
         figure("Beta", read(|compared| &compared.beta), text).test_id(&format!("{ID}-beta")),

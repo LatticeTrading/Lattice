@@ -232,8 +232,22 @@ fn a_return_is_of_what_was_made_never_of_money_moved() {
 }
 
 #[test]
+fn a_deposit_counts_from_the_start_of_the_step_it_came_in() {
+    // 9,900 came in and 1,000 was made in one step: a tenth of the 10,000 at
+    // work, not ten times the 100 there was before.
+    let deposited = Returned::of(&sampled(&[(100.0, 0.0), (11_000.0, 1_000.0)]));
+    assert!(near(deposited.total().unwrap(), 0.1), "{deposited:?}");
+    // The same from an empty account.
+    let opened = Returned::of(&sampled(&[(0.0, 0.0), (11_000.0, 1_000.0)]));
+    assert!(near(opened.total().unwrap(), 0.1), "{opened:?}");
+    // What was taken out was at work too: a tenth of the 10,000 before.
+    let withdrawn = Returned::of(&sampled(&[(10_000.0, 0.0), (2_000.0, 1_000.0)]));
+    assert!(near(withdrawn.total().unwrap(), 0.1), "{withdrawn:?}");
+}
+
+#[test]
 fn a_step_from_next_to_nothing_has_no_return_and_a_loss_takes_all_at_most() {
-    // Not funded yet: it begins with the first sample that is. A step from
+    // Not funded yet: it begins with the deposit that funds it. A step from
     // a few dollars left behind is passed over.
     let sparse = Returned::of(&sampled(&[
         (0.0, 0.0),
@@ -243,12 +257,12 @@ fn a_step_from_next_to_nothing_has_no_return_and_a_loss_takes_all_at_most() {
         (1_050.0, 50.0),
         (1_155.0, 155.0),
     ]));
-    let expected = [0.0, -0.95, -0.95, 0.05 * 1.1 - 1.0];
+    let expected = [0.0, 0.0, -0.95, -0.95, 0.05 * 1.1 - 1.0];
     assert!(
-        line(&sparse).iter().zip(expected).all(|(a, b)| near(*a, b)) && sparse.bars.len() == 4,
+        line(&sparse).iter().zip(expected).all(|(a, b)| near(*a, b)) && sparse.bars.len() == 5,
         "{sparse:?}"
     );
-    assert_eq!(sparse.bars[0].time, 7_200.0);
+    assert_eq!(sparse.bars[0].time, 3_600.0);
 
     // 5,000 lost by an account that had 1,000: 9,000 came in before it was
     // lost, and half of the 10,000 went.
@@ -300,8 +314,9 @@ fn twice(prices: &[f64]) -> Window {
     let (mut value, mut pnl) = (10_000.0, 0.0);
     let mut samples = vec![(value, pnl)];
     for (hour, pair) in prices.windows(2).enumerate() {
-        let made = value * 2.0 * (pair[1] / pair[0] - 1.0);
-        let moved = [0.0, 5_000.0, 0.0, -4_000.0][hour % 4];
+        let moved = [0.0_f64, 5_000.0, 0.0, -4_000.0][hour % 4];
+        // What comes in is at work from the start of its step.
+        let made = (value + moved.max(0.0)) * 2.0 * (pair[1] / pair[0] - 1.0);
         pnl += made;
         value += made + moved;
         samples.push((value, pnl));
@@ -778,6 +793,10 @@ fn the_plot_shows_the_return_beside_btcs_and_leaves_it_again() {
             .matches("id:account-performance-last-price >> text:+24.50%")
             .unwrap()
     );
+    // The return says how a deposit counts.
+    app.hover("id:account-performance-return").unwrap();
+    app.wait_for("Deposits count from the start of the step they came in.")
+        .unwrap();
     let candles = |network: &nsh_testing::StubNetwork| -> Vec<serde_json::Value> {
         network
             .requests()
