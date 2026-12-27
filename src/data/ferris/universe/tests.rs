@@ -355,6 +355,39 @@ fn a_scope_is_read_again_only_when_it_answers_goes_stale_or_fails() {
 }
 
 #[test]
+fn open_interest_read_market_by_market_outlasts_the_prices_beside_it() {
+    let at = |id: &str, kind: &str, now: f64| {
+        let mut market = with(
+            traded("binance", "BTC", "USDT", "60000", 5.0),
+            "openInterest",
+            serde_json::json!({ "openInterestAmount": 9.0 }),
+            RECEIVED,
+        );
+        market["type"] = kind.into();
+        let universe = build(&[(swept(id), snapshot(vec![market]))], now);
+        let states = [StatsFieldName::OpenInterest, StatsFieldName::MarkPrice]
+            .map(|field| universe.effective(&universe.rows[0], field));
+        (states, universe.next_change)
+    };
+    use FieldState::{Available, Stale};
+    let perp = |now| at("binance:linear-perp", "perp", now);
+    let due = RECEIVED + SWEPT_STALE_AFTER;
+    assert_eq!(
+        perp(NOW),
+        ([Available, Available], Some(RECEIVED + STALE_AFTER))
+    );
+    // Five minutes old: the price is stale, the open interest is not, and
+    // the next thing to change is that it will be.
+    assert_eq!(perp(RECEIVED + 300_000.0), ([Available, Stale], Some(due)));
+    assert_eq!(perp(due), ([Stale, Stale], None));
+    // Options are not read that way, though the exchange names the field.
+    assert_eq!(
+        at("binance:option", "option", RECEIVED + STALE_AFTER),
+        ([Stale, Stale], None)
+    );
+}
+
+#[test]
 fn a_market_listed_twice_keeps_its_place_and_its_last_statistics() {
     let mut inactive = traded("aster", "OFF", "USDT", "1", 9.0);
     inactive["active"] = false.into();

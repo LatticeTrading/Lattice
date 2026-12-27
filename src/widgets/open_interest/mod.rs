@@ -12,14 +12,13 @@
 //!
 //! What it can see: Ferris serves a market's open interest now, and no
 //! history of it. So the session samples it, one sample a minute for each
-//! market, kept for a day ([`session::Samples`]), and a window's change is
-//! measured from the sample taken a window ago. Until the samples span a
-//! window its change reads "warming up"; they start when the widget starts
-//! watching a market and are not saved, so a restart warms up again. An
-//! exchange that serves open interest one market at a time (Binance) cannot
-//! be read through the statistics every widget shares, and Ferris offers
-//! no one-market request for it: its rows say so, and show the price
-//! alone.
+//! market at most, kept for a day ([`session::Samples`]), and a window's
+//! change is measured from the sample taken a window ago. Until the samples
+//! span a window its change reads "warming up"; they start when the widget
+//! starts watching a market and are not saved, so a restart warms up again.
+//! Binance's and Aster's open interest Ferris reads market by market, most
+//! of them every five minutes: such a market is sampled as often, and until
+//! its first reading its row shows a dash and says that it is on its way.
 //!
 //! Data (the widget's session, [`Tracker`] in [`session`]):
 //!
