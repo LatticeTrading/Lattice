@@ -581,13 +581,31 @@ fn recorded_reply(exchanges: &str) -> Value {
     let mut rows = Vec::new();
     for exchange in exchanges.split(',') {
         let id = |base: &str| catalog_row(exchange, base, "USDT", "perp")["marketId"].clone();
-        rows.push(json!([exchange, id("BTC"), 25.0, -10.0, 1.01, 2.0]));
-        rows.push(json!([exchange, id("ETH"), -4.0, null, 0.5, null]));
+        rows.push(json!([
+            exchange,
+            id("BTC"),
+            3e9,
+            6e4,
+            25.0,
+            -10.0,
+            1.01,
+            2.0
+        ]));
+        rows.push(json!([
+            exchange,
+            id("ETH"),
+            1.5e9,
+            3e3,
+            -4.0,
+            null,
+            0.5,
+            null
+        ]));
     }
     json!({
         "source": "ferris", "recordedAt": AT, "stale": false,
         "readyAt": { "1h": AT - HOUR, "24h": AT + 22.0 * HOUR },
-        "columns": ["exchange", "marketId", "oi1h", "oi24h", "price1h", "price24h"],
+        "columns": ["exchange", "marketId", "oiUsd", "priceUsd", "oi1h", "oi24h", "price1h", "price24h"],
         "rows": rows,
     })
 }
@@ -743,11 +761,13 @@ fn a_row_shows_the_open_interest_its_changes_and_its_tag() {
     assert_eq!(texts(&row.price), ["+1.00%", "+1.00%"]);
     assert_eq!(row.tag, Tag::Is(Quadrant::LongsOpening));
     assert!(row.trouble.is_none() && !row.stale && !row.linked);
-    // The price down instead: shorts opening. Over the day the open interest
-    // is less: longs closing.
+    // The price turned since the recorder's last round: its cell says so,
+    // and the tag stays that of one time. Over the day the open interest is
+    // less: shorts covering.
     let fallen = bars(now, 100.0, 99.0);
-    let short = row_of(&btc, &polled, &recorded, Bars::Known(&fallen), now);
-    assert_eq!(short.tag, Tag::Is(Quadrant::ShortsOpening));
+    let turned = row_of(&btc, &polled, &recorded, Bars::Known(&fallen), now);
+    assert_eq!(texts(&turned.price), ["-1.00%", "-1.00%"]);
+    assert_eq!(turned.tag, Tag::Is(Quadrant::LongsOpening));
     let day = row_over(
         &btc,
         &polled,
@@ -756,7 +776,15 @@ fn a_row_shows_the_open_interest_its_changes_and_its_tag() {
         Window::Day,
         now,
     );
-    assert_eq!(day.tag, Tag::Is(Quadrant::LongsClosing));
+    assert_eq!(day.tag, Tag::Is(Quadrant::ShortsCovering));
+    // Where the recorder has no price the candles stand in.
+    let mut priceless = recorded_reply("bybit");
+    for row in priceless["rows"].as_array_mut().unwrap() {
+        row[6] = Value::Null;
+    }
+    let priceless: Answer = Ok(Some(Rc::new(Recorded::read(&priceless).unwrap())));
+    let short = row_of(&btc, &polled, &priceless, Bars::Known(&fallen), now);
+    assert_eq!(short.tag, Tag::Is(Quadrant::ShortsOpening));
 
     // Until its candles are there, and where they do not reach, the price's
     // change is the recorder's.

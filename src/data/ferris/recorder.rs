@@ -78,8 +78,11 @@ pub enum Missing {
     /// Nothing has been recorded since this time (Unix milliseconds); none
     /// where nothing ever was.
     Stale(Option<f64>),
-    /// The recorder does not have the market.
+    /// The recorder has no recent value of the market: it does not have it,
+    /// or could not read its exchange for some minutes.
     Unlisted,
+    /// It has the market, and no recent open interest of it.
+    NoInterest,
     /// The recorder has not run for as long yet: it will have at this time
     /// (Unix milliseconds).
     Until(f64),
@@ -102,7 +105,7 @@ impl Missing {
     pub fn is_of_all(&self) -> bool {
         match self {
             Self::Off | Self::Unserved | Self::Failed(_) | Self::Stale(_) => true,
-            Self::Unlisted | Self::Until(_) | Self::Unmeasured => false,
+            Self::Unlisted | Self::NoInterest | Self::Until(_) | Self::Unmeasured => false,
         }
     }
 
@@ -124,7 +127,8 @@ impl Missing {
                 date(*at)
             ),
             Self::Stale(None) => "Nothing has been recorded yet.".to_owned(),
-            Self::Unlisted => "The server does not record this market.".to_owned(),
+            Self::Unlisted => "The server has no recent value of this market.".to_owned(),
+            Self::NoInterest => "The server has no recent open interest of this market.".to_owned(),
             Self::Until(at) => format!(
                 "{span} changes from {}: the markets have not been recorded that long yet.",
                 date(*at)
@@ -258,31 +262,53 @@ impl Recorded {
         self.markets.get(*self.places.get(id)?)
     }
 
-    /// `change`, one over `span`, or why there is none as of `now` (Unix
-    /// milliseconds).
-    pub fn change(&self, change: Option<f64>, span: Span, now: f64) -> Result<f64, Missing> {
-        change.ok_or_else(|| match self.ready_at[span as usize] {
+    /// How far `market`'s open interest moved over `span`, or why that is
+    /// not known as of `now` (Unix milliseconds).
+    pub fn interest(&self, market: &RecordedMarket, span: Span, now: f64) -> Result<f64, Missing> {
+        let missing = if market.oi_coins.or(market.oi_usd).is_none() {
+            Missing::NoInterest
+        } else {
+            self.uncovered(span, now)
+        };
+        market.interest[span as usize].ok_or(missing)
+    }
+
+    /// The same of its price.
+    pub fn price(&self, market: &RecordedMarket, span: Span, now: f64) -> Result<f64, Missing> {
+        let missing = if market.price_usd.is_none() {
+            Missing::Unlisted
+        } else {
+            self.uncovered(span, now)
+        };
+        market.price[span as usize].ok_or(missing)
+    }
+
+    /// Why a market that has a value now has no change over `span`.
+    fn uncovered(&self, span: Span, now: f64) -> Missing {
+        match self.ready_at[span as usize] {
             Some(ready) if now < ready => Missing::Until(ready),
             _ => Missing::Unmeasured,
-        })
+        }
     }
 }
 
 /// What a watched request says as of `now` (Unix milliseconds): the recorded
 /// markets, why there are none, or neither while they are on their way. A
-/// reply that is stale, or was not followed by another for minutes, is none.
+/// reply that is stale, or was not followed by another for minutes, is none:
+/// one that old is a set of exchanges come back to, or an app that slept,
+/// and what stands for now is on its way while it is being asked for.
 pub fn answer(state: &QueryState<Recorded>, now: f64) -> Result<Option<Rc<Recorded>>, Missing> {
     let failure = state.error.as_ref().map(Missing::of);
     let Some(recorded) = &state.data else {
         return failure.map_or(Ok(None), Err);
     };
-    if recorded.stale {
-        return Err(Missing::Stale(recorded.recorded_at));
+    let old = state.updated_at_ms.is_some_and(|at| now - at > LASTS);
+    match failure {
+        Some(failure) if old => Err(failure),
+        None if old && state.fetching => Ok(None),
+        _ if old || recorded.stale => Err(Missing::Stale(recorded.recorded_at)),
+        _ => Ok(Some(recorded.clone())),
     }
-    if state.updated_at_ms.is_some_and(|at| now - at > LASTS) {
-        return Err(failure.unwrap_or(Missing::Stale(recorded.recorded_at)));
-    }
-    Ok(Some(recorded.clone()))
 }
 
 impl Ferris {
@@ -394,7 +420,7 @@ mod tests {
     fn a_missing_change_says_why() {
         let recorded = Recorded::read(&example()).unwrap();
         let pepe = recorded.market(PEPE).unwrap();
-        let change = |span: Span| recorded.change(pepe.interest[span as usize], span, NOW);
+        let change = |span: Span| recorded.interest(pepe, span, NOW);
         assert!(change(Span::Hour).is_ok());
         assert_eq!(
             change(Span::Day),
@@ -402,8 +428,27 @@ mod tests {
             "the recorder has not run for a day"
         );
         // Past that time the market itself has none from then.
-        let later = recorded.change(None, Span::Day, 1_798_416_000_000.0);
-        assert_eq!(later, Err(Missing::Unmeasured));
+        let later = 1_798_416_000_000.0;
+        assert_eq!(
+            (
+                recorded.interest(pepe, Span::Day, later),
+                recorded.price(pepe, Span::Day, later)
+            ),
+            (Err(Missing::Unmeasured), Err(Missing::Unmeasured))
+        );
+        // Without open interest now, that is what is missing, whatever was
+        // recorded before.
+        let unread = RecordedMarket {
+            oi_coins: None,
+            oi_usd: None,
+            interest: [None; 4],
+            ..pepe.clone()
+        };
+        assert_eq!(
+            recorded.interest(&unread, Span::Hour, NOW),
+            Err(Missing::NoInterest)
+        );
+        assert!(recorded.price(&unread, Span::Hour, NOW).is_ok());
         let date = |at: f64| format!("t{at}");
         assert_eq!(
             Missing::Until(5.0).why(Span::Day, date),
@@ -424,6 +469,12 @@ mod tests {
             answer(&held, NOW + 200_000.0),
             Err(Missing::Failed(_))
         ));
+        // One come back to after minutes is asked for again, and is on its
+        // way until that answers; nobody stopped recording.
+        held.error = None;
+        held.fetching = true;
+        assert_eq!(answer(&held, NOW + 200_000.0), Ok(None));
+        assert!(answer(&held, NOW + 60_000.0).unwrap().is_some());
         let mut stopped = example();
         stopped["stale"] = json!(true);
         assert_eq!(

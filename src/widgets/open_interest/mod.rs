@@ -7,7 +7,8 @@
 //! and open interest change: price up and open interest up, longs opening;
 //! price down and open interest up, shorts opening; price down and open
 //! interest down, longs closing; price up and open interest down, shorts
-//! covering. Either one flat (to the hundredth of a percent shown) is no
+//! covering. Both are the recorder's, which end at one time; the price beside
+//! them is the live candles'. Either one flat (to the hundredth of a percent shown) is no
 //! tag.
 //!
 //! What it can see: Ferris records the open interest of every market once a
