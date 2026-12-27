@@ -990,3 +990,38 @@ fn long_balances_show_on_a_desktop_and_scroll_to_their_end() {
     app.wait_for("C59").unwrap();
     assert!(!app.shows("C0") && !app.screen().matches(at).unwrap());
 }
+
+/// One watching an address on GMX.
+#[component]
+fn Gmx() -> impl IntoElement {
+    workspace_of(
+        WidgetKind::AccountSummary,
+        Some(accounts(&[on("gmx", USER)])),
+    )
+}
+
+#[test]
+fn an_exchange_that_reports_positions_alone_shows_its_margin_part() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Gmx>());
+    app.wait_for("$2,202,332.80").unwrap();
+    for (id, read) in [
+        ("equity", "$2,202,332.80"),
+        ("isolated-positions", "1"),
+        ("short", "$1,274,978.02"),
+        ("unrealized-pnl", "+$1,465,058.30"),
+        // What GMX does not report is a dash.
+        ("withdrawable", NONE),
+        ("maintenance-margin", NONE),
+        ("margin-ratio", NONE),
+        ("funding", NONE),
+        ("day-change", NONE),
+        ("month-pnl", NONE),
+        ("fee-tier", NONE),
+    ] {
+        assert!(
+            reads(&app, id, read),
+            "{id}: {read}: {:?}",
+            app.screen().texts()
+        );
+    }
+}

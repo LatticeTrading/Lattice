@@ -919,3 +919,17 @@ fn an_account_whose_value_is_not_published_has_no_return() {
         assert!(!app.shows(UNFUNDED));
     }
 }
+
+/// One plotting an account on an exchange that reports no history.
+#[component]
+fn Untold() -> impl IntoElement {
+    let saved = accounts(&[on("gmx", USER)]);
+    workspace_of(WidgetKind::AccountPerformance, Some(saved))
+}
+
+#[test]
+fn an_exchange_without_a_history_says_so() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Untold>());
+    app.wait_for("GMX does not report account history.")
+        .unwrap();
+}

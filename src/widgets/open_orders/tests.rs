@@ -35,7 +35,10 @@ use crate::{
         WidgetKind,
         common::{
             access::{Said, Voice},
-            accounts::{AccountSettings, Mark, NONE, Standing},
+            accounts::{
+                AccountSettings, Mark, NONE, Standing,
+                testing::{self, SOLANA, USER},
+            },
             trade_bench::{self, ACCOUNT, Bench, Exchange, Mishap, acted, sent, start_on},
         },
     },
@@ -1462,4 +1465,29 @@ fn a_spot_order_is_called_by_its_pair() {
     let names = sent(&network, "info");
     let names = names.iter().filter(|body| body["type"] == "spotMeta");
     assert_eq!(names.count(), 1);
+}
+
+/// The widget following an address on GMX and a wallet on Phoenix.
+#[component]
+fn FollowingOnchain() -> impl IntoElement {
+    let saved = naming(&[("gmx", USER), ("phoenix", SOLANA)]);
+    testing::workspace_of(WidgetKind::OpenOrders, Some(saved))
+}
+
+#[test]
+fn exits_on_gmx_and_phoenix_say_the_size_of_their_positions() {
+    let (mut app, _network) = testing::start(nsh_testing::windowed_root::<FollowingOnchain>());
+    for shown in [
+        "ETH/USD [WETH-USDC]",
+        "Take Profit",
+        "799.9098",
+        "1200.00",
+        "0.1033",
+        "50500.0",
+        "28.79",
+        "73.500",
+    ] {
+        app.wait_for(shown)
+            .unwrap_or_else(|_| panic!("{shown}: {:?}", app.screen().texts()));
+    }
 }

@@ -34,8 +34,8 @@ use crate::{
             accounts::{
                 AccountSettings, Mark, NONE,
                 testing::{
-                    CROWD, IDLE, LIMITED, TRADER, USER, account, accounts, asked, count, on, start,
-                    start_on_desktop, workspace_of,
+                    CROWD, IDLE, LIMITED, SOLANA, TRADER, USER, account, accounts, asked, count,
+                    on, start, start_on_desktop, workspace_of,
                 },
             },
             trade_bench::{self, ACCOUNT, Bench, Exchange, start_on},
@@ -1210,4 +1210,29 @@ fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
         .unwrap();
     app.wait_for("C59").unwrap();
     assert!(!app.shows("C0"));
+}
+
+/// One watching an address on GMX and a wallet on Phoenix.
+#[component]
+fn Onchain() -> impl IntoElement {
+    let saved = accounts(&[on("gmx", USER), on("phoenix", SOLANA)]);
+    workspace_of(WidgetKind::RiskMonitor, Some(saved))
+}
+
+#[test]
+fn positions_on_gmx_and_phoenix_show_how_near_liquidation_they_are() {
+    let (mut app, _network) = start(nsh_testing::windowed_root::<Onchain>());
+    // 48,163 from 49,730; 82.389 from 69.26; 9,782.75 from 1,593.90.
+    for distance in ["3.15%", "18.96%", "513.76%"] {
+        app.wait_for(&format!("id:risk-monitor-table >> text:{distance}"))
+            .unwrap_or_else(|_| panic!("{distance}: {:?}", app.screen().texts()));
+    }
+    for shown in [
+        "GMX 0x0123…4567",
+        "$737,274.49 (33.48%)",
+        "0.58x",
+        "Phoenix stnkwF…aAKr",
+    ] {
+        assert!(says(&app, "risk-monitor-accounts", shown), "{shown}");
+    }
 }

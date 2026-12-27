@@ -30,9 +30,9 @@ use crate::{
             accounts::{
                 AccountSettings, Mark, NONE, Tone, WalletNames,
                 testing::{
-                    CROWD, IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
-                    asked_lighter, asked_txflow, count, lighter_account, on, start, start_manual,
-                    start_on_desktop, txflow_account, workspace_of, workspace_within,
+                    CROWD, IDLE, LIMITED, SLOW, SLOW_FOR, SOLANA, TRADER, USER, account, accounts,
+                    asked, asked_lighter, asked_txflow, count, lighter_account, on, start,
+                    start_manual, start_on_desktop, txflow_account, workspace_of, workspace_within,
                 },
             },
             trade_bench::{self, ACCOUNT, Bench, Exchange, acted, sent, start_on},
@@ -2155,4 +2155,46 @@ fn the_users_own_account_is_not_told_of_on_an_exchange_nothing_here_trades_on() 
     app.run_for(Duration::from_secs(150)).unwrap();
     app.wait_for("$5,490.00").unwrap();
     assert!(last_told(&app, "told 1: "));
+}
+
+/// One watching an address on GMX and a wallet on Phoenix.
+#[component]
+fn Onchain() -> impl IntoElement {
+    let saved = accounts(&[on("gmx", USER), on("phoenix", SOLANA)]);
+    workspace_of(WidgetKind::Positions, Some(saved))
+}
+
+#[test]
+fn positions_on_gmx_and_phoenix_show_with_their_exits() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Onchain>());
+    for shown in [
+        // GMX's names its pool, and is valued at the mark price.
+        "ETH/USD [WETH-USDC]",
+        "1.24x Isolated",
+        "799.9098",
+        "3425.43",
+        "$737,274.49",
+        "1200.00 / —",
+        // Phoenix's sub-accounts, each with its own.
+        "BTC",
+        "$5,137.11",
+        "50500.0 / —",
+        "HYPE",
+        "28.79",
+        "— / 73.500",
+    ] {
+        app.wait_for(shown)
+            .unwrap_or_else(|_| panic!("{shown}: {:?}", app.screen().texts()));
+    }
+    // Capitals are part of a Solana address.
+    assert!(
+        network
+            .requests()
+            .iter()
+            .any(|request| request.url.ends_with(&format!("/state/{SOLANA}")))
+    );
+    // A wallet's positions and orders are one request.
+    let states = network.requests();
+    let states = states.iter().filter(|sent| sent.url.contains("/state/"));
+    assert_eq!(states.count(), 1);
 }
