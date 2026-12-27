@@ -286,6 +286,13 @@ pub(super) enum Slip {
     NoBook(Rc<str>),
 }
 
+impl Slip {
+    /// Whether the size cannot be traded in its book.
+    fn is_thin(&self) -> bool {
+        matches!(self, Self::TooThin | Self::TooDear(_))
+    }
+}
+
 /// What a pair costs: its fees, and each leg's slippage at the size held.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cost {
@@ -314,8 +321,7 @@ pub(super) enum Total {
 impl Cost {
     pub fn total(&self) -> Total {
         let legs = [&self.long, &self.short];
-        let thin = |slip: &&Slip| matches!(slip, Slip::TooThin | Slip::TooDear(_));
-        if legs.iter().any(thin) {
+        if legs.iter().any(|slip| slip.is_thin()) {
             return Total::TooThin;
         }
         let fees = match (self.fees, self.fees.bps()) {
@@ -394,6 +400,9 @@ pub(super) struct Opportunity {
     pub gap_bps: Option<f64>,
     /// How many venues list the asset with usable funding.
     pub venues: usize,
+    /// The legs of the asset's better pairs that are too thin for the size,
+    /// for which it is this pair.
+    pub passed: Vec<Leg>,
 }
 
 impl Opportunity {
@@ -423,6 +432,8 @@ pub(super) struct Pair<'a> {
     pub after_fees: Option<f64>,
     pub paid: Paid,
     pub venues: usize,
+    /// The legs too thin for the size, for which it is not the best pair.
+    pub passed: Vec<Quote<'a>>,
 }
 
 impl Pair<'_> {
@@ -458,6 +469,7 @@ impl Ranked<'_> {
             paid: pair.paid,
             gap_bps: gap_bps(pair.long.mark, pair.short.mark),
             venues: pair.venues,
+            passed: pair.passed.iter().map(Quote::keep).collect(),
         }
     }
 }
@@ -547,6 +559,39 @@ pub(super) fn opportunities<'a>(quotes: &[Quote<'a>], terms: &Terms) -> Found<'a
     found
 }
 
+/// The best pair of `pair`'s asset among `quotes` once its legs that are too
+/// thin (`slips`, long and short) are left out too; none when no leg is, or
+/// no other pair's fees are known.
+pub(super) fn next_pair<'a>(
+    pair: &Pair<'a>,
+    slips: &[Slip; 2],
+    quotes: &[Quote<'a>],
+    terms: &Terms,
+) -> Option<Pair<'a>> {
+    let mut passed = pair.passed.clone();
+    let legs = [pair.long, pair.short].into_iter().zip(slips);
+    passed.extend(legs.filter(|(_, slip)| slip.is_thin()).map(|(leg, _)| leg));
+    if passed.len() == pair.passed.len() {
+        return None;
+    }
+    let out = |quote: &Quote<'_>| {
+        let same =
+            |leg: &Quote<'_>| (leg.exchange, leg.market_id) == (quote.exchange, quote.market_id);
+        passed.iter().any(same)
+    };
+    let left: Vec<Quote<'a>> = quotes
+        .iter()
+        .filter(|quote| asset_of(quote.base) == pair.asset && !out(quote))
+        .copied()
+        .collect();
+    let next = opportunities(&left, terms).pairs.pop()?;
+    next.after_fees.is_some().then_some(Pair {
+        venues: pair.venues,
+        passed,
+        ..next
+    })
+}
+
 /// `asset`'s best pair among `quotes` (all of that asset, on `venues`
 /// venues); none when `terms` leave every one out.
 fn best_pair<'a>(
@@ -608,6 +653,7 @@ fn pair_of<'a>(
         after_fees: fees.bps().map(|bps| spread - terms.a_year(bps)),
         paid: paid_by(long.paid, short.paid),
         venues,
+        passed: Vec::new(),
     }
 }
 

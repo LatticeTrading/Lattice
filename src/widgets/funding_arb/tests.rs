@@ -1711,6 +1711,156 @@ fn a_leg_that_loses_over_two_hundred_bps_to_its_book_is_too_thin() {
     assert_eq!(slip(150.0, 51.0), Slip::TooDear(201.0));
 }
 
+#[test]
+fn an_asset_whose_best_pair_is_too_thin_takes_its_next_ones() {
+    let now = 1_800_000_000_000.0;
+    // `ETH` pays the most on Bybit in USDT, then in USDC, USD and FDUSD.
+    let rates = |exchange: &str| match exchange {
+        "bybit" => vec![
+            ("USDT", "50"),
+            ("USDC", "40"),
+            ("USD", "30"),
+            ("FDUSD", "20"),
+        ],
+        _ => vec![("USDC", "0")],
+    };
+    let snaps: Vec<FeedSnap> = snaps(now - 5_000.0, None)
+        .into_iter()
+        .map(|snap| {
+            let markets: Vec<Value> = rates(&snap.scope.exchange)
+                .into_iter()
+                .map(|(quote, rate)| {
+                    let row = market_row(&snap.scope.exchange, "ETH", quote, "perp");
+                    stub_stats(row, json!(rate), HOUR, "2000", now - 5_000.0)
+                })
+                .collect();
+            let snapshot = serde_json::from_value(json!({
+                "timestamp": now,
+                "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+                "markets": markets,
+            }));
+            FeedSnap::new(snap.scope.clone(), Some(Rc::new(snapshot.unwrap())), None)
+        })
+        .collect();
+    let settings = FundingArbSettings::default().with_selected(Some("ETH"));
+    let board = |books: &Books| board_over(&snaps, now, &settings, &listed, books);
+    let bybit = |quote: &str| format!("bybit:perp:ETH{quote}");
+    // The first `thin` of Bybit's markets have a book nobody would trade in.
+    let books = |thin: &[&str]| {
+        let mut books = Books::default();
+        for quote in ["USDT", "USDC", "USD", "FDUSD"] {
+            let market = [Wanted {
+                exchange: "bybit".to_owned(),
+                market_id: bybit(quote),
+            }];
+            let target = [crate::data::ferris::RestTarget {
+                exchange: "bybit".to_owned(),
+                symbol: quote.to_owned(),
+                params: serde_json::Map::new(),
+            }];
+            let mut reply = stub_impact(["bybit"].into_iter(), now);
+            if thin.contains(&quote) {
+                reply["markets"][0]["buyBps"][2] = json!(900.0);
+            }
+            books.take_in(&market, &impact::read(&reply, &target).unwrap(), now, now);
+        }
+        books
+    };
+    let asked = |wanted: &[Wanted]| -> Vec<String> {
+        let ids = wanted.iter().map(|wanted| wanted.market_id.clone());
+        ids.filter(|id| id.starts_with("bybit")).collect()
+    };
+
+    let (found, wanted) = board(&books(&[]));
+    assert_eq!(found.rows[0].short.market_id, bybit("USDT"));
+    assert!(found.rows[0].passed.is_empty());
+    assert_eq!(asked(&wanted), [bybit("USDT")]);
+
+    // The next one is measured in its place, and the thin book stays wanted.
+    let (found, wanted) = board(&books(&["USDT"]));
+    let row = &found.rows[0];
+    assert_eq!(
+        (row.short.market_id.clone(), row.spread),
+        (bybit("USDC"), 40.0)
+    );
+    assert_eq!(found.selected.as_ref(), Some(row));
+    assert_eq!(asked(&wanted), [bybit("USDC"), bybit("USDT")]);
+    let hint = cost_hint(row, "$10k");
+    assert!(
+        hint.ends_with("Bybit ETH/USDT is too thin at $10k, so this is the next best pair"),
+        "{hint}"
+    );
+
+    // Two more are tried and no third, and then the last is what is shown.
+    let (found, wanted) = board(&books(&["USDT", "USDC"]));
+    assert_eq!(found.rows[0].short.market_id, bybit("USD"));
+    assert_eq!(asked(&wanted).len(), 3);
+    let (found, wanted) = board(&books(&["USDT", "USDC", "USD"]));
+    let row = &found.rows[0];
+    assert_eq!(row.short.market_id, bybit("USD"));
+    assert_eq!((row.cost.total(), row.net), (Total::TooThin, Net::Unknown));
+    assert_eq!((asked(&wanted).len(), found.rows.len()), (3, 1));
+    let hint = cost_hint(row, "$10k");
+    assert!(
+        hint.ends_with(
+            "Nor do the better pairs work: Bybit ETH/USDT and Bybit ETH/USDC are too thin at $10k"
+        ),
+        "{hint}"
+    );
+
+    // An exchange the pair is not on goes by its name.
+    let mut row = row.clone();
+    row.cost.short = slips(1.0);
+    row.passed.truncate(1);
+    row.passed[0].exchange = "kucoin".to_owned();
+    let hint = cost_hint(&row, "$10k");
+    assert!(
+        hint.ends_with("KuCoin is too thin at $10k, so this is the next best pair"),
+        "{hint}"
+    );
+}
+
+#[test]
+fn pairs_taken_in_place_of_thin_ones_have_no_more_books_read() {
+    let now = 1_800_000_000_000.0;
+    // Thirty assets, each three times on both exchanges.
+    let snaps: Vec<FeedSnap> = snaps(now - 5_000.0, None)
+        .into_iter()
+        .map(|snap| {
+            let exchange = &snap.scope.exchange;
+            let rate = |at: usize| if exchange == "bybit" { at + 10 } else { 0 };
+            let markets: Vec<Value> = (0..90)
+                .map(|at| {
+                    let quote = ["USDT", "USDC", "USD"][at % 3];
+                    let row = market_row(exchange, &format!("C{}", at / 3), quote, "perp");
+                    let rate = json!(rate(at).to_string());
+                    stub_stats(row, rate, HOUR, "1", now - 5_000.0)
+                })
+                .collect();
+            let snapshot = serde_json::from_value(json!({
+                "timestamp": now,
+                "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+                "markets": markets,
+            }));
+            FeedSnap::new(snap.scope.clone(), Some(Rc::new(snapshot.unwrap())), None)
+        })
+        .collect();
+    // Nothing fits in any book.
+    let settings = FundingArbSettings::default().with_size(LegSize::K50);
+    let mut books = Books::default();
+    for _ in 0..4 {
+        let (_, wanted) = board_over(&snaps, now, &settings, &listed, &books);
+        assert!(wanted.len() <= 2 * MEASURED, "{}", wanted.len());
+        let mut once = wanted.clone();
+        once.dedup();
+        assert_eq!(once, wanted);
+        books_of(&mut books, &wanted, now);
+    }
+    let (board, wanted) = board_over(&snaps, now, &settings, &listed, &books);
+    assert_eq!((board.rows.len(), wanted.len()), (30, 2 * MEASURED));
+    assert!(board.rows.iter().any(|row| !row.passed.is_empty()));
+}
+
 /// `exchange`'s reply about one market whose book it did not wait for.
 fn late_reply(exchange: &str) -> Value {
     json!({

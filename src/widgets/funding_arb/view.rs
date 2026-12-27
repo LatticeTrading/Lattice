@@ -30,7 +30,7 @@ use nsh_core::{LineHeight, prelude::*};
 use super::{
     calc::{Cost, Fee, Fees, Leg, Net, Opportunity, Slip, Total, Window},
     record::{DAYS, Record},
-    session::{Arb, Board, MAX_ROWS, MEASURED, Status},
+    session::{Arb, Board, MAX_ROWS, Status},
     settings::{ARRANGING, Column, FundingArbSettings, Side},
 };
 use crate::{
@@ -129,8 +129,8 @@ impl Column {
             Self::Spread => "The short leg's APR less the long leg's",
             Self::Cost => {
                 "Opening and closing both legs, in basis points of one: taker fees, and slippage \
-                 at the size in the settings. + is the fees alone: only the books of the best 25 \
-                 pairs are read. Too thin is a leg whose book the size does not fit in, or that \
+                 at the size in the settings. + is the fees alone: only the books of the \
+                 best pairs are read. Too thin is a leg whose book the size does not fit in, or that \
                  loses over 200 bps to it"
             }
             Self::Net => {
@@ -408,7 +408,7 @@ pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
             } else if matches!(cost.total(), Total::Slipping(_)) {
                 format!("Slippage: reading the order books for {size} a leg")
             } else {
-                format!("Slippage: not read (the best {MEASURED} pairs' books are)")
+                "Slippage: not read (only the best pairs' books are)".to_owned()
             }
         }
     };
@@ -422,10 +422,43 @@ pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
         Total::Unknown => "Without all of its cost there is no net".to_owned(),
     };
     let mut lines = vec![fees, slippage, total];
+    if let Some(passed) = passed_text(row, size) {
+        lines.push(passed);
+    }
     if cost.stale() {
         lines.push("An exchange is not answering: its book is an older one".to_owned());
     }
     lines.join("\n")
+}
+
+/// Which legs of the asset's better pairs were too thin for `size`, where it is
+/// not the best pair that is shown.
+fn passed_text(row: &Opportunity, size: &str) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for leg in &row.passed {
+        // An exchange that is in this pair too is so with another market.
+        let again = [&row.long, &row.short].map(|held| held.exchange == leg.exchange);
+        let name = if again.contains(&true) {
+            format!("{} {}", place_of(leg), leg.symbol)
+        } else {
+            place_of(leg)
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let are = if names.len() == 1 { "is" } else { "are" };
+    let last = names.pop()?;
+    let names = if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    };
+    Some(if row.cost.total() == Total::TooThin {
+        format!("Nor do the better pairs work: {names} {are} too thin at {size}")
+    } else {
+        format!("{names} {are} too thin at {size}, so this is the next best pair")
+    })
 }
 
 /// `+50.0`: a mark gap in basis points, signed, to one decimal.

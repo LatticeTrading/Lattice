@@ -33,7 +33,9 @@
 //!   while it is on its way), its net is the most the pair can pay (`≤`), and
 //!   it comes after those measured. A size that does not fit or loses over
 //!   200 bps to a leg's book, a fee nobody says or a book that could not be
-//!   read is no net, and is last.
+//!   read is no net, and is last. An asset whose best pair has a leg that
+//!   is too thin shows its best pair without that leg, and says so; it is too
+//!   thin itself only when two more pairs are.
 //! - Paid 7D and Paid 30D are what holding the pair really paid over those
 //!   days, before costs, in percent of one leg: the short leg's settled rates
 //!   added up less the long leg's. Today's rates seldom last, so this is what
