@@ -614,7 +614,7 @@ pub struct Funding {
     #[serde(default)]
     pub payment_interval_ms: Option<f64>,
     /// When the venue says it is next paid (Unix milliseconds). Several
-    /// venues say nothing (Hyperliquid, Extended, Lighter, Perpl), and
+    /// venues say nothing (Hyperliquid, Extended, Lighter), and
     /// anything that is no time reads as nothing: see
     /// [`Self::next_payment`].
     #[serde(default, deserialize_with = "lenient_time")]
@@ -731,7 +731,7 @@ pub struct OpenInterest {
 
 /// A market's last 24 hours as one ticker observation of its venue gives
 /// them. Each member is a number or null: a venue fills the ones it
-/// publishes (Hyperliquid and Perpl the open alone, Nado the percentage
+/// publishes (Hyperliquid the open alone, Nado the percentage
 /// alone, Bybit's options the high and low), and Ferris derives none.
 /// Decoded as [`Volume`] and [`OpenInterest`] are: a member that is
 /// neither a number nor null fails the snapshot.
@@ -764,7 +764,7 @@ impl PriceChange {
     /// How far the price is from where it was 24 hours ago, as a fraction
     /// (`0.05`: five percent up): the venue's own percentage, else, for a
     /// venue that publishes the day's opening price and no percentage
-    /// (Hyperliquid, Perpl), `mark` against that open, which is how
+    /// (Hyperliquid), `mark` against that open, which is how
     /// Hyperliquid's own site measures it. `None` when the venue gives
     /// neither, or no mark price to hold against the open.
     pub fn change(&self, mark: Option<f64>) -> Option<f64> {

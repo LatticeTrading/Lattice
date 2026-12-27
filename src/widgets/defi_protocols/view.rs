@@ -82,6 +82,7 @@ pub(super) fn protocols_view(
         table: session.table,
         standing,
         says: ["", "", "No protocols match."],
+        press: None,
     }
     .view(
         tab,

@@ -1,6 +1,7 @@
 //! Building blocks several widgets use: the market picker, exchange logos,
 //! market tags, a settings panel's market box, the compact number field,
-//! the picker a badge opens to pick what a widget shows
+//! what a press in a list acts on and how a market pressed is sent to a link
+//! color ([`sends`]), the picker a badge opens to pick what a widget shows
 //! ([`search_picker`]), one of a few things its settings pick between,
 //! with the settings row, the bar's select and the badge over a plot that
 //! pick it ([`choice`]), double clicks, wheel steps, the frames a view that
@@ -44,6 +45,7 @@ pub(crate) mod ferris_bench;
 pub(crate) mod figures;
 #[cfg(test)]
 pub(crate) mod gpu_bench;
+pub(crate) mod intervals;
 mod market_chooser;
 mod market_picker;
 mod market_tags;
@@ -52,6 +54,7 @@ pub(crate) mod orders;
 mod pen;
 pub(crate) mod plot;
 mod pointer_frames;
+mod pressing;
 pub(crate) mod request;
 pub(crate) mod search_picker;
 mod source_credit;
@@ -70,6 +73,7 @@ pub(crate) use self::{
     number_field::number_field,
     pen::{FONT, Pen, SMALL_FONT, width_of},
     pointer_frames::PointerFrames,
+    pressing::{Ground, aimed, pressable, sends},
     source_credit::{credit_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };

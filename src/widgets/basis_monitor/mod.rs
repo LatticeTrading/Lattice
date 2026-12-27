@@ -15,7 +15,7 @@
 //! - the countdown runs to the time the statistics give for the next
 //!   funding (`funding.nextPaymentTimestamp`: Bybit, Binance, Aster and
 //!   others publish one), while that time is still ahead. Several venues
-//!   publish none (Hyperliquid, Extended, Lighter, Perpl), and a figure
+//!   publish none (Hyperliquid, Extended, Lighter), and a figure
 //!   not refreshed since its payment names a time already past: the
 //!   countdown is then counted from how often the market pays
 //!   (`paymentIntervalMs`) on the schedule venues keep, payments falling
@@ -43,7 +43,9 @@
 //! switch per optional column) are saved in its tab record. The table edits
 //! the markets ([`view`]); the pane's gear opens the switches ([`panel`]).
 //!
-//! Linking: a market sent to the widget's link color is watched first.
+//! Linking: a market sent to the widget's link color is watched first. A press on a
+//! row's figures sends its market to the color; the market's own cell opens
+//! the picker.
 
 mod panel;
 mod session;
@@ -98,6 +100,6 @@ impl Widget for BasisMonitor {
     const LINKING: Option<Linking<BasisMonitorSettings>> = Some(Linking {
         link: BasisMonitorSettings::link,
         with_link: BasisMonitorSettings::with_link,
-        with_market: BasisMonitorSettings::with_linked_market,
+        with_market: Some(BasisMonitorSettings::with_linked_market),
     });
 }

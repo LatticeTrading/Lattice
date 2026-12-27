@@ -154,17 +154,17 @@ fn linking_takes_a_market_and_keeps_the_link() {
     layout::spawn(&mut workspace, WidgetKind::MarketData);
     assert_eq!(layout::link_counts(&workspace)[LinkColor::Blue.index()], 1);
     assert_eq!(
-        layout::link_market(&mut workspace, LinkColor::Red, &ether),
+        layout::link_market(&mut workspace, LinkColor::Red, &ether, None),
         0
     );
     assert_eq!(
-        layout::link_market(&mut workspace, LinkColor::Blue, &ether),
+        layout::link_market(&mut workspace, LinkColor::Blue, &ether, None),
         1
     );
     let code = layout::export_code(&workspace).unwrap();
     let imported = layout::import_code(&code).unwrap();
     assert_eq!(
-        layout::link_market(&mut workspace, LinkColor::Blue, &ether),
+        layout::link_market(&mut workspace, LinkColor::Blue, &ether, None),
         1
     );
     assert_eq!(layout::export_code(&imported).unwrap(), code);
@@ -885,7 +885,7 @@ fn Harness() -> impl IntoElement {
                     "send-ether",
                     Rc::new(|state| {
                         let ether = market("bybit", "ETH", "USDT", "perp");
-                        layout::link_market(state, LinkColor::Blue, &ether);
+                        layout::link_market(state, LinkColor::Blue, &ether, None);
                     }),
                 ))
                 .child(button("lower", Rc::new(|state| set_rows(state, 21))))

@@ -43,10 +43,10 @@
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
 //! pane header and its settings choose. A market sent to that color picks
-//! the row of its base asset. Pressing a row picks it and shows its two
-//! markets; sending them on to the widgets linked to the color is not done
-//! yet: a widget can save its own tab's settings and nothing else, so that
-//! needs the host to offer it ([`view`] has the one place it would go).
+//! the row of its base asset. Pressing a row picks it, shows its two
+//! markets and sends one of them to the color: the leg's whose cell was
+//! pressed, else the one to go long on. In the row picked a leg's cell sends
+//! that leg, and any other cell lets the row go.
 
 mod calc;
 mod panel;
@@ -99,6 +99,6 @@ impl Widget for FundingArb {
     const LINKING: Option<Linking<FundingArbSettings>> = Some(Linking {
         link: FundingArbSettings::link,
         with_link: FundingArbSettings::with_link,
-        with_market: FundingArbSettings::with_linked_market,
+        with_market: Some(FundingArbSettings::with_linked_market),
     });
 }

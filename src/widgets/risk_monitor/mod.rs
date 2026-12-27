@@ -44,9 +44,8 @@
 //! with no account the widget asks for one itself ([`view`]).
 //!
 //! Linking: a market sent to the widget's link color ([`crate::link`]) is
-//! its linked market, whose positions show first and marked. A widget
-//! cannot send a market to a color itself (only the Everything Bar's search
-//! does, [`crate::layout::link_market`]), so its rows send none.
+//! its linked market, whose positions show first and marked. A press on a
+//! position's market sends it to the color.
 //!
 //! It knows no exchange: what it shows is the portfolio's
 //! ([`crate::data::portfolio`]), and what every account widget shares is
@@ -97,6 +96,7 @@ impl Widget for RiskMonitor {
             services.portfolio.clone(),
             services.prices.clone(),
             Notifications::try_get(),
+            services.markets.finder(),
             settings,
         )
     }
@@ -113,6 +113,6 @@ impl Widget for RiskMonitor {
     const LINKING: Option<Linking<RiskMonitorSettings>> = Some(Linking {
         link: RiskMonitorSettings::link,
         with_link: RiskMonitorSettings::with_link,
-        with_market: RiskMonitorSettings::with_linked_market,
+        with_market: Some(RiskMonitorSettings::with_linked_market),
     });
 }

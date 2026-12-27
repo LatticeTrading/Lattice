@@ -38,9 +38,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle,
+            Ground, LogoStyle,
             access::{Voice, strip_when},
-            exchange_logo, market_name, tag_text,
+            exchange_logo, market_name, sends, tag_text,
         },
     },
 };
@@ -185,13 +185,7 @@ pub(super) fn missing(
         .filter(|(_, standing)| **standing == Some(Standing::Unavailable))
         .map(|(market, _)| short_name(market))
         .collect();
-    (!names.is_empty()).then(|| {
-        format!(
-            "No {} candles for {}.",
-            timeframe.as_str(),
-            names.join(", ")
-        )
-    })
+    (!names.is_empty()).then(|| format!("No {timeframe} candles for {}.", names.join(", ")))
 }
 
 /// How wide and how high a matrix of `count` markets is at its smallest.
@@ -359,13 +353,8 @@ fn readout(
     let note = move || {
         read.with(|read| read.as_ref().map(|read| read.note.clone()))
             .unwrap_or_else(|| {
-                saved.with(|settings| {
-                    format!(
-                        "{} · {} bars",
-                        settings.timeframe().as_str(),
-                        settings.bars()
-                    )
-                })
+                saved
+                    .with(|settings| format!("{} · {} bars", settings.timeframe(), settings.bars()))
             })
     };
     view()
@@ -473,24 +462,22 @@ fn table(
     let height = smallest(count).1;
     let keys: Rc<[MarketKey]> = keys.into();
     let names: Rc<[String]> = markets.iter().map(short_name).collect();
-    let titles = view()
-        .h(px(TITLE_HEIGHT))
-        .flex_none()
-        .w_full()
-        .flex_row()
-        .sticky()
-        .top(px(0.0))
-        .z_index(1)
-        .bg(theme::SURFACE)
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .child(corner(controls))
-        .children(
-            markets
-                .iter()
-                .enumerate()
-                .map(|(column, market)| title(market, column, column + 1 == count, focus)),
-        );
+    let titles =
+        view()
+            .h(px(TITLE_HEIGHT))
+            .flex_none()
+            .w_full()
+            .flex_row()
+            .sticky()
+            .top(px(0.0))
+            .z_index(1)
+            .bg(theme::SURFACE)
+            .border_b_1()
+            .border_color(theme::BORDER)
+            .child(corner(controls))
+            .children(markets.iter().enumerate().map(|(column, market)| {
+                title(market, column, column + 1 == count, focus, controls)
+            }));
     let rows = markets.iter().enumerate().map(|(row, market)| {
         let line = view()
             .flex_1()
@@ -563,8 +550,15 @@ fn corner(controls: &Controls) -> View {
 }
 
 /// A market's title over its column: its exchange's logo and what it is a
-/// market of. It lights up while the readout is of a cell of its column.
-fn title(market: &MarketSelection, column: usize, last: bool, focus: Focus) -> View {
+/// market of. It lights up while the readout is of a cell of its column. A
+/// press sends the market to the link color.
+fn title(
+    market: &MarketSelection,
+    column: usize,
+    last: bool,
+    focus: Focus,
+    controls: &Controls,
+) -> View {
     let name = market_name(market);
     let cell = header_cell()
         .flex_1()
@@ -590,11 +584,15 @@ fn title(market: &MarketSelection, column: usize, last: bool, focus: Focus) -> V
                 .font_weight(FontWeight::SEMIBOLD)
                 .letter_spacing(px(0.4)),
         );
-    if last {
+    let cell = if last {
         cell
     } else {
         cell.border_r_1().border_color(theme::BORDER)
-    }
+    };
+    let market = Rc::new(market.clone());
+    sends(cell, Ground::Bar, &controls.tab, move || {
+        Some(market.clone())
+    })
 }
 
 /// A market's cell at the side of its row: its exchange's logo, its pair

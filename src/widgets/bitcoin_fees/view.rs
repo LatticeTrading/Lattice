@@ -9,21 +9,25 @@
 //!   blocks it fills, the fees they pay, and what the next block collects;
 //! - the projected blocks, a row each under their titles, which scroll
 //!   sideways in a pane too narrow for them (hidden by a setting);
+//! - the blocks mined last, in a table alike, whose fees and transactions
+//!   stand under the projected ones' (hidden by another);
 //! - its strip: when the data is from, then the credit mempool.space is
 //!   given, which opens its site.
 //!
-//! The cells and the table scroll together in a pane too short for them.
+//! The cells and the tables scroll together in a pane too short for them.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
 use super::{
-    session::{BitcoinFeesSession, BlockRow, Board, LOADING, NO_BLOCKS, Tier, Waiting},
+    session::{
+        BitcoinFeesSession, BlockRow, Board, LOADING, MinedRow, NO_BLOCKS, NO_MINED, Tier, Waiting,
+    },
     settings::BitcoinFeesSettings,
 };
 use crate::{
-    shell::clock::Clock,
+    shell::clock::{self, Clock, ClockPrefs},
     theme, ui,
     widgets::{
         TabContext,
@@ -43,11 +47,66 @@ const RATE_SIZE: f32 = 16.0;
 const ROW_HEIGHT: f32 = 30.0;
 const TITLE_HEIGHT: f32 = 29.0;
 const CELL_PADDING: f32 = 8.0;
-/// The narrowest the fee range's column gets: the table scrolls sideways
-/// in a pane with less room.
-const RANGE_MIN: f32 = 130.0;
+/// The narrowest a table's flexible column gets (the fee range's, the
+/// pool's): the table scrolls sideways in a pane with less room.
+const FLEXIBLE_MIN: f32 = 130.0;
 
-/// A column of the blocks' table.
+/// The time a row is read at: the second it is, which only an age reads
+/// and so follows, and the clock the user set.
+#[derive(Clone, Copy)]
+struct Now {
+    seconds: Signal<i64>,
+    clock: Option<Clock>,
+}
+
+impl Now {
+    fn prefs(self) -> ClockPrefs {
+        self.clock.map(Clock::get).unwrap_or_default()
+    }
+}
+
+/// A column of one of the two tables of blocks.
+trait BlockColumn: Copy + PartialEq + 'static {
+    /// A row of its table.
+    type Row: 'static;
+
+    /// Every column, in order; the first names the block.
+    const ALL: &'static [Self];
+    /// What the test ids of its table's rows start with, after the
+    /// widget's; the table's own ends in an `s` more.
+    const NAME: &'static str;
+    /// What its table says of a reply without a block.
+    const NOTHING: &'static str;
+
+    /// The rows of its table.
+    fn rows(board: &Board) -> &[Self::Row];
+    fn title(self) -> &'static str;
+    fn hint(self) -> &'static str;
+    /// Its width; nothing for the flexible one, which takes what the
+    /// others leave.
+    fn fixed(self) -> Option<f32>;
+    /// Whether its cells are figures: set against its right edge.
+    fn numeric(self) -> bool;
+    /// Whether it is the figure a row is read for, in medium weight.
+    fn leads(self) -> bool;
+    /// What `row` reads in it.
+    fn read(self, row: &Self::Row, now: Now) -> String;
+    /// What `row`'s tooltip says.
+    fn row_hint(row: &Self::Row, now: Now) -> String;
+
+    /// Its width in a table `table` wide.
+    fn width(self, table: f32) -> f32 {
+        self.fixed()
+            .unwrap_or_else(|| (table - Self::taken()).max(FLEXIBLE_MIN))
+    }
+
+    /// What every column but the flexible one takes together.
+    fn taken() -> f32 {
+        Self::ALL.iter().filter_map(|column| column.fixed()).sum()
+    }
+}
+
+/// A column of the projected blocks' table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     Due,
@@ -58,8 +117,10 @@ enum Column {
     Size,
 }
 
-impl Column {
-    const ALL: [Self; 6] = [
+impl BlockColumn for Column {
+    type Row = BlockRow;
+
+    const ALL: &'static [Self] = &[
         Self::Due,
         Self::Median,
         Self::Range,
@@ -67,6 +128,12 @@ impl Column {
         Self::Transactions,
         Self::Size,
     ];
+    const NAME: &'static str = "block";
+    const NOTHING: &'static str = NO_BLOCKS;
+
+    fn rows(board: &Board) -> &[BlockRow] {
+        &board.blocks
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -90,25 +157,25 @@ impl Column {
         }
     }
 
-    /// Its width; the range's takes what the others leave of `table`.
-    fn width(self, table: f32) -> f32 {
+    fn fixed(self) -> Option<f32> {
         match self {
-            Self::Due => 64.0,
-            Self::Median => 76.0,
-            Self::Range => (table - Self::fixed()).max(RANGE_MIN),
-            Self::Fees => 104.0,
-            Self::Transactions => 64.0,
-            Self::Size => 88.0,
+            Self::Due | Self::Transactions => Some(64.0),
+            Self::Median => Some(76.0),
+            Self::Range => None,
+            Self::Fees => Some(104.0),
+            Self::Size => Some(88.0),
         }
     }
 
-    /// What every column but the range's takes together.
-    fn fixed() -> f32 {
-        64.0 + 76.0 + 104.0 + 64.0 + 88.0
+    fn numeric(self) -> bool {
+        self != Self::Due
     }
 
-    /// What `row` reads in it.
-    fn read(self, row: &BlockRow) -> String {
+    fn leads(self) -> bool {
+        self == Self::Median
+    }
+
+    fn read(self, row: &BlockRow, _: Now) -> String {
         match self {
             Self::Due => &row.due,
             Self::Median => &row.median,
@@ -118,6 +185,100 @@ impl Column {
             Self::Size => &row.size,
         }
         .clone()
+    }
+
+    fn row_hint(row: &BlockRow, _: Now) -> String {
+        row.hint.clone()
+    }
+}
+
+/// A column of the mined blocks' table. Its last three are as wide as the
+/// projected blocks', so that the fees and the transactions line up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MinedColumn {
+    Height,
+    Pool,
+    Median,
+    Fees,
+    Transactions,
+    Age,
+}
+
+impl BlockColumn for MinedColumn {
+    type Row = MinedRow;
+
+    const ALL: &'static [Self] = &[
+        Self::Height,
+        Self::Pool,
+        Self::Median,
+        Self::Fees,
+        Self::Transactions,
+        Self::Age,
+    ];
+    const NAME: &'static str = "mined-block";
+    const NOTHING: &'static str = NO_MINED;
+
+    fn rows(board: &Board) -> &[MinedRow] {
+        &board.mined
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Height => "Mined",
+            Self::Pool => "Pool",
+            Self::Median => "Median",
+            Self::Fees => "Fees",
+            Self::Transactions => "Txs",
+            Self::Age => "Age",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Height => "The mined block's height.",
+            Self::Pool => "The mining pool that found the block. A dash: mempool.space knows none.",
+            Self::Median => {
+                "The fee rate at the middle of the block, in sat/vB. A dash: the block is less \
+                 than half full, so its middle is empty."
+            }
+            Self::Fees => "The fees the block collected.",
+            Self::Transactions => "The transactions in the block.",
+            Self::Age => "How long ago the block was mined, by its miner's clock.",
+        }
+    }
+
+    fn fixed(self) -> Option<f32> {
+        match self {
+            Self::Height | Self::Transactions => Some(64.0),
+            Self::Pool => None,
+            Self::Median => Some(76.0),
+            Self::Fees => Some(104.0),
+            Self::Age => Some(88.0),
+        }
+    }
+
+    fn numeric(self) -> bool {
+        !matches!(self, Self::Height | Self::Pool)
+    }
+
+    fn leads(self) -> bool {
+        self == Self::Median
+    }
+
+    fn read(self, row: &MinedRow, now: Now) -> String {
+        match self {
+            Self::Height => &row.height,
+            Self::Pool => &row.pool,
+            Self::Median => &row.median,
+            Self::Fees => &row.fees,
+            Self::Transactions => &row.transactions,
+            Self::Age => return row.age(now.seconds.get()),
+        }
+        .clone()
+    }
+
+    fn row_hint(row: &MinedRow, now: Now) -> String {
+        row.hint(now.prefs())
     }
 }
 
@@ -136,16 +297,31 @@ pub(super) fn fees_view(
     tab: &TabContext<BitcoinFeesSettings>,
 ) -> View {
     let (fees, mempool) = (session.fees_standing, session.mempool_standing);
+    let mined = session.mined_standing;
     let (board, saved) = (session.board, tab.settings);
     let width = signal(0.0_f32);
+    let now = Now {
+        seconds: clock::ticking_seconds(),
+        clock: use_context::<Clock>(),
+    };
     let shown = computed(move || saved.with(BitcoinFeesSettings::blocks));
+    let mined_shown = computed(move || saved.with(BitcoinFeesSettings::mined));
     let content = view()
         .w_full()
         .flex_col()
         .child(rates(board, width))
         .child(waiting(board, width))
         .child(dynamic(move || {
-            shown.get().then(|| blocks(board, fees, width))
+            shown
+                .get()
+                .then(|| blocks::<Column>(board, fees, width, now, true))
+        }))
+        .child(dynamic(move || {
+            // The projected blocks' last row ends in a line already.
+            let line = !shown.get();
+            mined_shown
+                .get()
+                .then(|| blocks::<MinedColumn>(board, mined, width, now, line))
         }));
     let area = view()
         .flex_1()
@@ -168,7 +344,11 @@ pub(super) fn fees_view(
             access::warning(move || {
                 request::warnings(
                     &common::WORDS,
-                    &[(&fees.get(), "fee rates"), (&mempool.get(), "mempool")],
+                    &[
+                        (&fees.get(), "fee rates"),
+                        (&mempool.get(), "mempool"),
+                        (&mined.get(), "mined blocks"),
+                    ],
                 )
             })
             .test_id(&format!("{ID}-warning")),
@@ -241,11 +421,18 @@ fn waiting(board: Signal<Board>, width: Signal<f32>) -> AnyElement {
     })
 }
 
-/// The projected blocks: their titles over a row each, as wide as the
-/// pane, or as its columns need, which it then scrolls sideways to.
-fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) -> View {
-    let table = computed(move || width.get().max(Column::fixed() + RANGE_MIN));
-    let count = computed(move || board.with(|board| board.blocks.len()));
+/// A table of blocks: its titles over a row each, as wide as the pane, or
+/// as its columns need, which it then scrolls sideways to; under a `line`
+/// of its own unless what is over it ends in one.
+fn blocks<C: BlockColumn>(
+    board: Signal<Board>,
+    standing: Memo<Standing>,
+    width: Signal<f32>,
+    now: Now,
+    line: bool,
+) -> View {
+    let table = computed(move || width.get().max(C::taken() + FLEXIBLE_MIN));
+    let count = computed(move || board.with(|board| C::rows(board).len()));
     let titles = view()
         .h(px(TITLE_HEIGHT))
         .w_full()
@@ -254,16 +441,16 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
         .border_b_1()
         .border_color(theme::BORDER)
         .bg(theme::SURFACE)
-        .children(Column::ALL.into_iter().map(|column| title(column, table)));
+        .children(C::ALL.iter().map(|column| title(*column, table)));
     let rows = dynamic(move || {
         (0..count.get())
-            .map(|at| row(board, table, at))
+            .map(|at| row::<C>(board, table, now, at))
             .collect::<Vec<_>>()
     });
-    // The strips say what is loading or wrong; this, that nothing waits.
+    // The strips say what is loading or wrong; this, that there is none.
     let empty = move || {
         if standing.with(Standing::has_data) && count.get() == 0 {
-            NO_BLOCKS
+            C::NOTHING
         } else {
             ""
         }
@@ -277,25 +464,25 @@ fn blocks(board: Signal<Board>, standing: Memo<Standing>, width: Signal<f32>) ->
         .style_when(move || count.get() > 0, |s| s.hidden())
         .child(text(move || empty().to_owned()));
     let body = view()
-        .test_id(&format!("{ID}-blocks"))
+        .test_id(&format!("{ID}-{}s", C::NAME))
         .w(move || px(table.get()))
         .flex_col()
         .child(titles)
         .child(rows)
         .child(nothing);
+    let over = if line { 1.0 } else { 0.0 };
     view()
         .w_full()
         .flex_none()
         // The line over the table, its titles and a row a block (one for
         // none).
-        .h(move || px(1.0 + TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
-        .border_t_1()
+        .h(move || px(over + TITLE_HEIGHT + count.get().max(1) as f32 * ROW_HEIGHT))
+        .border_t(px(over))
         .border_color(theme::BORDER)
         .child(scroll().horizontal().size_full().child(body))
 }
-
 /// A column's title, as wide as its cells.
-fn title(column: Column, table: Memo<f32>) -> View {
+fn title<C: BlockColumn>(column: C, table: Memo<f32>) -> View {
     let cell = view()
         .h_full()
         .w(move || px(column.width(table.get())))
@@ -312,22 +499,21 @@ fn title(column: Column, table: Memo<f32>) -> View {
                 .font_weight(FontWeight::SEMIBOLD)
                 .letter_spacing(px(0.4)),
         );
-    if column == Column::Due {
-        cell
-    } else {
+    if column.numeric() {
         cell.justify_end()
+    } else {
+        cell
     }
 }
 
 /// The row of the block at `at`: a cell a column.
-fn row(board: Signal<Board>, table: Memo<f32>, at: usize) -> View {
-    let cells = Column::ALL.into_iter().map(|column| {
+fn row<C: BlockColumn>(board: Signal<Board>, table: Memo<f32>, now: Now, at: usize) -> View {
+    let cells = C::ALL.iter().map(|&column| {
         let cell = text(move || {
             board.with(|board| {
-                board
-                    .blocks
+                C::rows(board)
                     .get(at)
-                    .map(|row| column.read(row))
+                    .map(|row| column.read(row, now))
                     .unwrap_or_default()
             })
         })
@@ -339,14 +525,21 @@ fn row(board: Signal<Board>, table: Memo<f32>, at: usize) -> View {
         // A cell is as tall as its row.
         .inline_style(ui::middle())
         .tabular_nums();
-        match column {
-            Column::Due => cell.text_color(theme::TEXT_MUTED),
-            Column::Median => cell.text_right().font_weight(FontWeight::MEDIUM),
-            _ => cell.text_right(),
+        let cell = if column.numeric() {
+            cell.text_right()
+        } else {
+            cell
+        };
+        if column == C::ALL[0] {
+            cell.text_color(theme::TEXT_MUTED)
+        } else if column.leads() {
+            cell.font_weight(FontWeight::MEDIUM)
+        } else {
+            cell
         }
     });
     view()
-        .test_id(&format!("{ID}-block-{at}"))
+        .test_id(&format!("{ID}-{}-{at}", C::NAME))
         .h(px(ROW_HEIGHT))
         .w_full()
         .flex_none()
@@ -356,10 +549,9 @@ fn row(board: Signal<Board>, table: Memo<f32>, at: usize) -> View {
         .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
         .tooltip(ui::hint(move || {
             board.with(|board| {
-                board
-                    .blocks
+                C::rows(board)
                     .get(at)
-                    .map(|row| row.hint.clone())
+                    .map(|row| C::row_hint(row, now))
                     .unwrap_or_default()
             })
         }))

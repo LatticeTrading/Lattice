@@ -22,7 +22,8 @@
 //! opens for the active tab. A widget that can be linked ([`crate::link`])
 //! also gets a link button in its pane's header, beside the gear, which
 //! links it to a color; [`link_market`] shows a market on the widgets
-//! linked to one. Which widget a tab shows is the widgets'
+//! linked to one, for the Everything Bar's search and for a widget that
+//! sends a market to its own color. Which widget a tab shows is the widgets'
 //! business ([`widgets::view`]); layout names none. A pane's `+` opens the app's widget picker
 //! ([`Picker`]) for that pane, which adds a tab of the widget picked. A tab
 //! dragged goes to another place among its pane's tabs, or into another pane
@@ -182,23 +183,25 @@ pub(crate) fn set_link(
         .any(|page| page.grid.set_link(widget, color))
 }
 
-/// Shows `market` on every widget linked to `color`, on every page: what
-/// a pick in the Everything Bar's search does while the bar has that color
-/// ([`crate::link`]). The market goes into each widget's saved settings.
-/// How many widgets that is.
+/// Shows `market` on every widget linked to `color` that takes one, on
+/// every page: what a pick in the Everything Bar's search does while the
+/// bar has that color, and what a widget does with a market pressed in it,
+/// `except` being the widget itself ([`crate::link`]). The market goes into
+/// each widget's saved settings. How many widgets that is.
 pub(crate) fn link_market(
     workspace: &mut StoredWorkspace,
     color: LinkColor,
     market: &MarketSelection,
+    except: Option<WidgetId>,
 ) -> usize {
     let mut sent = HashSet::new();
     for page in &mut workspace.pages {
-        page.grid.link_market(color, market, &mut sent);
+        page.grid.link_market(color, market, except, &mut sent);
     }
     sent.len()
 }
 
-/// How many widgets are linked to each color, on every page, in
+/// How many widgets take the markets sent to each color, on every page, in
 /// [`LinkColor::ALL`]'s order.
 pub(crate) fn link_counts(workspace: &StoredWorkspace) -> [usize; 5] {
     let mut links = HashMap::new();
@@ -966,8 +969,9 @@ fn tab_content(
 }
 
 /// What `tab`'s widget gets from it: its saved settings, a way to save
-/// new ones (every breakpoint's copy of the tab, then the workspace), and
-/// its pane's settings panel.
+/// new ones (every breakpoint's copy of the tab, then the workspace), a way
+/// to send a market to the other widgets of its color, and its pane's
+/// settings panel.
 fn tab_handle(
     tab: ReadSignal<Tab>,
     kind: WidgetKind,
@@ -1000,6 +1004,22 @@ fn tab_handle(
                         persist(state);
                     }
                 });
+            }
+        }),
+        send: Rc::new(move |market: &MarketSelection| {
+            let color = tab.with_untracked(|tab| match &tab.settings {
+                TabWidget::Known(settings) => settings.link().flatten(),
+                TabWidget::Unknown { .. } => None,
+            });
+            let Some(color) = color else {
+                return;
+            };
+            let mut next = workspace.get_untracked();
+            if link_market(&mut next, color, market, Some(widget)) > 0
+                && workspace.with_untracked(|state| *state != next)
+            {
+                persist(&next);
+                workspace.set(next);
             }
         }),
         panel,

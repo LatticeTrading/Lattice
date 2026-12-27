@@ -14,13 +14,17 @@
 //! which the server can still refuse: that something is not supported is
 //! for this run's document to say ([`Ferris::refuses`]).
 
-use std::{collections::BTreeMap, rc::Rc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    time::Duration,
+};
 
 use nsh_core::prelude::timer;
-use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
-use super::{Channel, Ferris, Operation};
+use super::{Channel, Ferris, Operation, Timeframe};
 use crate::data::net::{ApiError, Kept, QuerySpec, Subject, Watch};
 
 /// How long the other requests that waited for the document let a chart's
@@ -121,6 +125,23 @@ pub struct Feature {
     /// How a realtime channel's updates can be asked for (`orderbook`).
     #[serde(default)]
     pub update_modes: Vec<UpdateMode>,
+    /// The bar lengths candles come in, by product; `None` where the server
+    /// does not say ([`Self::timeframes`]).
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    timeframes: Option<HashMap<Product, Vec<String>>>,
+}
+
+/// A member that is `None` where it cannot be read, rather than its whole
+/// feature.
+fn readable<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// How a realtime channel's updates come.
@@ -180,6 +201,19 @@ pub enum Availability {
 }
 
 impl Feature {
+    /// The bar lengths `product`'s candles come in, those this client can
+    /// read; `None` where the server does not say (an older one).
+    pub fn timeframes(&self, product: Product) -> Option<Vec<Timeframe>> {
+        let listed = self.timeframes.as_ref()?.get(&product);
+        let names = listed.map_or(&[][..], Vec::as_slice);
+        Some(
+            names
+                .iter()
+                .filter_map(|name| Timeframe::parse(name))
+                .collect(),
+        )
+    }
+
     /// Its availability, for `product` when given.
     pub fn availability(&self, product: Option<Product>) -> Availability {
         match self.state {
@@ -240,6 +274,20 @@ impl Capabilities {
             .map_or(Availability::Unknown, |feature| {
                 feature.availability(product)
             })
+    }
+
+    /// Whether live candles of `product` can be had on `exchange`: it streams
+    /// them, or trades, which candles are made of ([`Ferris::candles`]).
+    fn live_candles(&self, exchange: &str, product: Product) -> Availability {
+        match self.realtime(exchange, Channel::Ohlcv, Some(product)) {
+            Availability::Unsupported
+                if self.realtime(exchange, Channel::Trades, Some(product))
+                    == Availability::Supported =>
+            {
+                Availability::Supported
+            }
+            streamed => streamed,
+        }
     }
 
     /// Where `exchange`'s liquidations are read from (for markets of
@@ -307,6 +355,15 @@ pub struct Requirement {
 }
 
 impl Requirement {
+    /// Candles as [`Ferris::candles`] gives them: their history, and live
+    /// ones, streamed or made of streamed trades.
+    pub fn candles() -> Self {
+        Self {
+            snapshot: Some(Operation::FetchOhlcv),
+            realtime: Some(Channel::Ohlcv),
+        }
+    }
+
     /// Realtime `channel` only.
     pub fn realtime(channel: Channel) -> Self {
         Self {
@@ -336,9 +393,11 @@ impl Requirement {
         let snapshot = self.snapshot.map_or(Availability::Supported, |operation| {
             capabilities.snapshot(exchange, operation, Some(product))
         });
-        let realtime = self.realtime.map_or(Availability::Supported, |channel| {
-            capabilities.realtime(exchange, channel, Some(product))
-        });
+        let realtime = match self.realtime {
+            None => Availability::Supported,
+            Some(Channel::Ohlcv) => capabilities.live_candles(exchange, product),
+            Some(channel) => capabilities.realtime(exchange, channel, Some(product)),
+        };
         match (snapshot, realtime) {
             (Availability::Unsupported, _) | (_, Availability::Unsupported) => {
                 Availability::Unsupported
@@ -349,6 +408,9 @@ impl Requirement {
     }
 }
 
+/// The key the capabilities are asked for by.
+pub(super) const CAPABILITIES: &str = "ferris:capabilities";
+
 /// How often capabilities are refetched while something watches them.
 const REFRESH: Duration = Duration::from_secs(5 * 60);
 
@@ -357,7 +419,7 @@ impl Ferris {
     /// minutes while watched.
     pub fn capabilities_query(&self) -> QuerySpec<Capabilities> {
         let (http, books) = (self.http.clone(), self.books.clone());
-        QuerySpec::new("ferris:capabilities", move || {
+        QuerySpec::new(CAPABILITIES, move || {
             let (http, books) = (http.clone(), books.clone());
             async move {
                 let capabilities = http.get::<Capabilities>("/v1/capabilities").await?;
@@ -441,8 +503,11 @@ mod tests {
                         "state": "partial", "marketScope": "allMarkets",
                         "mode": "polling", "pollIntervalMs": 500,
                         "updateModes": ["snapshot", "delta", "someday"],
+                        "timeframes": { "perp": ["1m", "1M", "a while"], "warrant": [] },
                     },
-                    "news": { "state": "notApplicable", "mode": "pigeon" },
+                    "news": {
+                        "state": "notApplicable", "mode": "pigeon", "timeframes": ["1m"],
+                    },
                 },
             },
             "marketStats": { "fields": { "perp": ["funding"] }, "pollIntervalMs": 15_000 },
@@ -456,5 +521,43 @@ mod tests {
         // What it says is told from what it does not.
         let bybit = &document.exchanges[0].features;
         assert_eq!((bybit.snapshot.len(), bybit.realtime.len()), (2, 2));
+        // The bar lengths it can read, none of a product it leaves out, and
+        // nothing said where there is no such list.
+        let listed = |name: &str, product| bybit.realtime[name].timeframes(product);
+        let month = Timeframe::parse("1M").expect("a month");
+        assert_eq!(
+            listed("trades", Product::Perp),
+            Some(vec![Timeframe::M1, month])
+        );
+        assert_eq!(listed("trades", Product::Spot), Some(Vec::new()));
+        assert_eq!(listed("news", Product::Perp), None);
+    }
+
+    #[test]
+    fn live_candles_can_be_had_where_trades_stream() {
+        let every = json!({ "state": "supported", "supportedProducts": ["perp"] });
+        let none = json!({ "state": "unsupported" });
+        let exchange = |name: &str, ohlcv: &Value, trades: &Value| {
+            json!({ "exchange": name, "features": {
+                "fetchOhlcv": every, "realtime": { "ohlcv": ohlcv, "trades": trades },
+            } })
+        };
+        let document: Capabilities = serde_json::from_value(json!({ "exchanges": [
+            exchange("lighterxyz", &none, &every),
+            exchange("nado", &none, &none),
+            exchange("bybit", &every, &every),
+        ] }))
+        .unwrap();
+        let candles = |exchange: &str| {
+            Requirement::candles().availability(&document, exchange, Product::Perp)
+        };
+        assert_eq!(candles("lighterxyz"), Availability::Supported);
+        assert_eq!(candles("nado"), Availability::Unsupported);
+        assert_eq!(candles("bybit"), Availability::Supported);
+        // It still streams no candles of its own.
+        assert_eq!(
+            document.realtime("lighterxyz", Channel::Ohlcv, None),
+            Availability::Unsupported
+        );
     }
 }

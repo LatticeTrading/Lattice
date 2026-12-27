@@ -76,6 +76,11 @@
 //! gear opens them, and so does the accounts' strip; with no account the
 //! widget asks for one itself ([`view`]).
 //!
+//! Linking: a press on a row's market sends it to the link color, found
+//! among the markets the app's directory lists by what its exchange calls it
+//! ([`Finder`](crate::data::markets::Finder)); one it cannot tell for sure is
+//! no button.
+//!
 //! It knows no exchange: what it shows is the portfolio's
 //! ([`crate::data::portfolio`]), what it sends is trading's
 //! ([`crate::data::trading`]), and what every account widget shares is in
@@ -97,7 +102,7 @@ use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
     notify::Notifications,
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Positions, as the registry lists it.
@@ -123,6 +128,7 @@ impl Widget for Positions {
             services.portfolio.clone(),
             services.prices.clone(),
             services.trading.clone(),
+            services.markets.finder(),
             Notifications::try_get(),
             settings,
         )
@@ -139,4 +145,11 @@ impl Widget for Positions {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<PositionsSettings>> = Some(Linking {
+        link: PositionsSettings::link,
+        with_link: PositionsSettings::with_link,
+        with_market: None,
+    });
 }

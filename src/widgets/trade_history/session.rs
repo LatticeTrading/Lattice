@@ -10,6 +10,7 @@ use super::settings::TradeHistorySettings;
 use crate::{
     data::{
         Portfolio, SessionScope,
+        markets::Finder,
         portfolio::{Fill, Fills, TradeSide},
     },
     format,
@@ -192,6 +193,8 @@ pub(super) fn rows_of_all(parts: &[(Option<Rc<Mark>>, &Fills)]) -> Vec<Row> {
 pub(crate) struct TradeHistorySession {
     /// The exchanges that report accounts, which its account's rows list.
     pub(super) portfolio: Portfolio,
+    /// Finds the market of a row, to send it to the link color.
+    pub(super) finder: Finder,
     /// The trades of each account the settings name, and where they stand
     /// as one.
     pub(super) reports: Reports<Fills>,
@@ -206,6 +209,7 @@ impl TradeHistorySession {
     pub(super) fn new(
         scope: SessionScope,
         portfolio: Portfolio,
+        finder: Finder,
         settings: Signal<TradeHistorySettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -246,6 +250,7 @@ impl TradeHistorySession {
         }
         Self {
             portfolio,
+            finder,
             reports,
             rows,
             totals,

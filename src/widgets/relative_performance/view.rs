@@ -279,12 +279,11 @@ fn header(
     let size = session.plot.size;
     let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
-    let made_of =
-        text(move || saved.with(|settings| format!("{} candles", settings.timeframe().as_str())))
-            .flex_none()
-            .number_of_lines(1)
-            .text_color(theme::TEXT_FAINT)
-            .test_id(&format!("{ID}-timeframe"));
+    let made_of = text(move || saved.with(|settings| format!("{} candles", settings.timeframe())))
+        .flex_none()
+        .number_of_lines(1)
+        .text_color(theme::TEXT_FAINT)
+        .test_id(&format!("{ID}-timeframe"));
     let (full, open) = (controls.clone(), controls.clone());
     let add = chip("+ Market", || false)
         .label("Add market to compare")

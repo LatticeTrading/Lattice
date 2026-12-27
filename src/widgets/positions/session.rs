@@ -30,6 +30,7 @@ use super::{
 use crate::{
     data::{
         Portfolio, Prices, SessionScope, Trading,
+        markets::Finder,
         net::{TaskSet, Watch, deadline},
         portfolio::{Account, Direction, MarginAccount, Position},
         prices::{PriceFeed, PriceKind},
@@ -595,6 +596,8 @@ pub(super) enum Take {
 pub(crate) struct PositionsSession {
     /// The exchanges that report accounts, which its account's rows list.
     pub(super) portfolio: Portfolio,
+    /// Finds the market of a row, to send it to the link color.
+    pub(super) finder: Finder,
     /// What closes a position: orders for the connected wallet's account.
     trading: Trading,
     /// The margin report of each account the settings name, and where
@@ -639,6 +642,7 @@ impl PositionsSession {
         portfolio: Portfolio,
         prices: Prices,
         trading: Trading,
+        finder: Finder,
         center: Option<Notifications>,
         settings: Signal<PositionsSettings>,
     ) -> Self {
@@ -933,6 +937,7 @@ impl PositionsSession {
 
         Self {
             portfolio,
+            finder,
             trading,
             reports,
             beyond,

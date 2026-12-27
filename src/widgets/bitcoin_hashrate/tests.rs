@@ -5,12 +5,17 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{EMPTY, EpochBoard, EpochFigure, LOADING, UNAVAILABLE, span},
+    session::{
+        DayFigure, EMPTY, EpochBoard, EpochFigure, LOADING, REVENUE_LOADING, REVENUE_UNAVAILABLE,
+        UNAVAILABLE, day_cells, span,
+    },
     settings::{BitcoinHashrateSettings, Measure},
     view,
 };
 use crate::{
-    data::ferris::bitcoin::{Epoch, Hashrate, Period},
+    data::ferris::bitcoin::{
+        DayRewards, Epoch, Hashrate, MiningHistory, MiningSeries, Overview, Period, Revenue,
+    },
     format,
     shell::clock::ClockPrefs,
     widgets::{
@@ -21,7 +26,7 @@ use crate::{
                 testing::{self, HASHRATE_STEP, LATEST_HASHRATE, Mood, hashrate_days},
             },
             choice::Choice,
-            ferris_bench::{asked, asked_times, reads, start, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, start_manual, tabbed, workspace_of},
             figures::{NONE, Sign},
         },
     },
@@ -36,7 +41,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.period(), defaults.measure()),
         (Period::Y1, Measure::Hashrate)
     );
-    assert!(defaults.epoch() && defaults.grid());
+    assert!(defaults.figures() && defaults.grid());
     let written = json!({
         "period": "1y", "measure": "hashrate", "showEpoch": true, "showGrid": true,
     });
@@ -51,7 +56,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (settings.period(), settings.measure()),
         (Period::All, Measure::Difficulty)
     );
-    assert!(!settings.epoch() && !settings.grid());
+    assert!(!settings.figures() && !settings.grid());
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
     // Back at its default a choice is not saved.
     assert_eq!(
@@ -59,7 +64,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
             settings
                 .with_period(Period::Y1)
                 .with_measure(Measure::Hashrate)
-                .with_epoch(true)
+                .with_figures(true)
                 .with_grid(true)
         )
         .unwrap(),
@@ -109,9 +114,12 @@ fn hashrate() -> Hashrate {
 #[test]
 fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     let hashrate = hashrate();
+    let plotted = |measure: Measure, hashrate: &Hashrate| {
+        measure.bars(&MiningHistory::Hashrate(hashrate.clone()))
+    };
 
     // The hashrate: a bar a day.
-    let bars = Measure::Hashrate.bars(&hashrate);
+    let bars = plotted(Measure::Hashrate, &hashrate);
     assert_eq!(bars.len(), 10);
     assert_eq!((bars[0].time, bars[0].close), (0.0, 8.0e20));
     let readout = Readout::of(Measure::Hashrate, &bars);
@@ -126,8 +134,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 
     // The difficulty: each day at what the last retarget before it set,
     // the days before the first at what that one moved it from.
-    let steps: Vec<f64> = Measure::Difficulty
-        .bars(&hashrate)
+    let steps: Vec<f64> = plotted(Measure::Difficulty, &hashrate)
         .iter()
         .map(|bar| bar.close)
         .collect();
@@ -135,7 +142,10 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
     assert!(steps[..4].iter().all(|step| (step - 1.2e14).abs() < 1.0));
     assert!(steps[4..8].iter().all(|step| *step == 1.5e14));
     assert!(steps[8..].iter().all(|step| *step == 1.35e14));
-    let readout = Readout::of(Measure::Difficulty, &Measure::Difficulty.bars(&hashrate));
+    let readout = Readout::of(
+        Measure::Difficulty,
+        &plotted(Measure::Difficulty, &hashrate),
+    );
     assert_eq!(
         (
             readout.value.as_str(),
@@ -150,7 +160,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         retargets: Vec::new(),
         ..hashrate.clone()
     };
-    let bars = Measure::Difficulty.bars(&flat);
+    let bars = plotted(Measure::Difficulty, &flat);
     assert!(bars.iter().all(|bar| bar.close == 134_676_186_573_113.9));
     let readout = Readout::of(Measure::Difficulty, &bars);
     assert_eq!(
@@ -166,7 +176,7 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
         current_difficulty: None,
         ..flat
     };
-    assert!(Measure::Difficulty.bars(&unknown).is_empty());
+    assert!(plotted(Measure::Difficulty, &unknown).is_empty());
     let nothing = Readout::of(Measure::Hashrate, &[]);
     assert_eq!(
         (
@@ -179,16 +189,96 @@ fn a_measure_plots_a_point_a_day_and_reads_how_far_it_moved() {
 
     // What the strip says of it.
     assert_eq!(
-        view::summary(&hashrate, ClockPrefs::default()),
+        view::summary(&MiningHistory::Hashrate(hashrate), ClockPrefs::default()),
         "921.8 EH/s · difficulty 134.7T · as of Dec 20 09:32"
     );
     assert_eq!(
         view::summary(
-            &Hashrate::read(&json!({ "hashrates": [] })).unwrap(),
+            &MiningHistory::Hashrate(Hashrate::read(&json!({ "hashrates": [] })).unwrap()),
             ClockPrefs::default()
         ),
         ""
     );
+}
+
+#[test]
+fn what_miners_earn_plots_in_bitcoin_a_block_and_a_share_moves_in_points() {
+    let revenue = MiningHistory::Revenue(
+        Revenue::read(&testing::answered("blocks/revenue", "1y").unwrap()).unwrap(),
+    );
+    let read = |measure: Measure| {
+        let bars = measure.bars(&revenue);
+        assert_eq!(bars.len(), 365);
+        let readout = Readout::of(measure, &bars);
+        (readout.value, readout.change, readout.sign)
+    };
+    let said = |value: &str, change: &str| (value.to_owned(), change.to_owned(), Sign::Down);
+    assert_eq!(read(Measure::Revenue), said("3.138 BTC a block", "-0.24%"));
+    assert_eq!(read(Measure::Fees), said("0.0125 BTC a block", "-37.50%"));
+    // From 0.64% of the reward to 0.40%: 0.24 points, not a third of it.
+    assert_eq!(read(Measure::FeeShare), said("0.40%", "-0.24 pts"));
+    assert_eq!(
+        view::summary(&revenue, ClockPrefs::default()),
+        "~50 blocks a point · as of Dec 20 09:32"
+    );
+
+    // A measure plots nothing of the other's reply, which it is given until
+    // its own comes.
+    assert!(Measure::Hashrate.bars(&revenue).is_empty());
+    assert!(
+        Measure::Fees
+            .bars(&MiningHistory::Hashrate(hashrate()))
+            .is_empty()
+    );
+    // A share that began at nothing moved all the same; one point did not.
+    let shares = |percents: &[f64]| {
+        let points: Vec<_> = percents
+            .iter()
+            .enumerate()
+            .map(|(day, percent)| json!({ "timestamp": day as f64 * DAY, "feeSharePercent": percent }))
+            .collect();
+        let history = MiningHistory::Revenue(Revenue::read(&json!({ "points": points })).unwrap());
+        Readout::of(Measure::FeeShare, &Measure::FeeShare.bars(&history)).change
+    };
+    assert_eq!(shares(&[0.0, 1.5]), "+1.50 pts");
+    assert_eq!(shares(&[1.5]), NONE);
+}
+
+#[test]
+fn the_day_reads_what_miners_earned_and_what_a_hashrate_did() {
+    let rewards = DayRewards::read(&testing::answered("mining/rewards", "").unwrap()).unwrap();
+    let now = Overview::read(&testing::answered("overview", "").unwrap()).unwrap();
+    let texts = |rewards: Option<&DayRewards>, now: Option<&Overview>| -> Vec<String> {
+        day_cells(rewards, now)
+            .into_iter()
+            .map(|cell| cell.text)
+            .collect()
+    };
+    // 451.69 BTC over 870.2 EH/s.
+    assert_eq!(
+        texts(Some(&rewards), Some(&now)),
+        ["451.69 BTC", "0.37%", "0.0117 BTC", "0.5191 BTC"]
+    );
+    assert_eq!(day_cells(Some(&rewards), None)[0].note, "144 blocks");
+    // Without one of its two figures, what a hashrate earned is not known.
+    assert_eq!(
+        texts(Some(&rewards), None),
+        ["451.69 BTC", "0.37%", "0.0117 BTC", NONE]
+    );
+    assert_eq!(texts(None, Some(&now)), [NONE; 4]);
+    assert_eq!(texts(None, None).len(), DayFigure::ALL.len());
+}
+
+#[test]
+fn only_the_plotted_measures_figures_show() {
+    let settings = BitcoinHashrateSettings::default();
+    let shown = |settings: &BitcoinHashrateSettings| {
+        [MiningSeries::Hashrate, MiningSeries::Revenue].map(|series| settings.figures_of(series))
+    };
+    assert_eq!(shown(&settings), [true, false]);
+    let fees = settings.with_measure(Measure::Fees);
+    assert_eq!(shown(&fees), [false, true]);
+    assert_eq!(shown(&fees.with_figures(false)), [false, false]);
 }
 
 #[test]
@@ -279,6 +369,15 @@ fn Plain() -> impl IntoElement {
 #[component]
 fn Twice() -> impl IntoElement {
     tabbed(WidgetKind::BitcoinHashrate, WidgetKind::BitcoinHashrate)
+}
+
+/// One saved charting what miners earn.
+#[component]
+fn Earning() -> impl IntoElement {
+    workspace_of(
+        WidgetKind::BitcoinHashrate,
+        Some(json!({ "measure": "revenue" })),
+    )
 }
 
 /// How far the stubbed hashrate rose over `period`, as the widget writes
@@ -388,11 +487,11 @@ fn the_plot_shows_the_hashrate_and_the_epoch_under_way() {
     // The settings panel hides the epoch.
     app.press("Widget settings").unwrap();
     app.wait_for("id:bitcoin-hashrate-settings").unwrap();
-    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+    app.press("id:bitcoin-hashrate-settings >> label:Show Figures")
         .unwrap();
     app.wait_for_gone("id:bitcoin-hashrate-epoch", WAIT)
         .unwrap();
-    app.press("label:Close Bitcoin Hashrate settings").unwrap();
+    app.press("label:Close Bitcoin Mining settings").unwrap();
     app.wait_for_gone("id:bitcoin-hashrate-settings", WAIT)
         .unwrap();
 
@@ -473,7 +572,7 @@ fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
     // said.
     app.press("Widget settings").unwrap();
     app.wait_for("id:bitcoin-hashrate-settings").unwrap();
-    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+    app.press("id:bitcoin-hashrate-settings >> label:Show Figures")
         .unwrap();
     app.wait_until("the epoch's failure to be said", WAIT, |screen| {
         screen
@@ -485,7 +584,7 @@ fn a_hidden_epoch_is_neither_asked_for_nor_warned_of() {
     assert_eq!(asked_times(&network, EPOCH), 1);
 
     // Hidden again, it is let go and no longer warned of.
-    app.press("id:bitcoin-hashrate-settings >> label:Difficulty Epoch")
+    app.press("id:bitcoin-hashrate-settings >> label:Show Figures")
         .unwrap();
     app.wait_until("the epoch's warning to go", WAIT, |screen| {
         !screen
@@ -512,4 +611,116 @@ fn a_hidden_widget_draws_what_came_once_revealed() {
         .unwrap();
     app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
         .unwrap();
+}
+
+#[test]
+fn miner_revenue_is_plotted_without_asking_for_the_hashrate() {
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Earning>(),
+        testing::routes(Mood::Well),
+    );
+    app.wait_for("id:bitcoin-hashrate-value >> text:3.138 BTC a block")
+        .unwrap();
+    assert!(reads(&app, "bitcoin-hashrate-measure", "Miner Revenue"));
+    app.wait_for("id:bitcoin-hashrate-day-per-hashrate-value >> text:0.5191 BTC")
+        .unwrap();
+    assert!(reads(
+        &app,
+        "bitcoin-hashrate-day-revenue-value",
+        "451.69 BTC"
+    ));
+    assert!(reads(&app, "bitcoin-hashrate-day-revenue", "144 blocks"));
+    assert!(!app.screen().matches("id:bitcoin-hashrate-epoch").unwrap());
+    assert!(!app.shows(REVENUE_LOADING));
+
+    // Neither the hashrate nor its epoch was asked for.
+    let mut requests = asked(&network);
+    requests.sort();
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/blocks/revenue?period=1y",
+            "/v1/bitcoin/mining/rewards",
+            "/v1/bitcoin/overview",
+        ]
+    );
+
+    // The fees and their share are read off the same reply.
+    for (measure, value) in [("fees", "0.0125 BTC a block"), ("feeShare", "0.40%")] {
+        app.press("id:bitcoin-hashrate-measure").unwrap();
+        app.wait_for("id:bitcoin-hashrate-measure-menu").unwrap();
+        app.press(&format!("id:bitcoin-hashrate-measure-{measure}"))
+            .unwrap();
+        app.wait_for(&format!("id:bitcoin-hashrate-value >> text:{value}"))
+            .unwrap();
+    }
+    assert_eq!(asked(&network).len(), 3);
+
+    // Another period asks for the revenue alone.
+    app.press("id:bitcoin-hashrate-period").unwrap();
+    app.wait_for("id:bitcoin-hashrate-period-menu").unwrap();
+    app.press("id:bitcoin-hashrate-period-3m").unwrap();
+    app.wait_until("the revenue of three months", WAIT, |_| {
+        asked_times(&network, "/v1/bitcoin/blocks/revenue?period=3m") == 1
+    })
+    .unwrap();
+    assert_eq!(asked(&network).len(), 4);
+
+    // The hashrate is asked for once it is plotted, with its epoch.
+    app.press("id:bitcoin-hashrate-measure").unwrap();
+    app.wait_for("id:bitcoin-hashrate-measure-menu").unwrap();
+    app.press("id:bitcoin-hashrate-measure-hashrate").unwrap();
+    app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
+        .unwrap();
+    app.wait_for("id:bitcoin-hashrate-due-value >> text:6d 8h")
+        .unwrap();
+    assert!(!app.screen().matches("id:bitcoin-hashrate-day").unwrap());
+    assert_eq!(asked_times(&network, "/v1/bitcoin/hashrate?period=3m"), 1);
+}
+
+#[test]
+fn revenue_that_did_not_come_says_why_in_its_own_words() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Earning>(),
+        testing::routes(Mood::Limited),
+    );
+    app.wait_for(REVENUE_UNAVAILABLE).unwrap();
+    app.wait_until("the warnings", WAIT, |screen| {
+        screen.texts().iter().any(|text| {
+            text.contains("Could not load the miner revenue")
+                && text.contains("Could not load the last day's rewards")
+                && text.contains("Could not load the network hashrate")
+        })
+    })
+    .unwrap();
+    assert!(reads(&app, "bitcoin-hashrate-day-revenue-value", NONE));
+    assert!(reads(&app, "bitcoin-hashrate-day-per-hashrate-value", NONE));
+}
+
+#[test]
+fn choosing_miner_revenue_lets_the_hashrate_go() {
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Charting>(),
+        testing::routes(Mood::Well),
+    );
+    const HASHRATE: &str = "/v1/bitcoin/hashrate?period=1y";
+    const EPOCH: &str = "/v1/bitcoin/difficulty-adjustment";
+    const REVENUE: &str = "/v1/bitcoin/blocks/revenue?period=1y";
+    app.wait_for("id:bitcoin-hashrate-value >> text:893.3 EH/s")
+        .unwrap();
+    app.press("id:bitcoin-hashrate-measure").unwrap();
+    app.wait_for("id:bitcoin-hashrate-measure-menu").unwrap();
+    app.press("id:bitcoin-hashrate-measure-revenue").unwrap();
+    app.wait_for("id:bitcoin-hashrate-value >> text:3.138 BTC a block")
+        .unwrap();
+
+    // Past the time each is asked again at, only the revenue is.
+    let times = |route: &str| asked_times(&network, route);
+    let before = (times(HASHRATE), times(EPOCH), times(REVENUE));
+    assert_eq!((before.0, before.2), (1, 1));
+    app.run_for(Duration::from_secs(11 * 60)).unwrap();
+    assert_eq!(
+        (times(HASHRATE), times(EPOCH), times(REVENUE)),
+        (before.0, before.1, 2)
+    );
 }

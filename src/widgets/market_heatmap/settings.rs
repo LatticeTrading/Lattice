@@ -13,8 +13,8 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{
-    data::ferris::{MarketSelection, Product},
-    link::LinkColor,
+    data::ferris::Product,
+    link::{LinkColor, WidgetLink},
 };
 
 /// The exchange a new map shows: the app's default market's.
@@ -97,15 +97,9 @@ pub(crate) struct HeatmapSettings {
     measure: Option<Measure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<u16>,
-    /// The link color the widget is linked to: `None` is the default one
-    /// ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`, as
-    /// the Chart saves it).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color the widget is linked to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 fn save_measure<S: Serializer>(
@@ -113,15 +107,6 @@ fn save_measure<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(measure.map_or("", Measure::id))
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
 }
 
 impl From<Value> for HeatmapSettings {
@@ -150,12 +135,7 @@ impl From<Value> for HeatmapSettings {
                     .and_then(|count| u16::try_from(count).ok())
                     .unwrap_or(DEFAULT_COUNT),
             )
-            .with_link(match members.get("linkColor") {
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -181,7 +161,7 @@ impl HeatmapSettings {
 
     /// The link color the widget is linked to, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings showing `exchange`'s markets; an empty id is the
@@ -213,14 +193,7 @@ impl HeatmapSettings {
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
-        self
-    }
-
-    /// These settings once a market was sent to the widget's link color:
-    /// as they were. A map shows an exchange's markets, not one of them, so
-    /// it is where a linked market comes from and takes none.
-    pub fn with_linked_market(self, _market: MarketSelection) -> Self {
+        self.link.color = color;
         self
     }
 }

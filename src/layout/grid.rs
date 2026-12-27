@@ -375,15 +375,17 @@ impl Grid {
         found
     }
 
-    /// Shows `market` on every widget of this grid linked to `color` (in
-    /// every copy of its tab), adding each to `sent`.
+    /// Shows `market` on every widget of this grid linked to `color` that
+    /// takes one (in every copy of its tab) but `except`, adding each to
+    /// `sent`.
     pub fn link_market(
         &mut self,
         color: LinkColor,
         market: &MarketSelection,
+        except: Option<WidgetId>,
         sent: &mut HashSet<WidgetId>,
     ) {
-        for tab in self.tabs_mut() {
+        for tab in self.tabs_mut().filter(|tab| Some(tab.widget) != except) {
             if let TabWidget::Known(settings) = &tab.settings
                 && settings.link() == Some(Some(color))
                 && let Some(showing) = settings.with_market(market)
@@ -394,11 +396,12 @@ impl Grid {
         }
     }
 
-    /// Adds each widget of this grid that can be linked to `links`, with
-    /// the color it is linked to.
+    /// Adds each widget of this grid that takes a market sent to its link
+    /// color to `links`, with the color it is linked to.
     pub fn links(&self, links: &mut HashMap<WidgetId, Option<LinkColor>>) {
         for tab in self.layouts.iter().flatten().flat_map(|pane| &pane.tabs) {
             if let TabWidget::Known(settings) = &tab.settings
+                && settings.takes_market()
                 && let Some(link) = settings.link()
             {
                 links.insert(tab.widget, link);

@@ -20,6 +20,7 @@ use crate::{
             stats_scopes,
             universe::{self, FeedSnap, Universe},
         },
+        markets::{Finder, Found},
         net::{ApiError, QueryState, Watch},
     },
     exchanges,
@@ -266,12 +267,15 @@ pub(crate) struct Screener {
     /// A watchlist's markets, which alone it polls and shows; `None` for a
     /// screener, which shows every market of its scope and products.
     pub(super) watched: Option<Memo<Vec<WatchKey>>>,
+    /// Finds the market a row is of, to send it to the link color.
+    finder: Finder,
 }
 
 impl Screener {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        finder: Finder,
         settings: Signal<ScreenerSettings>,
         watched: Option<Memo<Vec<WatchKey>>>,
     ) -> Self {
@@ -374,7 +378,21 @@ impl Screener {
             sort,
             table,
             watched,
+            finder,
         }
+    }
+
+    /// The market shown at `position` (tracked), once the directory lists
+    /// it.
+    pub(super) fn market(&self, position: usize) -> Option<Found> {
+        self.table.with(|table| {
+            let table = &table.0;
+            let row = table.row(position)?;
+            self.finder.listed(
+                &table.universe.feed(row).scope.exchange,
+                &table.universe.market(row).market_id,
+            )
+        })
     }
 
     /// The sort in effect: the user's, else the default for the products

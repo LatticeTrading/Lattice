@@ -15,11 +15,14 @@
 
 use std::ops::RangeInclusive;
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::calc::{Cost, asset_of};
-use crate::{data::ferris::MarketSelection, link::LinkColor};
+use crate::{
+    data::ferris::MarketSelection,
+    link::{LinkColor, WidgetLink},
+};
 
 /// The round-trip fee a pair can be costed with, in basis points.
 pub(super) const FEE_BPS: RangeInclusive<u16> = 0..=1_000;
@@ -49,24 +52,9 @@ pub(crate) struct FundingArbSettings {
     /// The asset whose row is picked, upper case.
     #[serde(rename = "selectedAsset", skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
-    /// The link color the widget is linked to: `None` is the default one
-    /// ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`, as
-    /// the Chart saves it).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
+    /// The link color the widget is linked to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 /// The whole number a saved member holds, as near as `range` has one; none
@@ -112,12 +100,7 @@ impl From<Value> for FundingArbSettings {
         let selected = members.get("selectedAsset").and_then(Value::as_str);
         settings
             .with_selected(selected)
-            .with_link(match members.get("linkColor") {
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -163,7 +146,7 @@ impl FundingArbSettings {
 
     /// The link color the widget is linked to, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings costing a pair `fee` basis points, as near as the
@@ -230,7 +213,7 @@ impl FundingArbSettings {
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 

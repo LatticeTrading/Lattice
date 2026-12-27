@@ -9,6 +9,8 @@
 //! - `style`: `"area"` for the area under the line filled, `"candles"`
 //!   for each bar's open, high, low and close; the line alone while left
 //!   out. A line is green above what it began at and red below it;
+//! - `list`: what is under the plot, `"holders"` or `"none"` for the plot
+//!   alone; the market's trades while left out;
 //! - `showGrid`: the plot's grid, on while left out.
 //!
 //! Each is left out of the saved form while it holds its default, and read
@@ -108,6 +110,40 @@ impl Choice for Style {
     }
 }
 
+/// What is under the plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Below {
+    /// What was bought and sold in the market.
+    Trades,
+    /// Who holds its shares.
+    Holders,
+    Nothing,
+}
+
+impl Below {
+    pub const DEFAULT: Self = Self::Trades;
+}
+
+impl Choice for Below {
+    const ALL: &'static [Self] = &[Self::Trades, Self::Holders, Self::Nothing];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Trades => "trades",
+            Self::Holders => "holders",
+            Self::Nothing => "none",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Trades => "Trades",
+            Self::Holders => "Holders",
+            Self::Nothing => "None",
+        }
+    }
+}
+
 /// One Ethos Market's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct EthosMarketSettings {
@@ -123,6 +159,9 @@ pub(crate) struct EthosMarketSettings {
     /// `None` is a line.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     style: Option<Style>,
+    /// `None` is the trades.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
+    list: Option<Below>,
     /// `Some(false)` hides the grid; `None` shows it.
     #[serde(rename = "showGrid", skip_serializing_if = "Option::is_none")]
     show_grid: Option<bool>,
@@ -140,6 +179,7 @@ impl From<Value> for EthosMarketSettings {
             .with_interval(choice::read(&value, "interval", DEFAULT_INTERVAL))
             .with_side(choice::read(&value, "side", DEFAULT_SIDE))
             .with_style(choice::read(&value, "style", Style::DEFAULT))
+            .with_below(choice::read(&value, "list", Below::DEFAULT))
             .with_grid(
                 value
                     .get("showGrid")
@@ -167,6 +207,12 @@ pub(super) const STYLE: Offer<EthosMarketSettings, Style> = Offer {
     choices: Style::ALL,
     read: EthosMarketSettings::style,
     write: EthosMarketSettings::with_style,
+};
+pub(super) const BELOW: Offer<EthosMarketSettings, Below> = Offer {
+    name: "Below Plot",
+    choices: Below::ALL,
+    read: EthosMarketSettings::below,
+    write: EthosMarketSettings::with_below,
 };
 
 impl EthosMarketSettings {
@@ -211,6 +257,17 @@ impl EthosMarketSettings {
     #[must_use]
     pub fn with_style(mut self, style: Style) -> Self {
         self.style = choice::kept(style, Style::DEFAULT);
+        self
+    }
+
+    /// What is under the plot.
+    pub fn below(&self) -> Below {
+        self.list.unwrap_or(Below::DEFAULT)
+    }
+
+    #[must_use]
+    pub fn with_below(mut self, below: Below) -> Self {
+        self.list = choice::kept(below, Below::DEFAULT);
         self
     }
 

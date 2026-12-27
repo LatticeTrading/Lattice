@@ -8,7 +8,8 @@
 //! - `notify`: what the accounts do that is told through the app's
 //!   notifications ([`Notify`]): `openClose` or `every`; left out for
 //!   nothing;
-//! - `notifyMin`: what a change is worth at least to be told, in dollars.
+//! - `notifyMin`: what a change is worth at least to be told, in dollars;
+//! - `linkColor`: the link color its markets are sent to.
 //!
 //! Each is left out of the saved form while it holds its default, and read
 //! leniently: a price that names neither is the live one, and
@@ -19,6 +20,7 @@ use serde_json::Value;
 
 use crate::{
     data::prices::PriceKind,
+    link::{LinkColor, WidgetLink},
     widgets::common::accounts::{AccountSettings, Watched},
 };
 
@@ -81,6 +83,9 @@ pub(crate) struct PositionsSettings {
     /// What it is worth at least, in dollars; `None` is the default.
     #[serde(rename = "notifyMin", skip_serializing_if = "Option::is_none")]
     least: Option<u64>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 fn is_off(notify: &Notify) -> bool {
@@ -123,6 +128,7 @@ impl From<Value> for PositionsSettings {
                 .and_then(Notify::from_id)
                 .unwrap_or_default(),
             least: None,
+            link: WidgetLink::read(&members),
         }
         .with_least(least.unwrap_or(DEFAULT_LEAST))
     }
@@ -162,6 +168,17 @@ impl PositionsSettings {
     #[must_use]
     pub fn with_price(mut self, price: PriceKind) -> Self {
         self.price = price;
+        self
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
         self
     }
 }

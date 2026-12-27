@@ -841,7 +841,7 @@ fn Harness() -> impl IntoElement {
         .test_id("send-ether")
         .on_press(move || {
             workspace.update(|state| {
-                layout::link_market(state, LinkColor::Blue, &ether());
+                layout::link_market(state, LinkColor::Blue, &ether(), None);
             });
         })
         .child(text("send-ether"));

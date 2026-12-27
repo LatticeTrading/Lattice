@@ -56,7 +56,7 @@ pub(crate) use self::{
     form::account_rows,
     frame::{account_frame, bare_account_frame, report_note, said, venue_name},
     groups::AddressGroups,
-    mark::{Mark, mark_view},
+    mark::{Mark, mark_view, venue_of},
     panel::account_panel,
     report::{Reports, Standing, follow_all},
     settings::{AccountSettings, Watched},

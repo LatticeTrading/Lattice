@@ -274,6 +274,16 @@ pub fn signed_percent(fraction: f64) -> String {
     }
 }
 
+/// A difference between two shares as points of them, `fraction` of the
+/// whole, signed and rounded as [`signed_percent`] is: `+1.25 pts`.
+pub fn signed_points(fraction: f64) -> String {
+    let percent = signed_percent(fraction);
+    match percent.strip_suffix('%') {
+        Some(figure) => format!("{figure} pts"),
+        None => percent,
+    }
+}
+
 /// How much of something is held: fewer decimals the more there is (two
 /// from a thousand, four from one, six below), without trailing zeros, its
 /// thousands grouped (`2,000`, `14.6255`, `0.0335`).
@@ -401,6 +411,16 @@ pub fn civil_date(days: i64) -> (i64, i64, i64) {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// The days from 1970-01-01 to `day` of `month` (1 to 12) of `year`: the
+/// other way of [`civil_date`].
+pub fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let (era, year_of_era) = (year.div_euclid(400), year.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// A Unix time in milliseconds as ISO 8601 UTC (`2026-11-12T08:30:00.000Z`,
@@ -654,6 +674,9 @@ mod tests {
         assert_eq!(signed_percent(0.0), "0.00%");
         assert_eq!(signed_percent(0.000_04), "0.00%");
         assert_eq!(signed_percent(f64::NAN), "--");
+        assert_eq!(signed_points(0.0125), "+1.25 pts");
+        assert_eq!(signed_points(-0.000_04), signed_points(0.0));
+        assert_eq!(signed_points(f64::NAN), "--");
     }
 
     #[test]

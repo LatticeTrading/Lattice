@@ -13,7 +13,7 @@ use super::series::Line;
 use crate::{data::ferris::Candle, format::civil_date};
 
 /// A day, in seconds.
-const DAY: f64 = 86_400.0;
+pub(crate) const DAY: f64 = 86_400.0;
 
 /// What the periods are called, in the order their input lists them
 /// ([`Period::of`]).
@@ -21,7 +21,7 @@ pub(super) const PERIODS: [&str; 3] = ["Day", "Week", "Month"];
 
 /// The span a volume-weighted average is taken over, in UTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Period {
+pub(crate) enum Period {
     Day,
     /// From Monday.
     Week,
@@ -40,7 +40,7 @@ impl Period {
 
     /// The number of the period `time` (Unix seconds) is in: another for
     /// each one.
-    fn number(self, time: f64) -> i64 {
+    pub fn number(self, time: f64) -> i64 {
         let day = (time / DAY).floor() as i64;
         match self {
             Self::Day => day,
@@ -52,6 +52,21 @@ impl Period {
             }
         }
     }
+
+    /// When the period `time` is in began.
+    pub fn start(self, time: f64) -> f64 {
+        let number = self.number(time);
+        let mut day = (time / DAY).floor();
+        while self.number((day - 1.0) * DAY) == number {
+            day -= 1.0;
+        }
+        day * DAY
+    }
+}
+
+/// The typical price of `bar`: the mean of its high, its low and its close.
+pub(super) fn typical(bar: &Candle) -> f64 {
+    (bar.high + bar.low + bar.close) / 3.0
 }
 
 /// Its line over `bars` (oldest first), starting over with each `period`.
@@ -82,7 +97,7 @@ pub(super) fn averaged(bars: &[Candle], period_of: impl Fn(&Candle) -> i64) -> L
             .volume
             .filter(|volume| volume.is_finite() && *volume > 0.0);
         if let Some(volume) = volume {
-            paid += (bar.high + bar.low + bar.close) / 3.0 * volume;
+            paid += typical(bar) * volume;
             traded += volume;
         }
         values.push(if traded > 0.0 {

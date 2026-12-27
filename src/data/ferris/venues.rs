@@ -243,8 +243,8 @@ const PERP_SPOT: &[StatsProfile] = &[
     ("spot", "Spot", Product::Spot, TYPE_SPOT),
 ];
 const PERP: &[StatsProfile] = &[("perp", "Perpetuals", Product::Perp, TYPE_PERP)];
-/// Perpl, Phoenix and TxFlow take no parameters: Phoenix and TxFlow reject
-/// `type`, and all three catalogs are perpetuals only.
+/// Phoenix and TxFlow take no parameters: they reject `type`, and both
+/// catalogs are perpetuals only.
 const UNTYPED_PERP: &[StatsProfile] = &[("perp", "Perpetuals", Product::Perp, &[])];
 
 /// Every exchange Lattice knows, in the old app's order.
@@ -414,15 +414,6 @@ pub static VENUES: &[Venue] = &[
         logo: logo!("phoenix"),
         unsettled_symbols: true,
         stats_profiles: UNTYPED_PERP,
-        ..DEFAULT
-    },
-    Venue {
-        id: "perpl",
-        name: "Perpl",
-        defillama: Some("perpl"),
-        logo: logo!("perpl"),
-        stats_profiles: UNTYPED_PERP,
-        book_depth_by_limit: true,
         ..DEFAULT
     },
     Venue {

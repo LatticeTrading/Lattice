@@ -23,6 +23,9 @@
 //! brings up to date, so what it polls follows them while no view shows
 //! it. The table edits the markets ([`view`]); the pane's gear opens the
 //! switches ([`panel`]).
+//!
+//! Linking: a press on a row's figures sends its market to the link color;
+//! the pair's own cell opens the picker.
 
 mod panel;
 pub(in crate::widgets) mod session;
@@ -38,7 +41,7 @@ use nsh_core::prelude::*;
 use self::{session::Funding, settings::FundingRatesSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Funding Rates, as the registry lists it.
@@ -69,4 +72,11 @@ impl Widget for FundingRates {
     fn panel(_funding: &Rc<Funding>, tab: &TabContext<FundingRatesSettings>) -> Option<Overlay> {
         Some(panel::panel(tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<FundingRatesSettings>> = Some(Linking {
+        link: FundingRatesSettings::link,
+        with_link: FundingRatesSettings::with_link,
+        with_market: None,
+    });
 }

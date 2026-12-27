@@ -15,7 +15,7 @@ use super::{
     settings::{CorrelationSettings, MAX_MARKETS, Refused},
 };
 use crate::{
-    data::ferris::{Channel, MarketKey, MarketSelection, Operation, Requirement},
+    data::ferris::{MarketKey, MarketSelection, Requirement},
     widgets::{TabContext, common::MarketPicker},
 };
 
@@ -31,7 +31,7 @@ pub(super) enum Picking {
 /// The markets' controls of one view of the widget.
 #[derive(Clone)]
 pub(super) struct Controls {
-    tab: TabContext<CorrelationSettings>,
+    pub(super) tab: TabContext<CorrelationSettings>,
     /// What this view's market picker is open for, if it is open.
     pub picking: Signal<Option<Picking>>,
     refusal: Signal<Option<Refused>>,
@@ -110,10 +110,7 @@ impl Controls {
             }
         };
         let mut picker = MarketPicker::new(pick)
-            .requires(Requirement {
-                snapshot: Some(Operation::FetchOhlcv),
-                realtime: Some(Channel::Ohlcv),
-            })
+            .requires(Requirement::candles())
             .current(current);
         if let Picking::Change(key) = target {
             let controls = self.clone();

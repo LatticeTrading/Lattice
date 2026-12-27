@@ -1,30 +1,32 @@
-//! The Bitcoin Hashrate's view. From the top:
+//! The Bitcoin Mining's view. From the top:
 //!
 //! - a strip that warns while a request failed or Ferris serves its last
 //!   good copy;
 //! - the shared plot of a measure over a period ([`period_plot::block`]),
-//!   which draws the hashrate or the difficulty as a line. Over it, a
-//!   badge each for the period and the measure, which open their menus;
-//!   under them, the latest figure and how far it moved over the period
-//!   (green up, red down);
-//! - the epoch under way (hidden by a setting): how much of it is mined,
-//!   on a track, with the blocks left, then a cell each for the next
-//!   retarget's estimate, when it is due, the last one, and the pace of
-//!   its blocks;
-//! - a strip: the hashrate and the difficulty now and when the data is
-//!   from, then the credit mempool.space is given, which opens its own
-//!   chart.
+//!   which draws the measure as a line. Over it, a badge each for the
+//!   period and the measure, which open their menus; under them, the
+//!   latest figure and how far it moved over the period (green up, red
+//!   down);
+//! - under the hashrate and the difficulty, the epoch under way: how much
+//!   of it is mined, on a track, with the blocks left, then a cell each for
+//!   the next retarget's estimate, when it is due, the last one, and the
+//!   pace of its blocks. Under what miners earn, a cell each for the last
+//!   day's revenue, the fees' share of it, the fees a block, and what an
+//!   EH/s earned. A setting hides either;
+//! - a strip: the hashrate and the difficulty now, or how many blocks a
+//!   point averages, and when the data is from, then the credit
+//!   mempool.space is given, which opens its own chart.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
 use super::{
-    session::{BitcoinHashrateSession, EpochBoard, EpochFigure},
+    session::{BitcoinHashrateSession, Cell, DayFigure, EpochBoard, EpochFigure},
     settings::BitcoinHashrateSettings,
 };
 use crate::{
-    data::ferris::bitcoin::Hashrate,
+    data::ferris::bitcoin::{MiningHistory, MiningSeries},
     shell::clock::{Clock, ClockPrefs},
     theme,
     widgets::{
@@ -32,7 +34,7 @@ use crate::{
         common::{
             access,
             bitcoin::{
-                self as common, hashrate,
+                self as common, counted, hashrate,
                 period_plot::{self, PeriodSettings},
                 short,
             },
@@ -51,30 +53,43 @@ const PROGRESS_HEIGHT: f32 = 30.0;
 const TRACK: f32 = 4.0;
 const TRACK_MIN: f32 = 40.0;
 
-/// What the strip says of `hashrate`: the hashrate and the difficulty now,
-/// and when Ferris got them, on the clock `prefs` set.
-pub(super) fn summary(hashrate_now: &Hashrate, prefs: ClockPrefs) -> String {
-    [
-        hashrate_now.current_hashrate.map(hashrate),
-        hashrate_now
-            .current_difficulty
-            .map(|difficulty| format!("difficulty {}", short(difficulty))),
-        request::as_of(&hashrate_now.credit, prefs),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ")
+/// What the strip says of `history`: the hashrate and the difficulty now,
+/// or how many blocks a point of the revenue averages where it is more than
+/// one, and when Ferris got it, on the clock `prefs` set.
+pub(super) fn summary(history: &MiningHistory, prefs: ClockPrefs) -> String {
+    let said = match history {
+        MiningHistory::Hashrate(now) => [
+            now.current_hashrate.map(hashrate),
+            now.current_difficulty
+                .map(|difficulty| format!("difficulty {}", short(difficulty))),
+        ],
+        MiningHistory::Revenue(revenue) => [
+            revenue
+                .blocks_a_point()
+                .filter(|blocks| *blocks >= 1.5)
+                .map(|blocks| format!("~{} a point", counted(blocks, "block", "blocks"))),
+            None,
+        ],
+    };
+    said.into_iter()
+        .chain([request::as_of(history.credit(), prefs)])
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
-/// The Bitcoin Hashrate of `session`, as its tab's settings say.
+/// The Bitcoin Mining of `session`, as its tab's settings say.
 pub(super) fn hashrate_view(
     session: &Rc<BitcoinHashrateSession>,
     tab: &TabContext<BitcoinHashrateSettings>,
 ) -> View {
     let (standing, epoch_standing) = (session.plot.standing, session.epoch_standing);
-    let (saved, board) = (tab.settings, session.board);
-    let shown = computed(move || saved.with(BitcoinHashrateSettings::epoch));
+    let (rewards, now) = (session.rewards_standing, session.now_standing);
+    let (saved, board, day) = (tab.settings, session.board, session.day);
+    let series = computed(move || saved.with(|settings| settings.measure().series()));
+    let shown = computed(move || {
+        saved.with(|settings| settings.figures().then(|| settings.measure().series()))
+    });
     let width = signal(0.0_f32);
     view()
         .test_id(ID)
@@ -92,51 +107,47 @@ pub(super) fn hashrate_view(
                 request::warnings(
                     &common::WORDS,
                     &[
-                        (&standing.get(), "hashrate"),
+                        (
+                            &standing.get(),
+                            match series.get() {
+                                MiningSeries::Hashrate => "hashrate",
+                                MiningSeries::Revenue => "miner revenue",
+                            },
+                        ),
                         (&epoch_standing.get(), "difficulty epoch"),
+                        (&rewards.get(), "last day's rewards"),
+                        (&now.get(), "network hashrate"),
                     ],
                 )
             })
             .test_id(&format!("{ID}-warning")),
         )
-        // A point is a day: a time of day says nothing.
+        // The points are a day apart, or averages: a time of day says
+        // nothing.
         .child(period_plot::block(&session.plot, tab, |_| Times::Date))
-        .child(dynamic(move || shown.get().then(|| epoch(board, width))))
+        .child(dynamic(move || {
+            shown.get().map(|series| match series {
+                MiningSeries::Hashrate => epoch(board, width),
+                MiningSeries::Revenue => earned(day, width),
+            })
+        }))
         .child(period_plot::strip(ID, &session.plot, summary))
 }
 
-/// The epoch under way: its progress, then its figures' cells, as many
-/// across as the pane has room for.
+/// The epoch under way: its progress, then its figures' cells.
 fn epoch(board: Signal<EpochBoard>, width: Signal<f32>) -> View {
-    let columns = computed(move || if width.get() >= 440.0 { 4 } else { 2 });
     let clock = use_context::<Clock>();
-    let cells = stats::stat_grid(format!("{ID}-epoch-figures"), columns, move || {
+    let cells = grid("epoch-figures", width, move || {
         EpochFigure::ALL
             .into_iter()
             .map(|figure| {
-                stats::stat(
-                    &format!("{ID}-{}", figure.id()),
-                    figure.title(),
+                cell(
+                    (figure.id(), figure.title(), figure.hint()),
                     move || {
                         let prefs = clock.map(Clock::get).unwrap_or_default();
                         board.with(|board| board.note(figure, prefs))
                     },
-                    move || {
-                        board.with(|board| {
-                            board
-                                .cell(figure)
-                                .map(|cell| cell.text.clone())
-                                .unwrap_or_default()
-                        })
-                    },
-                    move || match board
-                        .with(|board| board.cell(figure).map(|cell| cell.sign))
-                        .unwrap_or(Sign::Flat)
-                    {
-                        Sign::Flat => theme::TEXT.get(),
-                        sign => sign.color(),
-                    },
-                    move || figure.hint().to_owned(),
+                    move || board.with(|board| board.cell(figure).cloned()),
                 )
             })
             .collect()
@@ -150,6 +161,55 @@ fn epoch(board: Signal<EpochBoard>, width: Signal<f32>) -> View {
         .border_color(theme::BORDER)
         .child(progress(board))
         .child(cells)
+}
+
+/// What miners earned over the last day: a cell each of `day`.
+fn earned(day: Signal<Vec<Cell>>, width: Signal<f32>) -> View {
+    let cells = grid("day-figures", width, move || {
+        DayFigure::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(at, figure)| {
+                let read = move || day.with(|day| day.get(at).cloned());
+                cell(
+                    (figure.id(), figure.title(), figure.hint()),
+                    move || read().map(|cell| cell.note).unwrap_or_default(),
+                    read,
+                )
+            })
+            .collect()
+    });
+    view()
+        .test_id(&format!("{ID}-day"))
+        .w_full()
+        .flex_none()
+        .child(cells)
+}
+
+/// The figures' cells, as many across as the pane has room for.
+fn grid(name: &str, width: Signal<f32>, cells: impl Fn() -> Vec<View> + 'static) -> AnyElement {
+    let columns = computed(move || if width.get() >= 440.0 { 4 } else { 2 });
+    stats::stat_grid(format!("{ID}-{name}"), columns, cells)
+}
+
+/// A figure's cell: what its test id ends in, its title and its tooltip,
+/// the `note` beside the title, and what it reads, colored by which way.
+fn cell(
+    (id, title, hint): (&str, &'static str, &'static str),
+    note: impl Fn() -> String + 'static,
+    read: impl Fn() -> Option<Cell> + Copy + 'static,
+) -> View {
+    stats::stat(
+        &format!("{ID}-{id}"),
+        title,
+        note,
+        move || read().map(|cell| cell.text).unwrap_or_default(),
+        move || match read().map_or(Sign::Flat, |cell| cell.sign) {
+            Sign::Flat => theme::TEXT.get(),
+            sign => sign.color(),
+        },
+        move || hint.to_owned(),
+    )
 }
 
 /// The epoch's progress: its title, a track filled as far as the epoch is

@@ -589,7 +589,7 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
                 return Metric::EMPTY;
             };
             // The venue's own percentage, as sent. Where it publishes the
-            // day's opening price instead (Hyperliquid, Perpl), this
+            // day's opening price instead (Hyperliquid), this
             // market's mark price against that open, whose freshness the
             // cell then shares.
             let mark = fields

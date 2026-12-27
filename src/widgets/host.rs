@@ -59,10 +59,9 @@ pub(crate) trait Widget: 'static {
         None
     }
 
-    /// How its market follows a link color ([`crate::link`]), for a widget
-    /// that shows one market: its pane header then has a link button, and
-    /// a market picked in the Everything Bar's search is shown on it while
-    /// it is linked to the bar's color. The default is none: the widget
+    /// How it is linked to a color ([`crate::link`]), for a widget that
+    /// shows a market sent to it, or sends the markets it lists: its pane
+    /// header then has a link button. The default is none: the widget
     /// cannot be linked.
     const LINKING: Option<Linking<Self::Settings>> = None;
 }
@@ -75,8 +74,9 @@ pub(crate) struct Linking<S> {
     pub link: fn(&S) -> Option<LinkColor>,
     /// The settings linked to a color, or to none.
     pub with_link: fn(S, Option<LinkColor>) -> S,
-    /// The settings showing a market sent to the widget's color.
-    pub with_market: fn(S, MarketSelection) -> S,
+    /// The settings showing a market sent to the widget's color; `None` for
+    /// a widget that sends markets and takes none.
+    pub with_market: Option<fn(S, MarketSelection) -> S>,
 }
 
 /// The picker's groups of widgets, in the order its strip shows them.
@@ -152,6 +152,10 @@ pub(crate) struct TabHandle {
     /// Saves settings in the tab record and persists the workspace; does
     /// nothing when they are unchanged or the tab is gone.
     pub save: Rc<dyn Fn(&WidgetSettings)>,
+    /// Shows a market on every other widget linked to the tab's color, on
+    /// every page, and persists the workspace; does nothing while the tab
+    /// has no color.
+    pub send: Rc<dyn Fn(&MarketSelection)>,
     pub panel: SettingsPanel,
 }
 
@@ -165,6 +169,8 @@ pub(crate) struct TabContext<S: KindSettings> {
     /// shows).
     pub shown: Memo<bool>,
     save: Rc<dyn Fn(&S)>,
+    link: Memo<Option<LinkColor>>,
+    send: Rc<dyn Fn(&MarketSelection)>,
     panel: SettingsPanel,
 }
 
@@ -174,29 +180,40 @@ impl<S: KindSettings> Clone for TabContext<S> {
             settings: self.settings,
             shown: self.shown,
             save: self.save.clone(),
+            link: self.link,
+            send: self.send.clone(),
             panel: self.panel,
         }
     }
 }
 
 impl<S: KindSettings> TabContext<S> {
-    /// The context of `tab`, whose kind's settings are `S`.
-    fn new(tab: TabHandle) -> Self {
+    /// The context of `tab`, whose kind's settings are `S`, linked as
+    /// `linking` says.
+    fn new(tab: TabHandle, linking: Option<Linking<S>>) -> Self {
         let TabHandle {
             read,
             shown,
             save,
+            send,
             panel,
             ..
         } = tab;
+        let settings = computed(move || {
+            let mut found = None;
+            read(&mut |settings| found = S::of(settings).cloned());
+            found.unwrap_or_default()
+        });
         Self {
-            settings: computed(move || {
-                let mut found = None;
-                read(&mut |settings| found = S::of(settings).cloned());
-                found.unwrap_or_default()
-            }),
+            settings,
             shown,
             save: Rc::new(move |settings: &S| save(&settings.clone().wrap())),
+            link: computed(move || {
+                linking
+                    .as_ref()
+                    .and_then(|linking| settings.with(linking.link))
+            }),
+            send,
             panel,
         }
     }
@@ -205,6 +222,18 @@ impl<S: KindSettings> TabContext<S> {
     /// tab) and persists the workspace.
     pub fn save(&self, settings: &S) {
         (self.save)(settings);
+    }
+
+    /// The color the widget is linked to, if any (tracked): with none, a
+    /// press sends nothing, so what would send a market is no button.
+    pub fn link_color(&self) -> Option<LinkColor> {
+        self.link.get()
+    }
+
+    /// Shows `market` on every other widget linked to this one's color, on
+    /// every page; does nothing while it is linked to none.
+    pub fn link_market(&self, market: &MarketSelection) {
+        (self.send)(market);
     }
 
     /// Whether the widget's settings panel is open: the pane's gear opened
@@ -243,6 +272,8 @@ impl<S: KindSettings> TabContext<S> {
             settings: computed(move || saved.with(&get)),
             shown: self.shown,
             save: Rc::new(move |part: &T| save(&put(saved.get_untracked(), part.clone()))),
+            link: self.link,
+            send: self.send.clone(),
             panel: self.panel,
         }
     }
@@ -260,7 +291,7 @@ struct Hosted<W: Widget> {
 /// session's copy of the settings, keeps that copy equal to the tab's, and
 /// shows the settings panel while it is open.
 pub(super) fn build<W: Widget>(widget: &WidgetView, tab: TabHandle) -> View {
-    let tab = TabContext::<W::Settings>::new(tab);
+    let tab = TabContext::<W::Settings>::new(tab, W::LINKING);
     let Some(services) = DataServices::try_get() else {
         log::error!("{}: no data services above the widget", W::TITLE);
         return view().flex_1();
@@ -291,4 +322,72 @@ pub(super) fn build<W: Widget>(widget: &WidgetView, tab: TabHandle) -> View {
         })
     };
     W::view(&session, &tab).child(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    use super::*;
+    use crate::{
+        ui,
+        widgets::market_screener::{MarketScreener, Watchlist},
+    };
+
+    type Lists = <Watchlist as Widget>::Settings;
+    type Columns = <MarketScreener as Widget>::Settings;
+
+    /// A Watchlist's tab seen as the screener's settings it holds: what it
+    /// sends, and the color it says it has.
+    #[component]
+    fn Projected() -> impl IntoElement {
+        let saved = signal(WidgetSettings::new(WidgetKind::Watchlist));
+        let sent = signal(String::new());
+        let tab = TabContext::<Lists>::new(
+            TabHandle {
+                kind: WidgetKind::Watchlist,
+                read: Rc::new(move |read: &mut dyn FnMut(&WidgetSettings)| {
+                    saved.with(|saved| read(saved));
+                }),
+                shown: computed(|| true),
+                save: Rc::new(|_: &WidgetSettings| {}),
+                send: Rc::new(move |market: &MarketSelection| sent.set(market.exchange.clone())),
+                panel: SettingsPanel {
+                    open: signal(false),
+                    anchor: element_ref(),
+                },
+            },
+            Watchlist::LINKING,
+        );
+        let part = tab.project(|_| Columns::default(), |whole, _| whole);
+        let color = part.clone();
+        let link = move |color| {
+            saved.update(|saved| *saved = saved.with_link(color).expect("it can be linked"));
+        };
+        view()
+            .child(text(move || {
+                let color = color.link_color().map_or("none", LinkColor::id);
+                format!("linked to {color}, sent {}", sent.get())
+            }))
+            .child(
+                ui::button("Send", ui::Tone::Normal)
+                    .on_press(move || part.link_market(&MarketSelection::bybit_btc_usdt())),
+            )
+            .child(ui::button("Red", ui::Tone::Normal).on_press(move || link(Some(LinkColor::Red))))
+            .child(ui::button("None", ui::Tone::Normal).on_press(move || link(None)))
+    }
+
+    #[test]
+    fn a_part_of_a_tab_sends_and_is_linked_as_the_whole() {
+        let root = nsh_testing::windowed_root::<Projected>();
+        let mut app = Headless::start(EngineConfig::new(root)).unwrap();
+        app.wait_for("linked to blue, sent ").unwrap();
+        app.press("Send").unwrap();
+        app.wait_for("linked to blue, sent bybit").unwrap();
+        app.press("Red").unwrap();
+        app.wait_for("linked to red, sent bybit").unwrap();
+        app.press("None").unwrap();
+        app.wait_for("linked to none, sent bybit").unwrap();
+    }
 }

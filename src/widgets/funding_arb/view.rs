@@ -12,12 +12,10 @@
 //!   1Y column ([`Rate::of`]); a stale one is dimmed.
 //! - Pressing a row picks its asset (pressing it again lets it go): the
 //!   row is tinted, and the strip under the table names its two markets as
-//!   the market directory lists them. A market sent to the widget's link
+//!   the market directory lists them. The press sends the pair's market to
+//!   the link color: the leg's whose cell or line was pressed, else the long
+//!   one's, and a leg's cell keeps the row picked. A market sent to the widget's link
 //!   color picks its asset's row the same way.
-//!
-//! The press ([`cell`]'s `pick`) is where a picked pair's markets would go
-//! on to the widgets linked to the widget's color, once the host offers a
-//! way: the strip already finds both ([`Arb::market`]).
 
 use std::rc::Rc;
 
@@ -36,7 +34,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle, Shared, exchange_logo,
+            Ground, LogoStyle, Shared, aimed, exchange_logo, sends,
             table::fitted::{Columns, Fitted},
             tag_text,
         },
@@ -115,6 +113,14 @@ impl Column {
         Self::Net,
         Self::Gap,
     ];
+
+    /// The leg it is a figure of; none for one of the whole pair.
+    const fn leg(self) -> Option<Side> {
+        match self {
+            Self::Venue(side) | Self::Rate(side) => Some(side),
+            _ => None,
+        }
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -358,7 +364,7 @@ fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
 /// The table: the titles, then a row per pair.
 fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
     let board = arb.board;
-    let tab = tab.clone();
+    let (tab, arb) = (tab.clone(), arb.clone());
     let columns = Columns {
         columns: &Column::ALL,
         shows: None,
@@ -366,7 +372,7 @@ fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
         key: |row: &Opportunity| row.key().into(),
         template: Rc::new(move || board.with(|board| tracks(&board.0.rows))),
         title: Rc::new(title),
-        cell: Rc::new(move |column, row| cell(column, row, &tab)),
+        cell: Rc::new(move |column, row| cell(column, row, &arb, &tab)),
         breadth: |column, row| Some(column.cell_width(row)),
     };
     Fitted {
@@ -427,9 +433,14 @@ fn rate_role(sign: Sign) -> Role {
 
 /// `row`'s cell of `column`. A row keeps its asset and its two markets for
 /// as long as it is that row ([`Opportunity::key`]); its figures follow it.
+/// A press picks the row, a second lets go of it; it sends a market to the
+/// link color as it picks (its own leg's, the long one's for a figure of the
+/// pair), and a leg's cell of the row
+/// picked goes on to send its own.
 fn cell(
     column: Column,
     row: ReadSignal<Opportunity>,
+    arb: &Rc<Arb>,
     tab: &TabContext<FundingArbSettings>,
 ) -> View {
     let saved = tab.settings;
@@ -440,19 +451,30 @@ fn cell(
     };
     let pick = {
         let (tab, asset) = (tab.clone(), asset.clone());
-        move || {
+        move |market: Option<Rc<MarketSelection>>| {
             let settings = saved.get_untracked();
-            let next = (settings.selected() != Some(asset.as_str())).then_some(asset.as_str());
-            tab.save(&settings.with_selected(next));
+            let picked = settings.selected() == Some(asset.as_str());
+            let market = market.filter(|_| tab.link_color().is_some());
+            let sends = market.is_some() && (!picked || column.leg().is_some());
+            if !(picked && sends) {
+                tab.save(&settings.with_selected((!picked).then_some(asset.as_str())));
+            }
+            if let Some(market) = market.filter(|_| sends) {
+                tab.link_market(&market);
+            }
         }
+    };
+    let sent = {
+        let arb = arb.clone();
+        move || row.with(|row| arb.market(column.leg().unwrap_or(Side::Long).of(row)))
     };
     let cell = boxed(ROW_HEIGHT, column)
         .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
         .style_when(
             move || is_picked.get(),
             |s| s.bg(theme::ACCENT.opacity(0.14)),
-        )
-        .on_press(pick);
+        );
+    let cell = aimed(cell, sent, pick);
     let figure = |content: Text| content.number_of_lines(1).tabular_nums();
     match column {
         Column::Asset => {
@@ -542,16 +564,12 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                 .on_press(move || tab.save(&saved.get_untracked().with_selected(None)))
         };
         let lines = match pair.get() {
-            Some(pair) => {
-                let long = arb.market(&pair.long);
-                let short = arb.market(&pair.short);
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .child(leg_line(Side::Long, &pair.long, long.as_deref()))
-                    .child(leg_line(Side::Short, &pair.short, short.as_deref()))
-            }
+            Some(pair) => view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .child(leg_line(Side::Long, &pair.long, &arb, &tab))
+                .child(leg_line(Side::Short, &pair.short, &arb, &tab)),
             None => view()
                 .flex_1()
                 .min_w(px(0.0))
@@ -581,8 +599,10 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
 }
 
 /// One leg of the picked pair: its side, its exchange, its market and its
-/// tags as the directory lists it, its rate and its mark price.
-fn leg_line(side: Side, leg: &Leg, market: Option<&MarketSelection>) -> View {
+/// tags as the directory lists it, its rate and its mark price. A press sends
+/// its market to the link color.
+fn leg_line(side: Side, leg: &Leg, arb: &Arb, tab: &TabContext<FundingArbSettings>) -> View {
+    let market = arb.market(leg);
     let exchange = exchanges::display_name(&leg.exchange).to_owned();
     let rate = Rate::of(&leg.annualized);
     let sign = rate.sign;
@@ -590,8 +610,11 @@ fn leg_line(side: Side, leg: &Leg, market: Option<&MarketSelection>) -> View {
         || "no mark price".to_owned(),
         |mark| format!("mark {}", format::price_text(mark)),
     );
-    let tags = market.map(MarketSelection::tags).unwrap_or_default();
-    view()
+    let tags = market
+        .as_deref()
+        .map(MarketSelection::tags)
+        .unwrap_or_default();
+    let line = view()
         .h(px(24.0))
         .flex_row()
         .items_center()
@@ -623,7 +646,8 @@ fn leg_line(side: Side, leg: &Leg, market: Option<&MarketSelection>) -> View {
                 .number_of_lines(1)
                 .truncate()
                 .text_color(theme::TEXT_MUTED),
-        )
+        );
+    sends(line, Ground::Bar, tab, move || market.clone())
 }
 
 /// The last strip: what the net is net of, and how many pairs the table

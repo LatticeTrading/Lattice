@@ -8,7 +8,7 @@
 //! smooths both means as Wilder did, the bar's change weighing one part in
 //! `length`. Bars that only rose read 100, ones that did not move 50.
 
-use super::series::Line;
+use super::{fixed, series::Line};
 
 /// The lowest and the highest it reads, and the levels marked between.
 pub(super) const RANGE: (f64, f64) = (0.0, 100.0);
@@ -22,11 +22,13 @@ fn index(up: f64, down: f64) -> f64 {
     }
 }
 
-/// Its line over `closes`.
-pub(super) fn line(closes: &[f64], length: usize) -> Line {
+/// Its readings over `closes`: one a bar from bar `length` on, none while
+/// they are fewer. The stochastic of the index ([`super::stochrsi`]) is
+/// taken over them too.
+pub(super) fn readings(closes: &[f64], length: usize) -> Vec<f64> {
     let length = length.max(1);
     if closes.len() <= length {
-        return Line::from(length, Vec::new());
+        return Vec::new();
     }
     let changes: Vec<f64> = closes.windows(2).map(|pair| pair[1] - pair[0]).collect();
     let span = length as f64;
@@ -40,10 +42,15 @@ pub(super) fn line(closes: &[f64], length: usize) -> Line {
         down = (down * (span - 1.0) + (-change).max(0.0)) / span;
         values.push(index(up, down));
     }
-    Line::from(length, values)
+    values
+}
+
+/// Its line over `closes`.
+pub(super) fn line(closes: &[f64], length: usize) -> Line {
+    Line::from(length.max(1), readings(closes, length))
 }
 
 /// A reading as it is written.
 pub(super) fn text(value: f64) -> String {
-    format!("{value:.2}")
+    fixed(value, 2)
 }

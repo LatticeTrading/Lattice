@@ -7,10 +7,13 @@
 //! market or a member of the wrong type reads as its default, and a link
 //! color Lattice does not know as the default one.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::{data::ferris::MarketSelection, link::LinkColor};
+use crate::{
+    data::ferris::MarketSelection,
+    link::{LinkColor, WidgetLink},
+};
 
 /// One Market Data widget's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -19,23 +22,9 @@ pub(crate) struct MarketDataSettings {
     /// is several times the size of other widgets' settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     market: Option<Box<MarketSelection>>,
-    /// The link color whose picks the widget takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
+    /// The link color whose picks the widget takes.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for MarketDataSettings {
@@ -45,12 +34,7 @@ impl From<Value> for MarketDataSettings {
         };
         Self::default()
             .with_market(members.get("market").and_then(MarketSelection::from_value))
-            .with_link(match members.get("linkColor") {
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -79,12 +63,12 @@ impl MarketDataSettings {
 
     /// The link color whose picks the widget takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 
