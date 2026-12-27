@@ -12,6 +12,7 @@ use crate::{
         SessionScope,
         ferris::{
             Ferris,
+            coin::Key,
             exchange_comparison::{Compared, Comparison},
             market_totals::{Total, Totals},
         },
@@ -32,8 +33,10 @@ pub(super) const WORDS: Words = Words::about("The recorder");
 
 /// A row of the table: what one exchange, or one coin, adds up to.
 pub(crate) struct Line {
-    /// The exchange's name, or the coin.
+    /// The exchange's name, or the coin's ticker.
     pub name: String,
+    /// What sets the coin apart from the one of its ticker.
+    pub apart: Option<String>,
     pub total: Rc<Total>,
     /// Whether it is a coin.
     pub coin: bool,
@@ -44,6 +47,21 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    /// It in a sentence.
+    pub fn spoken(&self) -> String {
+        Key {
+            ticker: &self.name,
+            apart: self.apart.as_deref(),
+        }
+        .spoken()
+    }
+
+    /// Whether `typed` (upper case) is in what it reads.
+    pub(super) fn has(&self, typed: &str) -> bool {
+        let part = |text: &str| text.to_uppercase().contains(typed);
+        part(&self.name) || self.apart.as_deref().is_some_and(part)
+    }
+
     /// Its figures beside the other exchanges'.
     pub fn compared(&self) -> Option<&Compared> {
         self.comparison.as_deref().ok()
@@ -93,10 +111,11 @@ impl Listing {
     /// says, by the books of `depth_coin`.
     pub(super) fn of(totals: Rc<Totals>, comparing: &Comparing, depth_coin: DepthCoin) -> Self {
         let line = |total: &Rc<Total>| {
-            let name = if totals.coins {
-                total.key.clone()
+            let (name, apart) = if totals.coins {
+                let key = Key::read(&total.key);
+                (key.ticker.to_owned(), key.apart.map(str::to_owned))
             } else {
-                exchanges::display_name(&total.key).to_owned()
+                (exchanges::display_name(&total.key).to_owned(), None)
             };
             Line {
                 comparison: if totals.coins {
@@ -105,6 +124,7 @@ impl Listing {
                     comparing.of(&total.key, &name)
                 },
                 name,
+                apart,
                 total: total.clone(),
                 coin: totals.coins,
                 depth_coin,
@@ -171,7 +191,7 @@ pub(super) fn cell_of(line: &Line, column: Column) -> (String, Tone) {
 /// What `line`'s cell of `column` says on hover: how its figure came to be,
 /// or why there is none.
 pub(super) fn says_of(line: &Line, column: Column) -> String {
-    let (name, total) = (&line.name, &line.total);
+    let (name, total) = (&line.spoken(), &line.total);
     let found = |figure: Option<f64>, says: String, lacks: String| {
         if figure.is_some() { says } else { lacks }
     };
@@ -349,7 +369,7 @@ impl TotalsSession {
                 let (column, descending) = sorting.get();
                 let typed = search.with(|text| text.trim().to_uppercase());
                 table::order_of(listing, column, descending, |line| {
-                    !line.coin || line.name.to_uppercase().contains(&typed)
+                    !line.coin || line.has(&typed)
                 })
             },
         );

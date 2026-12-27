@@ -22,7 +22,7 @@ use crate::{
     data::{
         SessionScope,
         ferris::{
-            Ferris, MarketSelection,
+            Ferris, Filed, MarketSelection,
             coin::coin_of,
             options::{Listed, OptionsChain, OptionsList, OptionsVenue, Underlying, is_unserved},
         },
@@ -80,7 +80,7 @@ impl OptionsPick {
     /// The same venue's chain of the coin `market` is of.
     pub fn with_market(&self, market: &MarketSelection) -> Self {
         let native = market.exchange_market_id.as_deref();
-        let coin = coin_of(&market.exchange, native, &market.base).coin;
+        let coin = coin_of(&market.exchange, native, &market.base, Filed::Unsaid).coin;
         Self::of(self.venue(), &coin)
     }
 }

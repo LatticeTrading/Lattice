@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::session::Row;
 use crate::{
     data::ferris::{
-        MarketSelection,
+        Filed, MarketSelection,
         coin::{self, coin_of},
         outcomes::Topic,
     },
@@ -285,6 +285,6 @@ impl OutcomeMarketsSettings {
     /// was sent.
     pub fn with_linked_market(self, market: MarketSelection) -> Self {
         let native = market.exchange_market_id.as_deref();
-        self.with_asset(&coin_of(&market.exchange, native, &market.base).coin)
+        self.with_asset(&coin_of(&market.exchange, native, &market.base, Filed::Unsaid).coin)
     }
 }

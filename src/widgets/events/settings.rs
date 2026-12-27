@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{
     data::ferris::{
-        MarketSelection, coin,
+        Filed, MarketSelection, coin,
         events::{Event, Importance, Kind},
     },
     link::{LaterLink, LinkColor},
@@ -261,7 +261,7 @@ impl EventsSettings {
         self.market().map(|market| {
             let native = market.exchange_market_id.as_deref();
             let native = native.or(Some(market.exchange_symbol.as_str()));
-            coin::coin_of(&market.exchange, native, &market.base).coin
+            coin::coin_of(&market.exchange, native, &market.base, Filed::Unsaid).coin
         })
     }
 

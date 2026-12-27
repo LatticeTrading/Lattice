@@ -77,6 +77,8 @@ pub(crate) enum Extra<R> {
     After(fn(&R) -> Option<Cow<'_, str>>),
     /// What stands before its text, with the room it takes (a logo).
     Lead(View),
+    /// Both of those.
+    Around(View, fn(&R) -> Option<Cow<'_, str>>),
     /// What the cell says of its row on hover: how the figure came to be, or
     /// why there is none.
     Says(Box<dyn Fn(&R) -> String>),
@@ -587,32 +589,37 @@ where
     } else {
         figure
     };
+    let ended = move |figure: Text, after: fn(&L::Row) -> Option<Cow<'_, str>>| {
+        // Laid out with the text it is a span of: empty for a row with
+        // nothing to say, so it takes no room. Its gap is an en space
+        // at its size.
+        let after = text(move || {
+            table.with(|table| {
+                table
+                    .0
+                    .row(at.index())
+                    .and_then(|listed| after(listed.row))
+                    .map(|after| format!("\u{2002}{after}"))
+                    .unwrap_or_default()
+            })
+        })
+        .text_size(px(10.0))
+        .text_color(theme::TEXT_FAINT);
+        figure.child(after)
+    };
+    let led = |lead: View, figure: Text| {
+        let cell = view().flex_row().items_center().child(lead);
+        placed(cell, column, name_width, last)
+            .child(figure.h_full().flex_1().min_w(px(0.0)))
+            .into_element()
+    };
     match (cells.extra)(column, at) {
         Extra::None => placed(figure, column, name_width, last).into_element(),
         Extra::After(after) => {
-            // Laid out with the text it is a span of: empty for a row with
-            // nothing to say, so it takes no room. Its gap is an en space
-            // at its size.
-            let after = text(move || {
-                table.with(|table| {
-                    table
-                        .0
-                        .row(at.index())
-                        .and_then(|listed| after(listed.row))
-                        .map(|after| format!("\u{2002}{after}"))
-                        .unwrap_or_default()
-                })
-            })
-            .text_size(px(10.0))
-            .text_color(theme::TEXT_FAINT);
-            placed(figure.child(after), column, name_width, last).into_element()
+            placed(ended(figure, after), column, name_width, last).into_element()
         }
-        Extra::Lead(lead) => {
-            let cell = view().flex_row().items_center().child(lead);
-            placed(cell, column, name_width, last)
-                .child(figure.h_full().flex_1().min_w(px(0.0)))
-                .into_element()
-        }
+        Extra::Lead(lead) => led(lead, figure),
+        Extra::Around(lead, after) => led(lead, ended(figure, after)),
         Extra::LeadSays(lead, says) => {
             let cell = view().flex_row().items_center().child(lead);
             placed(cell, column, name_width, last)

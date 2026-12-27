@@ -176,6 +176,33 @@ fn cells_read_what_is_recorded_and_say_why_there_is_none() {
 }
 
 #[test]
+fn a_coins_key_is_never_shown_and_its_ticker_finds_it() {
+    let mut reply = coins();
+    let rows = reply["rows"].as_array_mut().unwrap();
+    rows.push(json!({ "key": "CVX.stock", "oiUsd": 3.0 }));
+    rows.push(json!({ "key": "PRL@kucoin", "oiUsd": null }));
+    let list = listing(&reply);
+    let shown = |at: usize| {
+        let line = line(&list, at);
+        (session::cell_of(line, Column::Name).0, line.apart.clone())
+    };
+    assert_eq!(shown(0), ("BTC".to_owned(), None));
+    assert_eq!(shown(3), ("CVX".to_owned(), Some("stock".to_owned())));
+    assert_eq!(shown(4), ("PRL".to_owned(), Some("KuCoin".to_owned())));
+    assert_eq!(
+        session::says_of(line(&list, 4), Column::OpenInterest),
+        "There is no open interest of PRL (KuCoin)."
+    );
+    let found = |typed: &str| {
+        Rows::rows(&list)
+            .iter()
+            .filter(|line| line.has(typed))
+            .count()
+    };
+    assert_eq!((found("CVX"), found("STOCK"), found("KUCOIN")), (1, 1, 1));
+}
+
+#[test]
 fn the_strips_say_the_totals_and_name_the_silent_exchanges() {
     let read = |reply: &Value| Totals::read(reply).unwrap();
     let utc = ClockPrefs::default();

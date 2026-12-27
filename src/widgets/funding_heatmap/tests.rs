@@ -105,7 +105,7 @@ fn statistics(exchange: &str, perps: &[Perp<'_>], received: f64) -> Value {
         json!({ "state": state, "value": value, "receivedTimestamp": received })
     };
     let market = |(native, base, price, volume, apr): &Perp<'_>| {
-        json!({
+        let mut market = json!({
             "exchange": exchange, "symbol": format!("{base}/USDT"), "base": base, "quote": "USDT",
             "type": "perp", "active": true, "settle": "USDT",
             "marketId": id_of(exchange, native), "exchangeMarketId": native,
@@ -119,7 +119,12 @@ fn statistics(exchange: &str, perps: &[Perp<'_>], received: f64) -> Value {
                     "rate": "0.0001", "equivalents": { "annualizedPercent": apr },
                 }))),
             },
-        })
+        });
+        // Only a builder that files its markets says what they are.
+        if native.starts_with("filed:") {
+            market["assetClass"] = json!("stock");
+        }
+        market
     };
     json!({
         "timestamp": received,
@@ -318,6 +323,18 @@ fn a_coin_is_one_row_whatever_its_exchanges_call_it_and_a_shared_ticker_two() {
         .collect();
     let none = Err(Why::NotListed);
     assert_eq!(shared, [[none, Ok(4.0), none], [Ok(11.0), none, none]]);
+}
+
+#[test]
+fn a_stock_that_shares_a_coins_ticker_is_a_row_of_its_own_found_by_the_ticker() {
+    let bybit: [Perp<'_>; 1] = [("CVXUSDT", "CVX", 2.5, Some(1e6), Some("11"))];
+    // Priced alike, they are still two: their class says so.
+    let hyperliquid: [Perp<'_>; 1] = [("filed:CVX", "FILED-CVX", 2.5, Some(5e6), Some("4"))];
+    let universe = universe(&[("bybit", Some(&bybit)), ("hyperliquid", Some(&hyperliquid))]);
+    let named = settings(json!({ "view": "exchange", "assets": ["CVX"] }));
+    let board = board_of(&universe, &Past::default(), &named);
+    assert_eq!(coins(&board), ["CVX.stock", "CVX"]);
+    assert!(board.troubles.is_empty());
 }
 
 #[test]

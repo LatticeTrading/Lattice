@@ -34,7 +34,10 @@ use super::{
     settings::{ARRANGING, Column, FundingArbSettings, Side},
 };
 use crate::{
-    data::ferris::{MarketSelection, coin::calls},
+    data::ferris::{
+        MarketSelection,
+        coin::{Key, is_name_of},
+    },
     exchanges, format,
     theme::{self, Role},
     ui,
@@ -156,7 +159,11 @@ impl Column {
         // A tag's letters are spaced 0.4pt apart.
         let tag = |tag: &str| tag.chars().count() as f32 * (TAG_SIZE * ADVANCE + 0.4);
         let content = match self {
-            Self::Asset => text(&row.asset, TEXT_SIZE) + CELL_GAP + tag(&venues_text(row.venues)),
+            Self::Asset => {
+                let key = Key::read(&row.asset);
+                let apart = key.apart.map_or(0.0, |apart| CELL_GAP + tag(apart));
+                text(key.ticker, TEXT_SIZE) + apart + CELL_GAP + tag(&venues_text(row.venues))
+            }
             Self::Venue(side) => {
                 let leg = side.of(row);
                 LOGO.size
@@ -725,7 +732,7 @@ fn cell(
             saved.with(|settings| {
                 settings
                     .selected()
-                    .is_some_and(|picked| calls(picked, &asset))
+                    .is_some_and(|picked| is_name_of(picked, &asset))
             })
         })
     };
@@ -735,7 +742,7 @@ fn cell(
             let settings = saved.get_untracked();
             let picked = settings
                 .selected()
-                .is_some_and(|picked| calls(picked, &asset));
+                .is_some_and(|picked| is_name_of(picked, &asset));
             let market = market.filter(|_| tab.link_color().is_some());
             let sends = market.is_some() && (!picked || column.leg().is_some());
             if !(picked && sends) {
@@ -762,13 +769,22 @@ fn cell(
         Column::Asset => {
             let (long, short) =
                 row.with_untracked(|row| (place_of(&row.long), place_of(&row.short)));
+            let key = Key::read(&asset);
             cell.gap(px(CELL_GAP))
                 .role(AccessibilityRole::Button)
-                .label(format!("Pick {asset}: long on {long}, short on {short}"))
+                .label(format!(
+                    "Pick {}: long on {long}, short on {short}",
+                    key.spoken()
+                ))
                 .child(
-                    text(asset)
+                    text(key.ticker.to_owned())
                         .number_of_lines(1)
                         .font_weight(FontWeight::MEDIUM),
+                )
+                .children(
+                    key.apart.map(|apart| {
+                        tag_text(text(apart.to_owned())).text_color(theme::TEXT_MUTED)
+                    }),
                 )
                 .child(
                     tag_text(text(move || row.with(|row| venues_text(row.venues))))
@@ -866,7 +882,7 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
         computed(move || board.with(|board| (board.0.selected.clone(), board.0.selected_left_out)));
     let (arb, tab) = (arb.clone(), tab.clone());
     dynamic(move || {
-        let asset = asset.get()?;
+        let asset = Key::read(&asset.get()?).spoken();
         let clear = {
             let tab = tab.clone();
             ui::button("×", ui::Tone::Quiet)

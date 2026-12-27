@@ -24,7 +24,7 @@ use crate::{
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
             StatsSnapshot,
-            coin::{calls, unit_name},
+            coin::{finds, is_name_of, unit_name},
             market_stats::{FieldState, StatsField, StatsMarket},
             stats_scopes,
             universe::{FeedSnap, is_dollar},
@@ -826,7 +826,7 @@ pub(super) fn quotes_of<'a>(
                 continue;
             }
             let asset = asset_of(name_of(&snap.scope.exchange, market));
-            if !assets.is_empty() && !assets.iter().any(|named| calls(named, &asset)) {
+            if !assets.is_empty() && !assets.iter().any(|named| finds(named, &asset)) {
                 continue;
             }
             let quote = match market.product {
@@ -925,7 +925,7 @@ pub(super) fn board_of(
     // In an order of their own, so the same pairs ranked anew are the same
     // request.
     wanted.sort_unstable();
-    let of_picked = |pair: &Pair<'_>| selected.is_some_and(|asset| calls(asset, &pair.asset));
+    let of_picked = |pair: &Pair<'_>| selected.is_some_and(|asset| is_name_of(asset, &pair.asset));
     let picked = match ranked.iter().find(|row| of_picked(&row.pair)) {
         Some(row) => Some(row.keep()),
         None => {
@@ -948,7 +948,7 @@ pub(super) fn board_of(
         left_out: found.left_out.len(),
         selected: picked,
         selected_left_out: selected
-            .is_some_and(|asset| found.left_out.iter().any(|left| calls(asset, left))),
+            .is_some_and(|asset| found.left_out.iter().any(|left| is_name_of(asset, left))),
         legs: quotes
             .iter()
             .filter(|quote| quote.annualized.is_some())
