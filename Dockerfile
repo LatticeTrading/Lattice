@@ -20,6 +20,11 @@ WORKDIR /app
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
 COPY . .
+# nsh optimizes the web runtime as one piece (fat LTO), which took 6.4 GB for
+# 0.3.0: more than the server has, and the kernel killed the compiler. Thin LTO
+# takes 4.6 GB at most, runs as fast and is a smaller download. It takes more
+# the more pieces it works on at once, which is one for each core unless said.
+ENV CARGO_PROFILE_WEB_LTO=thin CARGO_PROFILE_WEB_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=4
 RUN [ -n "$LATTICE_FERRIS_HTTP" ] && export LATTICE_FERRIS_HTTP || unset LATTICE_FERRIS_HTTP; \
     [ -n "$LATTICE_FERRIS_WS" ] && export LATTICE_FERRIS_WS || unset LATTICE_FERRIS_WS; \
     nsh package --target web -o /out
