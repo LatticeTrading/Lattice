@@ -43,7 +43,9 @@
 //! switch per optional column) are saved in its tab record. The table edits
 //! the markets ([`view`]); the pane's gear opens the switches ([`panel`]).
 //!
-//! Linking: a market sent to the widget's link color is watched first.
+//! Linking: a market sent to the widget's link color is watched first. A press on a
+//! row's figures sends its market to the color; the market's own cell opens
+//! the picker.
 
 mod panel;
 mod session;

@@ -29,7 +29,11 @@ use crate::{
     layout,
     shell::clock::Clock,
     storage::StoredWorkspace,
-    widgets::{WidgetKind, WidgetSettings, common::books::testing::FERRIS, picker::Picker},
+    widgets::{
+        WidgetKind, WidgetSettings,
+        common::{books::testing::FERRIS, ferris_bench},
+        picker::Picker,
+    },
 };
 
 fn bybit() -> MarketSelection {
@@ -441,7 +445,7 @@ fn bybit_row(changed: Value) -> Value {
 #[test]
 fn a_liquidation_shows_what_its_exchange_gave_and_nothing_worked_out() {
     let (bybit_id, binance_id): (Rc<str>, Rc<str>) = ("bybit".into(), "binance".into());
-    let named = Named::of(&bybit());
+    let named = Named::of(&Rc::new(bybit()));
 
     // A market's own topic: the row is the market's, its price a
     // bankruptcy price, its worth the row's own.
@@ -527,6 +531,7 @@ fn event(
         name: native.into(),
         market_id: None,
         native: native.into(),
+        market: None,
         kind: if closed.is_some() {
             Forced::Liquidation
         } else {
@@ -1122,4 +1127,61 @@ fn a_feed_reads_each_exchange_as_its_capabilities_say() {
         .unwrap();
     app.wait_for(&line("Binance (all markets)")).unwrap();
     assert!(saved().is_some_and(|settings| settings.get("exchanges").is_none()));
+}
+
+/// What the feed would send of three liquidations of Binance's one stream:
+/// one the catalog knows, one its venue's id alone names, and one of a
+/// market the directory does not list.
+#[component]
+fn Streamed() -> impl IntoElement {
+    let finder = ferris_bench::services().markets.finder();
+    let named = |native: &str, id: Option<&str>| Event {
+        market_id: id.map(Rc::from),
+        ..event(0, 0, 0.0, native, Some(Closed::Long), None)
+    };
+    let events = [
+        named("BTCUSDT", Some("perp:BTC")),
+        named("ETHUSDT", None),
+        named("NEWUSDT", Some("perp:NEW")),
+    ];
+    text(move || {
+        let sent = events.iter().map(|event| {
+            let market = event.sent(&finder);
+            market.map_or_else(|| "none".to_owned(), |market| market.symbol.clone())
+        });
+        sent.collect::<Vec<_>>().join(", ")
+    })
+}
+
+#[test]
+fn a_liquidation_of_an_exchanges_stream_is_found_in_the_directory() {
+    let row = |base: &str, kind: &str| {
+        json!({
+            "symbol": format!("{base}/USDT"), "base": base, "quote": "USDT", "type": kind,
+            "active": true, "marketId": format!("{kind}:{base}"),
+            "exchangeMarketId": format!("{base}USDT"),
+        })
+    };
+    // Its venue's id names a spot pair too, which nobody liquidates.
+    let catalog = json!([row("BTC", "perp"), row("ETH", "perp"), row("ETH", "spot")]);
+    let every = json!({ "state": "supported", "supportedProducts": ["perp", "spot"] });
+    let capabilities = json!({ "exchanges": [
+        { "exchange": "binance", "features": { "fetchMarkets": every } },
+    ] });
+    let answers = |body: Value| {
+        StubRoute::Handler(Arc::new(move |_, reply| {
+            ferris_bench::answer(reply, 200, &body);
+        }))
+    };
+    let (mut app, _) = ferris_bench::start(
+        nsh_testing::windowed_root::<Streamed>(),
+        vec![
+            (
+                format!("GET {FERRIS}/v1/capabilities"),
+                answers(capabilities),
+            ),
+            (format!("POST {FERRIS}/v1/fetchMarkets"), answers(catalog)),
+        ],
+    );
+    app.wait_for("BTC/USDT, ETH/USDT, none").unwrap();
 }

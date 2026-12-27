@@ -28,6 +28,11 @@
 //! gear opens them, and so does the accounts' strip; with no account the
 //! widget asks for one itself ([`view`]).
 //!
+//! Linking: a press on a row's market sends it to the link color, found
+//! among the markets the app's directory lists by what its exchange calls it
+//! ([`Finder`](crate::data::markets::Finder)); one it cannot tell for sure is
+//! no button.
+//!
 //! It knows no exchange: what it shows is the portfolio's
 //! ([`crate::data::portfolio`]), and what every account widget shares is
 //! in [`crate::widgets::common::accounts`].
@@ -65,7 +70,12 @@ impl Widget for TradeHistory {
         services: &DataServices,
         settings: Signal<TradeHistorySettings>,
     ) -> TradeHistorySession {
-        TradeHistorySession::new(scope, services.portfolio.clone(), settings)
+        TradeHistorySession::new(
+            scope,
+            services.portfolio.clone(),
+            services.markets.finder(),
+            settings,
+        )
     }
 
     /// Its totals and table, for the account its tab's settings name.

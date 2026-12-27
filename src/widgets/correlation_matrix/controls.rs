@@ -31,7 +31,7 @@ pub(super) enum Picking {
 /// The markets' controls of one view of the widget.
 #[derive(Clone)]
 pub(super) struct Controls {
-    tab: TabContext<CorrelationSettings>,
+    pub(super) tab: TabContext<CorrelationSettings>,
     /// What this view's market picker is open for, if it is open.
     pub picking: Signal<Option<Picking>>,
     refusal: Signal<Option<Refused>>,

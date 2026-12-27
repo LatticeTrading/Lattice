@@ -20,6 +20,10 @@
 //!   copy the host brings up to date, and polls only the scopes they
 //!   choose: the same shared queries, fewer of them.
 //!
+//! - A row pressed sends its market to the link color, found in the app's
+//!   market directory by the catalog id its statistics carry
+//!   ([`Finder`](crate::data::markets::Finder)).
+//!
 //! The view ([`table`]) binds to the session's signals and the tab's
 //! settings; the settings panel ([`panel`]) opens from the pane's gear.
 //!
@@ -64,7 +68,13 @@ impl Widget for MarketScreener {
         services: &DataServices,
         settings: Signal<ScreenerSettings>,
     ) -> Screener {
-        Screener::new(scope, services.ferris.clone(), settings, None)
+        Screener::new(
+            scope,
+            services.ferris.clone(),
+            services.markets.finder(),
+            settings,
+            None,
+        )
     }
 
     /// Its rows, as its tab's settings say.

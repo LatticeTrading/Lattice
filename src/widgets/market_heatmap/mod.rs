@@ -39,7 +39,7 @@
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
 //! pane header and its settings choose. It takes no market sent to that
 //! color: a map shows an exchange's markets, not one of them. A press reads
-//! the tile out.
+//! the tile out and sends its market.
 
 mod board;
 mod change;

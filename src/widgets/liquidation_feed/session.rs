@@ -19,6 +19,7 @@ use crate::{
             AmountUnit, Capabilities, Ferris, Forced, LiquidationFeed, LiquidationRow,
             LiquidationSource, MarketKey, MarketSelection, PositionSide, PriceKind, Side,
         },
+        markets::{Finder, Found},
         net::QueryState,
     },
     exchanges,
@@ -326,6 +327,8 @@ pub(super) struct Event {
     /// What the catalog and the venue know its market as.
     pub(super) market_id: Option<Rc<str>>,
     pub(super) native: Rc<str>,
+    /// Its market, where its lease is that market's own.
+    pub(super) market: Option<Rc<MarketSelection>>,
     pub kind: Forced,
     /// The position it closed; `None` for a deleverage, which closes no
     /// one side.
@@ -356,6 +359,16 @@ impl Event {
         self.at
     }
 
+    /// Its market (tracked): the one its lease is of, or what `finder` finds
+    /// by its catalog id, or else by its venue's id.
+    pub fn sent(&self, finder: &Finder) -> Option<Found> {
+        match (&self.market, &self.market_id) {
+            (Some(market), _) => Some(Found::Known(market.clone())),
+            (None, Some(id)) => finder.listed(&self.exchange, id),
+            (None, None) => finder.held(&self.exchange, &self.native),
+        }
+    }
+
     /// Whether it is worth `min` or more. One with no worth published is
     /// not known to be, and shows only when every size does.
     fn reaches(&self, min: f64) -> bool {
@@ -380,10 +393,11 @@ pub(super) struct Named {
     name: Rc<str>,
     market_id: Option<Rc<str>>,
     native: Rc<str>,
+    market: Rc<MarketSelection>,
 }
 
 impl Named {
-    pub(super) fn of(market: &MarketSelection) -> Self {
+    pub(super) fn of(market: &Rc<MarketSelection>) -> Self {
         Self {
             pair: market.symbol.as_str().into(),
             name: market_name(market).into(),
@@ -393,6 +407,7 @@ impl Named {
                 .as_deref()
                 .unwrap_or(&market.exchange_symbol)
                 .into(),
+            market: market.clone(),
         }
     }
 }
@@ -445,6 +460,7 @@ impl Event {
             name,
             market_id,
             native,
+            market: named.map(|named| named.market.clone()),
             kind: found.kind,
             closed,
             price: found.price,
@@ -745,6 +761,9 @@ pub(crate) struct Liquidations {
     pub(super) totals: Signal<Totals>,
     /// How the feeds stand, updated while the widget is visible.
     pub(super) status: Signal<Status>,
+    /// Finds the market of a liquidation of an exchange's stream, to send
+    /// it to the link color.
+    pub(super) finder: Finder,
 }
 
 impl Liquidations {
@@ -752,6 +771,7 @@ impl Liquidations {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        finder: Finder,
         settings: Signal<LiquidationFeedSettings>,
     ) -> Self {
         let rows = signal(Shared::new(Vec::new()));
@@ -908,6 +928,7 @@ impl Liquidations {
             rows,
             totals,
             status,
+            finder,
         }
     }
 }
@@ -962,7 +983,7 @@ fn follow(
             let source = Rc::new(Source {
                 slot,
                 exchange: lease.exchange.clone(),
-                market: lease.market.as_deref().map(Named::of),
+                market: lease.market.as_ref().map(Named::of),
                 name: match &lease.market {
                     Some(market) => market_name(market),
                     None => Watched::Exchange(lease.exchange.clone()).name(),

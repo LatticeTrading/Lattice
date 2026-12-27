@@ -20,7 +20,10 @@ use crate::{
     exchanges,
     shell::clock::Clock,
     theme, ui,
-    widgets::common::{LogoStyle, Shared, exchange_logo},
+    widgets::{
+        TabContext,
+        common::{Ground, LogoStyle, Shared, exchange_logo, sends},
+    },
 };
 
 /// A print's row height (the old app's).
@@ -118,7 +121,8 @@ fn sized<E: Styled>(content: E, column: Column) -> E {
     }
 }
 
-pub(super) fn stream_view(stream: &Stream, saved: Memo<TradeStreamSettings>) -> View {
+pub(super) fn stream_view(stream: &Stream, tab: &TabContext<TradeStreamSettings>) -> View {
+    let (saved, sender) = (tab.settings, tab.clone());
     let markets = computed(move || saved.with(TradeStreamSettings::markets));
     let count = computed(move || markets.with(Vec::len));
     // Unmeasured counts as wide, so the first frame is the full layout.
@@ -152,7 +156,7 @@ pub(super) fn stream_view(stream: &Stream, saved: Memo<TradeStreamSettings>) -> 
                 .flex_1()
                 .min_h(px(0.0))
                 .relative()
-                .child(dynamic(move || list(shown, layout.get())))
+                .child(dynamic(move || list(shown, layout.get(), &sender)))
                 .child(empty(shown, markets)),
         )
 }
@@ -355,7 +359,12 @@ fn titles(layout: Layout) -> View {
 }
 
 /// The prints, newest first.
-fn list(shown: Signal<Shared<Shown>>, layout: Layout) -> impl IntoElement {
+fn list(
+    shown: Signal<Shared<Shown>>,
+    layout: Layout,
+    tab: &TabContext<TradeStreamSettings>,
+) -> impl IntoElement + use<> {
+    let tab = tab.clone();
     let offset = use_context::<Clock>().map(|clock| move || clock.get().offset);
     let offset: Rc<dyn Fn() -> i16> = match offset {
         Some(offset) => Rc::new(offset),
@@ -367,14 +376,19 @@ fn list(shown: Signal<Shared<Shown>>, layout: Layout) -> impl IntoElement {
         .child(view().flex_col().child(each(
             move || shown.with(|shown| shown.0.rows.clone()),
             Row::key,
-            move |row, _| print_row(&row.get_untracked(), layout, offset.clone()),
+            move |row, _| print_row(&row.get_untracked(), layout, offset.clone(), &tab),
         )))
 }
 
 /// One print: its market when several show, then price (green for a buy,
 /// red for a sell), amount and time (unless the layout drops it); smaller
-/// in a very narrow pane.
-fn print_row(row: &Row, layout: Layout, offset: Rc<dyn Fn() -> i16>) -> View {
+/// in a very narrow pane. A press sends its market to the link color.
+fn print_row(
+    row: &Row,
+    layout: Layout,
+    offset: Rc<dyn Fn() -> i16>,
+    tab: &TabContext<TradeStreamSettings>,
+) -> View {
     let trade = &row.trade.trade;
     let side = match trade.side {
         Side::Buy => theme::BID,
@@ -394,7 +408,8 @@ fn print_row(row: &Row, layout: Layout, offset: Rc<dyn Fn() -> i16>) -> View {
             right: true,
         })
     };
-    let mut line = view()
+    let (market, link) = (row.market.clone(), tab.clone());
+    let line = view()
         .h(px(ROW_HEIGHT))
         .flex_none()
         .flex_row()
@@ -404,7 +419,13 @@ fn print_row(row: &Row, layout: Layout, offset: Rc<dyn Fn() -> i16>) -> View {
         .pr(px(PADDING))
         .border_l(px(SIDE_EDGE))
         .border_color(theme::BACKGROUND)
-        .hover(move |s| s.bg(theme::ACCENT.opacity(0.06)).border_color(side));
+        .hover(move |s| {
+            s.style_when(
+                move || link.link_color().is_some(),
+                |s| s.border_color(side),
+            )
+        });
+    let mut line = sends(line, Ground::Rows, tab, move || Some(market.clone()));
     if layout.multiple {
         line = line.child(market_cell(&row.market, next()));
     }

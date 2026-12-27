@@ -226,14 +226,12 @@ impl<S: KindSettings> TabContext<S> {
 
     /// The color the widget is linked to, if any (tracked): with none, a
     /// press sends nothing, so what would send a market is no button.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no list sends a market yet"))]
     pub fn link_color(&self) -> Option<LinkColor> {
         self.link.get()
     }
 
     /// Shows `market` on every other widget linked to this one's color, on
     /// every page; does nothing while it is linked to none.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no list sends a market yet"))]
     pub fn link_market(&self, market: &MarketSelection) {
         (self.send)(market);
     }

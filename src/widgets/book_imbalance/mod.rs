@@ -43,7 +43,9 @@
 //! Linking: the widget has a link color ([`Widget::LINKING`]). Its first
 //! row is the linked one: a market sent to its color takes that row's
 //! place, and the rows under it stay
-//! ([`BookImbalanceSettings::with_linked_market`]).
+//! ([`BookImbalanceSettings::with_linked_market`]). A press on a
+//! row's figures sends its market to the color; the market's own cell opens
+//! the picker.
 
 mod imbalance;
 mod panel;

@@ -19,6 +19,8 @@
 //! up to date, so what it streams follows them while no view shows it.
 //! The pane's gear opens its settings panel ([`panel`]), whose markets
 //! come from the market picker.
+//!
+//! Linking: a print pressed sends its market to the link color.
 
 mod panel;
 mod session;
@@ -57,7 +59,7 @@ impl Widget for TradeStream {
 
     /// Its rows, for the markets its tab's settings watch.
     fn view(stream: &Rc<Stream>, tab: &TabContext<TradeStreamSettings>) -> View {
-        view::stream_view(stream, tab.settings)
+        view::stream_view(stream, tab)
     }
 
     fn panel(_stream: &Rc<Stream>, tab: &TabContext<TradeStreamSettings>) -> Option<Overlay> {

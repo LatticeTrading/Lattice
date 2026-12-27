@@ -44,7 +44,7 @@ use super::{
     settings::{LiquidationFeedSettings, Window, size_label},
 };
 use crate::{
-    data::ferris::Forced,
+    data::{ferris::Forced, markets::Finder},
     format,
     shell::clock::{self, Clock},
     theme::{self, Role},
@@ -52,10 +52,10 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle, Shared,
+            Ground, LogoStyle, Shared,
             access::{Voice, stacked, strip},
             books::{quick_select, shown_text},
-            exchange_logo, tag_text,
+            exchange_logo, sends, tag_text,
         },
     },
 };
@@ -493,12 +493,13 @@ pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSet
         })
     };
 
+    let (sender, finder) = (tab.clone(), feed.finder.clone());
     let liquidations = view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .relative()
-        .child(dynamic(move || list(rows, layout.get())));
+        .child(dynamic(move || list(rows, layout.get(), &sender, &finder)));
     let content = view()
         .flex_1()
         .min_h(px(0.0))
@@ -509,7 +510,7 @@ pub(super) fn feed_view(feed: &Liquidations, tab: &TabContext<LiquidationFeedSet
         .child(failed(status))
         .child(notes(plan, totals))
         .child(waiting(status, rows, min_size, plan))
-        .child(line_totals(totals, several))
+        .child(line_totals(totals, several, tab))
         .child(dynamic(move || titles(layout.get())))
         .child(liquidations);
 
@@ -756,11 +757,16 @@ fn title_row() -> View {
 
 /// Each line's totals over the window, under their titles, while several
 /// things are watched: at most [`MOST_TOTALS`] lines, the rest scroll.
-fn line_totals(totals: Signal<Totals>, several: Memo<bool>) -> View {
+fn line_totals(
+    totals: Signal<Totals>,
+    several: Memo<bool>,
+    tab: &TabContext<LiquidationFeedSettings>,
+) -> View {
+    let tab = tab.clone();
     let lines = each(
         move || totals.with(|totals| totals.lines.clone()),
         |total: &LineTotal| total.key.clone(),
-        |total, _| total_line(total),
+        move |total, _| total_line(total, &tab),
     );
     let height = computed(move || {
         let lines = totals.with(|totals| totals.lines.len()).min(MOST_TOTALS);
@@ -800,8 +806,9 @@ fn line_totals(totals: Signal<Totals>, several: Memo<bool>) -> View {
 
 /// One line of totals: its exchange's logo, its pair and its tags (or
 /// `ALL MARKETS` for an exchange watched whole), then what its longs and
-/// its shorts liquidated were worth.
-fn total_line(total: ReadSignal<LineTotal>) -> View {
+/// its shorts liquidated were worth. A press on a market's sends it to the
+/// link color; an exchange watched whole is no one market.
+fn total_line(total: ReadSignal<LineTotal>, tab: &TabContext<LiquidationFeedSettings>) -> View {
     // A line keeps what it is of for as long as that is watched.
     let watched = total.with_untracked(|total| total.watched.clone());
     let name = watched.name();
@@ -866,7 +873,7 @@ fn total_line(total: ReadSignal<LineTotal>) -> View {
                 .flex_none()
                 .text_color(theme::TEXT_FAINT),
         );
-    view()
+    let line = view()
         .h(px(TOTAL_HEIGHT))
         .w_full()
         .flex_none()
@@ -874,7 +881,6 @@ fn total_line(total: ReadSignal<LineTotal>) -> View {
         .items_center()
         .border_b_1()
         .border_color(theme::BORDER)
-        .role(AccessibilityRole::Text)
         .label(move || {
             total.with(|total| {
                 format!(
@@ -888,7 +894,11 @@ fn total_line(total: ReadSignal<LineTotal>) -> View {
         })
         .child(named)
         .child(figure(Closed::Long))
-        .child(figure(Closed::Short))
+        .child(figure(Closed::Short));
+    sends(line, Ground::Rows, tab, move || match &watched {
+        Watched::Market(market) => Some(market.clone()),
+        Watched::Exchange(_) => None,
+    })
 }
 
 /// The liquidations' titles.
@@ -900,16 +910,27 @@ fn titles(layout: Layout) -> View {
         })
 }
 
-/// The liquidations, newest first.
-fn list(rows: Signal<Shared<Vec<Event>>>, layout: Layout) -> impl IntoElement {
-    let clock = use_context::<Clock>();
+/// The liquidations, newest first: a press on one sends its market to the
+/// link color.
+fn list(
+    rows: Signal<Shared<Vec<Event>>>,
+    layout: Layout,
+    tab: &TabContext<LiquidationFeedSettings>,
+    finder: &Finder,
+) -> impl IntoElement + use<> {
+    let (clock, tab, finder) = (use_context::<Clock>(), tab.clone(), finder.clone());
     scroll()
         .absolute()
         .inset_0()
         .child(view().flex_col().child(each(
             move || rows.with(|rows| Vec::clone(&rows.0)),
             Event::key,
-            move |event, _| row(&event.get_untracked(), layout, clock),
+            move |event, _| {
+                let event = event.get_untracked();
+                let line = row(&event, layout, clock);
+                let finder = finder.clone();
+                sends(line, Ground::Rows, &tab, move || event.sent(&finder))
+            },
         )))
 }
 
@@ -927,8 +948,7 @@ fn row(event: &Event, layout: Layout, clock: Option<Clock>) -> View {
         .items_center()
         .px(px(EDGE_PADDING))
         .border_b_1()
-        .border_color(theme::BORDER)
-        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)));
+        .border_color(theme::BORDER);
     columns(layout).into_iter().fold(line, |line, column| {
         let content = match column {
             Column::Time => {
