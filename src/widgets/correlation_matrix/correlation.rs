@@ -9,17 +9,18 @@
 //! - Two markets are compared on the bars both have a return for
 //!   ([`matched`]): the returns are matched by their bars' open times,
 //!   and a bar either market lacks is left out for that pair alone.
-//! - The figure is Pearson's coefficient of the matched returns, or why
-//!   there is none ([`crate::widgets::common::correlation`]).
+//! - The figure is Pearson's coefficient of the matched returns, or the first
+//!   market's beta to the second, or why there is none ([`crate::widgets::common::correlation`]).
 //!
 //! Nothing here knows the feeds or the clock: the session hands in bars, a
 //! step and a window.
 
 use std::{cmp::Ordering, ops::RangeInclusive};
 
+use super::settings::Figure;
 use crate::{
     data::ferris::Candle,
-    widgets::common::correlation::{Comovement, correlation},
+    widgets::common::correlation::{Comovement, beta, correlation},
 };
 
 /// One bar's log return.
@@ -67,9 +68,8 @@ pub(super) fn returns(bars: &[Candle], step: i64, window: RangeInclusive<i64>) -
         .collect()
 }
 
-/// How the returns `a` and `b` (each oldest first) move together, over the
-/// bars both have one for.
-pub(super) fn matched(a: &[Return], b: &[Return]) -> Comovement {
+/// The returns `a` and `b` (each oldest first) of the bars both have one for.
+pub(super) fn matched(a: &[Return], b: &[Return]) -> Vec<(f64, f64)> {
     let mut pairs = Vec::with_capacity(a.len().min(b.len()));
     let (mut left, mut right) = (0, 0);
     while left < a.len() && right < b.len() {
@@ -83,27 +83,39 @@ pub(super) fn matched(a: &[Return], b: &[Return]) -> Comovement {
             }
         }
     }
-    correlation(&pairs)
+    pairs
 }
 
-/// Every market of `series` against every other: `series.len()` rows of as
-/// many figures, row by row. A market against itself is 1 where it has a
-/// figure at all.
-pub(super) fn matrix(series: &[Vec<Return>]) -> Vec<Comovement> {
+/// `figure` of every market of `series` against every other: `series.len()`
+/// rows of as many figures, row by row, a beta the row's to the column. A
+/// market against itself is 1 where it has a figure at all.
+pub(super) fn matrix(series: &[Vec<Return>], figure: Figure) -> Vec<Comovement> {
     let size = series.len();
     let mut cells = vec![Comovement::TooFew { samples: 0 }; size * size];
     for row in 0..size {
         for column in row..size {
-            let cell = match matched(&series[row], &series[column]) {
-                // Exactly 1, whatever the last bit of the arithmetic says.
-                Comovement::Value { samples, .. } if row == column => Comovement::Value {
-                    value: 1.0,
-                    samples,
-                },
-                cell => cell,
+            let mut pairs = matched(&series[row], &series[column]);
+            let (there, back) = match figure {
+                Figure::Correlation => {
+                    let r = correlation(&pairs);
+                    (r, r)
+                }
+                Figure::Beta => {
+                    let there = beta(&pairs);
+                    for pair in &mut pairs {
+                        *pair = (pair.1, pair.0);
+                    }
+                    (there, beta(&pairs))
+                }
             };
-            cells[row * size + column] = cell;
-            cells[column * size + row] = cell;
+            cells[row * size + column] = there;
+            cells[column * size + row] = back;
+            if row == column
+                && let Comovement::Value { value, .. } = &mut cells[row * size + row]
+            {
+                // Exactly 1, whatever the last bit of the arithmetic says.
+                *value = 1.0;
+            }
         }
     }
     cells

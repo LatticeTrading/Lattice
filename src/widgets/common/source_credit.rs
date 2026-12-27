@@ -11,10 +11,15 @@ use crate::{theme, ui};
 /// The strip under a widget: 28 and its line.
 const STRIP_HEIGHT: f32 = 29.0;
 
-/// The strip under a widget that shows an outside source's data, with the
-/// stack's line over it: `said` ([`strip_cell`]), then `credit`
-/// ([`source_credit`]).
+/// The strip under a widget that shows an outside source's data: `said`
+/// ([`strip_cell`]), then `credit` ([`source_credit`]).
 pub(crate) fn credit_strip(said: View, credit: View) -> View {
+    foot_strip(said).child(credit)
+}
+
+/// The strip under a widget, with the stack's line over it: `said`
+/// ([`strip_cell`]).
+pub(crate) fn foot_strip(said: View) -> View {
     view()
         .h(px(STRIP_HEIGHT))
         .w_full()
@@ -26,7 +31,6 @@ pub(crate) fn credit_strip(said: View, credit: View) -> View {
         .text_size(px(11.0))
         .text_color(theme::TEXT_MUTED)
         .child(said)
-        .child(credit)
 }
 
 /// What a strip says before its credit: `said` on one line, cut where it

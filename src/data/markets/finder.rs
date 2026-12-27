@@ -9,7 +9,7 @@
 
 use std::{collections::HashMap, ops::Deref, rc::Rc};
 
-use super::{Directory, Listed, Markets, MarketsLease};
+use super::{Directory, Listed, MarketId, Markets, MarketsLease};
 use crate::data::ferris::{CatalogMarket, MarketSelection, MarketType};
 
 /// A market found: one the directory lists, or one the finder had already.
@@ -162,6 +162,13 @@ impl Finder {
         self.0
             .directory()
             .with(|directory| find(&directory.0).cloned().map(Found::Listed))
+    }
+
+    /// What its exchange's catalog calls `market`
+    /// ([`Directory::market_id`]).
+    pub fn market_id(&self, market: &MarketSelection) -> MarketId {
+        let directory = self.0.directory();
+        directory.with(|directory| directory.0.market_id(market))
     }
 
     /// The market of `exchange` its catalog gave the id `market_id`.
