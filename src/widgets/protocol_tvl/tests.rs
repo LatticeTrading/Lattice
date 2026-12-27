@@ -213,7 +213,7 @@ fn the_picker_offers_the_exchanges_and_a_parent_before_its_products() {
           "tvl": 5.6e9, "parentSlug": "hyperliquid" },
         { "slug": "hyperliquid-earn", "name": "Hyperliquid Earn", "category": "Lending",
           "tvl": 1.4e9, "parentSlug": "hyperliquid" },
-        { "slug": "perpl", "name": "Perpl", "category": "Derivatives", "tvl": 2.9e6 },
+        { "slug": "hyperlend", "name": "HyperLend", "category": "Lending", "tvl": 2.9e6 },
     ] }))
     .unwrap();
     let choices = session::choices_of(&found);
@@ -233,7 +233,7 @@ fn the_picker_offers_the_exchanges_and_a_parent_before_its_products() {
             ("hyperliquid", "Hyperliquid", "All products"),
             ("hyperliquid-bridge", "Hyperliquid Bridge", "Bridge"),
             ("hyperliquid-earn", "Hyperliquid Earn", "Lending"),
-            ("perpl", "Perpl", "Derivatives"),
+            ("hyperlend", "HyperLend", "Lending"),
         ]
     );
     assert_eq!((choices[0].tvl, choices[1].tvl), (None, Some(5.6e9)));

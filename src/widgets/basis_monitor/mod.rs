@@ -15,7 +15,7 @@
 //! - the countdown runs to the time the statistics give for the next
 //!   funding (`funding.nextPaymentTimestamp`: Bybit, Binance, Aster and
 //!   others publish one), while that time is still ahead. Several venues
-//!   publish none (Hyperliquid, Extended, Lighter, Perpl), and a figure
+//!   publish none (Hyperliquid, Extended, Lighter), and a figure
 //!   not refreshed since its payment names a time already past: the
 //!   countdown is then counted from how often the market pays
 //!   (`paymentIntervalMs`) on the schedule venues keep, payments falling

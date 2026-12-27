@@ -16,15 +16,15 @@
 //!   exchange's own, from the statistics the widget polls anyway
 //!   (`priceChange24h`, where the capabilities advertise it): the venue's
 //!   24h percentage, or its mark price against the day's opening price
-//!   where the venue publishes that and no percentage (Hyperliquid,
-//!   Perpl). A figure that is stale or unavailable reads as absent, with
-//!   why in its tooltip.
+//!   where the venue publishes that and no percentage (Hyperliquid). A
+//!   figure that is stale or unavailable reads as absent, with why in its
+//!   tooltip.
 //! - A figure the statistics do not carry is read from the market's
 //!   hourly candles, whose history is asked for only then
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles), the feed a
 //!   1h chart of the market shares): all three on a backend or a venue
 //!   without the statistic (Variational, Phoenix, TxFlow), the high and
-//!   the low on Hyperliquid, Perpl and Nado, the change on Bybit's
+//!   the low on Hyperliquid and Nado, the change on Bybit's
 //!   options. That window starts with the candle that holds the moment 24
 //!   hours ago, so it is exact to the hour.
 //! - The statistics are the market's row in its exchange's statistics

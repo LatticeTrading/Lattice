@@ -18,7 +18,7 @@
 //! - A tile's change is its statistics' own (`priceChange24h`, where the
 //!   capabilities advertise it for the product): the venue's 24h
 //!   percentage, or for a venue that publishes the day's opening price
-//!   and no percentage (Hyperliquid, Perpl) its mark price against that
+//!   and no percentage (Hyperliquid) its mark price against that
 //!   open. It rides the request the map already polls, so a map of such
 //!   an exchange asks for nothing per market. A change that is stale or
 //!   unavailable is not shown, and a strip says why.

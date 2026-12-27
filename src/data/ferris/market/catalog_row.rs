@@ -23,7 +23,7 @@ impl MarketSelection {
     /// - The category is the row's own (`category`), never its `info`'s:
     ///   Aster's `futures` and Extended's `perpetual` are descriptive, and
     ///   Ferris refuses them as selectors (the old app already ignored
-    ///   Phoenix's and Perpl's). A row without one gets what picks its
+    ///   Phoenix's). A row without one gets what picks its
     ///   product: `spot` for spot (Binance, Hyperliquid, Lighter and Aster
     ///   spot pairs are ambiguous without it), and Binance's and Bybit's
     ///   derivatives their family (`linear` / `inverse`; COIN-M needs
