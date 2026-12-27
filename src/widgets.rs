@@ -43,6 +43,7 @@ mod funding_rates;
 mod futures_curve;
 mod liquidation_feed;
 mod liquidation_map;
+mod macro_strip;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
@@ -63,6 +64,7 @@ mod trade_history;
 mod trade_panel;
 mod trade_stream;
 mod whale_tape;
+mod yield_curve;
 
 pub(crate) use self::positions::Alerts as WalletAlerts;
 
@@ -92,6 +94,7 @@ registry::registry! {
     futures_curve::FuturesCurve,
     liquidation_feed::LiquidationFeed,
     liquidation_map::LiquidationMap,
+    macro_strip::MacroStrip,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
@@ -113,6 +116,7 @@ registry::registry! {
     trade_panel::TradePanel,
     trade_stream::TradeStream,
     whale_tape::WhaleTape,
+    yield_curve::YieldCurve,
 }
 
 impl WidgetKind {
