@@ -8,7 +8,13 @@
 //! [`Named::units`] of the coin, against each other.
 
 /// Units a name starts with, the longest first.
-const UNITS: [(&str, f64); 4] = [("1000000", 1e6), ("10000", 1e4), ("1000", 1e3), ("1M", 1e6)];
+const UNITS: [(&str, f64); 5] = [
+    ("1000000", 1e6),
+    ("100000", 1e5),
+    ("10000", 1e4),
+    ("1000", 1e3),
+    ("1M", 1e6),
+];
 
 /// What a market is of.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +59,11 @@ pub fn named(name: &str) -> Named {
         coin: coin.to_ascii_uppercase(),
         units,
     }
+}
+
+/// Whether `one` and `other` name the same coin, however each counts it.
+pub fn same(one: &str, other: &str) -> bool {
+    named(one).coin == named(other).coin
 }
 
 fn split(name: &str) -> (&str, f64) {
@@ -105,6 +116,15 @@ mod tests {
         ] {
             let found = coin_of(exchange, native, base);
             assert_eq!((found.coin.as_str(), found.units), (coin, units), "{base}");
+        }
+    }
+
+    #[test]
+    fn a_coin_is_the_same_whatever_it_is_counted_in() {
+        assert!(same("1000PEPE", "kPEPE") && same("pepe", "100000PEPE"));
+        assert!(!same("KAS", "AS") && !same("BTC", "xyz:BTC"));
+        for name in ["k", "1000", "1INCH", "KAS", "xyz:TSLA"] {
+            assert_eq!(named(name).coin, name.to_ascii_uppercase(), "{name}");
         }
     }
 }

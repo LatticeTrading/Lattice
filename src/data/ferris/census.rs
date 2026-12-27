@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{
-    Ferris,
+    Ferris, coin,
     reply::{encoded, number, stale, string},
 };
 use crate::data::net::{ApiError, QuerySpec, Subject};
@@ -128,23 +128,6 @@ pub struct CensusVenue {
     pub markets: Vec<CensusMarket>,
 }
 
-/// The coin `name` is of, without what an exchange counts it in: `PEPE` for
-/// `1000PEPE` and `kPEPE`.
-pub fn coin(name: &str) -> &str {
-    let starts = |rest: &str| rest.starts_with(|c: char| c.is_ascii_uppercase());
-    let thousands = ["1000000", "100000", "10000", "1000", "1M"].into_iter();
-    thousands
-        .filter_map(|count| name.strip_prefix(count))
-        .chain(name.strip_prefix('k'))
-        .find(|rest| starts(rest))
-        .unwrap_or(name)
-}
-
-/// Whether `one` and `other` name the same coin, however each counts it.
-pub fn same_coin(one: &str, other: &str) -> bool {
-    coin(one).eq_ignore_ascii_case(coin(other))
-}
-
 impl CensusVenue {
     fn read(venue: &Value) -> Option<Self> {
         let market = |market: &Value| {
@@ -178,7 +161,7 @@ impl CensusVenue {
             markets.find(|market| fits(market))
         };
         find(&|market| market.base.eq_ignore_ascii_case(asset))
-            .or_else(|| find(&|market| same_coin(&market.base, asset)))
+            .or_else(|| find(&|market| coin::same(&market.base, asset)))
     }
 }
 
@@ -602,24 +585,6 @@ mod tests {
         assert_eq!(of(lighter, "DOGE"), None);
         assert_eq!(census.venue("jupiter"), None);
         assert!(Census::read(&json!({ "venues": null })).is_err());
-    }
-
-    #[test]
-    fn a_coin_is_told_from_what_it_is_counted_in() {
-        for (name, is) in [
-            ("1000PEPE", "PEPE"),
-            ("1000000MOG", "MOG"),
-            ("1MBABYDOGE", "BABYDOGE"),
-            ("kSHIB", "SHIB"),
-            ("BTC", "BTC"),
-            ("1INCH", "1INCH"),
-            ("KAS", "KAS"),
-            ("k", "k"),
-            ("1000", "1000"),
-            ("xyz:TSLA", "xyz:TSLA"),
-        ] {
-            assert_eq!(coin(name), is, "{name}");
-        }
     }
 
     #[test]

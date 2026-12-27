@@ -16,7 +16,8 @@ use crate::{
         DataServices, Keyed, SessionScope, Shared,
         ferris::{
             AmountUnit, MarketSelection, OrderBook, Venue,
-            census::{Census, CensusMarket, Positions, same_coin},
+            census::{Census, CensusMarket, Positions},
+            coin,
             order_book::stream_key,
         },
         net::{ApiError, QueryState, Watch},
@@ -158,7 +159,7 @@ pub(in crate::widgets) fn assets(census: &Census, venues: &[&'static str]) -> Ve
         for market in &venue.markets {
             let same = assets
                 .iter_mut()
-                .find(|asset| same_coin(&asset.coin, &market.base));
+                .find(|asset| coin::same(&asset.coin, &market.base));
             let asset = match same {
                 Some(asset) => asset,
                 None => {
@@ -247,7 +248,7 @@ fn mine_of(
             continue;
         };
         let here = |instrument: &str| {
-            instrument.eq_ignore_ascii_case(&market.market) || same_coin(instrument, &market.base)
+            instrument.eq_ignore_ascii_case(&market.market) || coin::same(instrument, &market.base)
         };
         mine.extend(
             margin
