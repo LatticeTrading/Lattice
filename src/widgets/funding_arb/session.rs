@@ -47,7 +47,7 @@ use crate::{
 pub(super) const PRODUCTS: [Product; 1] = [Product::Perp];
 /// The fields asked for: what a pair is made by, what its two venues'
 /// prices are compared by, and what each leg trades.
-pub(super) const FIELDS: [StatsFieldName; 3] = [
+pub(in crate::widgets) const FIELDS: [StatsFieldName; 3] = [
     StatsFieldName::Funding,
     StatsFieldName::MarkPrice,
     StatsFieldName::Volume24h,
@@ -134,7 +134,7 @@ impl Venues {
 
 /// The funding scopes of `capabilities`: every perpetual scope that serves
 /// funding for all its markets at once, asking for [`FIELDS`].
-pub(super) fn funding_scopes(capabilities: &Capabilities) -> Vec<MarketStatsScope> {
+pub(in crate::widgets) fn funding_scopes(capabilities: &Capabilities) -> Vec<MarketStatsScope> {
     stats_scopes(capabilities, &PRODUCTS, &FIELDS)
         .into_iter()
         .filter(|scope| scope.fields.contains(&StatsFieldName::Funding))

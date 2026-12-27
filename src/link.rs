@@ -197,7 +197,7 @@ mod tests {
     };
 
     /// The widgets that send the markets they list and take none.
-    const SENDERS: [WidgetKind; 12] = [
+    const SENDERS: [WidgetKind; 13] = [
         WidgetKind::MarketScreener,
         WidgetKind::Watchlist,
         WidgetKind::Positions,
@@ -209,6 +209,7 @@ mod tests {
         WidgetKind::PriceDeltaMonitor,
         WidgetKind::CorrelationMatrix,
         WidgetKind::MarketHeatmap,
+        WidgetKind::FundingHeatmap,
         WidgetKind::MarketTotals,
     ];
 
