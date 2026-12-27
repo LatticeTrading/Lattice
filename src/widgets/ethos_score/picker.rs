@@ -4,15 +4,19 @@
 //! its strip says that it is asking, that it needs more to go by, that it
 //! found nobody, or why it failed. A line is a person: their name, their
 //! handle and their score. Before anything is typed the lines are the
-//! people Ethos has a market on.
+//! people Ethos has a market on, after the accounts of the coin the widget
+//! follows, whose lines say what they are to it.
 //!
-//! A pick charts the person, saved in the tab record.
+//! A pick charts the person, saved in the tab record. An account of the
+//! coin is saved with its role, which the coins to come are charted by;
+//! anybody else ends the coin until the next market.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
 use super::{
+    coin::Charted,
     session::{EthosScoreSession, PersonChoice},
     settings::EthosScoreSettings,
 };
@@ -20,16 +24,21 @@ use crate::widgets::{
     TabContext,
     common::{
         ethos::score_text,
-        search_picker::{Found, Line, Picker, Search},
+        search_picker::{Line, Picker, Search},
     },
 };
 
 impl From<PersonChoice> for Line<String> {
     fn from(choice: PersonChoice) -> Self {
+        let note = match choice.role {
+            Some((_, role)) if choice.handle.is_empty() => role,
+            Some((_, role)) => format!("{role} · {}", choice.handle),
+            None => choice.handle,
+        };
         Self {
             key: choice.userkey,
             name: choice.name,
-            note: choice.handle,
+            note,
             figure: choice.score.map(score_text),
             exchange: None,
         }
@@ -43,7 +52,7 @@ pub(super) fn panel(
     anchor: &ElementRef,
 ) -> Overlay {
     let Search { open, text, found } = session.search;
-    let saved = tab.settings;
+    let (saved, charted, choices) = (tab.settings, session.coin.charted, session.choices);
     let picker = Picker {
         id: "ethos-score",
         title: "Person",
@@ -51,12 +60,23 @@ pub(super) fn panel(
         label: "Search people",
         open,
         text,
-        current: computed(move || saved.with(|settings| settings.user().to_owned())),
-        choices: computed(move || found.with(Found::choices)),
+        current: computed(move || match charted.get() {
+            Charted::Person(userkey) => userkey,
+            Charted::Nobody(_) => String::new(),
+        }),
+        choices,
     };
     let said = move || found.with(|found| found.said("Nobody found."));
     let tab = tab.clone();
     picker.panel(anchor, said, move |userkey: &String| {
-        tab.save(&saved.get_untracked().with_user(userkey));
+        let settings = saved.get_untracked();
+        let role = choices.with_untracked(|choices| {
+            let picked = choices.iter().find(|choice| choice.userkey == *userkey);
+            picked.and_then(|choice| Some(choice.role.as_ref()?.0))
+        });
+        tab.save(&match role {
+            Some(role) => settings.with_account(userkey, role),
+            None => settings.with_user(userkey),
+        });
     })
 }

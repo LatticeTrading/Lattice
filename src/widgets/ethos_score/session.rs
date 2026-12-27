@@ -1,5 +1,5 @@
-//! The Ethos Score's session ([`EthosScoreSession`]): the score history of
-//! the person its settings name, the person, the series it plots, its
+//! The Ethos Score's session ([`EthosScoreSession`]): whom it charts
+//! ([`Coin`]), their score's history, the person, the series it plots, its
 //! plot, and the search its picker asks Ethos's people with (the widget's
 //! data, described in the parent module).
 
@@ -7,15 +7,18 @@ use std::{collections::HashSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::settings::EthosScoreSettings;
+use super::{
+    coin::{self, Charted, Coin},
+    settings::EthosScoreSettings,
+};
 use crate::{
     data::{
-        SessionScope,
+        Markets, SessionScope,
         ferris::{
             Candle, Ferris,
             ethos::{
-                LEVELS, MAX_SCORE, Markets, NOT_FOUND, People, Person, Profile, SEARCH_MIN,
-                ScoreHistory, ScorePoint, level_of,
+                LEVELS, MAX_SCORE, Markets as Listed, NOT_FOUND, People, Person, Profile, Role,
+                SEARCH_MIN, ScoreHistory, ScorePoint, level_of,
             },
         },
     },
@@ -26,7 +29,7 @@ use crate::{
         figures::{NONE, Sign},
         plot::{self, Mode, Room, Series, SeriesPlot},
         request::{self, Standing},
-        search_picker::Search,
+        search_picker::{Found, Search},
     },
 };
 
@@ -85,7 +88,8 @@ pub(super) struct Readout {
     /// The score now (`2,386`): what Ethos says it is, or the series' last
     /// point.
     pub score: String,
-    /// The level it is in (`Distinguished`); nothing with no score.
+    /// The level it is in (`Distinguished`), or that nobody reviewed them;
+    /// nothing with no score.
     pub level: String,
     /// How many points it moved over the span plotted (`+154`).
     pub change: String,
@@ -93,17 +97,31 @@ pub(super) struct Readout {
     pub sign: Sign,
 }
 
+/// What is known of whether anybody reviewed a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reviewed {
+    /// Somebody did, or it cannot be told: a score's level is its level.
+    Yes,
+    /// Nobody did: Ethos starts everybody at 1,200 to 1,518, so the level
+    /// says nothing of them.
+    No,
+    /// The person is on their way.
+    Awaited,
+}
+
 impl Readout {
-    /// The readout of `bars`, the series plotted of `history`; dashes with
-    /// neither a score nor a point.
-    pub fn of(history: Option<&ScoreHistory>, bars: &[Candle]) -> Self {
+    /// The readout of `bars`, the series plotted of `history`, of a person
+    /// who was `reviewed`; dashes with neither a score nor a point.
+    pub fn of(history: Option<&ScoreHistory>, reviewed: Reviewed, bars: &[Candle]) -> Self {
         let now = history
             .and_then(|history| history.score)
             .or_else(|| bars.last().map(|bar| bar.close));
         let level = match (history.and_then(|history| history.level.as_deref()), now) {
+            (_, None) => String::new(),
+            _ if reviewed == Reviewed::Awaited => String::new(),
+            _ if reviewed == Reviewed::No => "No reviews".to_owned(),
             (Some(level), Some(_)) => level_label(level),
             (None, Some(score)) => level_label(level_of(score)),
-            (_, None) => String::new(),
         };
         let moved = match (bars.first(), bars.last()) {
             (Some(first), Some(last)) if bars.len() > 1 => Some(last.close - first.close),
@@ -118,22 +136,26 @@ impl Readout {
     }
 }
 
-/// What the strip under the plot says of `person`: their handle, and the
-/// reviews they received by what they said.
-pub(super) fn person_line(person: &Person) -> String {
+/// What the strip under the plot says of `person`: their handle, the
+/// `others` of the coin the widget follows, and the reviews they received
+/// by what they said.
+pub(super) fn person_line(person: &Person, others: Vec<String>) -> String {
     let mut parts = Vec::new();
     if let Some(handle) = person.handle() {
         parts.push(handle);
     }
-    parts.push(match person.reviews {
-        Some(reviews) if reviews.positive + reviews.neutral + reviews.negative > 0 => format!(
+    parts.extend(others);
+    match person.reviews {
+        _ if person.is_unreviewed() => parts.push("No reviews".to_owned()),
+        Some(reviews) => parts.push(format!(
             "Reviews {} positive, {} neutral, {} negative",
             format::grouped(reviews.positive as f64, 0),
             format::grouped(reviews.neutral as f64, 0),
             format::grouped(reviews.negative as f64, 0),
-        ),
-        _ => "No reviews".to_owned(),
-    });
+        )),
+        // Ethos did not say.
+        None => {}
+    }
     parts.join(" · ")
 }
 
@@ -146,17 +168,49 @@ pub(super) struct PersonChoice {
     /// Their handle, beside their name.
     pub handle: String,
     pub score: Option<f64>,
+    /// What they are to the coin the widget follows, and in words.
+    pub role: Option<(Role, String)>,
 }
 
 impl PersonChoice {
     /// `person` as a choice; `None` for one with no userkey to ask by.
-    fn of(person: &Person) -> Option<Self> {
+    pub(super) fn of(person: &Person) -> Option<Self> {
         Some(Self {
             userkey: person.userkey.clone()?,
             name: person.name.clone(),
             handle: person.handle().unwrap_or_default(),
             score: person.score,
+            role: None,
         })
+    }
+
+    /// Whether `other` is the same person: Ethos knows one by several
+    /// userkeys, and by one handle.
+    fn is(&self, other: &Self) -> bool {
+        self.userkey == other.userkey
+            || (!self.handle.is_empty() && self.handle.eq_ignore_ascii_case(&other.handle))
+    }
+}
+
+/// What the picker lists of what its search `found`, with the accounts of
+/// the coin followed, `coins`: first of all before anything is typed, and
+/// with their role wherever they are found.
+pub(super) fn listed(coins: &[PersonChoice], found: &Found<PersonChoice>) -> Vec<PersonChoice> {
+    let known = |choice: &PersonChoice| coins.iter().find(|coin| coin.is(choice));
+    match found {
+        Found::Listed(people) => people
+            .iter()
+            .map(|choice| known(choice).unwrap_or(choice).clone())
+            .collect(),
+        Found::Waiting | Found::Offered(_) | Found::Failed(_) => {
+            let others = found.choices().into_iter();
+            coins
+                .iter()
+                .cloned()
+                .chain(others.filter(|choice| known(choice).is_none()))
+                .collect()
+        }
+        Found::Short(_) | Found::Searching => Vec::new(),
     }
 }
 
@@ -167,7 +221,7 @@ pub(super) fn choices_of(found: &People) -> Vec<PersonChoice> {
 
 /// What the picker offers before anything is typed: the people Ethos has
 /// a market on, the most traded first, each once.
-pub(super) fn market_choices(list: &Markets) -> Vec<PersonChoice> {
+pub(super) fn market_choices(list: &Listed) -> Vec<PersonChoice> {
     let mut known = HashSet::new();
     list.markets
         .iter()
@@ -215,6 +269,8 @@ fn search(ferris: Ferris) -> Search<PersonChoice> {
 /// its plot, and what its view says of the span plotted (its watches live
 /// in the effects `new` starts).
 pub(crate) struct EthosScoreSession {
+    /// The coin it follows, and whom it charts.
+    pub(super) coin: Coin,
     /// The person as they last came, whatever came after.
     pub(super) profile: Memo<Option<Shared<Profile>>>,
     /// How the request for the person stands: unknown when Ethos has
@@ -227,6 +283,8 @@ pub(crate) struct EthosScoreSession {
     pub(super) plotted: SeriesPlot<Readout>,
     /// The picker's search.
     pub(super) search: Search<PersonChoice>,
+    /// What the picker lists.
+    pub(super) choices: Memo<Vec<PersonChoice>>,
 }
 
 impl EthosScoreSession {
@@ -234,17 +292,26 @@ impl EthosScoreSession {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        markets: &Markets,
         settings: Signal<EthosScoreSettings>,
     ) -> Self {
-        let user = computed(move || settings.with(|settings| settings.user().to_owned()));
-        let series = computed(move || settings.with(|s| (s.user().to_owned(), s.span())));
+        let coin = Coin::new(scope, &ferris, markets, settings);
+        let charted = coin.charted;
+        let user = computed(move || match charted.get() {
+            Charted::Person(userkey) => Some(userkey),
+            Charted::Nobody(_) => None,
+        });
+        let span = computed(move || settings.with(EthosScoreSettings::span));
+        let series = computed(move || Some((user.get()?, span.get())));
         let person = {
             let ferris = ferris.clone();
-            request::follow(scope, user, move |user| ferris.watch_ethos_user(user))
+            request::follow_some(scope, user, move |user: &String| {
+                ferris.watch_ethos_user(user)
+            })
         };
         let feed = {
             let ferris = ferris.clone();
-            request::follow(scope, series, move |(user, span)| {
+            request::follow_some(scope, series, move |(user, span)| {
                 ferris.watch_ethos_score(user, *span)
             })
         };
@@ -276,9 +343,18 @@ impl EthosScoreSession {
         let picked =
             computed(move || settings.with(|settings| (settings.style(), settings.levels())));
 
+        // A person who failed to load is not known to have no review.
+        let reviewed = computed(move || {
+            profile.with(|profile| match profile {
+                Some(profile) if profile.0.person.is_unreviewed() => Reviewed::No,
+                None if person.with(|person| *person == Standing::Loading) => Reviewed::Awaited,
+                _ => Reviewed::Yes,
+            })
+        });
+
         // New data, another person, another span or another style: the
         // series is made again.
-        let initial = Readout::of(None, &[]);
+        let initial = Readout::of(None, Reviewed::Awaited, &[]);
         let plotted = SeriesPlot::new(scope, Mode::Signed, initial, LOADING, move || {
             let (style, levels) = picked.get();
             let history = history.get();
@@ -292,18 +368,30 @@ impl EthosScoreSession {
                 // With its levels marked, the plot makes room for the ones
                 // the scores that show are in.
                 room: levels.then(|| Rc::new(|_, (low, high)| room_of(low, high)) as Room),
-                readout: Readout::of(history, &bars),
+                readout: Readout::of(history, reviewed.get(), &bars),
                 status: standing.with(|standing| said(standing, !bars.is_empty())),
                 bars: Rc::new(bars),
             })
         });
 
+        let search = search(ferris);
+        let (found, accounts) = (search.found, coin.accounts);
+        let choices = computed(move || {
+            let coins = accounts.with(|accounts| {
+                accounts
+                    .as_ref()
+                    .map_or_else(Vec::new, |accounts| coin::offered(&accounts.0.accounts))
+            });
+            found.with(|found| listed(&coins, found))
+        });
         Self {
+            coin,
             profile,
             person,
             standing,
             plotted,
-            search: search(ferris),
+            search,
+            choices,
         }
     }
 }

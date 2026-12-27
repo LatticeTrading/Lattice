@@ -45,9 +45,9 @@
 //! link color from the Everything Bar's search. Its own bar and its
 //! settings panel ([`panel`]) both open the market picker.
 
-mod figures;
+pub(in crate::widgets) mod figures;
 mod panel;
-mod session;
+pub(in crate::widgets) mod session;
 mod settings;
 #[cfg(test)]
 mod tests;

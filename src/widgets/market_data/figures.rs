@@ -590,7 +590,7 @@ fn settlement(market: &MarketSelection) -> Option<&str> {
 /// an old build) is found by its product, base and quote, and its
 /// settlement where both say one; a dated future is not looked for that
 /// way, since nothing but its id tells its expiries apart.
-fn statistics<'a>(
+pub(in crate::widgets) fn statistics<'a>(
     snaps: &'a [FeedSnap],
     market: &MarketSelection,
 ) -> Option<(&'a FeedSnap, &'a StatsMarket)> {

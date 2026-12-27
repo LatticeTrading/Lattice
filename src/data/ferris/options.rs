@@ -7,7 +7,10 @@
 //! - `GET /v1/options/{venue}/{underlying}`
 //!   ([`Ferris::options_chain_query`]): one underlying's expiries with their
 //!   forward, volatilities and max pain, and every contract
-//!   ([`OptionsChain`]), or the expiries alone.
+//!   ([`OptionsChain`]), or the expiries alone;
+//! - `GET /v1/volatility/{coin}` ([`Ferris::volatility_query`]): Deribit's
+//!   volatility index of a coin over the years, beside what the coin did
+//!   ([`VolatilityHistory`]).
 //!
 //! Volatilities are yearly percentages (58.44), prices are in dollars a coin
 //! whatever the chain settles in (USDT and USDC count as dollars), open
@@ -37,6 +40,10 @@ use crate::data::net::{ApiError, QuerySpec, Subject};
 /// How often a watched chain, and the watched list, is asked again.
 pub const CHAIN_REFRESH: Duration = Duration::from_secs(30);
 pub const LIST_REFRESH: Duration = Duration::from_secs(10 * 60);
+/// The same of a volatility history, whose newest day is still running.
+const HISTORY_REFRESH: Duration = Duration::from_secs(30 * 60);
+/// The coins Deribit has a volatility index of.
+pub const DVOL_COINS: [&str; 2] = ["BTC", "ETH"];
 /// What Ferris answers for an underlying the venue does not list.
 const NOT_LISTED: &str = "UNDERLYING_NOT_FOUND";
 
@@ -79,13 +86,18 @@ impl OptionsVenue {
         Self::ALL.into_iter().find(|venue| venue.id() == id)
     }
 
-    /// The site its data is credited to.
-    fn site(self) -> Site {
-        let home = match self {
+    /// The page its data is credited to when a reply names none.
+    pub fn home(self) -> &'static str {
+        match self {
             Self::Deribit => "https://www.deribit.com",
             Self::Bybit => "https://www.bybit.com",
             Self::Binance => "https://www.binance.com",
-        };
+        }
+    }
+
+    /// The site its data is credited to.
+    fn site(self) -> Site {
+        let home = self.home();
         Site { within: home, home }
     }
 }
@@ -365,7 +377,62 @@ fn contracts(reply: &Value) -> Vec<OptionContract> {
     rows.iter().filter_map(contract).collect()
 }
 
+/// A day of a coin's volatility, in yearly percentages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VolatilityDay {
+    /// When it began, in Unix milliseconds.
+    pub time_ms: f64,
+    /// What options priced for the next 30 days: Deribit's index, DVOL.
+    pub dvol: Option<f64>,
+    /// What the coin did over the last 30.
+    pub realized: Option<f64>,
+}
+
+/// A coin's volatility by day, oldest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolatilityHistory {
+    pub days: Vec<VolatilityDay>,
+    pub credit: Credit,
+}
+
+impl VolatilityHistory {
+    /// The history in `reply`, whose `columns` say which figure is where.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let array = |name: &str| reply.get(name).and_then(Value::as_array);
+        let Some((columns, rows)) = array("columns").zip(array("history")) else {
+            return Err(ApiError::invalid_response("the reply holds no history"));
+        };
+        let at = |name: &str| columns.iter().position(|column| column == name);
+        let (time, dvol, realized) = (at("time"), at("dvol"), at("realized"));
+        let day = |row: &Value| {
+            let figure = |at: Option<usize>| row.get(at?)?.as_f64().filter(|it| it.is_finite());
+            Some(VolatilityDay {
+                time_ms: figure(time)?,
+                dvol: figure(dvol),
+                realized: figure(realized),
+            })
+        };
+        Ok(Self {
+            days: rows.iter().filter_map(day).collect(),
+            credit: Credit::read(reply, &OptionsVenue::Deribit.site()),
+        })
+    }
+}
+
 impl Ferris {
+    /// The volatility of `coin`, one of [`DVOL_COINS`], over all the years
+    /// there are.
+    pub fn volatility_query(&self, coin: &str) -> QuerySpec<VolatilityHistory> {
+        let path = format!("/v1/volatility/{}", encoded(coin));
+        self.get_query(format!("ferris:{path}"), Ok(path), VolatilityHistory::read)
+            .refresh_every(HISTORY_REFRESH)
+            .subject(Subject {
+                exchange: OptionsVenue::Deribit.id().to_owned(),
+                name: format!("{coin} volatility"),
+                detail: "DVOL and realised, by day".to_owned(),
+            })
+    }
+
     /// What each venue lists.
     pub fn options_list_query(&self) -> QuerySpec<OptionsList> {
         let path = Ok("/v1/options".to_owned());
@@ -551,6 +618,24 @@ mod tests {
         let read = OptionsList::read(&without).unwrap();
         assert_eq!(read.find(Deribit, "BTC").unwrap().0, Bybit);
         assert!(OptionsList::read(&json!({})).is_err());
+    }
+
+    #[test]
+    fn a_history_reads_by_its_columns_and_a_gap_is_no_zero() {
+        let history = VolatilityHistory::read(&json!({
+            "source": "Deribit", "sourceUrl": "https://www.deribit.com", "stale": true,
+            "coin": "BTC", "realizedWindowDays": 30, "columns": ["time", "realized", "dvol"],
+            "history": [
+                [1_616_544_000_000_u64, null, 95.04],
+                [1_798_329_600_000_u64, 84.35, 61.64],
+                [null, 1.0, 2.0],
+            ],
+        }))
+        .unwrap();
+        let days: Vec<_> = history.days.iter().map(|d| (d.dvol, d.realized)).collect();
+        assert_eq!(days, [(Some(95.04), None), (Some(61.64), Some(84.35))]);
+        assert!(history.credit.stale);
+        assert!(VolatilityHistory::read(&json!({ "history": [] })).is_err());
     }
 
     #[test]

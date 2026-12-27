@@ -215,6 +215,19 @@ impl RowScroll {
         }
     }
 
+    /// Scrolls so that the top of the row at `index` is in the middle of the
+    /// viewport; whether it could: not before the viewport is laid out
+    /// (tracked).
+    pub fn center(self, index: usize) -> bool {
+        let viewport = self.viewport.get();
+        if viewport <= 0.0 {
+            return false;
+        }
+        let top = self.header.get_untracked() + index as f32 * self.row;
+        self.to(top - viewport / 2.0);
+        true
+    }
+
     /// Whether the rows are scrolled away from the first (tracked).
     pub fn scrolled(self) -> bool {
         self.target.get() > 0.0

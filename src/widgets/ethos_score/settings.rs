@@ -3,6 +3,15 @@
 //! - `user`: the Ethos userkey of the person charted (`profileId:8`,
 //!   `service:x.com:295218901`, `x:handle`, an address); Ethos's own
 //!   profile while left out;
+//! - `linkColor`: the link color whose markets it takes; none while left
+//!   out, unlike other widgets', so a tab saved before it had one keeps its
+//!   person;
+//! - `token`: the market its color was sent last, whose coin's account is
+//!   charted; left out for a person picked by hand. With it, `user` is the
+//!   account of the coin's that was picked, and left out for the first one
+//!   of `role`;
+//! - `role`: which of a coin's accounts is charted (`"founder"`; the
+//!   project's while left out);
 //! - `span`: the stretch of their score's history plotted (`"30d"`,
 //!   `"90d"`, `"all"`; a year while left out);
 //! - `style`: `"area"` for the area under the line filled; the line alone
@@ -16,11 +25,15 @@
 //! leniently: a choice it does not know is the default, a switch that is
 //! not a boolean is on, a userkey that is not text is the default person.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{
-    data::ferris::ethos::{Span, normalized},
+    data::ferris::{
+        MarketSelection,
+        ethos::{Role, Span, normalized},
+    },
+    link::LinkColor,
     widgets::common::{
         choice::{self, Choice, Offer, save},
         plot::Style,
@@ -51,12 +64,51 @@ impl Choice for Span {
     }
 }
 
+impl Choice for Role {
+    const ALL: &'static [Self] = &Role::ALL;
+
+    fn id(self) -> &'static str {
+        Role::id(self)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project",
+            Self::Founder => "Founder",
+        }
+    }
+}
+
+/// `userkey` when it can name somebody: not empty, nor longer than any is.
+fn named(userkey: &str) -> Option<String> {
+    let userkey = normalized(userkey);
+    (!userkey.is_empty() && userkey.chars().count() <= MAX_USERKEY).then_some(userkey)
+}
+
+fn color<S: Serializer>(link: &Option<LinkColor>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(link.map_or("", LinkColor::id))
+}
+
 /// One Ethos Score's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct EthosScoreSettings {
-    /// `None` is [`DEFAULT_USER`].
+    /// `None` is [`DEFAULT_USER`], or with a [`Self::token`] the first
+    /// account of its [`Self::role`].
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    /// The market its color was sent, boxed as the Market Data's is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<Box<MarketSelection>>,
+    /// `None` is the project.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
+    role: Option<Role>,
+    /// `None` is no color.
+    #[serde(
+        rename = "linkColor",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "color"
+    )]
+    link: Option<LinkColor>,
     /// `None` is a year.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
     span: Option<Span>,
@@ -75,8 +127,18 @@ impl From<Value> for EthosScoreSettings {
     fn from(value: Value) -> Self {
         let text = |name: &str| value.get(name).and_then(Value::as_str);
         let switch = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(true);
-        Self::default()
-            .with_user(text("user").unwrap_or(DEFAULT_USER))
+        let token = value.get("token").and_then(MarketSelection::from_value);
+        let settings = match token {
+            Some(token) => Self {
+                user: text("user").and_then(named),
+                token: Some(Box::new(token)),
+                ..Self::default()
+            },
+            None => Self::default().with_user(text("user").unwrap_or(DEFAULT_USER)),
+        };
+        settings
+            .with_role(choice::read(&value, "role", Role::default()))
+            .with_link(text("linkColor").and_then(LinkColor::from_id))
             .with_span(choice::read(&value, "span", DEFAULT_SPAN))
             .with_style(choice::read(&value, "style", Style::DEFAULT))
             .with_levels(switch("showLevels"))
@@ -99,18 +161,63 @@ pub(super) const STYLE: Offer<EthosScoreSettings, Style> = Offer {
 };
 
 impl EthosScoreSettings {
-    /// The userkey of the person charted.
-    pub fn user(&self) -> &str {
-        self.user.as_deref().unwrap_or(DEFAULT_USER)
+    /// The userkey of the person charted; `None` for the first account of
+    /// [`Self::role`] that [`Self::token`]'s coin has.
+    pub fn user(&self) -> Option<&str> {
+        let default = self.token.is_none().then_some(DEFAULT_USER);
+        self.user.as_deref().or(default)
     }
 
-    /// These settings charting the person `userkey` names; one that names
-    /// nobody (empty, or longer than any userkey) is the default person.
+    /// The market whose coin's account is charted, if one is.
+    pub fn token(&self) -> Option<&MarketSelection> {
+        self.token.as_deref()
+    }
+
+    /// Which of a coin's accounts is charted.
+    pub fn role(&self) -> Role {
+        self.role.unwrap_or_default()
+    }
+
+    #[must_use]
+    fn with_role(mut self, role: Role) -> Self {
+        self.role = choice::kept(role, Role::default());
+        self
+    }
+
+    /// These settings charting another of the coin's accounts: the person
+    /// `userkey` names, whose `role` the coins to come are charted by too.
+    #[must_use]
+    pub fn with_account(mut self, userkey: &str, role: Role) -> Self {
+        self.user = named(userkey);
+        self.with_role(role)
+    }
+
+    /// The link color whose markets it takes, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link = color;
+        self
+    }
+
+    /// These settings charting the coin of `market`, which their link color
+    /// was sent: its first account of the role they have.
+    pub fn with_linked_market(mut self, market: MarketSelection) -> Self {
+        self.user = None;
+        self.token = Some(Box::new(market));
+        self
+    }
+
+    /// These settings charting the person `userkey` names, whatever coin
+    /// they charted; one that names nobody (empty, or longer than any
+    /// userkey) is the default person.
     #[must_use]
     pub fn with_user(mut self, userkey: &str) -> Self {
-        let userkey = normalized(userkey);
-        let named = !userkey.is_empty() && userkey.chars().count() <= MAX_USERKEY;
-        self.user = (named && userkey != DEFAULT_USER).then_some(userkey);
+        self.token = None;
+        self.user = named(userkey).filter(|userkey| userkey != DEFAULT_USER);
         self
     }
 

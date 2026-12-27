@@ -251,6 +251,17 @@ pub(crate) struct Above {
     pub parts: View,
 }
 
+/// Where a table opens ([`Fitted::opened_at`]): with the top of a row in the
+/// middle of its height and a column in the middle of its width.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Start<C> {
+    /// What the table is of: it goes to the row again when that is another.
+    pub of: String,
+    pub row: usize,
+    /// Gone to once: how far sideways a table is stays as it is left.
+    pub column: C,
+}
+
 /// A table as its view shows it.
 pub(crate) struct Fitted<C: 'static, R: 'static> {
     /// The test id of its titles and rows.
@@ -278,6 +289,16 @@ pub(crate) struct Fitted<C: 'static, R: 'static> {
 impl<C: Copy + Hash + Eq + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
     /// The table, which fills the room its widget's view leaves.
     pub fn view(self) -> View {
+        self.made(None)
+    }
+
+    /// [`Self::view`], opened where `start` says once there are rows, and
+    /// again each time it is of something else.
+    pub fn opened_at(self, start: Memo<Option<Start<C>>>) -> View {
+        self.made(Some(start))
+    }
+
+    fn made(self, start: Option<Memo<Option<Start<C>>>>) -> View {
         let Self {
             id,
             label,
@@ -359,6 +380,42 @@ impl<C: Copy + Hash + Eq + 'static, R: Clone + PartialEq + 'static> Fitted<C, R>
             ),
         };
         let viewport = signal(Size::new(px(0.0), px(0.0)));
+        let sideways = element_ref();
+        if let Some(start) = start {
+            let shown = columns.columns;
+            let at = Rc::new(Cell::new(None::<String>));
+            effect(move || {
+                let Some(Start { of, row, .. }) = start.get() else {
+                    return;
+                };
+                let last = at.take();
+                if last.as_ref() == Some(&of) || vertical.center(row) {
+                    at.set(Some(of));
+                } else {
+                    at.set(last);
+                }
+            });
+            let there = Cell::new(false);
+            effect(move || {
+                let room = viewport.get().width.0;
+                let Some(Start { column, .. }) = start.get().filter(|_| !there.get()) else {
+                    return;
+                };
+                let laid: Vec<(C, f32)> = shown.with(|shown| {
+                    let laid = shown.iter().map(|column| (*column, widths.of(column)));
+                    laid.collect()
+                });
+                if room <= 0.0 || laid.iter().any(|(_, width)| *width <= 0.0) {
+                    return;
+                }
+                there.set(true);
+                let places = Places::of(laid);
+                let middle = places.left(column) + places.width(column) / 2.0;
+                if middle > room / 2.0 {
+                    sideways.scroll_to(point(px(middle - room / 2.0), px(0.0)), false);
+                }
+            });
+        }
         // The rulers alone say how wide the table is: what is as wide as they
         // came to be lies over them, or it would hold them at that when the
         // pane narrows or the widest cell goes.
@@ -390,7 +447,7 @@ impl<C: Copy + Hash + Eq + 'static, R: Clone + PartialEq + 'static> Fitted<C, R>
                 (body.child(above.ruler).child(content.child(lines)), 0.0)
             }
         };
-        pane(body, viewport, vertical, scrollbar, top)
+        pane(body, sideways, viewport, vertical, scrollbar, top)
     }
 }
 

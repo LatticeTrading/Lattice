@@ -152,6 +152,7 @@ pub mod twaps;
 pub mod universe;
 pub mod us_close;
 mod venues;
+pub mod yields;
 
 use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 

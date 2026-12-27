@@ -713,9 +713,16 @@ fn messages(id: &str, status: Memo<SharedString>, has_bars: Memo<bool>) -> View 
                 .flex()
                 .items_center()
                 .justify_center()
+                .px(px(TOP))
                 .text_size(px(13.0))
                 .style_when(move || has_bars.get(), |s| s.hidden())
-                .child(text(waiting).text_center().test_id(&format!("{id}-status"))),
+                // On several lines in a pane too narrow for it.
+                .child(
+                    text(waiting)
+                        .w_full()
+                        .text_center()
+                        .test_id(&format!("{id}-status")),
+                ),
         )
         .child(
             text(move || status.get().to_string())

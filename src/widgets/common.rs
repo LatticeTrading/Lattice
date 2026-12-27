@@ -61,8 +61,6 @@ mod market_chooser;
 mod market_picker;
 mod market_tags;
 mod number_field;
-// The Options Chain is the first widget to use it.
-#[allow(dead_code)]
 pub(crate) mod options;
 pub(crate) mod orders;
 mod pen;

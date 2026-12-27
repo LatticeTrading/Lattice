@@ -56,6 +56,7 @@ mod market_screener;
 mod market_totals;
 mod open_interest;
 mod open_orders;
+mod options_chain;
 mod order_book;
 mod pnl_calendar;
 mod positions;
@@ -69,8 +70,10 @@ mod top_traders;
 mod trade_history;
 mod trade_panel;
 mod trade_stream;
+mod volatility_board;
 mod whale_tape;
 mod yield_curve;
+mod yields;
 
 pub(crate) use self::{data_chart::of_protocol_tvl, positions::Alerts as WalletAlerts};
 
@@ -114,6 +117,7 @@ registry::registry! {
     market_totals::MarketTotals,
     open_interest::OpenInterest,
     open_orders::OpenOrders,
+    options_chain::OptionsChain,
     order_book::OrderBook,
     pnl_calendar::PnlCalendar,
     positions::Positions,
@@ -127,8 +131,10 @@ registry::registry! {
     trade_history::TradeHistory,
     trade_panel::TradePanel,
     trade_stream::TradeStream,
+    volatility_board::VolatilityBoard,
     whale_tape::WhaleTape,
     yield_curve::YieldCurve,
+    yields::Yields,
 }
 
 impl WidgetKind {

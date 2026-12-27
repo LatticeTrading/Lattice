@@ -13,7 +13,15 @@
 //! ([`picker`]), and the span, which opens the menu of them; under those
 //! the score now with its level, and how many points it moved over the
 //! span. Under the plot, a strip: the person's handle and the reviews
-//! they received, and Ethos's credit, which opens their page there.
+//! they received, and Ethos's credit, which opens their page there. For a
+//! person nobody reviewed it says so in place of the level, which says
+//! nothing of them.
+//!
+//! Linked to a color ([`Widget::LINKING`]; to none until told so), it
+//! charts an account of the coin of each market the color is sent
+//! ([`coin`]): the project's, or a founder's once one was picked. The
+//! picker then lists the coin's accounts first, and the strip names the
+//! others. A coin nobody is known of says so on the plot.
 //!
 //! Data (the widget's session, [`EthosScoreSession`] in [`session`]):
 //!
@@ -27,6 +35,9 @@
 //!   settings: another person's or span's is watched before the last one
 //!   is let go. A hidden widget keeps its watches, so showing it again is
 //!   instant.
+//! - While it follows a coin it watches the coin's accounts
+//!   ([`Ferris::watch_ethos_token`](crate::data::ferris::Ferris::watch_ethos_token)),
+//!   asked for by the market's catalog id.
 //! - The picker's search asks Ferris for the people a text finds once
 //!   typing has stopped, from two characters on; before anything is typed
 //!   it offers the people Ethos has a market on, from the list the Ethos
@@ -38,6 +49,7 @@
 //! Settings ([`EthosScoreSettings`]) are saved in its tab record; the
 //! pane's gear opens them ([`panel`]).
 
+mod coin;
 mod panel;
 mod picker;
 mod session;
@@ -53,7 +65,10 @@ use nsh_core::prelude::*;
 use self::{session::EthosScoreSession, settings::EthosScoreSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{
+        Category, TabContext,
+        host::{Linking, Widget},
+    },
 };
 
 /// The Ethos Score, as the registry lists it.
@@ -74,7 +89,7 @@ impl Widget for EthosScore {
         services: &DataServices,
         settings: Signal<EthosScoreSettings>,
     ) -> EthosScoreSession {
-        EthosScoreSession::new(scope, services.ferris.clone(), settings)
+        EthosScoreSession::new(scope, services.ferris.clone(), &services.markets, settings)
     }
 
     /// Its plot and its strip, for the person and the span its tab's
@@ -89,4 +104,10 @@ impl Widget for EthosScore {
     ) -> Option<Overlay> {
         Some(panel::panel(tab))
     }
+
+    const LINKING: Option<Linking<EthosScoreSettings>> = Some(Linking {
+        link: EthosScoreSettings::link,
+        with_link: EthosScoreSettings::with_link,
+        with_market: Some(EthosScoreSettings::with_linked_market),
+    });
 }
