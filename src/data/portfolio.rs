@@ -56,7 +56,7 @@ pub use model::{
 pub use source::{ALERT_REFRESH, AccountSource};
 
 use super::{
-    net::{QuerySpec, Watch},
+    net::{QuerySpec, Urgency, Watch},
     trading::OpenOrders,
 };
 
@@ -125,12 +125,18 @@ impl Portfolio {
     }
 
     /// `account`'s trades from `since_ms` (Unix milliseconds) on, asked for
-    /// now ([`AccountSource::fills_since_query`]); `None` where its venue
-    /// does not say them, or could not.
-    pub async fn fills_since(&self, account: &Account, since_ms: u64) -> Option<Rc<Fills>> {
+    /// now, as urgently as `urgency` says
+    /// ([`AccountSource::fills_since_query`]); `None` where its venue does
+    /// not say them, or could not.
+    pub async fn fills_since(
+        &self,
+        account: &Account,
+        since_ms: u64,
+        urgency: Urgency,
+    ) -> Option<Rc<Fills>> {
         let source = self.source(&account.venue)?;
         let spec = source.fills_since_query(&account.address, since_ms)?;
-        source.queries().get(spec).await.ok()
+        source.queries().get(spec.urgency(urgency)).await.ok()
     }
 
     /// Watches `account`'s open positions on the exchanges others run on its

@@ -33,7 +33,7 @@ pub(super) const LEASTS: [u64; 9] = [
 ];
 
 /// What a followed account does that is told.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Notify {
     #[default]
     Off,

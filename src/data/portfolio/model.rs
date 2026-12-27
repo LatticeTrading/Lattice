@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 /// Which way a position faces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     Long,
     Short,
