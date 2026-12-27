@@ -63,7 +63,7 @@ use serde_json::Value;
 
 use super::{
     Candle, Credit, Ferris,
-    reply::{Site, number, stale, string},
+    reply::{Site, encoded, number, stale, string},
 };
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
@@ -636,20 +636,6 @@ impl People {
                 .collect(),
         })
     }
-}
-
-/// `userkey` as one segment of a path: everything but letters, digits and
-/// `-._~` percent-encoded (its colons too, which Ferris reads either way).
-fn encoded(userkey: &str) -> String {
-    let mut out = String::with_capacity(userkey.len());
-    for byte in userkey.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A userkey as requests and keys name it. Its case is kept: an address

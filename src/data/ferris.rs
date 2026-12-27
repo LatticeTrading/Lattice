@@ -86,6 +86,7 @@ pub mod liquidations;
 mod market;
 pub mod market_history;
 pub mod market_stats;
+pub mod market_totals;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;

@@ -39,7 +39,7 @@ use serde_json::Value;
 
 use super::{
     Credit, Ferris, VENUES, Venue,
-    reply::{Site, number, stale, string},
+    reply::{Site, encoded, number, stale, string},
 };
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
@@ -349,20 +349,6 @@ fn shares(value: &Value, name: &str) -> Vec<Share> {
         .collect();
     shares.sort_by(|a, b| b.usd.total_cmp(&a.usd).then_with(|| a.name.cmp(&b.name)));
     shares
-}
-
-/// `slug` as one segment of a path: everything but letters, digits and
-/// `-._~` percent-encoded (`trade[xyz]`, `yay!`, `dinero-(pxeth)`).
-fn encoded(slug: &str) -> String {
-    let mut out = String::with_capacity(slug.len());
-    for byte in slug.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A slug as requests and keys name it: DefiLlama's slugs are lower case,
