@@ -21,6 +21,12 @@
 //! a vault share. Any other address is an empty account there, and
 //! [`LIMITED`]'s requests are refused.
 //!
+//! The stubbed GMX and Phoenix answer what GMX and Phoenix answered on
+//! 2026-12-27, cut to what is read: [`USER`] holds an ETH short on GMX with
+//! an exit of it all, and [`SOLANA`] on Phoenix, in a sub-account each, a BTC
+//! long with an exit and a HYPE short with a stop. Any other address has
+//! nothing open.
+//!
 //! The stubbed Ferris answers candles alone, the same for every market:
 //! their closes climb by 500 an hour from 100,000 as [`USER`]'s history
 //! begins ([`HISTORY`]), and there are none that opened over a thousand days
@@ -46,9 +52,11 @@ use crate::{
     data::{
         DataConfig, DataServices,
         ferris::{FerrisConfig, Timeframe},
+        gmx::GmxConfig,
         hyperliquid::HyperliquidConfig,
         lighter::LighterConfig,
         net::ScriptedSocket,
+        phoenix::PhoenixConfig,
         txflow::TxFlowConfig,
     },
     layout,
@@ -63,6 +71,11 @@ pub(crate) const HYPERLIQUID: &str = "https://hyperliquid.test";
 pub(crate) const LIGHTER: &str = "https://lighter.test";
 /// A TxFlow no test reaches either.
 pub(crate) const TXFLOW: &str = "https://txflow.test";
+/// A GMX and a Phoenix no test reaches either.
+const GMX: &str = "https://gmx.test";
+const PHOENIX: &str = "https://phoenix.test";
+/// A wallet with a cross and an isolated position on Phoenix.
+pub(crate) const SOLANA: &str = "stnkwFt5Ao6Kq9QqfuLchMHJDxBSD6sqeJfiqM3aAKr";
 /// An account with positions, balances and a history.
 pub(crate) const USER: &str = "0x0123456789abcdef0123456789abcdef01234567";
 /// An account that never traded.
@@ -179,6 +192,14 @@ pub(crate) fn config(weight_per_minute: u32) -> DataConfig {
             http_base: TXFLOW.to_owned(),
             ..TxFlowConfig::production()
         },
+        gmx: GmxConfig {
+            http_base: GMX.to_owned(),
+            ..GmxConfig::production()
+        },
+        phoenix: PhoenixConfig {
+            http_base: PHOENIX.to_owned(),
+            ..PhoenixConfig::production()
+        },
         ..DataConfig::default()
     }
 }
@@ -255,8 +276,7 @@ pub(crate) fn start_on_desktop(root: Root) -> Headless {
     app
 }
 
-/// What answers the requests made of the stubbed Hyperliquid, Lighter and
-/// TxFlow.
+/// What answers the requests made of the stubbed exchanges.
 pub(crate) fn routes() -> Vec<(String, StubRoute)> {
     vec![
         (
@@ -280,6 +300,14 @@ pub(crate) fn routes() -> Vec<(String, StubRoute)> {
                 response.body = serde_json::to_vec(&names).expect("the answer is JSON");
                 reply.send(response);
             })),
+        ),
+        (
+            format!("GET {GMX}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_gmx)),
+        ),
+        (
+            format!("GET {PHOENIX}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_phoenix)),
         ),
         (
             format!("POST {FERRIS}/v1/fetchOHLCV"),
@@ -1136,4 +1164,142 @@ fn stub_txflow(request: HttpRequest, reply: StubReply) {
     response.body = serde_json::to_vec(&json!({ "success": true, "code": 0, "data": data }))
         .expect("the answer is JSON");
     reply.send(response);
+}
+
+/// Sends `answer` as a reply's body.
+fn answer(reply: StubReply, answer: &Value) {
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(answer).expect("the answer is JSON");
+    reply.send(response);
+}
+
+/// Answers the stubbed GMX's requests: [`USER`]'s short, with an exit of
+/// all of it.
+fn stub_gmx(request: HttpRequest, reply: StubReply) {
+    const MARKET: &str = "0x70d95587d40A2caf56bd97485aB3Eec10Bee6336";
+    const WETH: &str = "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1";
+    let path = request.url.trim_start_matches(GMX);
+    let of_user = path.ends_with(USER);
+    let said = match path.split('?').next().unwrap_or_default() {
+        "/v1/markets" => json!([{
+            "symbol": "ETH/USD [WETH-USDC]", "marketTokenAddress": MARKET,
+            "indexTokenAddress": WETH
+        }]),
+        "/v1/tokens" => json!([{ "symbol": "WETH", "address": WETH, "decimals": 18 }]),
+        "/v1/positions" if of_user => json!([{
+            "marketAddress": MARKET, "collateralTokenAddress": WETH, "isLong": false,
+            "sizeInUsd": "2740036319804276261773871239793317290",
+            "pnl": "1465058303041097433194566849495345890",
+            "markPrice": "1593902157738950000000000000000000",
+            "entryPrice": "3425431454501965957944114681305370",
+            "liquidationPrice": "9782747406344889154540413732415830",
+            "remainingCollateralUsd": "737274494598725001268898284548015980",
+            "leverage": "12441", "pnlPercentage": "15636",
+            "netValue": "2202332797639822434463465134043361870"
+        }]),
+        "/v1/orders" if of_user => json!([{
+            "key": "0x01", "marketAddress": MARKET, "initialCollateralTokenAddress": WETH,
+            "initialCollateralDeltaAmount": "0", "orderType": 5, "isLong": false,
+            "sizeDeltaUsd":
+                "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+            "triggerPrice": "1200000000000000", "acceptablePrice": "1204000000000000",
+            "updatedAtTime": "1798128886"
+        }]),
+        _ => json!([]),
+    };
+    answer(reply, &said);
+}
+
+/// Answers the stubbed Phoenix's requests: [`SOLANA`]'s two sub-accounts.
+fn stub_phoenix(request: HttpRequest, reply: StubReply) {
+    let path = request.url.trim_start_matches(PHOENIX);
+    let said = if path == "/v1/view/exchange/markets" {
+        json!([
+            { "symbol": "BTC", "tickSize": 100, "baseLotsDecimals": 4 },
+            { "symbol": "HYPE", "tickSize": 10, "baseLotsDecimals": 2 },
+        ])
+    } else if path.ends_with(SOLANA) {
+        phoenix_state()
+    } else {
+        json!({ "snapshot": { "subaccounts": [] } })
+    };
+    answer(reply, &said);
+}
+
+/// Two wallets' sub-accounts as Phoenix answered about them on 2026-12-27
+/// (a BTC long with an exit of `5RTCyc5S2TmYmLxcNSx9SUxiphWr2w3PYpNJPx2YP34Q`
+/// and a HYPE short with a stop of
+/// `9LU96Ac7zpJPu3Sr9WqnCLfxDNqurqYrnoetm1N81xBx`), as one's, cut to what is
+/// read.
+pub(crate) fn phoenix_state() -> Value {
+    let amount = |ui: &str| json!({ "value": 0, "decimals": 6, "ui": ui });
+    json!({
+        "authority": SOLANA,
+        "snapshot": { "subaccounts": [
+            { "subaccountIndex": 0, "collateral": "809", "margin": {
+                "effectiveCollateral": amount("0.000809"),
+                "portfolioValue": amount("0.000809"),
+                "withdrawableQuoteCollateral": amount("0.000809"),
+                "unrealizedPnl": amount("0.000000"), "accumulatedFunding": amount("0.000000"),
+                "initialMargin": amount("0.000000"), "maintenanceMargin": amount("0.000000"),
+                "positions": {} } },
+            { "subaccountIndex": 1, "collateral": "216538510", "margin": {
+                "effectiveCollateral": amount("223.976110"),
+                "portfolioValue": amount("223.976110"),
+                "withdrawableQuoteCollateral": amount("93.317105"),
+                "unrealizedPnl": amount("7.437600"), "accumulatedFunding": amount("0.000000"),
+                "initialMargin": amount("128.427725"), "maintenanceMargin": amount("64.213862"),
+                "positions": { "BTC": {
+                    "positionValue": amount("5137.109000"),
+                    "positionInitialMargin": amount("128.427725"),
+                    "liquidationPrice": { "value": 4_816_300, "decimals": 2, "ui": "48163.00" }
+                } } },
+              "positions": [{
+                "symbol": "BTC", "basePositionLots": "1033", "entryPriceUsd": "49658",
+                "virtualQuotePositionLots": "-5129671400",
+                "takeProfitTriggers": [], "stopLossTriggers": [],
+                "conditionalTakeProfitTriggers": [{
+                    "conditionalTakeProfitId": "ctp-1-1-gt", "status": "active",
+                    "trigger": {
+                        "triggerPriceTicks": "50500", "executionPriceTicks": "45450",
+                        "side": "ask", "kind": "ioc", "maxSizeLots": "0",
+                        "fillableSizeLots": "0", "filledSizeLots": "0",
+                        "usePercent": true, "percent": 100 } }],
+                "conditionalStopLossTriggers": [] }],
+              "triggers": [{
+                "symbol": "BTC", "takeProfitTriggers": [], "stopLossTriggers": [],
+                "conditionalTakeProfitTriggers": [{
+                    "conditionalTakeProfitId": "ctp-1-1-gt", "status": "active",
+                    "trigger": {
+                        "triggerPriceTicks": "50500", "executionPriceTicks": "45450",
+                        "side": "ask", "kind": "ioc", "maxSizeLots": "0",
+                        "fillableSizeLots": "0", "filledSizeLots": "0",
+                        "usePercent": true, "percent": 100 } }],
+                "conditionalStopLossTriggers": [] }] },
+            { "subaccountIndex": 2, "collateral": "498376705", "margin": {
+                "effectiveCollateral": amount("496.561977"),
+                "portfolioValue": amount("496.561977"),
+                "withdrawableQuoteCollateral": amount("297.162437"),
+                "unrealizedPnl": amount("-1.837760"), "accumulatedFunding": amount("0.000000"),
+                "initialMargin": amount("199.399540"), "maintenanceMargin": amount("99.699770"),
+                "positions": { "HYPE": {
+                    "positionValue": amount("-1993.995400"),
+                    "positionInitialMargin": amount("199.399540"),
+                    "liquidationPrice": { "value": 823_890, "decimals": 4, "ui": "82.3890" }
+                } } },
+              "positions": [{
+                "symbol": "HYPE", "basePositionLots": "-2879", "entryPriceUsd": "69.196",
+                "virtualQuotePositionLots": "1992157640",
+                "takeProfitTriggers": [], "stopLossTriggers": [],
+                "conditionalTakeProfitTriggers": [],
+                "conditionalStopLossTriggers": [{
+                    "conditionalStopLossId": "csl-4-1-gt", "status": "active",
+                    "trigger": {
+                        "triggerPriceTicks": "73500", "executionPriceTicks": "73868",
+                        "side": "bid", "kind": "ioc", "maxSizeLots": "0",
+                        "fillableSizeLots": "0", "filledSizeLots": "0",
+                        "usePercent": true, "percent": 100 } }] }] },
+        ] }
+    })
 }
