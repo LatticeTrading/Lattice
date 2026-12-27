@@ -29,6 +29,16 @@
 //! apart down the plot where lines end too near each other
 //! ([`performance::spread`]).
 //!
+//! Its other view, Rotation ([`settings::Compared`], picked by the badge the
+//! header begins with), has a dot a market instead of a line, on a plot whose
+//! x axis is not time ([`crate::widgets::common::xy_plot`]): across, how
+//! strong the market is against a benchmark (one of the markets) by its own
+//! average; up, whether that is growing; behind it a tail of where it was
+//! over the range ([`rotation`], which has the arithmetic, and counts in
+//! bars of its own: 1h, 4h, 1d or 1w). It needs more than twice the range's
+//! bars, which a feed's first history holds; a market with fewer is named. A
+//! press on a dot sends its market to the widget's link color.
+//!
 //! Data (the widget's session, [`RelativePerformanceSession`] in
 //! [`session`]), as the Correlation Matrix loads its candles:
 //!
@@ -50,7 +60,7 @@
 //!   starts over when the markets or the range change.
 //!
 //! Settings ([`RelativePerformanceSettings`]: the markets and their link
-//! colors, the range, the grid and the widget's link color) are saved in
+//! colors, the range, the view and its benchmark, the grid and the widget's link color) are saved in
 //! its tab record; the pane's gear opens its settings panel ([`panel`]),
 //! and the range is changed over the plot too.
 //!
@@ -63,6 +73,7 @@
 mod controls;
 mod panel;
 mod performance;
+mod rotation;
 mod session;
 mod settings;
 #[cfg(test)]
