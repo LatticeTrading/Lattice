@@ -29,7 +29,7 @@ pub(crate) fn readout(from: &Spot, to: &Spot, figures: Figures) -> [String; 2] {
     let price = match figures {
         // It has its sign, and its unit after it.
         Figures::Percent => figures.text()(change),
-        Figures::Price | Figures::Spread | Figures::Ratio => {
+        Figures::Price | Figures::Spread | Figures::Ratio | Figures::Of(_) | Figures::Change => {
             // As many decimals as the larger of the two is written with.
             let written = figures.text()(size);
             let places = written

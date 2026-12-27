@@ -47,10 +47,9 @@ pub(crate) fn strip_cell(said: Text) -> View {
         .child(said.flex_1().min_w(px(0.0)).truncate())
 }
 
-/// The credit cell of a strip: `name`, as high as the strip, with the
-/// strip's line at its left. A press opens `page` (as it is when pressed)
-/// outside the app; the page is the caller's to vouch for.
-pub(crate) fn source_credit(name: &'static str, page: impl Fn() -> String + 'static) -> View {
+/// A strip's cell that names a source: `name`, as high as the strip, with
+/// the strip's line at its left.
+pub(crate) fn source_cell(name: impl Into<String>) -> View {
     view()
         .h_full()
         .flex_none()
@@ -60,16 +59,26 @@ pub(crate) fn source_credit(name: &'static str, page: impl Fn() -> String + 'sta
         .border_l_1()
         .border_color(theme::BORDER)
         .text_color(theme::TEXT_MUTED)
-        .role(AccessibilityRole::Link)
+        .child(text(name.into()).min_w(px(0.0)).flex_shrink(1.0).truncate())
+}
+
+/// The credit cell of a strip ([`source_cell`]). A press opens `page` (as it
+/// is when pressed) outside the app; the page is the caller's to vouch for.
+pub(crate) fn source_credit(name: &'static str, page: impl Fn() -> String + 'static) -> View {
+    opens_page(source_cell(name), name.to_owned(), page).tooltip(ui::hint(move || {
+        format!("Data from {name}. Opens its page in the browser.")
+    }))
+}
+
+/// `cell` as what opens the page of the source `name`. Its tooltip is the
+/// caller's.
+pub(crate) fn opens_page(cell: View, name: String, page: impl Fn() -> String + 'static) -> View {
+    cell.role(AccessibilityRole::Link)
         .label(format!("Open {name}"))
-        .tooltip(ui::hint(move || {
-            format!("Data from {name}. Opens its page in the browser.")
-        }))
         .hover(|s| s.bg(theme::PANEL).text_color(theme::TEXT))
         .active(|s| s.bg(theme::BORDER))
         .on_press(move || {
             // Whether it opened changes nothing here.
             drop(open_url(page()));
         })
-        .child(text(name).number_of_lines(1))
 }

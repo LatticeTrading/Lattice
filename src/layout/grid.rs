@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     data::{WidgetId, ferris::MarketSelection},
     link::LinkColor,
-    widgets::{WidgetKind, WidgetSettings},
+    widgets::{self, WidgetKind, WidgetSettings},
 };
 
 pub const GAP: f32 = 8.;
@@ -57,6 +57,9 @@ pub enum TabWidget {
     },
 }
 
+/// What the Protocol TVL's tabs saved as their kind.
+const PROTOCOL_TVL: &str = "protocol-tvl";
+
 /// What tabs were called before widgets existed.
 const BLANK_TAB_TITLE: &str = "Blank Widget";
 
@@ -85,7 +88,8 @@ impl Tab {
 /// defaults, so a screener tab saves exactly as it did before kinds and
 /// settings existed, and those saves load as screeners. An unknown kind
 /// (from a newer build) is kept with its settings as saved
-/// ([`TabWidget::Unknown`]) and written back unchanged.
+/// ([`TabWidget::Unknown`]) and written back unchanged. A tab of the Protocol
+/// TVL, which there was until 0.2.1, is read as the Data Chart of the same.
 #[derive(Serialize, Deserialize)]
 struct TabRecord {
     id: usize,
@@ -97,7 +101,12 @@ struct TabRecord {
 }
 
 impl From<TabRecord> for Tab {
-    fn from(record: TabRecord) -> Self {
+    fn from(mut record: TabRecord) -> Self {
+        if record.kind.as_deref() == Some(PROTOCOL_TVL) {
+            let saved = record.settings.take().unwrap_or_default();
+            record.settings = Some(widgets::of_protocol_tvl(&saved));
+            record.kind = Some(WidgetKind::DataChart.id().to_owned());
+        }
         let known = match record.kind.as_deref() {
             None => Some(WidgetKind::UNNAMED),
             Some(id) => WidgetKind::from_id(id),
