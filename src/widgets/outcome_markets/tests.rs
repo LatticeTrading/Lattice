@@ -45,7 +45,7 @@ fn reply() -> Value {
     let level = |id: &str, kind: &str, asset: &str, level: f64, figures| {
         json!({ "id": format!("o{id}"), "group": "price", "type": kind,
                 "title": format!("{asset} {kind} {level} by 1 Jan 2027 00:00 UTC"),
-                "asset": asset, "level": level, "low": null, "high": null, "impliedPrice": null,
+                "asset": asset, "perp": asset, "level": level, "low": null, "high": null, "impliedPrice": null,
                 "expiresAt": 1_798_761_600_000_u64, "outcomes": [outcome(id, "Yes", figures)] })
     };
     json!({
@@ -68,7 +68,7 @@ fn reply() -> Value {
             level("7", "above", "BTC", 55_000.0,
                   [json!(0.25), json!(0.05), json!(3_000_000), json!(120)]),
             { "id": "o9", "group": "price", "type": "range", "title": "BTC on 1 January",
-              "asset": "BTC", "level": null, "low": 40_000, "high": 60_000,
+              "asset": "BTC", "perp": "BTC", "level": null, "low": 40_000, "high": 60_000,
               "impliedPrice": 49_100, "expiresAt": 1_798_761_600_000_u64,
               "outcomes": [outcome("9", "Yes",
                                    [json!(null), json!(0.01), json!(700), json!(5)])] },
@@ -293,7 +293,7 @@ fn a_distance_is_from_the_perpetual_that_settles_it() {
         List::of(&reply, Group::All, None, "", &prices).rows()[0].distance
     };
     assert_eq!(distance(json!("xyz:GOLD")), Some(3_600.0 / 3_000.0 - 1.0));
-    // An older server does not say which: there is no price of an XAU.
+    // Without its name there is nothing to ask the price of.
     assert_eq!(distance(json!(null)), None);
 }
 

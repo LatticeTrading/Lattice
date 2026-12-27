@@ -80,6 +80,9 @@ fn the_time_axis_drag_and_new_bars_move_the_viewport() {
 
 #[test]
 fn prices_fit_scale_and_move_as_the_old_chart_did() {
+    // No price is below zero, however far the others are above it.
+    assert_eq!(Prices::fitting(3.0, 126_000.0).low, 0.0);
+    assert!(Prices::fitting(0.0, 1.0).low < 0.0);
     assert_eq!(
         Prices::fitting(100.0, 200.0),
         Prices {

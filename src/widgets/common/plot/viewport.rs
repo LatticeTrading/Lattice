@@ -35,7 +35,8 @@ impl Prices {
 
     /// The range that shows prices from `low` to `high` as the old chart
     /// fitted them: [`FIT_ROOM`] above and below, a flat range opened by
-    /// 1% of its price first.
+    /// 1% of its price first. What is all above zero is given no room under
+    /// it.
     pub fn fitting(low: f64, high: f64) -> Self {
         let (mut low, mut high) = (low, high);
         if high <= low {
@@ -44,8 +45,9 @@ impl Prices {
             high += spread;
         }
         let room = (high - low) * FIT_ROOM;
+        let floor = if low > 0.0 { 0.0 } else { f64::NEG_INFINITY };
         Self {
-            low: low - room,
+            low: (low - room).max(floor),
             high: high + room,
         }
     }
