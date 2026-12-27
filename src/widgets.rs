@@ -41,6 +41,7 @@ mod funding_arb;
 mod funding_rates;
 mod futures_curve;
 mod liquidation_feed;
+mod macro_strip;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
@@ -88,6 +89,7 @@ registry::registry! {
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
     liquidation_feed::LiquidationFeed,
+    macro_strip::MacroStrip,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
