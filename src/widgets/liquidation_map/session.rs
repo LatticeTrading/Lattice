@@ -29,7 +29,8 @@ use crate::{
 };
 
 /// What is said of a server that has no census.
-pub(super) const UNAVAILABLE: &str = "Wallets' positions are not available from Lattice's server.";
+pub(in crate::widgets) const UNAVAILABLE: &str =
+    "Wallets' positions are not available from Lattice's server.";
 /// How old the newest position read is before the map says when it is from.
 const OLD_MS: f64 = 60.0 * 60.0 * 1_000.0;
 /// The words its requests are warned of in.
@@ -40,7 +41,7 @@ const WORDS: Words = Words {
 
 /// Whether `error` says that the server has no census: it is one without the
 /// route, or with the part behind it switched off.
-fn is_absent(error: &ApiError) -> bool {
+pub(in crate::widgets) fn is_absent(error: &ApiError) -> bool {
     error.status == Some(404) || error.code == "CENSUS_OFF"
 }
 
@@ -103,7 +104,11 @@ fn is_builders(exchange: &str, asset: &str) -> bool {
 /// The market of `census` in `asset` on `exchange`. A builder's market is
 /// none of the exchange's own, whatever that has in the same coin; other
 /// exchanges have it by its coin alone.
-fn market_of<'a>(census: &'a Census, exchange: &str, asset: &str) -> Option<&'a CensusMarket> {
+pub(in crate::widgets) fn market_of<'a>(
+    census: &'a Census,
+    exchange: &str,
+    asset: &str,
+) -> Option<&'a CensusMarket> {
     if is_builders(exchange, asset) {
         return None;
     }
@@ -113,7 +118,7 @@ fn market_of<'a>(census: &'a Census, exchange: &str, asset: &str) -> Option<&'a 
 
 /// A coin the exchanges shown have positions in, as the picker lists it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Asset {
+pub(in crate::widgets) struct Asset {
     pub coin: String,
     /// The exchanges that list it.
     venues: Vec<&'static str>,
@@ -135,7 +140,7 @@ impl From<Asset> for Line<String> {
 }
 
 /// The coins `venues` have positions in, the most open interest first.
-pub(super) fn assets(census: &Census, venues: &[&'static str]) -> Vec<Asset> {
+pub(in crate::widgets) fn assets(census: &Census, venues: &[&'static str]) -> Vec<Asset> {
     let mut assets: Vec<Asset> = Vec::new();
     for exchange in venues {
         let Some(venue) = census.venue(exchange) else {
@@ -174,7 +179,7 @@ pub(super) fn assets(census: &Census, venues: &[&'static str]) -> Vec<Asset> {
 }
 
 /// The assets `typed` finds: all of them with nothing typed.
-pub(super) fn found(assets: &[Asset], typed: &str) -> Vec<Asset> {
+pub(in crate::widgets) fn found(assets: &[Asset], typed: &str) -> Vec<Asset> {
     let typed = typed.trim().to_ascii_lowercase();
     let fits = |asset: &&Asset| asset.coin.to_ascii_lowercase().contains(&typed);
     assets.iter().filter(fits).cloned().collect()

@@ -33,8 +33,8 @@
 //! exchange it is on.
 
 mod panel;
-mod session;
-mod settings;
+pub(in crate::widgets) mod session;
+pub(in crate::widgets) mod settings;
 mod tally;
 #[cfg(test)]
 mod tests;

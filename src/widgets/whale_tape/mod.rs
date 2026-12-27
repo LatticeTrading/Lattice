@@ -66,7 +66,7 @@ mod session;
 mod settings;
 #[cfg(test)]
 mod tests;
-mod traders;
+pub(in crate::widgets) mod traders;
 mod view;
 
 use std::rc::Rc;

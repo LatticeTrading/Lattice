@@ -41,6 +41,7 @@ mod funding_arb;
 mod funding_heatmap;
 mod funding_rates;
 mod futures_curve;
+mod large_positions;
 mod liquidation_feed;
 mod liquidation_map;
 mod market_data;
@@ -90,6 +91,7 @@ registry::registry! {
     funding_heatmap::FundingHeatmap,
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
+    large_positions::LargePositions,
     liquidation_feed::LiquidationFeed,
     liquidation_map::LiquidationMap,
     market_data::MarketData,

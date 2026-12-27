@@ -8,6 +8,8 @@
 //!   ([`Ferris::census_positions_query`]): the positions themselves, of one
 //!   market or of all, the largest first, with what is left out added up
 //!   ([`Positions::rest`]).
+//! - `GET /v1/census/{exchange}/changes` ([`Ferris::census_changes_query`]):
+//!   how those positions changed in the last day, the newest first.
 //!
 //! A market is named by the exchange's own id (`BTC` on Hyperliquid, `1` on
 //! Lighter), which its row in the census gives ([`CensusVenue::of`]). Dollar
@@ -346,6 +348,109 @@ impl Positions {
     }
 }
 
+/// How a position changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Opened,
+    Added,
+    Reduced,
+    Closed,
+    /// From long to short, or back.
+    Flipped,
+    /// Closed by the exchange, in part or whole. Only Lighter says so.
+    Liquidated,
+}
+
+impl ChangeKind {
+    fn read(id: &str) -> Option<Self> {
+        Some(match id {
+            "open" => Self::Opened,
+            "add" => Self::Added,
+            "reduce" => Self::Reduced,
+            "close" => Self::Closed,
+            "flip" => Self::Flipped,
+            "liquidated" => Self::Liquidated,
+            _ => return None,
+        })
+    }
+}
+
+/// A change of one wallet's position in one market.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// The exchange's own id of its market.
+    pub market: String,
+    /// None on Lighter until Ferris learned it.
+    pub address: Option<String>,
+    /// Lighter's number of the account; none elsewhere.
+    pub account_id: Option<u64>,
+    pub name: Option<String>,
+    /// What the wallet made over the last 30 days, in dollars.
+    pub pnl_30d: Option<f64>,
+    pub kind: ChangeKind,
+    /// What it held before and after, in the base asset, below zero for a
+    /// short.
+    pub from: f64,
+    pub to: f64,
+    /// What the change is worth in dollars, not the position.
+    pub notional: Option<f64>,
+    /// The mark when it was noticed, not what the wallet traded at.
+    pub mark_price: Option<f64>,
+    /// It happened between these, in Unix milliseconds: the two times the
+    /// account was read, or both the trade's own.
+    pub after_ms: Option<f64>,
+    pub before_ms: f64,
+}
+
+impl Change {
+    fn read(change: &Value) -> Option<Self> {
+        Some(Self {
+            market: string(change, "market")?,
+            address: string(change, "address"),
+            account_id: change.get("accountId").and_then(Value::as_u64),
+            name: string(change, "name"),
+            pnl_30d: number(change, "pnl30d"),
+            kind: ChangeKind::read(&string(change, "kind")?)?,
+            from: number(change, "from")?,
+            to: number(change, "to")?,
+            notional: number(change, "notional"),
+            mark_price: number(change, "markPrice"),
+            after_ms: number(change, "after"),
+            before_ms: number(change, "before")?,
+        })
+    }
+}
+
+/// The changes a reply lists at most, which is as many as Ferris gives.
+pub const MOST_CHANGES: usize = 1_000;
+
+/// The latest changes on one exchange.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    /// The newest first.
+    pub changes: Vec<Change>,
+    /// The reply is as long as one can be: older ones of the day are left
+    /// out.
+    pub cut: bool,
+    /// Nothing was read for half an hour.
+    pub stale: bool,
+}
+
+impl Changes {
+    /// The changes in `reply`; an error when it lists none at all.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let changes = reply
+            .get("changes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply has no changes"))?;
+        Ok(Self {
+            cut: changes.len() >= MOST_CHANGES,
+            changes: changes.iter().filter_map(Change::read).collect(),
+            stale: stale(reply),
+        })
+    }
+}
+
 impl Ferris {
     /// Every exchange's count: one request shared by everything showing it.
     pub fn census_query(&self) -> QuerySpec<Census> {
@@ -388,6 +493,35 @@ impl Ferris {
                 detail: market.map_or_else(
                     || "In every market".to_owned(),
                     |market| format!("In market {market}"),
+                ),
+            })
+    }
+
+    /// How the positions followed on `exchange` changed in the last day, in
+    /// `market`, its own id of one, or in all of them: the changes worth
+    /// `min_notional` dollars or more (50,000 at the least). One request
+    /// shared by everything showing them.
+    pub fn census_changes_query(
+        &self,
+        exchange: &str,
+        market: Option<&str>,
+        min_notional: u32,
+    ) -> QuerySpec<Changes> {
+        let mut path = format!(
+            "/v1/census/{}/changes?minNotional={min_notional}&limit={MOST_CHANGES}",
+            encoded(exchange)
+        );
+        if let Some(market) = market {
+            path = format!("{path}&market={}", encoded(market));
+        }
+        self.get_query(format!("ferris:{path}"), Ok(path), Changes::read)
+            .refresh_every(REFRESH)
+            .subject(Subject {
+                exchange: exchange.to_owned(),
+                name: "Wallets' changes".to_owned(),
+                detail: market.map_or_else(
+                    || "In every market, in 24 hours".to_owned(),
+                    |market| format!("In market {market}, in 24 hours"),
                 ),
             })
     }
@@ -544,5 +678,44 @@ mod tests {
             without.as_object_mut().unwrap().remove(part);
             assert!(Positions::read(&without).is_err(), "{part}");
         }
+    }
+
+    #[test]
+    fn changes_are_read_newest_first_and_what_is_none_is_left_out() {
+        // The contract's example, a liquidation, and rows that say too
+        // little.
+        let reply = json!({
+            "exchange": "hyperliquid", "stale": false, "changes": [
+                { "market": "BTC", "address": "0x0400ad96331e0a3d41e75a1d7950b93e466d1173",
+                  "accountId": null, "name": null, "pnl30d": 412_000.5, "kind": "add",
+                  "from": -300.0, "to": -418.835_99, "notional": 5_858_614.31,
+                  "markPrice": 49_300.0, "after": 1_798_343_710_000_u64,
+                  "before": 1_798_344_310_000_u64 },
+                { "market": "1", "address": null, "accountId": 281, "kind": "liquidated",
+                  "from": 2.0, "to": 0.0, "before": 1_798_344_000_000_u64 },
+                { "market": "1", "kind": "moved", "from": 2.0, "to": 0.0, "before": 1 },
+                { "market": "1", "kind": "open", "from": null, "to": 0.0, "before": 1 },
+            ],
+        });
+        let read = Changes::read(&reply).unwrap();
+        assert_eq!(read.changes.len(), 2);
+        assert!(!read.cut);
+        let [added, forced] = &read.changes[..] else {
+            panic!("two changes");
+        };
+        assert_eq!((added.kind, added.to), (ChangeKind::Added, -418.835_99));
+        assert_eq!(added.after_ms, Some(1_798_343_710_000.0));
+        assert_eq!(
+            (
+                forced.kind,
+                forced.account_id,
+                forced.pnl_30d,
+                forced.notional
+            ),
+            (ChangeKind::Liquidated, Some(281), None, None)
+        );
+        let full = json!({ "changes": vec![reply["changes"][0].clone(); MOST_CHANGES] });
+        assert!(Changes::read(&full).unwrap().cut);
+        assert!(Changes::read(&json!({ "stale": false })).is_err());
     }
 }
