@@ -220,6 +220,12 @@ impl RowScroll {
         self.target.get() > 0.0
     }
 
+    /// Whether the last row shows, or would with a row more of scrolling
+    /// (tracked): when what comes after it is asked for.
+    pub fn at_end(self) -> bool {
+        self.viewport.get() > 0.0 && self.target.get() >= self.max.get() - self.row
+    }
+
     /// The rows' viewport is `height` tall.
     pub fn measure(self, height: f32) {
         self.viewport.set(height);
