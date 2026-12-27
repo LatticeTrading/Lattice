@@ -21,9 +21,8 @@ use super::{
 use crate::data::net::{ApiError, QuerySpec, Subject};
 
 /// How often a watched reply is asked again: a market listed today has its
-/// sector within the hour. After a failure, sooner.
+/// sector within the hour.
 const REFRESH: Duration = Duration::from_secs(60 * 60);
-const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// The sectors of one exchange's markets.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,7 +75,6 @@ impl Ferris {
         let path = format!("/v1/sectors?exchange={}", encoded(exchange));
         self.get_query(format!("ferris:{path}"), Ok(path), Sectors::read)
             .refresh_every(REFRESH)
-            .retry_within(RETRY)
             .subject(Subject {
                 exchange: exchange.to_owned(),
                 name: "Sectors".to_owned(),

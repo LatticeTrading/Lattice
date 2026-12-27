@@ -130,11 +130,13 @@ impl Column {
             Self::Cost => {
                 "Opening and closing both legs, in basis points of one: taker fees, and slippage \
                  at the size in the settings. + is the fees alone: only the books of the best 25 \
-                 pairs are read"
+                 pairs are read. Too thin is a leg whose book the size does not fit in, or that \
+                 loses over 200 bps to it"
             }
             Self::Net => {
                 "The spread less the cost, spread over the holding period. ≤ is before slippage: \
-                 the pair pays no more than this"
+                 the pair pays no more than this. It takes today's rates for the whole period, and \
+                 the gap between the two marks isn't in it"
             }
             Self::Paid(_) => {
                 "What the pair really paid over these days, before costs, in percent of one leg: \
@@ -286,7 +288,8 @@ fn break_even_text(row: &Opportunity) -> String {
         Total::Whole(bps) => (bps, ""),
         Total::Slipping(bps) | Total::Fees(bps) => (bps, "over "),
         Total::Loading => return "break-even: loading its fees".to_owned(),
-        Total::TooThin | Total::Unknown => {
+        Total::TooThin => return "no break-even: too thin at this size".to_owned(),
+        Total::Unknown => {
             return "no break-even without its whole cost".to_owned();
         }
     };
@@ -391,6 +394,11 @@ pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
                 .iter()
                 .filter_map(|(leg, slip)| match slip {
                     Slip::TooThin => Some(format!("{size} does not fit {}'s book", name(leg))),
+                    Slip::TooDear(bps) => Some(format!(
+                        "too thin on {}: {size} costs {} bps to open and close",
+                        name(leg),
+                        format::grouped(*bps, 0)
+                    )),
                     Slip::NoBook(why) => Some(format!("{}: {why}", name(leg))),
                     _ => None,
                 })
@@ -410,7 +418,8 @@ pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
             "Slippage comes on top: the net is the most the pair can pay".to_owned()
         }
         Total::Loading => "What it costs is on its way".to_owned(),
-        Total::TooThin | Total::Unknown => "Without all of its cost there is no net".to_owned(),
+        Total::TooThin => "There is no net at this size".to_owned(),
+        Total::Unknown => "Without all of its cost there is no net".to_owned(),
     };
     let mut lines = vec![fees, slippage, total];
     if cost.stale() {

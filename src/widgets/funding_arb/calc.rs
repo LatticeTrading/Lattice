@@ -279,6 +279,9 @@ pub(super) enum Slip {
     Unread,
     /// The size does not fit in its book.
     TooThin,
+    /// It fits, but only at prices nobody would trade it at: the basis points
+    /// it would lose.
+    TooDear(f64),
     /// Its book could not be read, and why.
     NoBook(Rc<str>),
 }
@@ -302,7 +305,7 @@ pub(super) enum Total {
     Fees(f64),
     /// The fees are on their way.
     Loading,
-    /// The size does not fit in a leg's book.
+    /// A leg's book is too thin for the size.
     TooThin,
     /// A fee is not known, or a book could not be read.
     Unknown,
@@ -311,7 +314,8 @@ pub(super) enum Total {
 impl Cost {
     pub fn total(&self) -> Total {
         let legs = [&self.long, &self.short];
-        if legs.contains(&&Slip::TooThin) {
+        let thin = |slip: &&Slip| matches!(slip, Slip::TooThin | Slip::TooDear(_));
+        if legs.iter().any(thin) {
             return Total::TooThin;
         }
         let fees = match (self.fees, self.fees.bps()) {

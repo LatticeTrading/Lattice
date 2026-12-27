@@ -55,6 +55,11 @@
 //! was. A key that only runs out of time while others are answered is not
 //! among them, or each answer would ask it again.
 //!
+//! What the server does not have at all ([`ApiError::is_unserved`]: an older
+//! server without the route) is asked for again after [`UNSERVED_RETRY`],
+//! however often its watchers want it and whoever begins to watch it
+//! meanwhile; [`Watch::refresh`] and [`Queries::get`] ask all the same.
+//!
 //! A stream may bring a key's value too ([`Queries::supply`]): an API that
 //! both answers a request and pushes its answer as it changes (an account's
 //! open orders) is polled as the fallback and supplied as it happens. What
@@ -148,6 +153,9 @@ const FAILING_AFTER: u32 = 3;
 /// How often an API that does not answer is asked whether it does, by one of
 /// the keys that wait for it.
 const OUTAGE_RETRY: Duration = Duration::from_secs(8);
+/// How long what the server does not have at all is not asked for again: it
+/// gets a route only when it is replaced.
+pub const UNSERVED_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// One shareable request: its key, how to fetch it, and how fresh it must be.
 pub struct QuerySpec<T> {
@@ -574,6 +582,8 @@ struct Entry {
     /// When it is asked again after a failure, where that is not an
     /// interval after it.
     retry_at: Option<Instant>,
+    /// The server does not have it: until `retry_at` it is not asked for.
+    unserved: bool,
     /// The latest fetch met an API that did not answer.
     outage: bool,
     /// And the API has not been heard from since it went out: it is asked
@@ -628,6 +638,7 @@ impl Entry {
             settled_at: None,
             asked_at: None,
             retry_at: None,
+            unserved: false,
             outage: false,
             unanswered: false,
             settled: 0,
@@ -678,6 +689,11 @@ impl Entry {
             .min()
     }
 
+    /// Whether the server lacked it so lately that it still will.
+    fn is_unserved(&self, now: Instant) -> bool {
+        self.unserved && self.retry_at.is_some_and(|at| at > now)
+    }
+
     /// The most any watcher asked for.
     fn urgency(&self) -> Urgency {
         let asked = self.watchers.iter().map(|watcher| watcher.urgency);
@@ -703,6 +719,7 @@ impl Entry {
     fn answered(&mut self) {
         self.failures = 0;
         self.retry_at = None;
+        self.unserved = false;
         self.outage = false;
         self.unanswered = false;
     }
@@ -801,7 +818,10 @@ impl Queries {
                 holder,
             });
             entry.idle_since = None;
-            let started = entry.in_flight.is_none() && !entry.is_fresh(spec.freshness(), now());
+            let at = now();
+            let started = entry.in_flight.is_none()
+                && !entry.is_fresh(spec.freshness(), at)
+                && !entry.is_unserved(at);
             if started {
                 core.start_fetch(&spec.key, entry, spec.urgency);
             }
@@ -1203,11 +1223,15 @@ impl Core {
         Some(target)
     }
 
-    /// Whether a fetch of `key` was answered or failed within `age`.
+    /// Whether a fetch of `key` was answered or failed within `age`, or found
+    /// that the server does not have it, which holds for longer.
     fn settled_within(&self, key: &str, age: Duration) -> bool {
         let entries = self.entries.borrow();
-        let settled = entries.get(key).and_then(|entry| entry.settled_at);
-        settled.is_some_and(|at| at + age > now())
+        let Some(entry) = entries.get(key) else {
+            return false;
+        };
+        let now = now();
+        entry.is_unserved(now) || entry.settled_at.is_some_and(|at| at + age > now)
     }
 
     /// Has `entry`, which was polled every `before`, polled as it is now
@@ -1276,7 +1300,14 @@ impl Core {
                     // asks for all: the last run's answers may have sent many
                     // out at once.
                     let waits = outage && !knocks && self.heard_at.get().is_none();
-                    let retry = if waits { None } else { entry.retry(knocks) };
+                    entry.unserved = error.is_unserved();
+                    let retry = if entry.unserved {
+                        Some(UNSERVED_RETRY)
+                    } else if waits {
+                        None
+                    } else {
+                        entry.retry(knocks)
+                    };
                     entry.retry_at = retry.map(|wait| at + wait);
                     let failure = Failure::from(&error);
                     *self.last_failure.borrow_mut() = Some(failure.clone());
@@ -1440,6 +1471,9 @@ impl Core {
         let entries = self.entries.borrow();
         let entry = entries.get(key)?;
         let interval = entry.interval()?;
+        if entry.unserved {
+            return entry.retry_at;
+        }
         let Some(settled_at) = entry.settled_at else {
             return Some(now());
         };
@@ -1941,5 +1975,68 @@ mod outage_tests {
         let asked = LATE.load(Ordering::SeqCst);
         // Five seconds to run out of time and six to eight to wait.
         assert!((8..=14).contains(&asked), "{asked} times");
+    }
+
+    static ROUTE: AtomicBool = AtomicBool::new(false);
+    static LACKING: AtomicUsize = AtomicUsize::new(0);
+    static LOOKING: AtomicUsize = AtomicUsize::new(0);
+
+    /// A request every five seconds of a route the server gets with
+    /// [`ROUTE`], one of something nobody has, and a button that watches the
+    /// first anew.
+    #[component]
+    fn Older() -> impl IntoElement {
+        const OFTEN: Duration = Duration::from_secs(5);
+        let hub = hub();
+        let route = || {
+            let spec = QuerySpec::new("route", || async {
+                LACKING.fetch_add(1, Ordering::SeqCst);
+                if ROUTE.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err(ApiError::api(Some(404), "HTTP_ERROR", "HTTP 404"))
+                }
+            });
+            spec.refresh_every(OFTEN)
+        };
+        let person = QuerySpec::new("person", || async {
+            LOOKING.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(ApiError::api(Some(404), "NOT_FOUND", "nobody"))
+        });
+        let _ = hub.watch(person.refresh_every(OFTEN)).release_on_cleanup();
+        let state = hub.watch(route()).release_on_cleanup();
+        let more = RefCell::new(Vec::new());
+        let again = move || {
+            let watch = hub.watch(route());
+            watch.refresh_older_than(OFTEN);
+            more.borrow_mut().push(watch);
+        };
+        let said = move || state.with(|state| format!("{}", state.data.is_some()));
+        view()
+            .child(text(said))
+            .child(view().test_id("again").on_press(again).child(text("again")))
+    }
+
+    #[test]
+    fn a_route_the_server_lacks_is_asked_for_every_five_minutes_whoever_watches() {
+        let mut app = start(nsh_testing::windowed_root::<Older>());
+        secs(&mut app, 60);
+        assert_eq!(LACKING.load(Ordering::SeqCst), 1);
+        // What it has the route for, but not found, keeps its pace.
+        let looked = LOOKING.load(Ordering::SeqCst);
+        assert!(looked >= 10, "{looked} times");
+        app.press("id:again").unwrap();
+        secs(&mut app, 230);
+        assert_eq!(LACKING.load(Ordering::SeqCst), 1);
+        secs(&mut app, 15);
+        assert_eq!(LACKING.load(Ordering::SeqCst), 2);
+
+        // Once it is served, it is asked for as often as its watchers want.
+        ROUTE.store(true, Ordering::SeqCst);
+        secs(&mut app, 310);
+        assert!(app.shows("true"));
+        let asked = LACKING.load(Ordering::SeqCst);
+        secs(&mut app, 60);
+        assert!(LACKING.load(Ordering::SeqCst) >= asked + 10);
     }
 }

@@ -593,6 +593,12 @@ fn what_is_not_known_of_a_cost_never_ranks_as_cheap() {
         ("BOOK", "800", taker(5.0), no_book.clone()),
         ("FEE", "700", Fee::Unknown, [slips(0.0), slips(0.0)]),
         ("SOON", "650", Fee::Loading, [Slip::Loading, Slip::Loading]),
+        (
+            "DEAR",
+            "850",
+            taker(5.0),
+            [Slip::TooDear(201.0), slips(0.1)],
+        ),
         ("UNREAD", "600", taker(5.0), unread.clone()),
         ("KNOWN", "30", taker(5.0), [slips(1.0), slips(2.0)]),
         ("LOSS", "1", taker(5.0), [slips(100.0), slips(2.0)]),
@@ -610,6 +616,7 @@ fn what_is_not_known_of_a_cost_never_ranks_as_cheap() {
         ("UNREAD", text("20.0+", "≤ +597.57%")),
         ("SOON", text("…", "…")),
         ("THIN", text("too thin", "—")),
+        ("DEAR", text("too thin", "—")),
         ("BOOK", text("—", "—")),
         ("FEE", text("—", "—")),
     ];
@@ -1030,7 +1037,7 @@ fn the_picked_pair_says_its_days_and_when_it_breaks_even() {
     ends(
         Some(0.7),
         Slip::TooThin,
-        "no break-even without its whole cost",
+        "no break-even: too thin at this size",
     );
 
     // Days a leg does not know are none of the pair's.
@@ -1100,6 +1107,14 @@ fn a_cost_is_the_sum_of_what_its_tooltip_says() {
     assert!(of(Fee::Unknown, [slips(0.4), slips(1.0)]).starts_with("Fees: not known on Bybit\n"));
     let thin = of(taker(5.0), [slips(0.4), Slip::TooThin]);
     assert!(thin.contains("$10k does not fit Bybit's book"), "{thin}");
+    let dear = of(taker(5.0), [slips(0.4), Slip::TooDear(1_814.08)]);
+    assert!(
+        dear.ends_with(
+            "Slippage: too thin on Bybit: $10k costs 1,814 bps to open and close\n\
+             There is no net at this size"
+        ),
+        "{dear}"
+    );
     let old = Slip::Bps {
         bps: 1.0,
         stale: true,
@@ -1670,6 +1685,30 @@ fn a_book_is_as_old_as_ferris_read_it_however_new_the_reply() {
         ),
         slips(2.0)
     );
+}
+
+#[test]
+fn a_leg_that_loses_over_two_hundred_bps_to_its_book_is_too_thin() {
+    let now = 1_800_000_000_000.0;
+    let market = [Wanted {
+        exchange: "kucoin".to_owned(),
+        market_id: "HANA".to_owned(),
+    }];
+    let target = [crate::data::ferris::RestTarget {
+        exchange: "kucoin".to_owned(),
+        symbol: "HANA/USDT".to_owned(),
+        params: serde_json::Map::new(),
+    }];
+    let slip = |buy: f64, sell: f64| {
+        let mut reply = stub_impact(["kucoin"].into_iter(), now);
+        reply["markets"][0]["buyBps"][2] = json!(buy);
+        reply["markets"][0]["sellBps"][2] = json!(sell);
+        let mut books = Books::default();
+        books.take_in(&market, &impact::read(&reply, &target).unwrap(), now, now);
+        books.slip("kucoin", "HANA", 10_000, true, now)
+    };
+    assert_eq!(slip(150.0, 50.0), slips(200.0));
+    assert_eq!(slip(150.0, 51.0), Slip::TooDear(201.0));
 }
 
 /// `exchange`'s reply about one market whose book it did not wait for.

@@ -31,8 +31,9 @@
 //! - What is not known never reads as cheap. The books of the best 25 pairs
 //!   after fees are read; a cost without its slippage says so (`+`, or `…`
 //!   while it is on its way), its net is the most the pair can pay (`≤`), and
-//!   it comes after those measured. A size that does not fit, a fee nobody
-//!   says or a book that could not be read is no net, and is last.
+//!   it comes after those measured. A size that does not fit or loses over
+//!   200 bps to a leg's book, a fee nobody says or a book that could not be
+//!   read is no net, and is last.
 //! - Paid 7D and Paid 30D are what holding the pair really paid over those
 //!   days, before costs, in percent of one leg: the short leg's settled rates
 //!   added up less the long leg's. Today's rates seldom last, so this is what
