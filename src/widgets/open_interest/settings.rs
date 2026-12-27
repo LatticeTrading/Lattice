@@ -2,13 +2,16 @@
 //! `markets` (the perpetuals and futures watched), `linkedMarket` (the
 //! market its link color was last sent), `linkColor` (the link color whose
 //! picks it takes, `""` for none), `tagWindow` (the window the positioning
-//! tag is read over: `1h` or `24h`) and a switch per group of columns
-//! (`showCoins`, `showUsd`, `showHourChange`, `showDayChange`,
-//! `showPriceChange`, `showPositioning`).
+//! tag is read over: `1h` or `24h`), `view` (`table` or `quadrant`), what
+//! the quadrant shows (`quadrantExchange`, the one exchange whose markets it
+//! has, and `leastOi`, the least open interest of one: `1m`, `5m`, `10m` or
+//! `50m` dollars) and a switch per group of the table's columns (`showCoins`,
+//! `showUsd`, `showHourChange`, `showDayChange`, `showPriceChange`,
+//! `showPositioning`).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual; no linked market; linked to the default color; the
-//! tag over an hour; every column), and read leniently: an unreadable market
+//! tag over an hour; the table; every exchange, from $5M; every column), and read leniently: an unreadable market
 //! or one that has no open interest (a spot market, an option) is dropped, a
 //! repeated one kept once, a list longer than [`MAX_MARKETS`] cut, a member
 //! of the wrong type read as its default. An explicit empty list is kept:
@@ -22,6 +25,7 @@ use serde_json::Value;
 use crate::{
     data::ferris::{MarketKey, MarketSelection, MarketType, recorder::Span},
     link::{LinkColor, WidgetLink},
+    widgets::common::choice::{self, Choice, Offer},
 };
 
 /// The markets a tracker watches at most, the linked one aside: each holds
@@ -86,6 +90,91 @@ impl Window {
         }
     }
 }
+
+/// How the widget shows its markets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// A row each of the markets watched.
+    #[default]
+    Table,
+    /// A dot each of every recorded market.
+    Quadrant,
+}
+
+impl Choice for Shown {
+    const ALL: &'static [Self] = &[Self::Table, Self::Quadrant];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::Quadrant => "quadrant",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Table => "Table",
+            Self::Quadrant => "Quadrant",
+        }
+    }
+}
+
+/// The least open interest a market in the quadrant has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LeastOi {
+    One,
+    #[default]
+    Five,
+    Ten,
+    Fifty,
+}
+
+impl LeastOi {
+    pub const fn dollars(self) -> f64 {
+        match self {
+            Self::One => 1e6,
+            Self::Five => 5e6,
+            Self::Ten => 1e7,
+            Self::Fifty => 5e7,
+        }
+    }
+}
+
+impl Choice for LeastOi {
+    const ALL: &'static [Self] = &[Self::One, Self::Five, Self::Ten, Self::Fifty];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::One => "1m",
+            Self::Five => "5m",
+            Self::Ten => "10m",
+            Self::Fifty => "50m",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::One => "$1M",
+            Self::Five => "$5M",
+            Self::Ten => "$10M",
+            Self::Fifty => "$50M",
+        }
+    }
+}
+
+/// The view and the least open interest, as the panel's rows pick them.
+pub(super) const VIEW: Offer<OpenInterestSettings, Shown> = Offer {
+    name: "View",
+    choices: Shown::ALL,
+    read: OpenInterestSettings::view,
+    write: OpenInterestSettings::with_view,
+};
+pub(super) const LEAST: Offer<OpenInterestSettings, LeastOi> = Offer {
+    name: "Least OI",
+    choices: LeastOi::ALL,
+    read: OpenInterestSettings::least_oi,
+    write: OpenInterestSettings::with_least_oi,
+};
 
 /// One of the widget's switches: a group of the table's columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +281,21 @@ pub(crate) struct OpenInterestSettings {
     /// The window the positioning tag is read over; `None` is the default.
     #[serde(rename = "tagWindow", skip_serializing_if = "Option::is_none")]
     tag_window: Option<Window>,
+    /// `None` is the table.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    view: Option<Shown>,
+    /// The one exchange whose markets the quadrant has; `None` is every one.
+    #[serde(rename = "quadrantExchange", skip_serializing_if = "Option::is_none")]
+    exchange: Option<String>,
+    #[serde(
+        rename = "leastOi",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    least: Option<LeastOi>,
     /// Each switch: `None` is its default, on.
     #[serde(rename = "showCoins", skip_serializing_if = "Option::is_none")]
     coins: Option<bool>,
@@ -209,7 +313,9 @@ pub(crate) struct OpenInterestSettings {
 
 impl From<Value> for OpenInterestSettings {
     fn from(value: Value) -> Self {
-        let mut settings = Self::default();
+        let mut settings = Self::default()
+            .with_view(choice::read(&value, "view", Shown::default()))
+            .with_least_oi(choice::read(&value, "leastOi", LeastOi::default()));
         let Value::Object(members) = value else {
             return settings;
         };
@@ -238,6 +344,12 @@ impl From<Value> for OpenInterestSettings {
         {
             settings = settings.with_tag_window(window);
         }
+        settings = settings.with_exchange(
+            members
+                .get("quadrantExchange")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        );
         for toggle in Toggle::ALL {
             if let Some(on) = members.get(toggle.name()).and_then(Value::as_bool) {
                 settings = settings.with_toggle(toggle, on);
@@ -377,6 +489,38 @@ impl OpenInterestSettings {
 
     pub fn with_tag_window(mut self, window: Window) -> Self {
         self.tag_window = (window != Window::default()).then_some(window);
+        self
+    }
+
+    /// How the widget shows its markets.
+    pub fn view(&self) -> Shown {
+        self.view.unwrap_or_default()
+    }
+
+    pub fn with_view(mut self, view: Shown) -> Self {
+        self.view = choice::kept(view, Shown::default());
+        self
+    }
+
+    /// The one exchange whose markets the quadrant has, if not every one's.
+    pub fn exchange(&self) -> Option<&str> {
+        self.exchange.as_deref()
+    }
+
+    pub fn with_exchange(mut self, exchange: Option<String>) -> Self {
+        self.exchange = exchange
+            .map(|exchange| exchange.trim().to_ascii_lowercase())
+            .filter(|exchange| !exchange.is_empty());
+        self
+    }
+
+    /// The least open interest of a market in the quadrant.
+    pub fn least_oi(&self) -> LeastOi {
+        self.least.unwrap_or_default()
+    }
+
+    pub fn with_least_oi(mut self, least: LeastOi) -> Self {
+        self.least = choice::kept(least, LeastOi::default());
         self
     }
 

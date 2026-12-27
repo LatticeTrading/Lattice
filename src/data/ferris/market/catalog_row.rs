@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::{
     MarketSelection, MarketType,
-    expiry::{compact_day, derive_expiry, is_iso_day, plain_pair},
+    expiry::{compact_day, day_of, derive_expiry, is_iso_day, plain_pair},
     routing::canonical_symbol,
 };
 use crate::data::ferris::Venue;
@@ -108,7 +108,14 @@ impl MarketSelection {
             .map(str::trim)
             .filter(|category| !category.is_empty())
             .map(str::to_ascii_lowercase);
-        let expiry = derive_expiry(&exchange_symbol, text("expiry").as_deref());
+        // Ferris says when it expires as a time, a server from before it did
+        // not at all.
+        let stated = record
+            .get("expiry")
+            .and_then(Value::as_f64)
+            .and_then(day_of)
+            .or_else(|| text("expiry"));
+        let expiry = derive_expiry(&exchange_symbol, stated.as_deref());
         let settle = metadata("settle");
         let request_symbol = derive_request_symbol(&Derivation {
             exchange: &exchange,

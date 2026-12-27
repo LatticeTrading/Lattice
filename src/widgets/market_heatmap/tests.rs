@@ -18,7 +18,7 @@ use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse,
 use serde_json::{Map, Value, json};
 
 use super::{
-    board::{Board, Cell, FULL_CHANGE, Label, Tone, strength},
+    board::{Board, Cell, Label, Tone},
     change::{change, day_ago},
     settings::{Grouping, HeatmapSettings, Measure, PRODUCTS},
     view::place,
@@ -464,14 +464,14 @@ fn a_cell_is_colored_by_its_change_and_named_by_the_catalog() {
         (btc.change_text().as_str(), btc.tone()),
         ("+20.00%", Tone::Up)
     );
-    assert_eq!(btc.strength(), 1.0);
+    assert!((btc.part() - 2.0).abs() < 1e-6);
     assert_eq!((&*btc.symbol, &*btc.tags), ("BTC/USDT", "PERP USDT-M"));
     let eth = cell("ETH");
     assert_eq!(
         (eth.change_text().as_str(), eth.tone()),
         ("-1.00%", Tone::Down)
     );
-    assert!((eth.strength() - 0.1_f64.sqrt()).abs() < 1e-6);
+    assert!((eth.part() + 0.1).abs() < 1e-6);
     // Not listed yet: named by its product, and no request can name it.
     assert_eq!(&*eth.tags, "PERP");
     let doge = cell("DOGE");
@@ -479,7 +479,7 @@ fn a_cell_is_colored_by_its_change_and_named_by_the_catalog() {
         (doge.change_text().as_str(), doge.tone()),
         ("—", Tone::Unknown)
     );
-    assert_eq!(doge.strength(), 0.0);
+    assert_eq!(doge.part(), 0.0);
     let wanted = board.wanted();
     assert_eq!(wanted.len(), 1);
     assert_eq!(&*wanted[0].id, "bybit:perp:BTCUSDT");
@@ -499,14 +499,7 @@ fn a_cell_is_colored_by_its_change_and_named_by_the_catalog() {
     let mut barely = sol.clone();
     barely.change = Some(-0.00004);
     assert_eq!(barely.tone(), Tone::Flat);
-
-    // The color is full at a full change either way, and rises fastest
-    // near nothing.
-    assert_eq!(strength(FULL_CHANGE), 1.0);
-    assert_eq!(strength(-3.0 * FULL_CHANGE), 1.0);
-    assert_eq!(strength(0.0), 0.0);
-    assert_eq!(strength(f64::NAN), 0.0);
-    assert!(strength(0.01) > 0.3 && strength(0.01) < strength(0.03));
+    assert_eq!(barely.part(), 0.0);
 }
 
 #[test]

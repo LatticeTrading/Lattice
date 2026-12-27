@@ -38,7 +38,9 @@ mod ethos_markets;
 mod ethos_score;
 mod fear_greed;
 mod funding_arb;
+mod funding_heatmap;
 mod funding_rates;
+mod futures_curve;
 mod liquidation_feed;
 mod market_data;
 mod market_heatmap;
@@ -83,7 +85,9 @@ registry::registry! {
     ethos_score::EthosScore,
     fear_greed::FearGreed,
     funding_arb::FundingArb,
+    funding_heatmap::FundingHeatmap,
     funding_rates::FundingRates,
+    futures_curve::FuturesCurve,
     liquidation_feed::LiquidationFeed,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,

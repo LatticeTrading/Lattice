@@ -28,6 +28,7 @@ mod routing;
 mod selection;
 
 pub(super) use catalog_row::{Derived, extended_symbol, hyperliquid_symbol};
+pub use expiry::expires_at;
 pub use routing::RestTarget;
 pub(super) use routing::{
     Requested, apex_symbol, bitfinex_symbol, extended_wire_symbol, kucoin_symbol,

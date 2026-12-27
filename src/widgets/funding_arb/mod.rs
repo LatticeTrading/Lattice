@@ -89,7 +89,7 @@
 mod calc;
 mod panel;
 mod record;
-mod session;
+pub(in crate::widgets) mod session;
 mod settings;
 mod slippage;
 #[cfg(test)]

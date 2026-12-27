@@ -11,6 +11,11 @@
 //! them is the live candles'. Either one flat (to the hundredth of a percent shown) is no
 //! tag.
 //!
+//! Its other view, Quadrant ([`quadrant`], picked in the settings), asks the
+//! same of every market at once: a dot each, its price's change across and
+//! its open interest's up, so that each corner is a tag. It needs the
+//! recorder alone, and holds no statistics and no candles.
+//!
 //! What it can see: Ferris records the open interest of every market once a
 //! minute and says how far each moved over an hour and a day
 //! ([`recorder`](crate::data::ferris::recorder)), so the changes are there
@@ -43,7 +48,8 @@
 //!   seconds, and set only when they changed. A hidden widget makes none.
 //!
 //! Settings ([`OpenInterestSettings`]: the markets, the linked market and
-//! its color, the tag's window, and a switch per group of columns) are
+//! its color, the tag's window, the view and what the quadrant shows, and a
+//! switch per group of columns) are
 //! saved in its tab record; the session keeps a copy the host brings up to
 //! date. The table edits the markets ([`view`]); the pane's gear opens the
 //! rest ([`panel`]). A market sent to the widget's link color is shown
@@ -52,6 +58,7 @@
 //! the picker.
 
 mod panel;
+mod quadrant;
 mod session;
 mod settings;
 #[cfg(test)]
@@ -86,16 +93,21 @@ impl Widget for OpenInterest {
         services: &DataServices,
         settings: Signal<OpenInterestSettings>,
     ) -> Tracker {
-        Tracker::new(scope, services.ferris.clone(), settings)
+        Tracker::new(
+            scope,
+            services.ferris.clone(),
+            services.markets.finder(),
+            settings,
+        )
     }
 
-    /// Its table, for the markets and columns its tab's settings say.
+    /// Its table or its quadrant, for what its tab's settings say.
     fn view(tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> View {
         view::tracker_view(tracker, tab)
     }
 
-    fn panel(_tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> Option<Overlay> {
-        Some(panel::panel(tab.clone()))
+    fn panel(tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> Option<Overlay> {
+        Some(panel::panel(tracker, tab.clone()))
     }
 
     const LINKING: Option<Linking<OpenInterestSettings>> = Some(Linking {

@@ -1603,7 +1603,7 @@ mod tests {
             ("TINY", "Under $5M open"),
             ("NEW", "No order book"),
             // Recorded of another exchange.
-            ("GONE", "does not record this market"),
+            ("GONE", "no recent value of this market"),
         ] {
             let (text, said) = said(&data, base);
             assert_eq!(text, "-");
