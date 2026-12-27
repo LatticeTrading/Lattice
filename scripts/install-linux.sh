@@ -8,7 +8,7 @@
 # its launcher entry and icon. No root needed, except to install GTK 4 when
 # the system lacks it.
 #
-#   VERSION=0.1.0 sh install-linux.sh    a given release (default: the newest)
+#   VERSION=0.2.0 sh install-linux.sh    a given release (default: the newest)
 #   sh install-linux.sh --uninstall      removes the app (keeps its layouts and
 #                                        settings, and the trading keys saved
 #                                        with them, in
