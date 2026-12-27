@@ -320,6 +320,7 @@ mod tests {
             fee_asset: None,
             closed_pnl: None,
             taker: None,
+            liquidated: false,
         };
         let trades = Fills::combined([
             &Fills(vec![fill("c", 3_000.0), fill("a", 1_000.0)]),

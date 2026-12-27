@@ -255,7 +255,8 @@ impl Tool {
 }
 
 /// What tells the drawings of one market from another's: its exchange and
-/// the symbol Ferris is asked for.
+/// the symbol Ferris is asked for. Two markets made into one series have a key
+/// of both ([`super::settings::Charted::key`]).
 pub(crate) fn market_key(market: &MarketSelection) -> String {
     format!("{}:{}", market.exchange, market.request_symbol)
 }

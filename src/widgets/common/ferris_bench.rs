@@ -34,7 +34,7 @@ pub(crate) const FERRIS: &str = "https://ferris.test";
 pub(crate) type Routes = Vec<(String, StubRoute)>;
 
 /// The path of `request` and its query's members.
-pub(super) fn route_of(request: &HttpRequest) -> (String, Vec<(String, String)>) {
+pub(crate) fn route_of(request: &HttpRequest) -> (String, Vec<(String, String)>) {
     url::Url::parse(&request.url).map_or_else(
         |_| (String::new(), Vec::new()),
         |url| {
@@ -127,7 +127,17 @@ pub(crate) fn start(root: Root, routes: Routes) -> (Headless, Arc<StubNetwork>) 
 /// [`start`] on a clock that moves only when the test moves it
 /// (`Headless::run_for`), for what happens over minutes.
 pub(crate) fn start_manual(root: Root, routes: Routes) -> (Headless, Arc<StubNetwork>) {
-    start_on(root, routes, Clock::manual(SystemTime::now()))
+    start_manual_at(root, routes, SystemTime::now())
+}
+
+/// [`start_manual`] at `time`, for what goes by the time of day: steps that
+/// a test counts must not depend on when it runs.
+pub(crate) fn start_manual_at(
+    root: Root,
+    routes: Routes,
+    time: SystemTime,
+) -> (Headless, Arc<StubNetwork>) {
+    start_on(root, routes, Clock::manual(time))
 }
 
 fn start_on(root: Root, routes: Routes, clock: Clock) -> (Headless, Arc<StubNetwork>) {

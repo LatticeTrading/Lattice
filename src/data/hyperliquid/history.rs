@@ -123,7 +123,7 @@ impl Histories {
     async fn page(&self, user: &str) -> Option<Fills> {
         let _turn = self.turns.acquire().await.ok()?;
         let (send, page) = oneshot::channel();
-        let send = Cell::new(Some(send));
+        let (send, of) = (Cell::new(Some(send)), user.to_owned());
         let _subscribed =
             self.pages
                 .subscribe(Topic::new(Channel::UserFills, user), move |data: &Value| {
@@ -135,7 +135,7 @@ impl Histories {
                         && let Some(send) = send.take()
                     {
                         // Whoever waited may be gone.
-                        drop(send.send(fills.oldest_first()));
+                        drop(send.send(fills.oldest_first(&of)));
                     }
                 });
         deadline(PAGE_WITHIN, page).await?.ok()
@@ -203,14 +203,14 @@ impl History {
             start_time: since(known_ms),
         };
         let reply: UserFills = self.api.info_list(&request, pace, UserFills::count).await?;
-        Ok((reply.count() < MOST_FILLS).then(|| reply.oldest_first()))
+        Ok((reply.count() < MOST_FILLS).then(|| reply.oldest_first(&self.user)))
     }
 
     /// Every trade Hyperliquid lists.
     async fn all(&self, pace: &Pace) -> Result<Fills, ApiError> {
         let request = whole(&self.user);
         let reply: UserFills = self.api.info_list(&request, pace, UserFills::count).await?;
-        Ok(reply.newest_first())
+        Ok(reply.newest_first(&self.user))
     }
 
     /// [`Self::all`] of an account with nothing to show yet: while it waits
@@ -264,6 +264,25 @@ impl Hyperliquid {
         QuerySpec::paced(whole(user).key(), move |pace| history.clone().latest(pace))
             .urgency(Urgency::Whole)
             .takes_in_supplies()
+    }
+
+    /// The request for `user`'s trades from `since_ms` on, kept nowhere: for
+    /// what just happened, which the whole list would be long in coming to
+    /// say.
+    pub(super) fn fills_since(&self, user: &str, since_ms: u64) -> QuerySpec<Fills> {
+        let (api, user) = (self.api.clone(), user.to_owned());
+        let request = Info::UserFillsByTime {
+            user: user.clone(),
+            aggregate_by_time: true,
+            start_time: since_ms,
+        };
+        QuerySpec::paced(request.key(), move |pace| {
+            let (api, request, user) = (api.clone(), request.clone(), user.clone());
+            async move {
+                let reply: UserFills = api.info_list(&request, &pace, UserFills::count).await?;
+                Ok(reply.oldest_first(&user))
+            }
+        })
     }
 }
 

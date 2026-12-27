@@ -8,12 +8,15 @@ use std::rc::Rc;
 use nsh_base::SelectItem;
 use nsh_core::{Checked, prelude::*};
 
-use super::{ScreenerSettings, columns::METRICS, session::Screener, settings::PRODUCT_CHOICES};
+use super::{ScreenerSettings, columns::Column, session::Screener, settings::PRODUCT_CHOICES};
 use crate::{
     data::ferris::Product,
     theme,
     ui::{self, Side, Tone},
-    widgets::TabContext,
+    widgets::{
+        TabContext,
+        common::{choice::Choice, table::columns::ColumnChoice},
+    },
 };
 
 const PANEL_WIDTH: Points = px(300.0);
@@ -182,11 +185,11 @@ fn products_row(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> Vi
 /// unchecked.
 fn columns_list(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
     let saved = tab.settings;
-    let rows = METRICS.into_iter().map(move |column| {
+    let rows = ColumnChoice::<Column>::offered().map(move |column| {
         let checked = move || saved.with(|s| s.metrics().contains(&column));
         let last = move || saved.with(|s| s.metrics() == [column]);
         let (tab, screener) = (tab.clone(), screener.clone());
-        ui::check_row(column.title(), checked, last, move || {
+        ui::check_row(column.label(), checked, last, move || {
             let settings = saved.get_untracked();
             let Some(next) = settings.toggled(column) else {
                 return;

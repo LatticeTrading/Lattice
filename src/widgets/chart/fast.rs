@@ -42,7 +42,7 @@ use std::{
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{ChartSettings, badges, settings::Interval};
+use super::{ChartSettings, badges};
 use crate::{
     data::ferris::{Candle, CandleFeed, Ferris, MarketSelection, Timeframe, TradeFeed},
     ui,
@@ -311,30 +311,44 @@ impl FastBars {
     }
 }
 
-/// What the badge says, and how wide it is.
+/// What the badge says, and where there is little room.
 const WORD: &str = "FAST MODE";
-pub(super) const BADGE_WIDTH: f32 = badges::width(WORD.len(), 0.0);
+const SHORT: &str = "FAST";
+
+const fn word(short: bool) -> &'static str {
+    if short { SHORT } else { WORD }
+}
+
+/// How wide the badge is.
+pub(super) const fn badge_width(short: bool) -> f32 {
+    badges::width(word(short).len(), 0.0)
+}
 
 /// What the badge is named.
 const NAME: &str = "Fast mode";
 
 /// The badge that turns fast mode on and off for the chart in `tab`,
-/// `left` points from the plot's view's left edge; none on a tick chart.
-pub(super) fn badge(tab: &TabContext<ChartSettings>, left: impl Fn() -> f32 + 'static) -> View {
+/// `left` points from the plot's view's left edge; none where there is nothing
+/// for it to do. While `short` it says less.
+pub(super) fn badge(
+    tab: &TabContext<ChartSettings>,
+    short: Memo<bool>,
+    left: impl Fn() -> f32 + 'static,
+) -> View {
     let (saved, tab) = (tab.settings, tab.clone());
     let on = move || saved.with(ChartSettings::fast);
-    let ticks = move || saved.with(|settings| settings.interval() == Interval::Tick);
+    let idle = move || saved.with(|settings| !settings.takes_fast());
     let press = move || {
         let settings = saved.get_untracked();
         let fast = !settings.fast();
         tab.save(&settings.with_fast(fast));
     };
-    badges::switch(left, || BADGE_WIDTH, on, press)
+    badges::switch(left, move || badge_width(short.get()), on, press)
         .label(NAME)
         .test_id("chart-fast")
         .tooltip(ui::hint(|| {
             "Make the newest candle from live trades".to_owned()
         }))
-        .style_when(ticks, |s| s.hidden())
-        .child(text(WORD).number_of_lines(1))
+        .style_when(idle, |s| s.hidden())
+        .child(text(move || word(short.get()).to_owned()).number_of_lines(1))
 }

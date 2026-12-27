@@ -107,6 +107,7 @@ fn open_in_adds_a_pane_of_the_widget_showing_the_account() {
     for id in [
         "account-performance",
         "account-summary",
+        "open-orders",
         "pnl-calendar",
         "positions",
         "risk-monitor",
@@ -118,7 +119,7 @@ fn open_in_adds_a_pane_of_the_widget_showing_the_account() {
         app.screen()
             .count("id:wallet-card-widgets >> role:menuitem")
             .unwrap(),
-        6
+        7
     );
 
     app.press(&offered("positions")).unwrap();

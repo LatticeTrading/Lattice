@@ -28,6 +28,8 @@
 //!   ([`Volumes::awaits`]).
 //! - A [`Finder`]: the market that something shown names, by its catalog id or
 //!   by what its exchange calls it.
+//! - What a market's catalog calls it, for a selection that does not say
+//!   ([`Directory::market_id`]).
 //! - A [`Search`]: what a search of the directory lists, in an order that
 //!   never changes under the user's hand.
 //!
@@ -40,6 +42,7 @@
 //! picker instant.
 
 mod finder;
+mod market_id;
 
 use std::{
     cell::{OnceCell, RefCell},
@@ -64,6 +67,7 @@ use super::{
 use crate::storage;
 use finder::Index;
 pub use finder::{Finder, Found, holds};
+pub use market_id::MarketId;
 
 /// Who the directory's requests are for, as the connection panel names it:
 /// the directory is no widget, and outlives whichever view leased it first.

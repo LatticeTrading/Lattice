@@ -81,7 +81,7 @@ fn plot(session: &Rc<PremiumArbSession>, saved: Memo<PremiumArbSettings>) -> Vie
         // A point is one value, which the crosshair's tag on the axis
         // names: the old chart showed no box of a bar's prices either.
         bar_prices: computed(|| false),
-        status: computed(move || status.get().text()),
+        status: computed(move || status.get().text().into()),
         pointer: None,
         legend: computed(|| 0.0),
         times: computed(Times::default),

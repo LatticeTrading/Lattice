@@ -77,6 +77,7 @@ mod tests {
             fee_asset: None,
             closed_pnl: None,
             taker: None,
+            liquidated: false,
         }
     }
 

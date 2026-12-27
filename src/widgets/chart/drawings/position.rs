@@ -17,7 +17,7 @@
 //! the stop was placed at ([`Shape::grips`]).
 
 use super::shape::{Brush, Shape, Spot, segment_distance};
-use crate::{format::price_text, widgets::common::width_of};
+use crate::widgets::common::{plot::Figures, width_of};
 
 /// The names' text size, how far the target's and the stop's are written
 /// outside their lines and in from their left ends, and how far the
@@ -77,22 +77,23 @@ impl<'a> Plan<'a> {
 
     /// What the line at `price` says: `name`, the price, and what the
     /// position makes there as a share of its entry (none for an entry at
-    /// no price).
-    fn priced(&self, name: &str, price: f64) -> String {
+    /// no price, or where `figures` have no shares).
+    fn priced(&self, name: &str, price: f64, figures: Figures) -> String {
+        let written = figures.text()(price);
         let (entry, made) = (self.entry.anchor.price(), self.made(price));
-        if entry == 0.0 {
-            return format!("{name} {}", price_text(price));
+        if entry == 0.0 || !figures.have_shares() {
+            return format!("{name} {written}");
         }
         let sign = if made < 0.0 { "-" } else { "+" };
         let share = (made / entry).abs() * 100.0;
-        format!("{name} {} ({sign}{share:.2}%)", price_text(price))
+        format!("{name} {written} ({sign}{share:.2}%)")
     }
 
     /// What the entry says: the side, its price, and the reward over the
     /// risk once the stop loses.
-    fn entered(&self) -> String {
+    fn entered(&self, figures: Figures) -> String {
         let side = if self.long() { "Long" } else { "Short" };
-        let entered = format!("{side} {}", price_text(self.entry.anchor.price()));
+        let entered = format!("{side} {}", figures.text()(self.entry.anchor.price()));
         let reward = self.made(self.target.anchor.price());
         let risk = self.stop.map(|stop| -self.made(stop.anchor.price()));
         match risk {
@@ -162,15 +163,15 @@ impl Shape for Position {
                 edge + NAME_AWAY
             }
         };
-        let said = plan.priced("Target", plan.target.anchor.price());
+        let said = plan.priced("Target", plan.target.anchor.price(), brush.figures);
         let middle = outside(target, target <= entry);
         brush.text(&said, left + NAME_IN, middle, ink.up);
         if let Some((spot, stop)) = stop {
-            let said = plan.priced("Stop", spot.anchor.price());
+            let said = plan.priced("Stop", spot.anchor.price(), brush.figures);
             let middle = outside(stop, stop < entry);
             brush.text(&said, left + NAME_IN, middle, ink.down);
         }
-        let said = plan.entered();
+        let said = plan.entered(brush.figures);
         let room = brush.width - width_of(&said, TEXT) - NAME_BESIDE;
         let x = (right + NAME_BESIDE).min(room).max(left + NAME_IN);
         brush.text(&said, x, entry, ink.text);

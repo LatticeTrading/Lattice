@@ -21,9 +21,10 @@ use crate::{
         universe::{Derived, Family, Row, Universe},
     },
     exchanges, format,
+    widgets::common::{choice::Choice, table::columns::Arranged},
 };
 
-/// A column of the screener. Saved by its [`Column::id`], the old app's.
+/// A column of the screener. Saved by its [`Choice::id`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Column {
     Exchange,
@@ -91,58 +92,6 @@ enum Kind {
     Change,
 }
 
-/// Every column, in the default order: exchange and symbol lead, the
-/// quote asset trails.
-pub(super) const ORDER: [Column; 18] = [
-    Column::Exchange,
-    Column::Symbol,
-    Column::Family,
-    Column::MarkPrice,
-    Column::LastPrice,
-    Column::IndexPrice,
-    Column::Change24h,
-    Column::Funding1h,
-    Column::Funding8h,
-    Column::Funding1d,
-    Column::FundingApr,
-    Column::Settled1h,
-    Column::VolumeQuote,
-    Column::VolumeUsd,
-    Column::VolumeBase,
-    Column::OiBase,
-    Column::OiQuote,
-    Column::Quote,
-];
-
-/// The columns the settings toggle, in their order there: every column
-/// but exchange, symbol and quote, which always show.
-pub(super) const METRICS: [Column; 15] = [
-    Column::Family,
-    Column::MarkPrice,
-    Column::LastPrice,
-    Column::IndexPrice,
-    Column::Change24h,
-    Column::Funding1h,
-    Column::Funding8h,
-    Column::Funding1d,
-    Column::FundingApr,
-    Column::Settled1h,
-    Column::VolumeQuote,
-    Column::VolumeUsd,
-    Column::VolumeBase,
-    Column::OiBase,
-    Column::OiQuote,
-];
-
-/// The metric columns a new screener shows.
-pub(super) const DEFAULT_METRICS: [Column; 5] = [
-    Column::MarkPrice,
-    Column::Funding8h,
-    Column::VolumeQuote,
-    Column::VolumeUsd,
-    Column::OiBase,
-];
-
 /// What rows sort by before the user picks a column, largest first:
 /// estimated USD volume when perpetuals and futures both show (their quote
 /// assets differ), else quote volume, as the old app did.
@@ -181,9 +130,32 @@ impl Serialize for Column {
     }
 }
 
-impl Column {
-    /// Its saved name (the old app's column id).
-    pub fn id(self) -> &'static str {
+impl Choice for Column {
+    /// In the order they start in: exchange and symbol lead, the quote asset
+    /// trails.
+    const ALL: &'static [Self] = &[
+        Self::Exchange,
+        Self::Symbol,
+        Self::Family,
+        Self::MarkPrice,
+        Self::LastPrice,
+        Self::IndexPrice,
+        Self::Change24h,
+        Self::Funding1h,
+        Self::Funding8h,
+        Self::Funding1d,
+        Self::FundingApr,
+        Self::Settled1h,
+        Self::VolumeQuote,
+        Self::VolumeUsd,
+        Self::VolumeBase,
+        Self::OiBase,
+        Self::OiQuote,
+        Self::Quote,
+    ];
+
+    /// The old app's column id.
+    fn id(self) -> &'static str {
         match self {
             Self::Exchange => "exchange",
             Self::Symbol => "symbol",
@@ -206,16 +178,46 @@ impl Column {
         }
     }
 
-    /// The column saved as `id`.
-    pub fn from_id(id: &str) -> Option<Self> {
-        ORDER.into_iter().find(|column| column.id() == id)
+    /// Its title.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Exchange => "Ex",
+            Self::Symbol => "Symbol",
+            Self::Quote => "Quote",
+            Self::Family => "Family",
+            Self::MarkPrice => "Mark price",
+            Self::LastPrice => "Last price",
+            Self::IndexPrice => "Index price",
+            Self::Change24h => "24h Change",
+            Self::Funding1h => "Funding 1h",
+            Self::Funding8h => "Funding 8h",
+            Self::Funding1d => "Funding 1d",
+            Self::FundingApr => "Funding APR",
+            Self::Settled1h => "Settled funding 1h",
+            Self::VolumeQuote => "24h Vol (Quote)",
+            Self::VolumeUsd => "24h Vol (USD)",
+            Self::VolumeBase => "24h Vol (Base)",
+            Self::OiBase => "OI amount",
+            Self::OiQuote => "OI value",
+        }
     }
+}
 
-    /// Whether it always shows (the settings do not toggle it).
-    pub fn fixed(self) -> bool {
+impl Arranged for Column {
+    /// Exchange, symbol and quote.
+    fn always(self) -> bool {
         matches!(self, Self::Exchange | Self::Symbol | Self::Quote)
     }
 
+    fn starts(self) -> bool {
+        matches!(
+            self,
+            Self::MarkPrice | Self::Funding8h | Self::VolumeQuote | Self::VolumeUsd | Self::OiBase
+        )
+    }
+}
+
+impl Column {
     fn kind(self) -> Kind {
         use {Denomination::*, Period::*, StatsFieldName as F};
         match self {
@@ -240,35 +242,11 @@ impl Column {
         }
     }
 
-    /// Its title.
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Exchange => "Ex",
-            Self::Symbol => "Symbol",
-            Self::Quote => "Quote",
-            Self::Family => "Family",
-            Self::MarkPrice => "Mark price",
-            Self::LastPrice => "Last price",
-            Self::IndexPrice => "Index price",
-            Self::Change24h => "24h Change",
-            Self::Funding1h => "Funding 1h",
-            Self::Funding8h => "Funding 8h",
-            Self::Funding1d => "Funding 1d",
-            Self::FundingApr => "Funding APR",
-            Self::Settled1h => "Settled funding 1h",
-            Self::VolumeQuote => "24h Vol (Quote)",
-            Self::VolumeUsd => "24h Vol (USD)",
-            Self::VolumeBase => "24h Vol (Base)",
-            Self::OiBase => "OI amount",
-            Self::OiQuote => "OI value",
-        }
-    }
-
     /// Its name for screen readers.
     pub fn name(self) -> &'static str {
         match self {
             Self::Exchange => "Exchange",
-            other => other.title(),
+            other => other.label(),
         }
     }
 
@@ -1216,7 +1194,7 @@ mod tests {
             let of = |row: &&Row| row.usd_volume.status == status;
             assert!(universe.rows.iter().filter(of).count() > 5, "{status:?}");
         }
-        for column in ORDER {
+        for column in Column::ALL.iter().copied() {
             for descending in [false, true] {
                 let sort = Sort { column, descending };
                 let mut rows: Vec<usize> = (0..universe.rows.len()).collect();

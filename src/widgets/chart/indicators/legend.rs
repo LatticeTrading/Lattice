@@ -24,7 +24,9 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{Hue, Indicator, Note, Pick, Placement, Said, change, icon, panel, placed, said};
+use super::{
+    Hue, Indicator, Note, Opened, Pick, Placement, Said, change, icon, panel, placed, said,
+};
 use crate::{
     shell::clock::{self, Clock},
     theme, ui,
@@ -36,11 +38,13 @@ use crate::{
 };
 
 /// A row's height, and how far its text is from its edges.
-const ROW: f32 = 18.0;
+pub(crate) const ROW: f32 = 18.0;
 const PAD: f32 = 4.0;
 /// A control's side, and its icon's.
 const CONTROL: f32 = 16.0;
 const ICON: f32 = 12.0;
+/// How opaque the ground under a pane's row is.
+const GROUND: f32 = 0.8;
 /// How far two values of a row in different colors are apart: two of its
 /// characters, as two in one color are.
 const BETWEEN: f32 = 13.0;
@@ -56,11 +60,14 @@ pub(crate) fn legend_height(indicators: &[Indicator]) -> f32 {
 /// The legend of the chart of `session` in `tab`: a row an indicator of
 /// its settings that is drawn over the bars, under the plot's header and
 /// kept to the plot's area (one too small for them all cuts them short).
-/// `pick` is the pick of an anchored one's bar.
+/// `pick` is the pick of an anchored one's bar, `opened` whose settings are
+/// open, and `above` a row of the chart's own over them.
 pub(crate) fn legend(
     session: &Rc<ChartSession>,
     tab: &TabContext<ChartSettings>,
     pick: Pick,
+    opened: Opened,
+    above: impl IntoElement,
 ) -> View {
     let saved = tab.settings;
     let over = computed(move || saved.with(|chart| placed(chart.indicators(), Placement::Over)));
@@ -78,10 +85,11 @@ pub(crate) fn legend(
         .items_start()
         .overflow_hidden()
         .test_id("chart-legend")
+        .child(above)
         .child(each(
             move || over.get(),
             |at: &usize| *at,
-            move |at, _| row(&session, &tab, pick, at.get_untracked()),
+            move |at, _| row(&session, &tab, pick, opened, at.get_untracked()),
         ))
 }
 
@@ -93,6 +101,7 @@ pub(crate) fn pane_legends(
     session: &Rc<ChartSession>,
     tab: &TabContext<ChartSettings>,
     pick: Pick,
+    opened: Opened,
 ) -> AnyElement {
     let saved = tab.settings;
     let below = computed(move || saved.with(|chart| placed(chart.indicators(), Placement::Below)));
@@ -118,14 +127,22 @@ pub(crate) fn pane_legends(
                 .max_w(move || px((size.get().0 - (left - PAD - area_left)).max(0.0)))
                 .max_h(move || px((strip.get().map_or(0.0, |strip| strip.height) - 4.0).max(0.0)))
                 .overflow_hidden()
+                // Its pane's lines and levels go under it, not through it.
+                .bg(theme::BACKGROUND.opacity(GROUND))
                 .style_when(move || strip.get().is_none(), |s| s.hidden())
-                .child(row(&session, &tab, pick, at))
+                .child(row(&session, &tab, pick, opened, at))
         },
     )
 }
 
 /// The row of the settings' indicator `at`.
-fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, at: usize) -> View {
+fn row(
+    session: &Rc<ChartSession>,
+    tab: &TabContext<ChartSettings>,
+    pick: Pick,
+    opened: Opened,
+    at: usize,
+) -> View {
     let saved = tab.settings;
     let shown = computed(move || saved.with(|settings| settings.indicators().get(at).cloned()));
     let title = computed(move || {
@@ -134,6 +151,8 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
     let hidden =
         computed(move || shown.with(|shown| shown.as_ref().is_some_and(Indicator::hidden)));
     let (lines, scene, pointer) = (session.indicators, session.plot.scene, session.plot.pointer);
+    let (size, (left, _), (area_left, _)) =
+        (session.plot.size, plot::UNDER_HEADER, plot::AREA_ORIGIN);
     // Where the pointer is across the plot.
     let across = computed(move || pointer.get().map(|(x, _)| x));
     // What it says at the bar under the pointer, else at the newest;
@@ -157,6 +176,24 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
         let note = shown.with(|shown| lines.0.note_of(at, shown.as_ref()?));
         match note {
             Some(Note::Says(said)) => said.to_owned(),
+            Some(Note::Refused(why)) => why.to_string(),
+            Some(Note::Past { said, from }) => {
+                // Where it begins is said where that is on the plot.
+                let left = scene.with(|scene| {
+                    let (first, _) = scene.0.bars_shown()?;
+                    Some(scene.0.bucket_holding(first)?.time)
+                });
+                let from = from.filter(|from| left.is_some_and(|left| *from > left));
+                let from = from.map(|time| {
+                    let prefs = clock.map(Clock::get).unwrap_or_default();
+                    format!("from {}", clock::format_date(time as i64, prefs))
+                });
+                match from {
+                    Some(from) if said.is_empty() => from,
+                    Some(from) => format!("{said} · {from}"),
+                    None => said,
+                }
+            }
             Some(Note::From(time)) => {
                 let prefs = clock.map(Clock::get).unwrap_or_default();
                 format!("from {}", clock::format_day_time(time as i64, prefs))
@@ -164,15 +201,13 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
             None => String::new(),
         }
     });
-    // Its settings panel is open.
-    let open = signal(false);
     let gear = element_ref();
     let visible = tab.shown;
     let settings = {
         let tab = tab.clone();
         dynamic(move || {
-            (open.get() && visible.get())
-                .then(|| panel::panel(&tab, at, pick, &gear, move || open.set(false)))
+            (opened.is(at) && visible.get())
+                .then(|| panel::panel(&tab, at, pick, opened, &gear))
                 .flatten()
         })
     };
@@ -206,16 +241,16 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
     )
     .element_ref(&gear)
     .style_when(
-        move || open.get(),
+        move || opened.is(at),
         |s| s.opacity(1.0).text_color(theme::ACCENT),
     )
     .accessibility_state(move || AccessibilityState {
-        expanded: Some(open.get()),
+        expanded: Some(opened.is(at)),
         has_popup: true,
         ..Default::default()
     })
     .test_id(&format!("chart-indicator-{at}-settings"))
-    .on_press(move || open.update(|open| *open = !*open));
+    .on_press(move || opened.toggle(at));
     let removes = control(
         || include_str!("../../../../assets/icons/remove.svg"),
         move || format!("Remove {}", title.get()),
@@ -223,20 +258,13 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
     .hover(|s| s.bg(theme::BORDER).text_color(theme::DANGER))
     .test_id(&format!("chart-indicator-{at}-remove"))
     .on_press(move || {
-        open.set(false);
+        opened.close();
         change(&remove, at, |_| None);
     });
 
-    view()
-        .h(px(ROW))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .px(px(PAD))
-        .text_size(px(11.0))
-        .group()
-        .hover(|s| s.bg(theme::SURFACE.opacity(0.85)))
+    row_view()
+        // Kept to the plot itself: its note is cut, not its controls.
+        .max_w(move || px((size.get().0 - (left - PAD - area_left)).max(0.0)))
         .test_id(&format!("chart-indicator-{at}"))
         .child(
             text(move || title.get())
@@ -267,9 +295,12 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
                 )),
         )
         .child(
+            // It gives way to the controls after it in a narrow pane.
             text(move || note.get())
-                .flex_none()
-                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate()
+                .tooltip(ui::hint(move || note.get()))
                 .text_color(move || {
                     if pick.armed() == Some(at) {
                         theme::ACCENT.get()
@@ -292,6 +323,21 @@ fn row(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>, pick: Pick, 
         .child(settings)
 }
 
+/// A row of the legend, with nothing in it yet: what its controls show with
+/// the pointer over.
+pub(crate) fn row_view() -> View {
+    view()
+        .h(px(ROW))
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(PAD))
+        .text_size(px(11.0))
+        .group()
+        .hover(|s| s.bg(theme::SURFACE.opacity(0.85)))
+}
+
 /// The run `run` of the values a row says (`said`), in its color.
 fn value(said: Memo<Said>, run: usize) -> Text {
     let of = move || said.with(|said| said.0.get(run).cloned());
@@ -301,13 +347,13 @@ fn value(said: Memo<Said>, run: usize) -> Text {
             Some((_, Hue::Rises(true))) => theme::BID.get(),
             Some((_, Hue::Rises(false))) => theme::ASK.get(),
             Some((_, Hue::Of(color))) => color.role().get(),
-            None => theme::TEXT_MUTED.get(),
+            Some((_, Hue::Muted)) | None => theme::TEXT_MUTED.get(),
         })
 }
 
 /// A control of a row: the icon `markup` gives, named `name`, which shows
 /// while the pointer is over its row.
-fn control(
+pub(crate) fn control(
     markup: impl Fn() -> &'static str + 'static,
     name: impl Fn() -> String + Clone + 'static,
 ) -> View {

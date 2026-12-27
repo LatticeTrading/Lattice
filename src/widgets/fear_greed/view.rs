@@ -188,7 +188,7 @@ fn chart(session: &Rc<FearGreedSession>, tab: &TabContext<FearGreedSettings>) ->
         grid: computed(move || saved.with(FearGreedSettings::grid)),
         // A point is one value, which the figures over the plot say.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // A point is a day: a time of day says nothing.

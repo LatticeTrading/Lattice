@@ -291,7 +291,7 @@ impl EthosScoreSession {
                 baseline: bars.first().map(|first| first.close),
                 // With its levels marked, the plot makes room for the ones
                 // the scores that show are in.
-                room: levels.then_some(room_of as Room),
+                room: levels.then(|| Rc::new(|_, (low, high)| room_of(low, high)) as Room),
                 readout: Readout::of(history, &bars),
                 status: standing.with(|standing| said(standing, !bars.is_empty())),
                 bars: Rc::new(bars),

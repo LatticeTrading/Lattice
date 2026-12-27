@@ -28,7 +28,7 @@ use crate::{
     storage::StoredWorkspace,
     widgets::{
         Category, WidgetKind, WidgetSettings,
-        common::plot::{Mode, Scene, Times},
+        common::plot::{self, Mode, Scene, Times},
         picker::Picker,
     },
 };
@@ -260,17 +260,13 @@ fn the_plot_is_framed_by_the_start_and_how_far_the_lines_go() {
     }
     assert!(performance::frame(&Aligned::default()).is_empty());
 
-    // A line's newest value by a bar, and among some bars.
+    // A line's newest value by a bar.
     let line = [None, Some(0.1), None, Some(0.3), None];
     assert_eq!(performance::value_by(&line, 0), None);
     assert_eq!(performance::value_by(&line, 2), Some(0.1));
     assert_eq!(performance::value_by(&line, 4), Some(0.3));
     assert_eq!(performance::value_by(&line, 99), Some(0.3));
     assert_eq!(performance::value_by(&[], 3), None);
-    assert_eq!(performance::value_in(&line, 2, 3), None);
-    assert_eq!(performance::value_in(&line, 2, 4), Some(0.3));
-    assert_eq!(performance::value_in(&line, 0, 99), Some(0.3));
-    assert_eq!(performance::value_in(&line, 9, 12), None);
 }
 
 #[test]
@@ -888,8 +884,8 @@ fn lines_and_labels_are_placed_on_the_plot_with_room_for_the_labels() {
     let scene = Scene::build(&bars, &fit, Mode::Line, 400.0, 200.0);
     // A line has a point over each bar it has a close at, and runs on
     // where it has none.
-    let first = view::polyline(&scene, &chart.lines[0].values);
-    let second = view::polyline(&scene, &chart.lines[1].values);
+    let first = plot::polyline(&scene, &chart.lines[0].values);
+    let second = plot::polyline(&scene, &chart.lines[1].values);
     assert_eq!((first.len(), second.len()), (5, 4));
     for (at, (x, y)) in first.iter().enumerate() {
         let value = chart.lines[0].values[at].unwrap();
@@ -902,7 +898,7 @@ fn lines_and_labels_are_placed_on_the_plot_with_room_for_the_labels() {
     // Both start on the start's level, which the plot fits.
     assert_eq!(first[0].1, second[0].1);
     assert!((0.0..=200.0).contains(&first[4].1));
-    assert!(view::polyline(&scene, &[]).is_empty());
+    assert!(plot::polyline(&scene, &[]).is_empty());
 
     // The labels say each market's name and what it made, each beside its
     // line's end, a label's height apart where the lines end together, the

@@ -41,7 +41,7 @@ use crate::{
             Ground,
             accounts::{Tone, account_frame, mark_view, venue_of},
             sends,
-            table::fitted::{Columns, Fitted, breadth},
+            table::fitted::{Columns, Fitted, breadth, every},
         },
     },
 };
@@ -65,7 +65,7 @@ const COLUMNS: &str = "minmax(max-content,11fr) minmax(max-content,18fr) \
                        minmax(max-content,9fr)";
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Time,
     Market,
@@ -240,8 +240,8 @@ fn table(
     let prefs = clock_prefs();
     let (rows, finder, tab) = (session.rows, session.finder.clone(), tab.clone());
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: None,
+        columns: every(&Column::ALL),
+        moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| COLUMNS.to_owned()),

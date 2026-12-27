@@ -104,6 +104,11 @@ impl AccountSource for TxFlow {
         ))
     }
 
+    fn fills_since_query(&self, address: &str, since_ms: u64) -> Option<QuerySpec<Fills>> {
+        let query = self.fills_since(address, since_ms);
+        Some(query.subject(subject(address, "Trades since")))
+    }
+
     fn balances_query(&self, _address: &str) -> Option<QuerySpec<Balances>> {
         None
     }

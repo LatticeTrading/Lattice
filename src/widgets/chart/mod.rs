@@ -63,7 +63,10 @@
 //! panes, each with its values at the bar under the pointer and, with the
 //! pointer over its row, its controls: hiding it, its settings (its
 //! inputs, its anchor, its color and where it is drawn), removing it.
-//! Volume is not on a chart until it is added, and says so in its row
+//! Some show what the exchange says of the market beside its price
+//! ([`histories`]: funding, open interest, the premium, long/short ratios,
+//! margin positions, liquidations), which the session leases as it does the
+//! candles, as far back as the plot shows. Volume is not on a chart until it is added, and says so in its row
 //! where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
@@ -93,6 +96,17 @@
 //! Heikin-Ashi. Fast mode's newest candle is drawn in the style as any
 //! other.
 //!
+//! A second market ([`compare`]): its closes as a line over the bars, both
+//! starting together at the plot's left edge, wherever that is, with a row
+//! over the indicators' that says how far each moved since. It leases that
+//! market's candles beside the chart's own; the prices, the drawings and the
+//! indicators stay the first market's.
+//!
+//! The same market as a series with the first ([`pair`]): their ratio, their
+//! spread or the premium of one over the other as candles, on which the
+//! indicators, the styles, the panes and the drawings work as on a market's.
+//! What is drawn on one stays with it, and never shows on either market alone.
+//!
 //! The chart can be linked ([`crate::link`]): its pane header's link button
 //! picks a color (blue at first), and a market picked in the Everything
 //! Bar's search while the bar has that color becomes the chart's market
@@ -105,11 +119,14 @@
 //! none yet.
 
 mod badges;
+mod compare;
 mod drawings;
 mod fast;
+mod histories;
 mod indicators;
 mod key_levels;
 mod marks;
+mod pair;
 mod panel;
 mod session;
 mod sessions;
@@ -148,7 +165,7 @@ impl Widget for Chart {
         services: &DataServices,
         settings: Signal<ChartSettings>,
     ) -> ChartSession {
-        ChartSession::new(scope, services.ferris.clone(), settings)
+        ChartSession::new(scope, services.ferris.clone(), &services.markets, settings)
     }
 
     /// Its plot, for the market and timeframe its tab's settings chart,

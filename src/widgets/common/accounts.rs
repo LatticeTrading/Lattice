@@ -55,11 +55,11 @@ mod settings;
 pub(crate) mod testing;
 
 pub(crate) use self::{
-    badge::{account_badge, menu_badge},
+    badge::{account_badge, counted, described, logos, menu_badge, spelled},
     card::{WalletCard, opens_card, wallet_button},
     figures::{NONE, Tone, made, shown},
     form::account_rows,
-    frame::{account_frame, bare_account_frame, report_note},
+    frame::{account_frame, bare_account_frame, report_note, said, venue_name},
     groups::{AddressGroups, WalletNames},
     mark::{Mark, mark_logo, mark_view, venue_of},
     panel::account_panel,

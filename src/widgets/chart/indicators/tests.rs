@@ -2,15 +2,17 @@
 //! apart from Lattice, and what is theirs beside it: how they are saved,
 //! drawn and said.
 
+use std::rc::Rc;
+
 use nsh_core::prelude::*;
 use serde_json::json;
 
 use super::{
     Computed, Group, Hue, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, Said,
-    layer, paint, said, scales, tags,
+    beside, layer, paint, said, scales, tags,
 };
 use crate::{
-    data::ferris::Candle,
+    data::ferris::{Candle, History, HistoryInterval, HistoryPoint, Metric, Past},
     link::LinkColor,
     widgets::{
         chart::ChartSettings,
@@ -23,7 +25,7 @@ use crate::{
 
 /// `bars` a minute long, as a chart of one market gives them.
 pub(crate) fn minutes(bars: &[Candle]) -> Over<'_> {
-    const OUTSIDE: &Outside = &Outside {};
+    const OUTSIDE: &Outside = &Outside { pasts: Vec::new() };
     Over {
         bars,
         step: Some(60.0),
@@ -114,7 +116,7 @@ impl Said {
     pub(crate) fn rising(&self) -> Option<bool> {
         match self.0.first()?.1 {
             Hue::Rises(rising) => Some(rising),
-            Hue::Of(_) => None,
+            Hue::Of(_) | Hue::Muted => None,
         }
     }
 }
@@ -676,7 +678,7 @@ fn pivots_say_what_they_lack_and_ask_for_it() {
     let bars = quarters(&times, &[]);
     let output = day.over(&six_hourly(&bars));
     let unloaded = Some(Note::Says("Last full day not loaded: scroll back"));
-    assert_eq!((output.note, output.wants), (unloaded, 2));
+    assert_eq!((output.note, output.wants), (unloaded.clone(), 2));
     // From midnight on it is a full day.
     let times = [0.0, 1.0, 2.0, 3.0, 4.0].map(|at| at * quarter);
     let output = day.over(&six_hourly(&quarters(&times, &[])));
@@ -711,7 +713,7 @@ fn pivots_say_what_they_lack_and_ask_for_it() {
     assert_eq!(days(&daily(0, 40), &month), (Some(31), None, 0));
     // Asked for from the first of February on March 10th (day 68).
     let unloaded = Some(Note::Says("Last full month not loaded: scroll back"));
-    assert_eq!(days(&daily(59, 69), &month), (None, unloaded, 28));
+    assert_eq!(days(&daily(59, 69), &month), (None, unloaded.clone(), 28));
 
     // A month of minutes is not asked for.
     let minute = quarters(&[68.0 * DAY], &[]);
@@ -796,7 +798,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
     let mut ids = Kind::ALL.map(Kind::id).to_vec();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 29);
+    assert_eq!(ids.len(), 35);
     assert!(
         Group::ALL
             .iter()
@@ -821,7 +823,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
         listed.push(next);
     }
     let saved = round(listed.clone());
-    assert_eq!(saved.as_array().map(Vec::len), Some(29));
+    assert_eq!(saved.as_array().map(Vec::len), Some(35));
     // ...and with every input, the color, the eye and the place changed.
     let changed = listed.into_iter().map(|indicator| {
         let inputs = indicator.kind().inputs().iter().enumerate();
@@ -853,7 +855,13 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
             Kind::StochRsi,
             Kind::Psar,
             Kind::Pivots,
-            Kind::Obv
+            Kind::Obv,
+            Kind::Funding,
+            Kind::Interest,
+            Kind::Premium,
+            Kind::Ratio,
+            Kind::Margin,
+            Kind::Liquidations,
         ]
         .map(alone),
         [
@@ -865,6 +873,12 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
             json!({ "type": "psar", "start": 0.02, "step": 0.02, "most": 0.2, "color": "yellow" }),
             json!({ "type": "pivots", "period": "day", "method": "classic", "color": "yellow" }),
             json!({ "type": "obv", "color": "yellow" }),
+            json!({ "type": "funding", "color": "yellow" }),
+            json!({ "type": "oi", "unit": "coins", "show": "level", "color": "yellow" }),
+            json!({ "type": "premium", "color": "yellow" }),
+            json!({ "type": "lsr", "of": "all accounts", "color": "yellow" }),
+            json!({ "type": "margin", "side": "longs", "color": "yellow" }),
+            json!({ "type": "liquidations", "color": "yellow" }),
         ]
     );
     let titles = [Kind::Macd, Kind::Stoch, Kind::Psar, Kind::Pivots]
@@ -1024,7 +1038,10 @@ fn levels_off_the_pane_are_not_drawn_over_the_bars() {
             }
         })
         .collect();
-    for kind in Kind::ALL {
+    // What shows a market's past has nothing to show here.
+    let computed_ones = Kind::ALL.into_iter();
+    let computed_ones = computed_ones.filter(|kind| kind.group() != Group::History);
+    for kind in computed_ones {
         let indicator = Indicator::new(kind, &[]).with_placement(Placement::Below);
         let computed = charted(std::slice::from_ref(&indicator), &bars);
         let scene = shown(&bars, &computed);
@@ -1079,4 +1096,397 @@ fn values_are_written_as_their_kind_reads() {
     assert_eq!(text(Kind::Roc, -0.001), "0.00%");
     assert_eq!(text(Kind::Rv, 48.126), "48.13%");
     assert_eq!(text(Kind::Cmf, -0.25), "-0.250");
+}
+
+/// The past of `metric` at `points` (its times in hours), as far apart as
+/// `interval` says.
+fn past(
+    metric: Metric,
+    interval: Option<HistoryInterval>,
+    points: &[(f64, [f64; 4])],
+) -> (Metric, History) {
+    let points = points.iter().map(|&(hour, values)| HistoryPoint {
+        time: hour * HOUR,
+        values,
+    });
+    let history = History {
+        points: points.collect(),
+        interval,
+        ..History::default()
+    };
+    (metric, history)
+}
+
+/// What the chart's session has of one past.
+fn beside_bars((metric, history): (Metric, History)) -> Outside {
+    Outside {
+        pasts: vec![(metric, Past::Here(Rc::new(history)))],
+    }
+}
+
+/// `count` bars `step` seconds long from time 0, all closing at 10.
+fn flat(count: u32, step: f64) -> Vec<Candle> {
+    let bar = |at| Candle {
+        time: f64::from(at) * step,
+        open: 10.0,
+        high: 10.0,
+        low: 10.0,
+        close: 10.0,
+        volume: None,
+    };
+    (0..count).map(bar).collect()
+}
+
+/// What `line` has at each of `bars` bars, a dash for none.
+fn said_at(line: &Line, bars: usize) -> Vec<String> {
+    let value = |bar| {
+        line.at(bar)
+            .map_or("-".to_owned(), |value| value.to_string())
+    };
+    (0..bars).map(value).collect()
+}
+
+/// `indicator` over `bars`, each `step` seconds long, beside `outside`.
+fn over(indicator: &Indicator, bars: &[Candle], step: f64, outside: &Outside) -> super::Output {
+    indicator.over(&Over {
+        step: Some(step),
+        outside,
+        ..minutes(bars)
+    })
+}
+
+const NO: f64 = f64::NAN;
+
+#[test]
+fn a_level_is_held_for_two_steps_and_then_not_known() {
+    // Hourly points, one missing for hours, one not known.
+    let one = |value: f64| [value, NO, NO, NO];
+    let points = [
+        (1.0, one(1.0)),
+        (2.0, one(2.0)),
+        (7.0, one(3.0)),
+        (8.0, one(NO)),
+        (9.0, one(4.0)),
+    ];
+    let outside = beside_bars(past(
+        Metric::MarginPositions,
+        Some(HistoryInterval::H1),
+        &points,
+    ));
+    let margin = made(Kind::Margin, &[0.0]);
+    // On hourly bars each its own; the hour after the last known has it
+    // still, the ones after that nothing, never zero.
+    let line = &over(&margin, &flat(10, HOUR), HOUR, &outside).lines[0];
+    let hours = said_at(line, 10);
+    assert_eq!(hours, ["-", "1", "2", "2", "-", "-", "-", "3", "-", "4"]);
+    // On half hours the last one before a bar's end.
+    let line = &over(&margin, &flat(8, HOUR / 2.0), HOUR / 2.0, &outside).lines[0];
+    let halves = said_at(line, 8);
+    assert_eq!(halves, ["-", "-", "1", "1", "2", "2", "2", "2"]);
+    // On longer ones the last in the bar. The newest has not ended, and has
+    // what was known as it opened.
+    let line = &over(&margin, &flat(3, 4.0 * HOUR), 4.0 * HOUR, &outside).lines[0];
+    assert_eq!(said_at(line, 3), ["2", "3", "4"]);
+    // Bars longer than their step says (a month) still hold their last.
+    let mut long = flat(3, 4.0 * HOUR);
+    long[1].time = 5.0 * HOUR;
+    long[2].time = 10.0 * HOUR;
+    let line = &over(&margin, &long, 4.0 * HOUR, &outside).lines[0];
+    assert_eq!(said_at(line, 3), ["2", "4", "4"]);
+}
+
+#[test]
+fn funding_holds_until_the_next_and_is_averaged_over_long_bars() {
+    let paid = |annual: f64| [0.01, 8.0 * HOUR * 1_000.0, annual, NO];
+    let points = [
+        (0.0, paid(10.0)),
+        (8.0, paid(20.0)),
+        (16.0, paid(NO)),
+        (24.0, paid(30.0)),
+        (48.0, paid(40.0)),
+    ];
+    let outside = beside_bars(past(Metric::Funding, None, &points));
+    let funding = made(Kind::Funding, &[]);
+    let line = &over(&funding, &flat(48, HOUR), HOUR, &outside).lines[0];
+    let hours = said_at(line, 48);
+    assert_eq!(
+        [&hours[0], &hours[7], &hours[8], &hours[15]],
+        ["10", "10", "20", "20"]
+    );
+    // One whose rate is not known breaks the line.
+    assert!(hours[16..24].iter().all(|hour| hour == "-"));
+    // The settlement at 32 is missing: the one before it is held for
+    // another interval and no longer.
+    assert_eq!([&hours[24], &hours[39], &hours[40]], ["30", "30", "-"]);
+    // A day has the mean of what was settled in it.
+    let line = &over(&funding, &flat(3, DAY), DAY, &outside).lines[0];
+    assert_eq!(said_at(line, 3), ["15", "30", "40"]);
+    // Its row says that it is a year's.
+    let row = funding.values(
+        &over(&funding, &flat(3, DAY), DAY, &outside),
+        0,
+        0..1,
+        None,
+        funding.text(),
+    );
+    assert_eq!(row.text(), "1Y 15.00%");
+}
+
+#[test]
+fn open_interest_has_a_level_and_a_change_in_either_unit() {
+    let amount = |amount: f64| [amount, NO, NO, NO];
+    let points = [
+        (0.0, amount(100.0)),
+        (1.0, amount(110.0)),
+        (2.0, amount(99.0)),
+        (5.0, amount(120.0)),
+        (6.0, amount(120.0)),
+    ];
+    let coins = past(Metric::OpenInterest, Some(HistoryInterval::H1), &points);
+    let outside = beside_bars(coins);
+    let hours = flat(7, HOUR);
+    let level = made(Kind::Interest, &[0.0, 0.0]);
+    let output = over(&level, &hours, HOUR, &outside);
+    assert_eq!(
+        output.note,
+        Some(Note::Past {
+            said: String::new(),
+            from: None
+        })
+    );
+    // How far it moved over the bar, and over a bucket of two.
+    assert_eq!(
+        level.values(&output, 1, 1..2, None, level.text()).text(),
+        "110.00  +10.00%"
+    );
+    assert_eq!(
+        level.values(&output, 2, 1..3, None, level.text()).text(),
+        "99.00  -1.00%"
+    );
+    assert_eq!(
+        level.values(&output, 0, 0..1, None, level.text()).text(),
+        "100.00  --"
+    );
+    assert_eq!(
+        level.values(&output, 4, 4..5, None, level.text()).text(),
+        "--"
+    );
+
+    // Its change is columns about nothing, in their side's color; none
+    // where one of the two is not known, and nothing where nothing came.
+    let change = made(Kind::Interest, &[0.0, 1.0]);
+    let columns = over(&change, &hours, HOUR, &outside).columns.unwrap();
+    let each: Vec<_> = (0..7).map(|bar| columns.of(bar..bar + 1)).collect();
+    assert_eq!(
+        each,
+        [None, Some(10.0), Some(-11.0), None, None, None, Some(0.0)]
+    );
+    assert_eq!(columns.of(0..3), Some(-1.0));
+    assert_eq!(columns.rises(Some(-1.0), &hours[0]), Some(false));
+    assert_eq!((change.levels(), level.levels()), (&[0.0][..], &[][..]));
+    assert_eq!((change.text())(12_300.0), "+12.3k");
+    // On shorter bars it changed in the one that has the new figure.
+    let halves = flat(5, HOUR / 2.0);
+    let columns = over(&change, &halves, HOUR / 2.0, &outside)
+        .columns
+        .unwrap();
+    let each: Vec<_> = (0..5).map(|bar| columns.of(bar..bar + 1)).collect();
+    assert_eq!(each, [None, None, Some(10.0), None, Some(-11.0)]);
+
+    // An exchange that says only coins: their worth is at the bar's price,
+    // and the row says so.
+    let worth = over(&made(Kind::Interest, &[1.0, 0.0]), &hours, HOUR, &outside);
+    assert_eq!(worth.lines[0].at(1), Some(1_100.0));
+    let Some(Note::Past { said, .. }) = worth.note else {
+        panic!("it says how it is worked out");
+    };
+    assert_eq!(said, "at this bar's price");
+    // And the other way round.
+    let dollars = past(
+        Metric::OpenInterest,
+        Some(HistoryInterval::H1),
+        &[(0.0, [NO, 500.0, NO, NO])],
+    );
+    let coins = over(&level, &hours, HOUR, &beside_bars(dollars));
+    assert_eq!(coins.lines[0].at(0), Some(50.0));
+}
+
+#[test]
+fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
+    let closed = |longs: f64, shorts: f64| [longs, shorts, longs + shorts, 1.0];
+    let points = [
+        (0.0, closed(5.0, 1.0)),
+        (1.0, closed(2.0, NO)),
+        (2.0, closed(NO, NO)),
+        (3.0, closed(0.0, 7.0)),
+    ];
+    let outside = beside_bars(past(
+        Metric::Liquidations,
+        Some(HistoryInterval::H1),
+        &points,
+    ));
+    let kind = made(Kind::Liquidations, &[]);
+    let of = |bars: &[Candle], step: f64, outside: &Outside| {
+        let columns = over(&kind, bars, step, outside).columns.unwrap();
+        let each = (0..bars.len()).map(|bar| {
+            let each: Vec<_> = columns.each(bar..bar + 1).map(|(_, value)| value).collect();
+            each
+        });
+        each.collect::<Vec<_>>()
+    };
+    let two = 2.0 * HOUR;
+    assert_eq!(
+        of(&flat(3, two), two, &outside),
+        [
+            [Some(1.0), Some(-7.0)],
+            [Some(7.0), Some(-0.0)],
+            [None, None]
+        ]
+    );
+    // An hour's are drawn once on half hours, on the one it ends in, and not
+    // before that one is there.
+    let half = HOUR / 2.0;
+    assert_eq!(
+        of(&flat(3, half), half, &outside),
+        [[None, None], [Some(1.0), Some(-5.0)], [None, None]]
+    );
+    let bars = flat(3, two);
+    let output = over(&kind, &bars, two, &outside);
+    assert_eq!(
+        kind.values(&output, 0, 0..1, None, kind.text()).text(),
+        "Shorts 1.00  Longs 7.00"
+    );
+
+    // Both columns stand on nothing, in the color of their side, and the
+    // scale holds both.
+    let computed = Computed::of(
+        std::slice::from_ref(&kind),
+        &Over {
+            step: Some(two),
+            outside: &outside,
+            ..minutes(&bars)
+        },
+    );
+    let scene = shown(&bars, &computed);
+    let ink = ink();
+    let record = Record::of(&paint(&scene, &scene.whole(), &computed, &ink).finish());
+    let colors: Vec<bool> = record
+        .boxes
+        .iter()
+        .map(|(_, color)| same(*color, ink.rose))
+        .collect();
+    assert_eq!(colors, [true, false, true]);
+    let range = scene.panes[0].values().unwrap();
+    assert!(range.low < -7.0 && range.high > 7.0);
+    // Each side of its row is in its color too, one of nothing as well.
+    let row = said(&computed, 0, &kind, &scene, Some(60.0)).unwrap();
+    let sides = [
+        ("Shorts 7.00".to_owned(), Hue::Rises(true)),
+        ("Longs 0".to_owned(), Hue::Rises(false)),
+    ];
+    assert_eq!(row.0, sides);
+
+    // An exchange that does not say the side has one column, of neither.
+    let nado = past(
+        Metric::Liquidations,
+        Some(HistoryInterval::H1),
+        &[(0.0, [NO, NO, 9.0, NO])],
+    );
+    let columns = over(&kind, &bars, two, &beside_bars(nado)).columns.unwrap();
+    assert_eq!(columns.each(0..1).collect::<Vec<_>>(), [(None, Some(9.0))]);
+    assert_eq!(columns.rises(Some(9.0), &bars[0]), None);
+}
+
+#[test]
+fn a_ratio_and_a_premium_are_written_as_traders_read_them() {
+    let ratio = made(Kind::Ratio, &[1.0]);
+    assert_eq!(ratio.metric(), Some(Metric::LongShortTopAccounts));
+    assert_eq!(ratio.title(), "L/S Top accounts");
+    let hour = Some(HistoryInterval::H1);
+    let bars = flat(1, HOUR);
+    let points = [(0.0, [61.7, NO, NO, NO])];
+    let outside = beside_bars(past(Metric::LongShortTopAccounts, hour, &points));
+    let output = over(&ratio, &bars, HOUR, &outside);
+    assert_eq!(
+        ratio.values(&output, 0, 0..1, None, ratio.text()).text(),
+        "61.7%  1.61"
+    );
+    assert_eq!(ratio.levels(), [50.0]);
+
+    let premium = made(Kind::Premium, &[]);
+    let (metric, mut history) = past(Metric::Premium, hour, &[(0.0, [0.055, NO, NO, NO])]);
+    history.method = Some("impact".to_owned());
+    history.start = Some(0.0);
+    history.stale = true;
+    let output = over(&premium, &bars, HOUR, &beside_bars((metric, history)));
+    assert_eq!(
+        premium
+            .values(&output, 0, 0..1, None, premium.text())
+            .text(),
+        "+5.50 bps"
+    );
+    let said = "impact price, hourly · not up to date".to_owned();
+    let from = Some(0.0);
+    assert_eq!(output.note, Some(Note::Past { said, from }));
+    assert_eq!((premium.text())(-3.081), "-3.08 bps");
+    assert_eq!((premium.text())(0.001), "0.00 bps");
+}
+
+#[test]
+fn a_past_that_is_not_there_says_why_and_draws_nothing() {
+    let bars = flat(3, HOUR);
+    let funding = made(Kind::Funding, &[]);
+    let note = |past: Past| {
+        let outside = Outside {
+            pasts: vec![(Metric::Funding, past)],
+        };
+        let output = over(&funding, &bars, HOUR, &outside);
+        assert!(output.lines.is_empty() && output.columns.is_none());
+        output.note
+    };
+    let loading = Some(Note::Says("Loading history…"));
+    assert_eq!(funding.note(&bars), loading, "before it is asked for");
+    assert_eq!(note(Past::Loading), loading);
+    assert_eq!(
+        note(Past::Failed),
+        Some(Note::Says("History did not load: trying again…"))
+    );
+    let refused = || "A spot market has none".into();
+    assert_eq!(
+        note(Past::Refused(refused())),
+        Some(Note::Refused(refused()))
+    );
+    let empty = Past::Here(Rc::new(History::default()));
+    assert_eq!(note(empty.clone()), Some(Note::Says("No history yet")));
+    // A ratio of two markets has none of either's.
+    let outside = Outside {
+        pasts: vec![(Metric::Funding, empty)],
+    };
+    let of_two = funding.over(&Over {
+        pair: true,
+        outside: &outside,
+        ..hourly(&bars)
+    });
+    assert_eq!(of_two.note, Some(Note::Says("Not on a ratio or spread")));
+    let ticks = made(Kind::Liquidations, &[]).over(&Over {
+        step: None,
+        ticks: true,
+        ..minutes(&bars)
+    });
+    assert_eq!(
+        ticks.note,
+        Some(Note::Says("No liquidations on a tick chart"))
+    );
+}
+
+#[test]
+fn an_indicator_changes_places_with_the_next_that_is_drawn_where_it_is() {
+    let listed = [Kind::Rsi, Kind::Sma, Kind::Funding, Kind::Ema].map(|kind| made(kind, &[]));
+    // The panes are the first and the third.
+    assert_eq!(beside(&listed, 0, false), Some(2));
+    assert_eq!(beside(&listed, 2, true), Some(0));
+    assert_eq!(beside(&listed, 3, true), Some(1));
+    assert_eq!(beside(&listed, 0, true), None);
+    assert_eq!(beside(&listed, 2, false), None);
+    assert_eq!(beside(&listed, 4, true), None);
 }

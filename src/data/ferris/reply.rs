@@ -24,6 +24,20 @@ pub(super) fn string(value: &Value, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// `text` as one part of a request's path or query: everything but letters,
+/// digits and `-._~` percent-encoded (`trade[xyz]`, a userkey's colons).
+pub(super) fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// Whether `reply` is Ferris's last good copy: its source did not answer.
 pub(super) fn stale(reply: &Value) -> bool {
     reply.get("stale").and_then(Value::as_bool).unwrap_or(false)

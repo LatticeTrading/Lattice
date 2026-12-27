@@ -94,7 +94,7 @@ fn plot(session: &Rc<EthosScoreSession>, tab: &TabContext<EthosScoreSettings>) -
         // A point is one score, which the crosshair's tag on the axis
         // names.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // A point is a day or a week: a time of day says nothing.

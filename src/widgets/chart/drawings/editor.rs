@@ -28,7 +28,6 @@ use nsh_core::prelude::*;
 use super::{
     Anchor, Drawing, Kind, Tool,
     layer::{Emphasis, Item, paint},
-    market_key,
     scale::Scale,
     shape::{Ink, Spot},
 };
@@ -202,7 +201,7 @@ fn put<T: Clone + PartialEq + 'static>(signal: Signal<T>, value: T) {
 pub(crate) struct Editor {
     session: Rc<ChartSession>,
     tab: TabContext<ChartSettings>,
-    /// The market charted, as drawings name theirs.
+    /// What is charted, a market or two, as drawings name theirs.
     market: Memo<String>,
     /// The tool in hand.
     tool: Signal<Tool>,
@@ -221,7 +220,7 @@ impl Editor {
     /// view's owner.
     pub fn new(session: &Rc<ChartSession>, tab: &TabContext<ChartSettings>) -> Rc<Self> {
         let saved = tab.settings;
-        let market = computed(move || saved.with(|settings| market_key(&settings.market())));
+        let market = computed(move || saved.with(|settings| settings.charted().key()));
         let editor = Rc::new(Self {
             session: session.clone(),
             tab: tab.clone(),

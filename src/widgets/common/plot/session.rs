@@ -11,6 +11,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
 };
 
@@ -22,10 +23,11 @@ use crate::data::{SessionScope, ferris::Candle};
 /// The slots a plot with nothing to draw yet looks at.
 const UNFITTED: f64 = 100.0;
 
-/// What a plot makes room for besides the bars that show, given their
-/// lowest and highest: the lowest and highest of what else its widget
-/// draws there.
-pub(crate) type Room = fn(f64, f64) -> (f64, f64);
+/// What a plot makes room for besides the bars that show, given which they
+/// are (by number, on past the newest where the plot shows the empty slots
+/// after it) and their lowest and highest: the lowest and highest of what
+/// else its widget draws there.
+pub(crate) type Room = Rc<dyn Fn(Range<usize>, (f64, f64)) -> (f64, f64)>;
 
 /// What a widget plots of what it has, and what its view says of it.
 pub(crate) struct Series<K, R> {
@@ -142,8 +144,8 @@ impl<R: PartialEq + 'static> SeriesPlot<R> {
                             (readout, status)
                         });
                         let (held, scene) =
-                            plot.frame_with(bars, None, 0, frame.mode, |_, _, (low, high)| {
-                                frame.room.map(|room| room(low, high))
+                            plot.frame_with(bars, None, 0, frame.mode, |from, to, fitted| {
+                                frame.room.map(|room| room(from..to, fitted))
                             });
                         plot.show(
                             held,

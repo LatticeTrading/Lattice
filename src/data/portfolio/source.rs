@@ -1,9 +1,19 @@
 //! What an exchange's integration implements to report its accounts.
 
+use std::time::Duration;
+
 use super::{
-    AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices, Staking, Vaults,
+    AddressError, Balances, Fees, Fills, MarginAccount, MarketNames, Performance, Prices, Staking,
+    Vaults,
 };
-use crate::data::net::{Queries, QuerySpec};
+use crate::data::{
+    net::{Queries, QuerySpec},
+    trading::OpenOrders,
+};
+
+/// How often the margin of an account somebody is alerted about is asked
+/// for, unless its venue cannot afford that ([`AccountSource::alert_every`]).
+pub const ALERT_REFRESH: Duration = Duration::from_secs(60);
 
 /// One venue's accounts: how its addresses read, and the shared request
 /// behind each report.
@@ -37,6 +47,54 @@ pub trait AccountSource {
 
     /// `address`'s margin trading: its standing and its open positions.
     fn margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>>;
+
+    /// How often [`Self::margin_query`]'s report is asked for of each of
+    /// `accounts` accounts that somebody is alerted about.
+    fn alert_every(&self, _accounts: usize) -> Duration {
+        ALERT_REFRESH
+    }
+
+    /// `address`'s open positions on the exchanges others run on the venue
+    /// (Hyperliquid's builders). A report of its own beside
+    /// [`Self::margin_query`]'s, and of the positions alone: each of those
+    /// exchanges has a margin account of its own, and trading reaches none.
+    fn builder_margin_query(&self, _address: &str) -> Option<QuerySpec<MarginAccount>> {
+        None
+    }
+
+    /// `address`'s open orders, for whoever only watches it: every one the
+    /// venue has, on others' exchanges too. What trading shows of the
+    /// connected account is asked for by trading itself
+    /// ([`TradingVenue::open_orders_query`](crate::data::trading::TradingVenue::open_orders_query)).
+    /// `None` also where the venue tells them to the account alone: an
+    /// empty list would say that it has none.
+    fn open_orders_query(&self, _address: &str) -> Option<QuerySpec<OpenOrders>> {
+        None
+    }
+
+    /// What people call the markets the venue names by a code: one request
+    /// for the venue, not per address.
+    fn market_names_query(&self) -> Option<QuerySpec<MarketNames>> {
+        None
+    }
+
+    /// Whether the venue calls `instrument` by a code that says nothing to
+    /// people, which [`Self::market_names_query`] tells the name of.
+    fn is_market_code(&self, _instrument: &str) -> bool {
+        false
+    }
+
+    /// What there is to say of `instrument` to somebody who may not know what
+    /// kind of market it is.
+    fn market_note(&self, _instrument: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether `instrument` is a market of an exchange somebody else runs on
+    /// the venue, which the venue's trading does not reach.
+    fn is_builder_market(&self, _instrument: &str) -> bool {
+        false
+    }
 
     /// The assets `address` holds.
     fn balances_query(&self, address: &str) -> Option<QuerySpec<Balances>>;
@@ -76,6 +134,13 @@ pub trait AccountSource {
     /// The address that owns the account `number`, for such a venue; an
     /// answer of `None` is an account that is no wallet's.
     fn owner_query(&self, _number: u64) -> Option<QuerySpec<Option<String>>> {
+        None
+    }
+
+    /// `address`'s trades from `since_ms` (Unix milliseconds) on, older ones
+    /// among them where the venue can only be asked for the latest: for what
+    /// just happened, once.
+    fn fills_since_query(&self, _address: &str, _since_ms: u64) -> Option<QuerySpec<Fills>> {
         None
     }
 

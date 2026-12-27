@@ -47,6 +47,7 @@ use crate::{
         WidgetKind,
         common::{
             books::testing::{Record, same},
+            ferris_bench::{self, answer, route_of},
             intervals::CustomIntervals,
             plot::{Mode, Pane, Scene, Timeline, Viewport},
         },
@@ -4202,8 +4203,14 @@ fn hidden_badges_take_no_room_in_a_narrow_pane() {
     };
 
     // Too narrow for the header and every badge, the last ends at the
-    // plot's area.
-    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    // plot's area, and the header before the first, with the whole of it in
+    // its tooltip.
+    app.wait_for("BTC/USDT").unwrap();
+    assert!(!app.shows("BTC/USDT  ·  Bybit"));
+    let header = placed(&app, "chart-header").expect("the header");
+    let first = placed(&app, "chart-timeframe").expect("the first badge");
+    assert!(header.origin.x.0 + header.size.width.0 <= first.origin.x.0);
+    assert!(appears(&app, "chart-title"));
     app.wait_for("label:Fast mode").unwrap();
     assert_eq!(short(&app, "chart-style"), 0.0);
 
@@ -4622,6 +4629,265 @@ fn a_chart_of_the_last_runs_candles_says_so_and_no_price_until_the_new_ones_come
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A storage that holds a workspace of one chart saved with `settings`.
+fn holding(settings: &Value) -> Arc<MemoryStorage> {
+    // As wide as the window at each of the grid's widths.
+    let layouts = [8, 16, 24, 40, 48].map(|columns| {
+        json!([{
+            "id": 1, "active_tab": 1, "rect": { "x": 0, "y": 0, "w": columns, "h": 40 },
+            "tabs": [{ "id": 1, "title": "Chart", "kind": "chart", "settings": settings }],
+        }])
+    });
+    let workspace = json!({
+        "version": 1, "active_page_id": 1, "next_page_id": 2,
+        "pages": [{ "id": 1, "grid": { "layouts": layouts, "next_id": 2, "next_tab_id": 2 } }],
+    });
+    MemoryStorage::new([("lattice.workspace.v1".to_owned(), workspace.to_string())])
+}
+
+/// The market a second one is in the tests.
+fn ether() -> Value {
+    json!({
+        "exchange": "bybit", "symbol": "ETH/USDT", "base": "ETH", "quote": "USDT",
+        "requestSymbol": "ETH/USDT:USDT", "exchangeSymbol": "ETHUSDT", "type": "perp",
+        "category": "linear",
+    })
+}
+
+/// The chart saved with `settings`, over the stubbed candles.
+fn start_saved(settings: &Value) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let candles = StubRoute::Handler(Arc::new(stub_candles));
+    start_root(
+        nsh_testing::windowed_root::<Refused>(),
+        holding(settings),
+        1280.0,
+        [(format!("POST {FERRIS}/v1/fetchOHLCV"), candles)],
+        CacheOptions::off(),
+    )
+}
+
+#[test]
+fn a_second_market_is_saved_beside_the_first_and_only_then() {
+    let saved = |settings: &ChartSettings| serde_json::to_value(settings).unwrap();
+    assert_eq!(saved(&ChartSettings::default()), json!({}));
+    let settings = ChartSettings::from(json!({ "secondMarket": ether() }));
+    assert_eq!(settings.compared(), MarketSelection::from_value(&ether()));
+    assert_eq!(saved(&settings), json!({ "secondMarket": ether() }));
+    // A market the chart is sent is the first one's.
+    let sent = settings
+        .clone()
+        .with_linked_market(MarketSelection::binance_btc_usdt());
+    assert_eq!(sent.compared(), settings.compared());
+    assert_eq!(sent.market(), MarketSelection::binance_btc_usdt());
+    // What is no market is none.
+    let odd = ChartSettings::from(json!({ "secondMarket": "ETH", "secondAs": 5 }));
+    assert_eq!(odd, ChartSettings::default());
+}
+
+#[test]
+fn two_markets_made_into_one_have_a_name_and_drawings_of_their_own() {
+    let of = |second: Value, how: &str| {
+        let settings = json!({ "market": ether(), "secondMarket": second, "secondAs": how });
+        let read = ChartSettings::from(settings.clone());
+        assert_eq!(
+            ChartSettings::from(serde_json::to_value(&read).unwrap()),
+            read
+        );
+        read.charted()
+    };
+    let with = |changes: Value| {
+        let mut market = ether();
+        for (name, value) in changes.as_object().expect("members") {
+            market[name] = value.clone();
+        }
+        market
+    };
+    let bitcoin = with(json!({ "symbol": "BTC/USDT", "requestSymbol": "BTC/USDT:USDT" }));
+    let ratio = of(bitcoin.clone(), "ratio");
+    assert_eq!(ratio.title(), "ETH/USDT ÷ BTC/USDT  ·  Bybit");
+    assert_eq!(ratio.key(), "bybit:ETH/USDT:USDT|ratio|bybit:BTC/USDT:USDT");
+    assert_eq!(
+        of(bitcoin.clone(), "spread").title(),
+        "ETH/USDT \u{2212} BTC/USDT  ·  Bybit"
+    );
+    // Compared, it is the first market's chart, with its drawings.
+    let compared = of(bitcoin, "compare");
+    assert_eq!(compared.title(), "ETH/USDT  ·  Bybit");
+    assert_eq!(compared.key(), "bybit:ETH/USDT:USDT");
+    // What the two share is said once.
+    let binance = of(with(json!({ "exchange": "binance" })), "premium");
+    assert_eq!(binance.title(), "ETH/USDT  ·  Bybit premium to Binance");
+    let spot = with(json!({ "type": "spot", "requestSymbol": "ETH/USDT" }));
+    let spot = of(spot, "ratio");
+    assert_eq!(spot.title(), "ETH/USDT PERP ÷ SPOT  ·  Bybit");
+}
+
+#[test]
+fn a_title_with_little_room_loses_its_exchange_first() {
+    let bitcoin = serde_json::to_value(MarketSelection::bybit_btc_usdt()).unwrap();
+    let ratio = json!({ "market": ether(), "secondMarket": bitcoin, "secondAs": "ratio" });
+    let within = |settings: &Value, most: usize| {
+        ChartSettings::from(settings.clone())
+            .charted()
+            .title_within(most)
+    };
+    let whole = "ETH/USDT ÷ BTC/USDT  ·  Bybit";
+    assert_eq!(within(&ratio, whole.chars().count()), whole);
+    assert_eq!(within(&ratio, 28), "ETH/USDT ÷ BTC/USDT");
+    assert_eq!(within(&ratio, 19), "ETH/USDT ÷ BTC/USDT");
+    assert_eq!(within(&ratio, 12), "ETH/USDT ÷ \u{2026}");
+    assert_eq!(within(&ratio, 0), "");
+    assert_eq!(within(&json!({ "market": ether() }), 10), "ETH/USDT");
+    // Two exchanges are what the two markets differ in: they are cut last.
+    let mut binance = ether();
+    binance["exchange"] = json!("binance");
+    let premium = json!({ "market": ether(), "secondMarket": binance, "secondAs": "premium" });
+    assert_eq!(within(&premium, 18), "ETH/USDT  ·  Bybi\u{2026}");
+}
+
+#[test]
+fn a_line_on_a_ratio_stays_with_it_and_never_shows_on_either_market() {
+    let bitcoin = serde_json::to_value(MarketSelection::bybit_btc_usdt()).unwrap();
+    let (mut app, storage, _) = start_saved(&json!({
+        "market": ether(), "secondMarket": bitcoin, "secondAs": "ratio",
+    }));
+    let drawings = {
+        let storage = storage.clone();
+        move || saved_list(&storage, "drawings")
+    };
+    app.wait_for("ETH/USDT ÷ BTC/USDT  ·  Bybit").unwrap();
+    // The stubbed prices are the same for both.
+    app.wait_for("1.000").unwrap();
+    assert!(appears(&app, "chart-title"));
+    app.press("Trend line").unwrap();
+    app.drag(
+        "id:chart-plot",
+        Point::new(px(120.0), px(-60.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_until("the line", WAIT, |_| drawings().len() == 1)
+        .unwrap();
+    let made = drawings();
+    assert_eq!(
+        made[0]["market"],
+        "bybit:ETH/USDT:USDT|ratio|bybit:BTC/USDT:USDT"
+    );
+
+    // Whether the chart has a drawing: only then can they be removed.
+    let has_one = |app: &mut Headless| app.press("id:chart-tools-remove").is_ok();
+    let shown_as = |app: &mut Headless, how: &str| {
+        app.press("Widget settings").unwrap();
+        app.press("label:Shown As").unwrap();
+        app.press(&format!("role:option[{how}]")).unwrap();
+        app.press_key("Escape").unwrap();
+    };
+    // Plain ETH, with BTC over it.
+    shown_as(&mut app, "Compare");
+    app.wait_for("ETH/USDT  ·  Bybit").unwrap();
+    assert!(!appears(&app, "chart-title"));
+    assert!(!has_one(&mut app));
+    shown_as(&mut app, "Spread");
+    app.wait_for("ETH/USDT \u{2212} BTC/USDT  ·  Bybit")
+        .unwrap();
+    assert!(!has_one(&mut app));
+    // And back.
+    shown_as(&mut app, "Ratio");
+    app.wait_for("ETH/USDT ÷ BTC/USDT  ·  Bybit").unwrap();
+    assert!(has_one(&mut app));
+    assert_eq!(drawings(), made);
+}
+
+#[test]
+fn a_pair_names_the_market_that_is_missing_and_says_when_both_are_one() {
+    let bitcoin = MarketSelection::bybit_btc_usdt();
+    let settings = |market: &Value| json!({ "market": market, "secondMarket": bitcoin, "secondAs": "premium" });
+    let one = serde_json::to_value(&bitcoin).unwrap();
+    let (mut app, ..) = start_saved(&settings(&one));
+    app.wait_for("Both sides are the same market").unwrap();
+
+    // The first market's history is refused, and every topic is.
+    let route = StubRoute::Handler(Arc::new(|request: HttpRequest, reply: StubReply| {
+        let HttpBody::Bytes(body) = &request.body else {
+            return stub_candles(request, reply);
+        };
+        if String::from_utf8_lossy(body).contains("ETH/USDT") {
+            let mut response = StubResponse::default();
+            response.status = 400;
+            return reply.send(response);
+        }
+        stub_candles(request, reply);
+    }));
+    let (mut app, ..) = start_root(
+        nsh_testing::windowed_root::<Refused>(),
+        holding(&settings(&ether())),
+        1280.0,
+        [(format!("POST {FERRIS}/v1/fetchOHLCV"), route)],
+        CacheOptions::off(),
+    );
+    app.wait_for("ETH/USDT Bybit: Live data is unavailable for this market.")
+        .unwrap();
+}
+
+#[test]
+fn a_compared_market_has_a_row_that_takes_it_away() {
+    let (mut app, storage, network) = start_saved(&json!({ "secondMarket": ether() }));
+    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    app.wait_for("ETH/USDT Bybit").unwrap();
+    // The stubbed prices are the same for both, and so are their moves.
+    app.wait_until("both moves", WAIT, |screen| {
+        let texts = screen.texts();
+        let own = texts
+            .iter()
+            .filter(|text| text.ends_with('%'))
+            .find_map(|text| text.strip_prefix("BTC/USDT ").map(str::to_owned));
+        own.is_some_and(|own| texts.iter().any(|text| text.ends_with(&format!("  {own}"))))
+    })
+    .unwrap();
+    assert!(appears(&app, "chart-compare"));
+    let symbols: Vec<Value> = network
+        .requests()
+        .iter()
+        .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
+        .filter_map(|request| match &request.body {
+            HttpBody::Bytes(bytes) => serde_json::from_slice::<Value>(bytes).ok(),
+            _ => None,
+        })
+        .map(|body| body["symbol"].clone())
+        .collect();
+    assert!(symbols.contains(&json!("ETH/USDT:USDT")), "{symbols:?}");
+
+    app.press("id:chart-compare-remove").unwrap();
+    app.wait_for_gone("id:chart-compare-row", WAIT).unwrap();
+    app.wait_until("nothing saved", WAIT, |_| {
+        saved_member(&storage, "secondMarket").is_none()
+    })
+    .unwrap();
+    assert!(!appears(&app, "chart-compare"));
+}
+
+#[test]
+fn a_compared_market_says_why_it_has_no_line() {
+    for (settings, says) in [
+        (
+            json!({ "secondMarket": ether(), "timeframe": "tick" }),
+            "Not on tick or second charts",
+        ),
+        (
+            json!({ "secondMarket": ether(), "timeframe": "5s" }),
+            "Not on tick or second charts",
+        ),
+        (
+            json!({ "market": ether(), "secondMarket": ether() }),
+            "Both sides are the same market",
+        ),
+    ] {
+        let (mut app, ..) = start_saved(&settings);
+        app.wait_for(says).unwrap();
+        assert!(app.shows("ETH/USDT Bybit"));
+    }
+}
+
 #[test]
 fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
     // As Lattice 0.2 saved a chart of Perpl, which it no longer has.
@@ -4629,23 +4895,12 @@ fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
         "exchange": "perpl", "symbol": "BTC/USD", "base": "BTC", "quote": "USD",
         "requestSymbol": "BTC/USD", "exchangeSymbol": "BTC", "type": "perp",
     });
-    let pane = json!({
-        "id": 1, "active_tab": 1, "rect": { "x": 0, "y": 0, "w": 8, "h": 40 },
-        "tabs": [{
-            "id": 1, "title": "Chart", "kind": "chart", "settings": { "market": market },
-        }],
-    });
-    let layouts = vec![json!([pane]); 5];
-    let workspace = json!({
-        "version": 1, "active_page_id": 1, "next_page_id": 2,
-        "pages": [{ "id": 1, "grid": { "layouts": layouts, "next_id": 2, "next_tab_id": 2 } }],
-    });
     let dir = std::env::temp_dir().join(format!("lattice-chart-gone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let open = |history: StubRoute| {
         start_root(
             nsh_testing::windowed_root::<Refused>(),
-            MemoryStorage::new([("lattice.workspace.v1".to_owned(), workspace.to_string())]),
+            holding(&json!({ "market": market })),
             1280.0,
             [(format!("POST {FERRIS}/v1/fetchOHLCV"), history)],
             CacheOptions::at(CacheLocation::Dir(dir.clone())),
@@ -4692,6 +4947,217 @@ fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
     assert!(!appears(&app, "chart-last-price"));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Capabilities that say Bybit has the pasts `history`; an older server's
+/// for null.
+fn stub_histories(history: Value) -> (String, StubRoute) {
+    let document = json!({ "exchanges": [
+        { "exchange": "bybit", "features": {}, "history": history },
+    ] });
+    (
+        format!("GET {FERRIS}/v1/capabilities"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, 200, &document))),
+    )
+}
+
+/// Answers `market-history` with a point each five minutes of the range
+/// asked for, the first of them `begins` minutes ago; funding every hour.
+fn stub_past(begins: i64) -> (String, StubRoute) {
+    let answers = move |request: HttpRequest, reply| {
+        let (_, query) = route_of(&request);
+        let number = |name: &str| {
+            ferris_bench::member(&query, name).and_then(|value| value.parse::<i64>().ok())
+        };
+        let now = unix_ms() as i64;
+        let funding = ferris_bench::member(&query, "metric") == Some("funding");
+        assert_eq!(
+            ferris_bench::member(&query, "interval"),
+            (!funding).then_some("5m")
+        );
+        let step = if funding { 3_600_000 } else { 300_000 };
+        let first = (now - begins * 60_000).div_euclid(step) + 1;
+        let end = (number("until").unwrap_or(now) - 1).div_euclid(step);
+        let from = first.max(end + 1 - number("limit").unwrap_or(500));
+        let points: Vec<Value> = (from..=end)
+            .map(|at| {
+                if funding {
+                    json!([at * step, 0.00125, step, 10.95])
+                } else {
+                    json!([at * step, 1_000.0 + (at % 10) as f64, null])
+                }
+            })
+            .collect();
+        let columns = if funding {
+            json!(["time", "ratePercent", "intervalMs", "annualizedPercent"])
+        } else {
+            json!(["time", "amount", "value"])
+        };
+        let older = (from > first).then_some(from * step);
+        let body = json!({ "columns": columns, "points": points, "older": older });
+        answer(reply, 200, &body);
+    };
+    (
+        format!("GET {FERRIS}/v1/market-history*"),
+        StubRoute::Handler(Arc::new(answers)),
+    )
+}
+
+/// Bybit's BTC/USDT perpetual, or its spot pair, as its catalog gives them.
+fn listed(kind: &str) -> Value {
+    json!({
+        "exchange": "bybit", "symbol": "BTC/USDT", "base": "BTC", "quote": "USDT",
+        "requestSymbol": if kind == "spot" { "BTC/USDT" } else { "BTC/USDT:USDT" },
+        "exchangeSymbol": "BTCUSDT", "type": kind,
+        "category": if kind == "spot" { "spot" } else { "linear" },
+        "marketId": format!("the {kind}"),
+    })
+}
+
+/// A past of funding and open interest, for perpetuals.
+fn of_perps() -> Value {
+    json!({
+        "funding": { "state": "supported", "products": ["perp"], "intervals": [] },
+        "openInterest": { "state": "supported", "products": ["perp"], "intervals": ["5m", "1h"] },
+        "longShortAccounts": { "state": "unsupported", "reason": "None of those" },
+    })
+}
+
+/// The chart saved with `settings`, over a Bybit that has `history`, and a
+/// past that began `begins` minutes ago.
+fn start_with_past(
+    settings: Value,
+    history: Value,
+    begins: i64,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    );
+    let routes = [candles, stub_histories(history), stub_past(begins)];
+    let root = nsh_testing::windowed_root::<Refused>();
+    start_root(
+        root,
+        holding(&settings),
+        1280.0,
+        routes,
+        CacheOptions::off(),
+    )
+}
+
+/// What was asked of the market's past.
+fn pasts_asked(network: &StubNetwork) -> Vec<String> {
+    let mut asked = ferris_bench::asked(network);
+    asked.retain(|asked| asked.starts_with("/v1/market-history"));
+    asked
+}
+
+#[test]
+fn the_past_of_the_market_is_drawn_under_its_bars() {
+    let settings = json!({
+        "market": listed("perp"),
+        "indicators": [
+            { "type": "funding", "color": "yellow" },
+            { "type": "oi", "unit": "coins", "show": "level", "color": "blue" },
+            { "type": "lsr", "of": "all accounts", "color": "orange" },
+            { "type": "premium", "color": "green", "hidden": true },
+        ],
+    });
+    // It began a hundred minutes ago, which is on the plot.
+    let (mut app, storage, network) = start_with_past(settings, of_perps(), 100);
+    app.wait_for("1Y 10.95%").unwrap();
+    app.wait_until("open interest", WAIT, |_| {
+        pasts_asked(&network)
+            .iter()
+            .any(|asked| asked.contains("metric=openInterest"))
+    })
+    .unwrap();
+    // The market is named by its id, funding without an interval, and what
+    // there is none of, or is hidden, is not asked for.
+    let asked = pasts_asked(&network);
+    assert!(
+        asked
+            .iter()
+            .all(|asked| asked.contains("marketId=the+perp"))
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.contains("metric=funding"))
+            .count(),
+        1
+    );
+    app.wait_for("None of those").unwrap();
+    // Both say since when, on the day it was.
+    app.wait_until("where they begin", WAIT, |screen| {
+        let texts = screen.texts();
+        texts
+            .iter()
+            .filter(|text| text.starts_with("from "))
+            .count()
+            == 2
+    })
+    .unwrap();
+
+    // Down puts the first pane under the second, and its settings go along.
+    let title = |app: &Headless, pane: usize| {
+        let row = placed(app, &format!("chart-indicator-{pane}")).expect("a row");
+        row.origin.y.0
+    };
+    let (first, second) = (title(&app, 0), title(&app, 1));
+    assert!(first < second);
+    app.press("Funding settings").unwrap();
+    app.wait_for("id:chart-indicator-down").unwrap();
+    app.press("Move down").unwrap();
+    app.wait_until("the other order", WAIT, |_| {
+        let saved = saved_list(&storage, "indicators");
+        saved[0]["type"] == "oi" && saved[1]["type"] == "funding"
+    })
+    .unwrap();
+    app.wait_for("Funding settings").unwrap();
+    app.press("Move up").unwrap();
+    app.wait_until("the first order", WAIT, |_| {
+        saved_list(&storage, "indicators")[0]["type"] == "funding"
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_spot_market_or_an_older_server_has_no_past_and_is_not_asked() {
+    let saved = |kind: &str| {
+        json!({
+            "market": listed(kind),
+            "indicators": [{ "type": "funding", "color": "yellow" }],
+        })
+    };
+    let (mut app, _, network) = start_with_past(saved("spot"), of_perps(), 100);
+    app.wait_for("A spot market has none").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+    let (mut app, _, network) = start_with_past(saved("perp"), Value::Null, 100);
+    app.wait_for("History isn't available").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+}
+
+#[test]
+fn a_pair_asks_for_neither_markets_past() {
+    let mut second = listed("perp");
+    second["symbol"] = json!("ETH/USDT");
+    second["requestSymbol"] = json!("ETH/USDT:USDT");
+    let settings = json!({
+        "market": listed("perp"), "secondMarket": second, "secondAs": "ratio",
+        "indicators": [{ "type": "funding", "color": "yellow" }],
+    });
+    let (mut app, _, network) = start_with_past(settings, of_perps(), 100);
+    app.wait_for("BTC/USDT ÷ ETH/USDT  ·  Bybit").unwrap();
+    app.wait_for("1.000").unwrap();
+    app.wait_for("Not on a ratio or spread").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+    // Compared, the chart is the first market's again, and so is its past.
+    app.press("Widget settings").unwrap();
+    app.press("label:Shown As").unwrap();
+    app.press("role:option[Compare]").unwrap();
+    app.wait_until("the funding", WAIT, |_| !pasts_asked(&network).is_empty())
+        .unwrap();
 }
 
 /// Unix seconds of midnight UTC of a day of 2027, by its month and day.
