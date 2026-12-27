@@ -67,6 +67,17 @@ impl FeedSnap {
         self.snapshot.is_none() && self.error.as_ref().is_some_and(|e| e.code == "BAD_SYMBOL")
     }
 
+    /// What `market`, one of its snapshot quoted in an asset taken for a
+    /// dollar ([`is_dollar`]), traded in the last 24 hours, in dollars; none
+    /// while the venue does not say, or says it in another asset.
+    pub fn dollar_volume(&self, market: &StatsMarket, now_ms: f64) -> Option<f64> {
+        if !is_dollar(&market.quote) || !has_quote_asset_volume(market) {
+            return None;
+        }
+        let (state, amount) = quote_volume(self, market, now_ms);
+        amount.filter(|_| matches!(state, FieldState::Available | FieldState::Stale))
+    }
+
     /// A field's state as shown: the API's own when it is not available;
     /// stale when the latest refresh failed or it is older than the
     /// exchange's freshness window; else available.
@@ -453,7 +464,7 @@ impl Part {
                 value: Some(amount),
                 status,
             };
-            if is_anchor(&market.quote) {
+            if is_dollar(&market.quote) {
                 continue;
             }
             match part
@@ -729,7 +740,8 @@ fn same_asset(asset: &str, normal: &str) -> bool {
     asset.trim().eq_ignore_ascii_case(normal)
 }
 
-fn is_anchor(asset: &str) -> bool {
+/// Whether `asset` is taken for a dollar ([`USD_ANCHORS`]).
+pub fn is_dollar(asset: &str) -> bool {
     USD_ANCHORS.iter().any(|anchor| same_asset(asset, anchor))
 }
 
@@ -834,7 +846,7 @@ impl Universe {
     /// quoted in an anchor; else, through BTC's or ETH's own such rate, that
     /// of its best market quoted in either.
     fn usd_rates(&self, assets: &[&str]) -> Vec<Option<UsdRate>> {
-        if assets.iter().all(|asset| is_anchor(asset)) {
+        if assets.iter().all(|asset| is_dollar(asset)) {
             return vec![Some(UsdRate::ANCHOR); assets.len()];
         }
         // The best anchored market of each asset, the references' too, and
@@ -847,7 +859,7 @@ impl Universe {
             if !sought.iter().any(|asset| same_asset(&market.base, asset)) {
                 continue;
             }
-            let anchored = is_anchor(&market.quote);
+            let anchored = is_dollar(&market.quote);
             let reference = REFERENCES
                 .iter()
                 .position(|asset| same_asset(&market.quote, asset));
@@ -875,7 +887,7 @@ impl Universe {
             .iter()
             .enumerate()
             .map(|(place, asset)| {
-                if is_anchor(asset) {
+                if is_dollar(asset) {
                     return Some(UsdRate::ANCHOR);
                 }
                 if let Some(edge) = direct[place] {

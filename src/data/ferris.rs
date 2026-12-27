@@ -39,6 +39,9 @@
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
+//! - Slippage ([`impact`]): what a market order of a size costs against the
+//!   mid price, of up to fifty markets at once, read by Ferris from their
+//!   books ([`Ferris::impact_query`]).
 //! - Price pairs ([`price_pair`]): two markets' mid prices sampled
 //!   together from their books, one history shared by every widget
 //!   charting the pair ([`Ferris::price_pair`]).
@@ -83,6 +86,7 @@ pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
 pub mod funding_history;
+pub mod impact;
 pub mod liquidations;
 mod market;
 pub mod market_history;
@@ -108,7 +112,8 @@ pub use capabilities::{
     Features, HistoryOffer, LiquidationSource, Product, Requirement, UpdateMode,
 };
 pub use catalog::{
-    Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
+    Catalog, CatalogMarket, CatalogScope, Fees, SymbolQuery, catalog_scopes,
+    merge as merge_catalogs,
 };
 pub use liquidations::{
     Began, Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind, RecordedPage,
@@ -201,6 +206,7 @@ pub enum Operation {
     FetchMarkets,
     FetchMarketStats,
     FetchOrderBook,
+    FetchImpact,
     FetchTrades,
     FetchOhlcv,
 }
@@ -212,6 +218,7 @@ impl Operation {
             Self::FetchMarkets => "/v1/fetchMarkets",
             Self::FetchMarketStats => "/v1/fetchMarketStats",
             Self::FetchOrderBook => "/v1/fetchOrderBook",
+            Self::FetchImpact => "/v1/fetchImpact",
             Self::FetchTrades => "/v1/fetchTrades",
             Self::FetchOhlcv => "/v1/fetchOHLCV",
         }
@@ -223,6 +230,7 @@ impl Operation {
             Self::FetchMarkets => "fetchMarkets",
             Self::FetchMarketStats => "fetchMarketStats",
             Self::FetchOrderBook => "fetchOrderBook",
+            Self::FetchImpact => "fetchImpact",
             Self::FetchTrades => "fetchTrades",
             Self::FetchOhlcv => "fetchOhlcv",
         }
@@ -240,7 +248,8 @@ const QUICK: &[u8] = b"quick";
 ///
 /// Each service module owns its part of the client (`impl Ferris` in
 /// `capabilities.rs`, `catalog.rs`, `market_stats.rs`, `trades.rs`,
-/// `liquidations.rs`, `candles.rs`, `order_book.rs`, `price_pair.rs`): a
+/// `liquidations.rs`, `candles.rs`, `order_book.rs`, `price_pair.rs`,
+/// `impact.rs`): a
 /// polled one makes its queries with [`Self::post_query`], or with
 /// [`Self::get_query`] for a route Ferris proxies, a streaming one
 /// keeps its feeds in its own hub of `feeds`, so a new service adds no
