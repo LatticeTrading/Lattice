@@ -9,18 +9,21 @@
 //!   from the mark outward. The lines have a scale of their own, so what
 //!   each comes to is over the plot, with what lies past the map's end. The pointer reads a step: its prices, what each
 //!   exchange has there and the largest wallets in it;
+//! - what a pinned move sets off, a line an exchange ([`chain`]), while one
+//!   is pinned: a press on the plot pins the move through the step under it;
 //! - its strip: what part of the open interest is on the map, an exchange
 //!   each in the color of its bars, or why it has none. The tooltip accounts
 //!   for every dollar followed.
 
 use std::rc::Rc;
 
-use nsh_core::prelude::*;
+use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    session::{self, Asset, MapSession, Part, Shown, Stands},
+    cascade::{Cascade, End},
+    session::{self, Asset, MapSession, Part, Pinned, Shown, Stands},
     settings::{LiquidationMapSettings, RANGE, VENUES},
-    tally::{Map, Mine, Place, Side, Stack},
+    tally::{Map, Mine, Pin, Place, Side, Stack},
 };
 use crate::{
     data::{ferris::Venue, portfolio::Direction},
@@ -40,8 +43,8 @@ use crate::{
             search_picker::Picker,
             strip_cell, table,
             xy_plot::{
-                Aim, Axis, Bars, Ends, Figure, Gaps, Hit, Layer, Line, Marker, Readout, Scale,
-                XyLook, XyPlot,
+                Aim, Axis, Bars, Ends, Figure, Gaps, Hit, HitPress, Layer, Line, Marker, Readout,
+                Scale, XyLook, XyPlot,
             },
         },
     },
@@ -60,12 +63,16 @@ const RUNNING_WIDTH: f32 = 1.5;
 /// The room over the plot for what each side is: two lines of small text.
 const HEAD: f32 = 28.0;
 const HEAD_LINE: f32 = 13.0;
+/// How much of a bar's color is left where a pinned move doesn't take it out.
+const LEFT: f32 = 0.3;
 /// The strip: a line an exchange, or all of them on one where the pane is
 /// wide enough for this much each.
 const STRIP_LINE: f32 = 28.0;
 const STRIP_CELL: f32 = 300.0;
 /// The square that says which bars are an exchange's.
 const SWATCH: f32 = 8.0;
+/// How far down it is beside the first of several lines of text.
+const SWATCH_DOWN: f32 = 4.0;
 /// What is said of the markets builders run on an exchange.
 const UNTRACKED: &str = "Builder markets aren't tracked";
 /// The longest a wallet's name is in the box beside the pointer.
@@ -86,8 +93,9 @@ fn side_name(direction: Direction) -> &'static str {
 
 const SIDES: [Direction; 2] = [Direction::Long, Direction::Short];
 
-/// What the plot draws of `map`, which is nothing while it has no bars.
-pub(super) fn figure(map: &Map) -> Figure {
+/// What the plot draws of `map`, which is nothing while it has no bars: with
+/// a move pinned, what that takes out filled and the rest faint.
+pub(super) fn figure(map: &Map, pinned: Option<&Pinned>) -> Figure {
     let mut figure = Figure {
         across: Axis {
             name: "",
@@ -121,17 +129,37 @@ pub(super) fn figure(map: &Map) -> Figure {
         let (near, far) = map.between(*place);
         mark * (1.0 + (near + far) / 2.0)
     };
-    let stacked = map.stacks.iter().map(|stack| {
-        let bar = |place: &Place| {
-            let step = &stack.side(place.direction).steps[place.step];
-            (middle(place), Some(step.value))
+    let mut stacked = Vec::new();
+    for stack in &map.stacks {
+        let bars = |held: &dyn Fn(&Place) -> f64, ink| Bars {
+            points: longs
+                .iter()
+                .chain(&shorts)
+                .map(|place| (middle(place), Some(held(place))))
+                .collect(),
+            ink,
         };
-        Bars {
-            points: longs.iter().chain(&shorts).map(bar).collect(),
-            ink: ink(stack.exchange),
-        }
-    });
-    figure.layers.push(Layer::Stack(stacked.collect()));
+        let all = |place: &Place| stack.side(place.direction).steps[place.step].value;
+        let ink = ink(stack.exchange);
+        let Some(pinned) = pinned else {
+            stacked.push(bars(&all, ink));
+            continue;
+        };
+        let direction = pinned.pin.direction;
+        let count = pinned.of(stack.exchange).map_or(0, |effect| effect.taken);
+        let taken = stack.side(direction).taken(count, stack.mark);
+        let out = |place: &Place| {
+            if place.direction == direction {
+                taken[place.step]
+            } else {
+                0.0
+            }
+        };
+        stacked.push(bars(&out, ink));
+        let stays = |place: &Place| (all(place) - out(place)).max(0.0);
+        stacked.push(bars(&stays, ink.opacity(LEFT)));
+    }
+    figure.layers.push(Layer::Stack(stacked));
 
     let tallest = longs
         .iter()
@@ -176,7 +204,75 @@ pub(super) fn figure(map: &Map) -> Figure {
             ink: theme::ACCENT,
         })
     }));
+    if let Some(Pinned { pin, .. }) = pinned {
+        let price = mark * (1.0 + pin.moved);
+        figure.markers.push(Marker {
+            x: price,
+            label: format!("Pinned {}", format::price_text(price)),
+            ink: theme::ACCENT,
+        });
+    }
     figure
+}
+
+/// What `made` says of a move of `moved` on an exchange, as a chain from who
+/// is forced out to where it ends: `To 48310.0 (-2%): $18.00M of longs forced
+/// out → selling reaches 48150.0 → $2.000M more → stops at 48140.0`.
+pub(super) fn chain(pin: Pin, made: &Cascade) -> String {
+    let price = format::price_text;
+    let (whom, does) = match pin.direction {
+        Direction::Long => ("longs", "selling"),
+        Direction::Short => ("shorts", "buying"),
+    };
+    let sign = if pin.moved > 0.0 { "+" } else { "" };
+    // To the thousandth of a percent: a step is a tenth of one at least.
+    let percent = format::quantity((pin.moved * 1e5).round() / 1e3);
+    let to = format!("To {} ({sign}{percent}%):", price(made.pin));
+    let Some((first, more)) = made.rounds.split_first() else {
+        return format!("{to} no followed {whom} forced out");
+    };
+    let mut said = vec![format!(
+        "{to} {} of {whom} forced out",
+        format::compact_usd(first.value)
+    )];
+    if !more.is_empty() {
+        if let Some(reached) = first.reached {
+            said.push(format!("{does} reaches {}", price(reached)));
+        }
+        let value = more.iter().map(|round| round.value).sum();
+        let rounds = match more.len() {
+            1 => String::new(),
+            count => format!(" in {count} rounds"),
+        };
+        said.push(format!("{} more{rounds}", format::compact_usd(value)));
+    }
+    let last = made.rounds.last().and_then(|round| round.reached);
+    said.push(match made.end {
+        End::Stops => format!("stops at {}", price(last.unwrap_or(made.pin))),
+        End::BookEnds(at) => format!("book ends at {}; further effect unknown", price(at)),
+        End::ShortOfPin(at) => format!("book ends at {}", price(at)),
+        End::Waiting => "reading the order book…".to_owned(),
+        End::NoBook => "no order book to fill it against".to_owned(),
+    });
+    said.join(" → ")
+}
+
+/// What a cascade rests on, for its tooltip.
+fn assumed(exchange: &str, made: &Cascade) -> String {
+    let mut said = vec![
+        "Worked out from the positions followed here and the order book as it is now.".to_owned(),
+        "Wallets that aren't followed are left out, so the total may be higher. No new orders \
+         arrive and each position is closed whole, so the price effect may be lower."
+            .to_owned(),
+    ];
+    if matches!(made.end, End::BookEnds(_) | End::ShortOfPin(_)) {
+        said.push(
+            "The book has no more levels to read: nothing is said of what lies past its end."
+                .to_owned(),
+        );
+    }
+    said.extend(Venue::of(exchange).liquidates.map(str::to_owned));
+    said.join("\n")
 }
 
 /// `name` cut to what the box has room for.
@@ -439,6 +535,22 @@ pub(super) fn map_view(session: &Rc<MapSession>, tab: &TabContext<LiquidationMap
             picking.set(false);
         }
     });
+    // Escape goes on after it, so what else it closes closes with it.
+    let holds = {
+        let pinned = session.pinned;
+        computed(move || is_shown.get() && pinned.with(Option::is_some))
+    };
+    let pins = session.clone();
+    effect(move || {
+        if holds.get() {
+            let passed = KeyOptions {
+                pass_through: true,
+                ..KeyOptions::default()
+            };
+            let pins = pins.clone();
+            on_key_with("escape", passed, move |_| pins.unpin());
+        }
+    });
     let clock = use_context::<Clock>();
     let trouble = {
         let session = session.clone();
@@ -457,6 +569,7 @@ pub(super) fn map_view(session: &Rc<MapSession>, tab: &TabContext<LiquidationMap
         )
         .child(warning(trouble).test_id(&format!("{ID}-warning")))
         .child(plot(session, tab))
+        .child(effects(session))
         .child(strip(session))
 }
 
@@ -539,8 +652,12 @@ fn picker(
 /// The plot, with what each side is over it.
 fn plot(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSettings>) -> View {
     let (saved, shown) = (tab.settings, session.shown);
-    let drawn = computed(move || shown.with(|shown| Shared::new(figure(&shown.0.map))));
+    let pinned = session.pinned;
+    let drawn = computed(move || {
+        shown.with(|shown| pinned.with(|pinned| Shared::new(figure(&shown.0.map, pinned.as_ref()))))
+    });
     let names = WalletNames::get();
+    let pins = session.clone();
     let trouble = {
         let session = session.clone();
         computed(move || (!session.has_census()).then(|| session.trouble()).flatten())
@@ -565,7 +682,18 @@ fn plot(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSettings>) -> V
                 })
                 .unwrap_or_default()
         }),
-        press: None,
+        press: Some(HitPress {
+            offered: Box::new(|_| true),
+            press: Box::new(move |hit| {
+                let pin = shown.with_untracked(|shown| {
+                    let map = &shown.0.map;
+                    Some(map.pin(map.at(hit.x)?))
+                });
+                if let Some(pin) = pin {
+                    pins.press(pin);
+                }
+            }),
+        }),
         zoom: false,
         edges: None,
     };
@@ -610,6 +738,66 @@ fn plot(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSettings>) -> V
         .flex_col()
         .child(XyPlot::new(drawn).view(look))
         .child(head)
+}
+
+/// What the pinned move sets off, a line an exchange, as many lines of text
+/// as it takes; hidden while nothing is pinned. Escape lets go of the pin.
+fn effects(session: &Rc<MapSession>) -> View {
+    let pinned = session.pinned;
+    let exchanges = computed(move || {
+        pinned.with(|pinned| {
+            let effects = pinned.iter().flat_map(|pinned| &pinned.effects);
+            effects.map(|(exchange, _)| *exchange).collect::<Vec<_>>()
+        })
+    });
+    view().w_full().flex_none().flex_col().child(each(
+        move || exchanges.get(),
+        |exchange: &&'static str| *exchange,
+        move |exchange, _| set_off(pinned, exchange.get_untracked()),
+    ))
+}
+
+/// The line of what the pinned move sets off on `exchange`.
+fn set_off(pinned: Memo<Option<Pinned>>, exchange: &'static str) -> View {
+    let of = move |said: &dyn Fn(Pin, &Cascade) -> String| {
+        pinned.with(|pinned| {
+            let made = pinned.as_ref();
+            let made = made.and_then(|pinned| Some((pinned.pin, pinned.of(exchange)?)));
+            made.map_or_else(String::new, |(pin, made)| said(pin, made))
+        })
+    };
+    let says = move || of(&chain);
+    view()
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .items_start()
+        .px(px(10.0))
+        .py(px(5.0))
+        .gap(px(10.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .bg(theme::SURFACE)
+        .text_size(px(11.0))
+        .text_color(theme::TEXT)
+        .role(AccessibilityRole::Text)
+        .label(move || format!("{}: {}", exchanges::display_name(exchange), says()))
+        .test_id(&format!("{ID}-effect-{exchange}"))
+        .tooltip(ui::hint(move || of(&|_, made| assumed(exchange, made))))
+        .child(
+            view()
+                .size(px(SWATCH))
+                .flex_none()
+                .mt(px(SWATCH_DOWN))
+                .bg(ink(exchange)),
+        )
+        .child(
+            text(says)
+                .flex_1()
+                .min_w(px(0.0))
+                .tabular_nums()
+                .line_height(LineHeight::Multiple(1.5)),
+        )
 }
 
 /// The strip under the plot: a cell an exchange, side by side where they
