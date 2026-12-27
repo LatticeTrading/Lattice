@@ -308,6 +308,7 @@ pub(crate) fn coin_select(
     };
     bar_select(
         "Coin",
+        1.0,
         shown,
         move || {
             let item = |(id, name): &(String, String)| SelectItem::new(id.clone(), name.clone());
@@ -326,10 +327,11 @@ pub(crate) fn coin_select(
 }
 
 /// One of the selects that share a widget's bar: what it `shown`s, which
-/// opens its list. It takes an even share of the room, and `name` names it
-/// for assistive tech.
+/// opens its list. The room is shared by their `share`s, as long as what
+/// each says is, and `name` names it for assistive tech.
 pub(crate) fn bar_select(
     name: &'static str,
+    share: f32,
     shown: impl Fn() -> String + 'static,
     items: impl Fn() -> Vec<SelectItem> + 'static,
     value: impl Fn() -> String + 'static,
@@ -363,6 +365,7 @@ pub(crate) fn bar_select(
         trigger,
     )
     .flex_1()
+    .flex_grow(share)
     .min_w(px(0.0))
     .h_full()
     .border_r_1()

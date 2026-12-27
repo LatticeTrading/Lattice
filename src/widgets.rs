@@ -56,6 +56,7 @@ mod market_screener;
 mod market_totals;
 mod open_interest;
 mod open_orders;
+mod options_chain;
 mod order_book;
 mod pnl_calendar;
 mod positions;
@@ -116,6 +117,7 @@ registry::registry! {
     market_totals::MarketTotals,
     open_interest::OpenInterest,
     open_orders::OpenOrders,
+    options_chain::OptionsChain,
     order_book::OrderBook,
     pnl_calendar::PnlCalendar,
     positions::Positions,
