@@ -43,9 +43,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle, MarketPicker, Shared,
+            Ground, LogoStyle, MarketPicker, Shared,
             access::{Voice, stacked, strip},
-            exchange_logo, market_name, tag_text,
+            exchange_logo, market_name, sends, tag_text,
         },
     },
 };
@@ -503,8 +503,28 @@ fn pair(
     )
 }
 
-/// `row`'s cell of `column`.
+/// `row`'s cell of `column`. A press on one
+/// that is no control sends the row's market to the link color.
 fn cell(
+    column: Column,
+    last: bool,
+    row: ReadSignal<Row>,
+    layout: Layout,
+    controls: &Controls,
+) -> View {
+    let cell = content(column, last, row, layout, controls);
+    if matches!(column, Column::Market | Column::Remove) {
+        return cell;
+    }
+    // A row keeps its market for as long as it shows.
+    let market = row.with_untracked(|row| row.market.clone());
+    sends(cell, Ground::Rows, &controls.tab, move || {
+        Some(market.clone())
+    })
+}
+
+/// What `row`'s cell of `column` holds.
+fn content(
     column: Column,
     last: bool,
     row: ReadSignal<Row>,

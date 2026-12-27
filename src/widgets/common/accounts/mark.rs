@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::frame::venue_name;
+use super::{frame::venue_name, settings::AccountSettings};
 use crate::{
     data::{Portfolio, portfolio::Account},
     theme, ui,
@@ -63,6 +63,18 @@ impl Mark {
             Some(mark) => format!("{}\n{own}", mark.key).into(),
             None => own.into(),
         }
+    }
+}
+
+/// The exchange a row of `saved`'s widget is on (tracked): its `owner`'s, or
+/// that of the one account watched, whose rows are not marked.
+pub(crate) fn venue_of<S: AccountSettings>(
+    owner: Option<&Rc<Mark>>,
+    saved: Memo<S>,
+) -> Option<String> {
+    match owner {
+        Some(owner) => Some(owner.venue.clone()),
+        None => saved.with(|saved| Some(saved.accounts().first()?.venue.clone())),
     }
 }
 

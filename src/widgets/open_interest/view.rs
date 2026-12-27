@@ -33,7 +33,7 @@ use crate::{
     exchanges, theme, ui,
     widgets::{
         TabContext,
-        common::{LogoStyle, MarketPicker, Shared, exchange_logo, tag_text},
+        common::{Ground, LogoStyle, MarketPicker, Shared, exchange_logo, sends, tag_text},
     },
 };
 
@@ -578,8 +578,28 @@ fn tone(column: Column, row: &Row, lead: bool) -> Tone {
     }
 }
 
-/// `row`'s cell of `column`; `lead` is [`Column::leads`].
+/// `row`'s cell of `column`; `lead` is [`Column::leads`]. A press on one
+/// that is no control sends the row's market to the link color.
 fn cell(column: Column, lead: bool, last: bool, row: ReadSignal<Row>, controls: &Controls) -> View {
+    let cell = content(column, lead, last, row, controls);
+    if matches!(column, Column::Market | Column::Remove) {
+        return cell;
+    }
+    // A row keeps its market for as long as it shows.
+    let market = row.with_untracked(|row| row.market.clone());
+    sends(cell, Ground::Rows, &controls.tab, move || {
+        Some(market.clone())
+    })
+}
+
+/// What `row`'s cell of `column` holds.
+fn content(
+    column: Column,
+    lead: bool,
+    last: bool,
+    row: ReadSignal<Row>,
+    controls: &Controls,
+) -> View {
     let cell = boxed(ROW_HEIGHT, last);
     // A row keeps its market for as long as it is shown.
     let (key, market, linked) =

@@ -38,8 +38,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
-            accounts::{Tone, account_frame, mark_view},
+            Ground,
+            accounts::{Tone, account_frame, mark_view, venue_of},
+            sends,
             table::fitted::{Columns, Fitted, breadth},
         },
     },
@@ -147,7 +148,7 @@ pub(super) fn history_view(
         .min_w(px(0.0))
         .flex_col()
         .child(summary(totals))
-        .child(table(rows, empty));
+        .child(table(session, tab, empty));
     account_frame(tab, &session.portfolio, reports.standing, "trades", whole)
 }
 
@@ -231,8 +232,13 @@ fn clock_prefs() -> impl Fn() -> ClockPrefs + Copy + 'static {
 }
 
 /// The table: the titles, then a row per trade; `empty` with none.
-fn table(rows: Signal<Shared<Vec<Row>>>, empty: View) -> View {
+fn table(
+    session: &TradeHistorySession,
+    tab: &TabContext<TradeHistorySettings>,
+    empty: View,
+) -> View {
     let prefs = clock_prefs();
+    let (rows, finder, tab) = (session.rows, session.finder.clone(), tab.clone());
     let columns = Columns {
         columns: &Column::ALL,
         shows: None,
@@ -240,7 +246,19 @@ fn table(rows: Signal<Shared<Vec<Row>>>, empty: View) -> View {
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| COLUMNS.to_owned()),
         title: Rc::new(title),
-        cell: Rc::new(move |column, row| cell(column, row, prefs)),
+        cell: Rc::new(move |column, row| {
+            let cell = cell(column, row, prefs);
+            if column != Column::Market {
+                return cell;
+            }
+            // A press on the market sends it to the link color.
+            let (finder, saved) = (finder.clone(), tab.settings);
+            sends(cell, Ground::Rows, &tab, move || {
+                row.with(|row| {
+                    finder.traded(&venue_of(row.owner.as_ref(), saved)?, &row.instrument)
+                })
+            })
+        }),
         breadth: |column, row| {
             Some(match column {
                 // The clock writes every time as wide, but for the day of

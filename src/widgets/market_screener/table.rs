@@ -49,7 +49,7 @@ use crate::{
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{LogoStyle, Shared, bound_exchange_logo},
+        common::{Ground, LogoStyle, Shared, bound_exchange_logo, sends},
     },
 };
 
@@ -342,11 +342,11 @@ pub(super) fn table_view(
         .flex_col()
         .child(header(screener.clone(), tab.clone(), layout, vertical));
     let lines = rows(
-        table,
         layout,
         list,
         vertical,
         screener.clone(),
+        tab.clone(),
         tips.clone(),
         remove,
     )
@@ -904,15 +904,15 @@ fn grip(
 /// The rows, virtualized. They scroll vertically only as `vertical` says
 /// (the wheel over them sets it); sideways, with the table.
 fn rows(
-    table: Memo<Shared<Table>>,
     layout: Columns,
     list: ElementRef,
     vertical: RowScroll,
     screener: Rc<Screener>,
+    tab: TabContext<ScreenerSettings>,
     tips: Tips,
     remove: Option<Rc<dyn Fn(WatchKey)>>,
 ) -> List {
-    let discovery = screener.discovery();
+    let (discovery, table) = (screener.discovery(), screener.table);
     let (saved, watched, search) = (screener.settings, screener.watched, screener.search);
     let empty = move || {
         let discovering = discovery.with(|state| state.is_loading());
@@ -940,7 +940,7 @@ fn rows(
     vertical
         .drive(nsh_core::element::list(
             move || table.with(|table| table.0.order.len()),
-            move |at: Position| row(table, layout, at, tips.clone(), remove.clone()),
+            move |at: Position| row(&screener, &tab, layout, at, tips.clone(), remove.clone()),
         ))
         .estimated_item_size(px(ROW_HEIGHT))
         .element_ref(&list)
@@ -962,38 +962,44 @@ fn rows(
 }
 
 /// One row: its cells, bound to the market at its position, made again
-/// when the columns shown change, then a watchlist's ×.
+/// when the columns shown change, then a watchlist's ×. A press on the cells
+/// sends the market to the link color.
 fn row(
-    table: Memo<Shared<Table>>,
+    screener: &Rc<Screener>,
+    tab: &TabContext<ScreenerSettings>,
     layout: Columns,
     at: Position,
     tips: Tips,
     remove: Option<Rc<dyn Fn(WatchKey)>>,
 ) -> View {
+    let table = screener.table;
+    let cells = view().h_full().flex_1().flex_row().child(dynamic(move || {
+        let visible = layout.visible.get();
+        let count = visible.len();
+        visible
+            .into_iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let last = index + 1 == count;
+                match column {
+                    Column::Exchange => exchange_cell(table, layout, at, last, &tips),
+                    _ if column.numeric() => {
+                        number_cell(table, layout, column, at, last, &tips).into_element()
+                    }
+                    _ => text_cell(table, layout, column, at, last, &tips).into_element(),
+                }
+            })
+            .collect::<Vec<_>>()
+    }));
+    let screener = screener.clone();
     view()
         .h(px(ROW_HEIGHT))
         .w_full()
         .flex_row()
         .border_b_1()
         .border_color(theme::BORDER)
-        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
-        .child(dynamic(move || {
-            let visible = layout.visible.get();
-            let count = visible.len();
-            visible
-                .into_iter()
-                .enumerate()
-                .map(|(index, column)| {
-                    let last = index + 1 == count;
-                    match column {
-                        Column::Exchange => exchange_cell(table, layout, at, last, &tips),
-                        _ if column.numeric() => {
-                            number_cell(table, layout, column, at, last, &tips).into_element()
-                        }
-                        _ => text_cell(table, layout, column, at, last, &tips).into_element(),
-                    }
-                })
-                .collect::<Vec<_>>()
+        .child(sends(cells, Ground::Rows, tab, move || {
+            screener.market(at.index())
         }))
         .children(remove.map(|remove| remove_cell(table, at, remove)))
 }

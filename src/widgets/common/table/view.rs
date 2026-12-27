@@ -14,11 +14,7 @@
 //! cell is one text sized by its column, typeset when its row changes and
 //! never measured.
 
-use std::{
-    borrow::Cow,
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -28,7 +24,7 @@ use crate::{
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{Shared, choice::Choice, request::Standing},
+        common::{Ground, Shared, choice::Choice, pressable, request::Standing},
     },
 };
 
@@ -369,59 +365,38 @@ where
         .flex_row()
         .border_b_1()
         .border_color(theme::BORDER)
-        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
         .children(shown);
     match &cells.press {
         Some(press) => pressed(row, cells.table, at, press.clone()),
-        None => row,
+        None => row.hover(|s| s.bg(theme::ACCENT.opacity(0.06))),
     }
 }
 
 /// `row` as the button `press` makes of it, while a press on the row at its
-/// place does something. While it does nothing the row takes no press and
-/// does not change under the pointer.
+/// place does something.
 fn pressed<L: Rows>(
     row: View,
     table: Signal<Shared<Table<L>>>,
     at: Position,
     press: Rc<RowPress<L::Row>>,
 ) -> View {
-    let offered = {
-        let press = press.clone();
-        computed(move || {
-            table.with(|table| {
-                table
-                    .0
-                    .row(at.index())
-                    .is_some_and(|listed| (press.offered)(listed.row))
-            })
-        })
-    };
-    // The table and the place a press went down on: another order, or a
-    // scroll, may show another row there by its release.
-    let aimed = Rc::new(RefCell::new(None::<(Shared<Table<L>>, usize)>));
-    let aim = aimed.clone();
-    row.role(move || {
-        if offered.get() {
-            AccessibilityRole::Button
-        } else {
-            AccessibilityRole::None
-        }
-    })
-    .disabled(move || !offered.get())
-    .active(|s| s.bg(theme::BORDER))
-    .disabled_style(|s| s.bg(theme::BACKGROUND))
-    .on_press_down(move |_: &PressEvent| {
-        *aim.borrow_mut() = Some((table.get_untracked(), at.index()));
-    })
-    .on_press(move || {
-        // An assistive technology presses without a pointer going down.
-        let aimed = aimed.borrow_mut().take();
-        let (table, at) = aimed.unwrap_or_else(|| (table.get_untracked(), at.index()));
-        if let Some(listed) = table.0.row(at) {
-            (press.press)(listed.row);
-        }
-    })
+    let offered = press.clone();
+    pressable(
+        row,
+        Ground::Rows,
+        // The table and the place: they name the row when another order
+        // shows another one there.
+        move || {
+            let shown = table.get();
+            let row = shown.0.row(at.index())?.row;
+            (offered.offered)(row).then_some((shown, at.index()))
+        },
+        move |(shown, at)| {
+            if let Some(listed) = shown.0.row(at) {
+                (press.press)(listed.row);
+            }
+        },
+    )
 }
 
 /// A row's cell as one text: binding it to another row only typesets it.

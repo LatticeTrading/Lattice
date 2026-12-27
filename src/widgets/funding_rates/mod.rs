@@ -23,6 +23,9 @@
 //! brings up to date, so what it polls follows them while no view shows
 //! it. The table edits the markets ([`view`]); the pane's gear opens the
 //! switches ([`panel`]).
+//!
+//! Linking: a press on a row's figures sends its market to the link color;
+//! the pair's own cell opens the picker.
 
 mod panel;
 pub(in crate::widgets) mod session;
