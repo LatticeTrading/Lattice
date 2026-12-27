@@ -12,9 +12,7 @@
 //!   prints: a print before the venue's newest candle changes nothing, and
 //!   once the venue sends a later candle the ones before it are the
 //!   venue's again.
-//! - Prints go in buckets one timeframe long, counted from the venue's
-//!   newest candle (so they are on the venue's grid, whatever day a week
-//!   starts on there).
+//! - Prints go in the bar their time is in ([`Timeframe::opens`]).
 //! - The forming candle keeps the venue's open and volume; its high and low
 //!   reach the prints', and its close is the latest print's.
 //! - A bucket after it, which the venue has not opened yet, is a candle of
@@ -24,21 +22,9 @@
 //!   ([`SILENT_FOR_MS`] after the last print), the venue's close is the
 //!   newer one and shows, until the next print.
 //!
-//! - A liquidation is placed like any other print ([`print_price`]). The
-//!   venues that mark theirs print them at what they traded at, and their
-//!   own candles count them: checked on Extended's WIF-USD, 2026-12-04
-//!   23:09 UTC, where the 1m candle's low was the liquidation's price and
-//!   its volume the sum of every print of the minute, the two marked
-//!   `LIQUIDATION` included (2,702 = 2 × 851 + 2 × 500: Extended prints a
-//!   liquidation's fill twice, once marked and once as a plain trade at
-//!   the same price). Leaving them out, as this did until the marker
-//!   existed (nothing was ever marked, so the branch never ran), would
-//!   have kept a candle the venue has not opened yet at half its volume.
-//! - A deleverage is not placed: it settles a position against a
-//!   bankrupt one, off the book, and what its venue's candles do with it
-//!   is not checked (none was found to check; Lighter's come with no
-//!   price at all). The venue's candle has what traded if it did.
-//! - A print without a price is never placed.
+//! - A liquidation is placed like any other print, a deleverage and a print
+//!   without a price never ([`Trade::candle_price`]). The venue's candle has
+//!   what traded if it did.
 //!
 //! The trade feed keeps only its newest prints, so they are taken in as
 //! they arrive (in the feeds' callbacks), whether or not the chart shows.
@@ -58,9 +44,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{ChartSettings, badges, settings::Interval};
 use crate::{
-    data::ferris::{
-        Candle, CandleFeed, Ferris, Forced, MarketSelection, Timeframe, Trade, TradeFeed,
-    },
+    data::ferris::{Candle, CandleFeed, Ferris, MarketSelection, Timeframe, TradeFeed},
     ui,
     widgets::TabContext,
 };
@@ -73,16 +57,6 @@ const SILENT_FOR_MS: f64 = 2_000.0;
 const AHEAD: f64 = 60.0;
 /// The candles kept that the venue has not sent, at most.
 const MAX_BUILT: usize = 1_000;
-
-/// What `trade` is placed at, when it is placed: its price, unless it is a
-/// deleverage (settled off the book) or has none. A liquidation is a print
-/// like another: its venue's candles count it (see the module's notes).
-pub(super) fn print_price(trade: &Trade) -> Option<f64> {
-    match trade.forced {
-        Some(Forced::Deleverage) => None,
-        Some(Forced::Liquidation) | None => trade.price,
-    }
-}
 
 /// One bucket's prints.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,8 +76,8 @@ struct Built {
 /// The candles a market's prints make from the venue's newest candle on.
 #[derive(Debug)]
 pub(super) struct Forming {
-    /// A candle's length, in seconds.
-    step: f64,
+    /// A candle's length.
+    timeframe: Timeframe,
     /// The venue's newest candle, as last told.
     newest: Option<Candle>,
     /// When it last changed and when the last print was placed (Unix ms).
@@ -114,9 +88,9 @@ pub(super) struct Forming {
 }
 
 impl Forming {
-    pub fn new(step: f64) -> Self {
+    pub fn new(timeframe: Timeframe) -> Self {
         Self {
-            step,
+            timeframe,
             newest: None,
             feed_at: 0.0,
             print_at: 0.0,
@@ -124,8 +98,8 @@ impl Forming {
         }
     }
 
-    /// Whether prints can be placed: the venue has sent a candle to count
-    /// their buckets from.
+    /// Whether prints can be placed: the venue has sent a candle for them to
+    /// follow.
     pub fn anchored(&self) -> bool {
         self.newest.is_some()
     }
@@ -158,7 +132,7 @@ impl Forming {
             return;
         }
         self.print_at = now;
-        let time = newest.time + ((at - newest.time) / self.step).floor() * self.step;
+        let time = self.timeframe.opens(at);
         let index = self.built.partition_point(|built| built.time < time);
         match self.built.get_mut(index) {
             Some(built) if built.time == time => {
@@ -260,7 +234,7 @@ impl FastBars {
             Self {
                 candles: ferris.candles(market, timeframe, heard(on_change.clone())),
                 trades: ferris.trades(market, heard(on_change)),
-                forming: RefCell::new(Forming::new(timeframe.seconds())),
+                forming: RefCell::new(Forming::new(timeframe)),
                 taken: Cell::new(None),
                 bars: RefCell::new(Vec::new()),
                 venue: Cell::new(0),
@@ -296,7 +270,7 @@ impl FastBars {
             fresh
                 .map(|row| {
                     let trade = &row.trade;
-                    if let Some(price) = print_price(trade) {
+                    if let Some(price) = trade.candle_price() {
                         forming.print(trade.timestamp / 1_000.0, price, trade.amount, now);
                     }
                     row.sequence

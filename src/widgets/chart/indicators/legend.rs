@@ -4,10 +4,10 @@
 //! left corner ([`pane_legends`]).
 //!
 //! A row says what the indicator is (`EMA 20`: its kind and its inputs)
-//! and, in its color, the value of each of its lines at the bar under the
-//! pointer, or at the newest bar while the pointer is off the plot (a
-//! trend's line in the color of the side of the bars it is on there, what
-//! traded in a bar in the color of its rise or fall). After them, faintly,
+//! and the value of each of its lines, in the line's color, at the bar under
+//! the pointer, or at the newest bar while the pointer is off the plot (a
+//! trend's line in the color of the side of the bars it is on there, a
+//! column in its own). After them, faintly,
 //! is what it says about its lines ([`Note`]: why it shows nothing, as
 //! Volume on a tick chart or of a market whose venue sends none, or the
 //! time they start from) or, while the pick of its anchor is armed
@@ -24,7 +24,9 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{Indicator, Note, Opened, Pick, Placement, change, icon, panel, placed, said};
+use super::{
+    Hue, Indicator, Note, Opened, Pick, Placement, Said, change, icon, panel, placed, said,
+};
 use crate::{
     shell::clock::{self, Clock},
     theme, ui,
@@ -43,6 +45,9 @@ const CONTROL: f32 = 16.0;
 const ICON: f32 = 12.0;
 /// How opaque the ground under a pane's row is.
 const GROUND: f32 = 0.8;
+/// How far two values of a row in different colors are apart: two of its
+/// characters, as two in one color are.
+const BETWEEN: f32 = 13.0;
 /// What a row says while the pick of its indicator's anchor is armed.
 const PICKING: &str = "Click a bar to anchor it";
 
@@ -281,25 +286,20 @@ fn row(
                 }),
         )
         .child(
-            text(move || values.with(|said| said.text.clone()))
+            view()
                 .flex_none()
-                .number_of_lines(1)
-                .text_color(move || match values.with(|said| said.rising) {
-                    Some(true) => theme::BID.get(),
-                    Some(false) => theme::ASK.get(),
-                    None => {
-                        let color = shown.with(|shown| {
-                            let colored = shown.as_ref().filter(|shown| shown.kind().colored());
-                            colored.map(Indicator::color)
-                        });
-                        color.map_or_else(|| theme::TEXT_MUTED.get(), |color| color.role().get())
-                    }
-                })
+                .flex_row()
+                .gap(px(BETWEEN))
                 .style_when(
-                    move || values.with(|said| said.text.is_empty()),
+                    move || values.with(|said| said.0.is_empty()),
                     |s| s.hidden(),
                 )
-                .test_id(&format!("chart-indicator-{at}-values")),
+                .test_id(&format!("chart-indicator-{at}-values"))
+                .child(each(
+                    move || (0..values.with(|said| said.0.len())).collect::<Vec<_>>(),
+                    |run: &usize| *run,
+                    move |run, _| value(values, run.get_untracked()),
+                )),
         )
         .child(
             // It gives way to the controls after it in a narrow pane.
@@ -328,6 +328,19 @@ fn row(
                 .child(removes),
         )
         .child(settings)
+}
+
+/// The run `run` of the values a row says (`said`), in its color.
+fn value(said: Memo<Said>, run: usize) -> Text {
+    let of = move || said.with(|said| said.0.get(run).cloned());
+    text(move || of().map_or_else(String::new, |(text, _)| text))
+        .number_of_lines(1)
+        .text_color(move || match of() {
+            Some((_, Hue::Rises(true))) => theme::BID.get(),
+            Some((_, Hue::Rises(false))) => theme::ASK.get(),
+            Some((_, Hue::Of(color))) => color.role().get(),
+            Some((_, Hue::Muted)) | None => theme::TEXT_MUTED.get(),
+        })
 }
 
 /// A control of a row: the icon `markup` gives, named `name`, which shows

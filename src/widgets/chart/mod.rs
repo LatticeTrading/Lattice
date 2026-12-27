@@ -8,7 +8,7 @@
 //! Data (the widget's session, [`ChartSession`] in [`session`]):
 //!
 //! - It holds one lease on what its settings chart: the market's shared
-//!   candle feed for the timeframe
+//!   candle feed for the timeframe, whether its exchange has such bars or not
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles)), or for a
 //!   tick chart its shared trade feed
 //!   ([`Ferris::trades`](crate::data::ferris::Ferris::trades)), whose
@@ -44,8 +44,9 @@
 //!
 //! The timeframe ([`timeframe`]): the plot's header says the market and
 //! its exchange, and the first badge floating beside it ([`badges`]) says
-//! the interval charted and opens the menu of them, so it is changed
-//! without the settings panel.
+//! the interval charted and opens the menu of them, a line a unit, with a
+//! field for one of the user's own, so it is changed without the settings
+//! panel.
 //!
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
 //! says `INDICATORS`, opens the menu of them: overlays, oscillators, and
@@ -68,6 +69,14 @@
 //! candles, as far back as the plot shows. Volume is not on a chart until it is added, and says so in its row
 //! where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
+//!
+//! Key levels and sessions ([`key_levels`]): off until the settings turn
+//! them on. The last UTC day's, week's and month's highs and lows and the
+//! current ones' opens, from the market's daily candles, as labeled lines
+//! from where the current period began; and on bars of an hour or less a
+//! faint line down the plot at each UTC midnight and at the opens of Tokyo,
+//! London and New York ([`sessions`]). Both are plain data the plot's marks
+//! layer paints ([`marks`]), which knows nothing of what they are.
 //!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says
 //! `FAST MODE`, turns it on and off. On, a candle chart leases its
@@ -103,8 +112,11 @@ mod drawings;
 mod fast;
 mod histories;
 mod indicators;
+mod key_levels;
+mod marks;
 mod panel;
 mod session;
+mod sessions;
 mod settings;
 mod style;
 #[cfg(test)]

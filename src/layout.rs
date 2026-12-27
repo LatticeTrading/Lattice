@@ -291,7 +291,13 @@ pub(crate) fn import_code(code: &str) -> Result<StoredWorkspace, String> {
 
 /// Adds a pane holding one `kind` widget to the active page.
 pub(crate) fn spawn(workspace: &mut StoredWorkspace, kind: WidgetKind) {
-    active_grid_mut(workspace).spawn(kind);
+    spawn_with(workspace, WidgetSettings::new(kind));
+}
+
+/// Adds a pane holding one widget with `settings` (of their kind) to the
+/// active page.
+pub(crate) fn spawn_with(workspace: &mut StoredWorkspace, settings: WidgetSettings) {
+    active_grid_mut(workspace).spawn_with(settings);
 }
 
 /// Whether the active page has the pane `pane_id`.

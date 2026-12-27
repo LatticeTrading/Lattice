@@ -26,6 +26,9 @@
 //! with it) are saved in its tab record; the session keeps a copy the host
 //! brings up to date. The view edits them ([`view`]): the widget has no
 //! settings panel, as the old one had none.
+//!
+//! Linking: a press on a row's figures sends its market to the link color;
+//! the market's own cell opens the picker.
 
 mod session;
 mod settings;

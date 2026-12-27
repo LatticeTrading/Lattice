@@ -44,7 +44,8 @@
 //! with no account the widget asks for one itself ([`view`]).
 //!
 //! Linking: a market sent to the widget's link color ([`crate::link`]) is
-//! its linked market, whose positions show first and marked.
+//! its linked market, whose positions show first and marked. A press on a
+//! position's market sends it to the color.
 //!
 //! It knows no exchange: what it shows is the portfolio's
 //! ([`crate::data::portfolio`]), and what every account widget shares is
@@ -66,7 +67,11 @@ use self::{session::RiskSession, settings::RiskMonitorSettings};
 use crate::{
     data::{DataServices, SessionScope},
     notify::Notifications,
-    widgets::{Category, Linking, TabContext, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Risk Monitor, as the registry lists it.
@@ -95,6 +100,7 @@ impl Widget for RiskMonitor {
             services.portfolio.clone(),
             services.prices.clone(),
             Notifications::try_get(),
+            services.markets.finder(),
             settings,
         )
     }
@@ -113,4 +119,7 @@ impl Widget for RiskMonitor {
         with_link: RiskMonitorSettings::with_link,
         with_market: Some(RiskMonitorSettings::with_linked_market),
     });
+
+    const WITH_ACCOUNT: Option<WithAccount<RiskMonitorSettings>> =
+        Some(RiskMonitorSettings::with_account);
 }

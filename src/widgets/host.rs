@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{WidgetKind, WidgetSettings};
 use crate::{
-    data::{DataServices, SessionScope, WidgetView, ferris::MarketSelection},
+    data::{DataServices, SessionScope, WidgetView, ferris::MarketSelection, portfolio::Account},
     link::LinkColor,
 };
 
@@ -64,6 +64,11 @@ pub(crate) trait Widget: 'static {
     /// header then has a link button. The default is none: the widget
     /// cannot be linked.
     const LINKING: Option<Linking<Self::Settings>> = None;
+
+    /// Its settings showing one account, for a widget that shows accounts:
+    /// the wallet card's `Open in…` then lists it, and adds a pane of it
+    /// with that account. The default is none: it shows no account.
+    const WITH_ACCOUNT: Option<WithAccount<Self::Settings>> = None;
 }
 
 /// A linkable widget's settings: the color they link it to, and what a
@@ -78,6 +83,9 @@ pub(crate) struct Linking<S> {
     /// a widget that sends markets and takes none.
     pub with_market: Option<fn(S, MarketSelection) -> S>,
 }
+
+/// A widget's settings showing one account ([`Widget::WITH_ACCOUNT`]).
+pub(crate) type WithAccount<S> = fn(S, Account) -> S;
 
 /// The picker's groups of widgets, in the order its strip shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +198,23 @@ impl<S: KindSettings> Clone for TabContext<S> {
 impl<S: KindSettings> TabContext<S> {
     /// The context of `tab`, whose kind's settings are `S`, linked as
     /// `linking` says.
+    /// A tab of a test's own, whose settings are `settings`: shown, with no
+    /// color.
+    #[cfg(test)]
+    pub fn holding(settings: Signal<S>) -> Self {
+        Self {
+            settings: computed(move || settings.get()),
+            shown: computed(|| true),
+            save: Rc::new(move |next: &S| settings.set(next.clone())),
+            link: computed(|| None),
+            send: Rc::new(|_: &MarketSelection| {}),
+            panel: SettingsPanel {
+                open: signal(false),
+                anchor: element_ref(),
+            },
+        }
+    }
+
     fn new(tab: TabHandle, linking: Option<Linking<S>>) -> Self {
         let TabHandle {
             read,
@@ -226,14 +251,12 @@ impl<S: KindSettings> TabContext<S> {
 
     /// The color the widget is linked to, if any (tracked): with none, a
     /// press sends nothing, so what would send a market is no button.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no list sends a market yet"))]
     pub fn link_color(&self) -> Option<LinkColor> {
         self.link.get()
     }
 
     /// Shows `market` on every other widget linked to this one's color, on
     /// every page; does nothing while it is linked to none.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no list sends a market yet"))]
     pub fn link_market(&self, market: &MarketSelection) {
         (self.send)(market);
     }

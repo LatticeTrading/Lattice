@@ -25,6 +25,7 @@ use super::settings::PositionsSettings;
 use crate::{
     data::{
         Portfolio, Prices, SessionScope, Trading,
+        markets::Finder,
         net::TaskSet,
         portfolio::{Account, Direction, MarginAccount, Position},
         prices::{PriceFeed, PriceKind},
@@ -34,7 +35,7 @@ use crate::{
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
-        accounts::{AccountSettings, Mark, NONE, Reports, Tone, follow_all, shown},
+        accounts::{AccountSettings, Mark, Reports, Tone, follow_all, made, shown},
         orders::{placed_line, typed},
     },
 };
@@ -88,15 +89,6 @@ pub(super) struct Row {
 
 impl Row {
     fn of(position: &Position, owner: Option<Rc<Mark>>, key: Rc<str>, desk: Option<Desk>) -> Self {
-        let pnl = match (position.unrealized_pnl, position.return_on_equity) {
-            (Some(pnl), Some(return_on_equity)) => format!(
-                "{} ({})",
-                format::signed_usd(pnl),
-                format::signed_percent(return_on_equity)
-            ),
-            (Some(pnl), None) => format::signed_usd(pnl),
-            (None, _) => NONE.to_owned(),
-        };
         let close = desk.map(|desk| Close {
             venue: desk.venue.to_owned(),
             size: position.size,
@@ -131,7 +123,7 @@ impl Row {
             value: shown(position.value, format::usd),
             entry: shown(position.entry_price, format::price_text),
             mark: shown(position.mark_price, format::price_text),
-            pnl,
+            pnl: made(position),
             tone: position.unrealized_pnl.map(Tone::of),
             liquidation: shown(position.liquidation_price, format::price_text),
             margin: shown(position.margin_used, format::usd),
@@ -453,6 +445,8 @@ pub(super) enum Take {
 pub(crate) struct PositionsSession {
     /// The exchanges that report accounts, which its account's rows list.
     pub(super) portfolio: Portfolio,
+    /// Finds the market of a row, to send it to the link color.
+    pub(super) finder: Finder,
     /// What closes a position: orders for the connected wallet's account.
     trading: Trading,
     /// The margin report of each account the settings name, and where
@@ -487,6 +481,7 @@ impl PositionsSession {
         portfolio: Portfolio,
         prices: Prices,
         trading: Trading,
+        finder: Finder,
         settings: Signal<PositionsSettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -674,6 +669,7 @@ impl PositionsSession {
 
         Self {
             portfolio,
+            finder,
             trading,
             reports,
             rows,

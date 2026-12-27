@@ -22,6 +22,7 @@ use super::{
     fast::FastBars,
     histories::Histories,
     indicators::{self, Computed, Over},
+    key_levels::KeyLevels,
     settings::Interval,
     style::{Redrawn, Style},
 };
@@ -54,6 +55,7 @@ pub(super) enum Status {
     LiveOnly,
     LiveMeanwhile,
     CatchingUp,
+    Building,
     LastRun,
     LastRunOnly,
     LastRunUnavailable,
@@ -77,6 +79,12 @@ impl Status {
         }
     }
 
+    /// Its bars are made of the trades since it began: it says so for as long
+    /// as it shows them, for there is no history to come.
+    pub fn building(self) -> bool {
+        self == Self::Building
+    }
+
     /// What it says (the old chart's messages), nothing while all is well.
     pub fn text(self) -> &'static str {
         match self {
@@ -88,8 +96,9 @@ impl Status {
             Self::LiveOnly => "Showing live candles; historical candles unavailable",
             Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
             Self::CatchingUp => "Loading the candles missed while disconnected...",
-            // The view says these where they cannot be missed ([`Self::not_live`]).
-            Self::LastRun | Self::LastRunOnly | Self::LastRunUnavailable => "",
+            // The view says these in a place of their own ([`Self::not_live`],
+            // [`Self::building`]).
+            Self::LastRun | Self::LastRunOnly | Self::LastRunUnavailable | Self::Building => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -280,6 +289,13 @@ impl Source {
                 _ => Status::Ready,
             };
         };
+        if feed.of_trades() {
+            return match empty {
+                true if feed.failed() => Status::Unavailable,
+                true => Status::WaitingForTicks,
+                false => Status::Building,
+            };
+        }
         if !empty {
             // Its stream refused and its history failed, as for an exchange
             // Ferris no longer serves.
@@ -324,6 +340,8 @@ pub(crate) struct ChartSession {
     /// with the scene, when a bar or an indicator changed since.
     pub(super) indicators: Signal<Shared<Computed>>,
     pub(super) status: Signal<Status>,
+    /// The market's last periods' levels, while the settings mark them.
+    pub(super) key_levels: Rc<KeyLevels>,
     /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
@@ -362,6 +380,7 @@ impl ChartSession {
             })
         };
 
+        let key_levels = KeyLevels::new(ferris.clone(), settings, plot.marker());
         // The feed follows the market and interval the settings chart, and
         // whether its newest candle is made from trades: fast mode is a
         // candle chart's, a tick chart being its market's trades already.
@@ -426,9 +445,11 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
+            let key_levels = key_levels.clone();
             scope.while_visible(move || {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
+                let key_levels = key_levels.clone();
                 let drawn = plot.clone();
                 let histories = histories.clone();
                 histories.show(true);
@@ -503,6 +524,7 @@ impl ChartSession {
                         feed.want_older((slots.ceil().max(0.0) as usize).max(wants));
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
+                    let newest = source.with_bars(|bars| bars.last().map(|bar| bar.time));
                     batch(|| {
                         plot.show(held, next);
                         if let Some(computed) = computed {
@@ -510,6 +532,7 @@ impl ChartSession {
                         }
                         status.try_set(said);
                         loading_older.try_set(older);
+                        key_levels.follow(newest);
                     });
                 });
             });
@@ -519,6 +542,7 @@ impl ChartSession {
             plot,
             indicators,
             status,
+            key_levels,
             loading_older,
             source,
         }

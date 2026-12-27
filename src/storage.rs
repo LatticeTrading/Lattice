@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
 use nsh_core::storage::Storage;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::layout::Grid;
 
@@ -84,6 +84,24 @@ pub(crate) struct StoredSettings {
     pub notifications: StoredNotifications,
     /// How the app updates itself.
     pub updates: StoredUpdates,
+    /// The bar lengths the user added to the charts' (`45m`), read as none
+    /// where they are not a list of names
+    /// (`crate::widgets::common::intervals`).
+    #[serde(
+        deserialize_with = "names_or_none",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub custom_intervals: Vec<String>,
+}
+
+/// The texts of a list, and none of anything else: a member of the wrong type
+/// would reset every other setting with it.
+fn names_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let saved = serde_json::Value::deserialize(deserializer)?;
+    let names = saved.as_array().into_iter().flatten();
+    Ok(names
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect())
 }
 
 /// The updates' saved choices (`crate::updates`), each absent until the
@@ -169,6 +187,24 @@ pub(crate) fn save_address_groups(groups: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+const WALLET_NAMES_KEY: &str = "lattice.wallet-names.v1";
+
+/// The saved wallet names as they were written, which their store reads
+/// leniently (`crate::widgets::common::accounts`); `None` when none are
+/// saved or what is saved is not JSON.
+pub(crate) fn load_wallet_names() -> Option<serde_json::Value> {
+    let contents = Storage::get_item(WALLET_NAMES_KEY)?;
+    serde_json::from_str(&contents)
+        .map_err(|error| log::warn!("Lattice: ignoring malformed wallet names: {error}"))
+        .ok()
+}
+
+pub(crate) fn save_wallet_names(names: &impl Serialize) -> Result<()> {
+    let contents = serde_json::to_string(names).context("serializing wallet names")?;
+    Storage::set_item(WALLET_NAMES_KEY, contents).context("saving wallet names")?;
+    Ok(())
+}
+
 const MARKET_RANKS_KEY: &str = "lattice.market-ranks.v1";
 
 /// The volumes markets were last ranked by, by exchange and catalog id
@@ -225,6 +261,25 @@ pub(crate) fn save_trading_keys(venue: &str, keys: Option<&serde_json::Value>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_custom_intervals_reset_nothing_else() {
+        let read = |intervals: serde_json::Value| -> StoredSettings {
+            let saved = serde_json::json!({ "theme": "dusk", "custom_intervals": intervals });
+            serde_json::from_value(saved).expect("the settings still read")
+        };
+        for damaged in [serde_json::json!("45m"), serde_json::json!({ "45m": 1 })] {
+            let settings = read(damaged);
+            assert_eq!(settings.theme.as_deref(), Some("dusk"));
+            assert!(settings.custom_intervals.is_empty());
+        }
+        assert_eq!(
+            read(serde_json::json!(["45m", 7, "10s"])).custom_intervals,
+            ["45m", "10s"]
+        );
+        let untouched = serde_json::to_value(StoredSettings::default()).expect("settings");
+        assert_eq!(untouched.get("custom_intervals"), None);
+    }
 
     #[test]
     fn workspace_round_trips_layout_and_repairs_ids() {

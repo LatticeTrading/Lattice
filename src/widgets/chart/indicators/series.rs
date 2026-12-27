@@ -201,19 +201,21 @@ impl Columns {
         all.map(move |values| (values.name(), self.merged(values, bars.clone())))
     }
 
-    /// Whether the column `value` of `bucket` is in the rising bars' color
-    /// or the falling ones'; none for one of no side.
-    pub fn rises(&self, value: f64, bucket: &Candle) -> Option<bool> {
+    /// Whether a column of `bucket`, which has `value`, is in the rising
+    /// bars' color or the falling ones'; none for no value with no side,
+    /// and for one of no side.
+    pub fn rises(&self, value: Option<f64>, bucket: &Candle) -> Option<bool> {
         match self.paint {
             Paint::Bar => Some(bucket.close >= bucket.open),
-            Paint::Side => Some(value >= 0.0),
+            // Nothing on the side under nothing is still of that side.
+            Paint::Side => value.map(f64::is_sign_positive),
             Paint::Muted => None,
         }
     }
 
-    /// Whether it has two a bar, one on each side of nothing.
-    pub fn is_opposed(&self) -> bool {
-        self.against.is_some()
+    /// Whether they are of no side.
+    pub fn is_muted(&self) -> bool {
+        self.paint == Paint::Muted
     }
 }
 

@@ -115,7 +115,7 @@ fn timeframe_name<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match timeframe {
-        Some(timeframe) => serializer.serialize_str(timeframe.as_str()),
+        Some(timeframe) => serializer.collect_str(timeframe),
         None => serializer.serialize_none(),
     }
 }
@@ -137,6 +137,7 @@ impl From<Value> for CorrelationSettings {
             .get("timeframe")
             .and_then(Value::as_str)
             .and_then(Timeframe::parse)
+            .filter(|timeframe| Timeframe::ALL.contains(timeframe))
             .unwrap_or(DEFAULT_TIMEFRAME);
         let bars = members
             .get("bars")

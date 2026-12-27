@@ -81,6 +81,7 @@ mod comeback;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
+pub mod funding_history;
 pub mod liquidations;
 mod market;
 pub mod market_history;
@@ -99,7 +100,7 @@ use nsh_core::{time::unix_ms, websocket::WebSocketTransport};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use candles::{Candle, CandleFeed, Timeframe};
+pub use candles::{Candle, CandleFeed, Timeframe, Unit};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
     Features, HistoryOffer, LiquidationSource, Product, Requirement, UpdateMode,

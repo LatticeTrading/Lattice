@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{
     panel,
     risk::{Band, Health, REARM, Thresholds, Tracker, distance, health},
-    session::{self, Part, board_of, holds, notice},
+    session::{self, Part, board_of, notice},
     settings::{
         DEFAULT_DANGER, DEFAULT_WARN, LEVELS, MAX_LEVEL, MIN_LEVEL, RiskMonitorSettings,
         level_label,
@@ -21,6 +21,7 @@ use crate::{
     data::{
         Portfolio,
         ferris::{MarketSelection, MarketType},
+        markets::holds,
         portfolio::{Account, Direction, Leverage, MarginAccount, MarginMode, Position},
     },
     layout,

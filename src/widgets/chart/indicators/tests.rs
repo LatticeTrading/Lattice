@@ -8,8 +8,8 @@ use nsh_core::prelude::*;
 use serde_json::json;
 
 use super::{
-    Computed, Group, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, beside,
-    layer, paint, said, scales, tags,
+    Computed, Group, Hue, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, Said,
+    beside, layer, paint, said, scales, tags,
 };
 use crate::{
     data::ferris::{Candle, History, HistoryInterval, HistoryPoint, Metric, Past},
@@ -102,6 +102,22 @@ fn hourly(bars: &[Candle]) -> Over<'_> {
     Over {
         step: Some(HOUR),
         ..minutes(bars)
+    }
+}
+
+impl Said {
+    /// All it says.
+    pub(crate) fn text(&self) -> String {
+        let texts: Vec<&str> = self.0.iter().map(|(text, _)| text.as_str()).collect();
+        texts.join("  ")
+    }
+
+    /// The side its first value is on, where it is in a bar's color.
+    pub(crate) fn rising(&self) -> Option<bool> {
+        match self.0.first()?.1 {
+            Hue::Rises(rising) => Some(rising),
+            Hue::Of(_) | Hue::Muted => None,
+        }
     }
 }
 
@@ -944,10 +960,32 @@ fn columns_stand_on_nothing_either_way() {
     assert_eq!(layer::levels(&scene, &computed), [nothing.round() + 0.5]);
     // Its row names what is not the kind's own line, at the newest bar.
     let row = said(&computed, 0, &macd, &scene, None).unwrap();
-    assert_eq!(row.text, "0.213  Signal 0.140  Hist 0.0730");
-    assert_eq!(row.rising, None);
+    // Each value is in its line's color, or its column's.
+    let hues = [
+        ("0.213", Hue::Of(LinkColor::Yellow)),
+        ("Signal 0.140", Hue::Of(LinkColor::Blue)),
+        ("Hist 0.0730", Hue::Rises(true)),
+    ];
+    assert_eq!(row.0, hues.map(|(text, hue)| (text.to_owned(), hue)));
     let row = said(&computed, 0, &macd, &scene, Some(45.0)).unwrap();
-    assert_eq!(row.text, "-0.986  Signal --  Hist --");
+    assert_eq!(row.text(), "-0.986  Signal --  Hist --");
+    let adx = made(Kind::Adx, &[3.0]);
+    let computed = charted(std::slice::from_ref(&adx), &bars);
+    let row = said(&computed, 0, &adx, &shown(&bars, &computed), None).unwrap();
+    let hues: Vec<Hue> = row.0.iter().map(|(_, hue)| *hue).collect();
+    assert_eq!(
+        hues,
+        [
+            Hue::Of(LinkColor::Yellow),
+            Hue::Rises(true),
+            Hue::Rises(false)
+        ]
+    );
+    // Lines of one color are one text, as they were.
+    let bands = made(Kind::Bands, &[4.0]);
+    let computed = charted(std::slice::from_ref(&bands), &bars);
+    let row = said(&computed, 0, &bands, &shown(&bars, &computed), None).unwrap();
+    assert_eq!(row.0.len(), 1);
 }
 
 #[test]
@@ -1184,8 +1222,8 @@ fn funding_holds_until_the_next_and_is_averaged_over_long_bars() {
     let line = &over(&funding, &flat(3, DAY), DAY, &outside).lines[0];
     assert_eq!(said_at(line, 3), ["15", "30", "40"]);
     // Its row says that it is a year's.
-    let row = funding.values(&over(&funding, &flat(3, DAY), DAY, &outside), 0, 0..1);
-    assert_eq!(row, "1Y 15.00%");
+    let row = funding.values(&over(&funding, &flat(3, DAY), DAY, &outside), 0, 0..1, None);
+    assert_eq!(row.text(), "1Y 15.00%");
 }
 
 #[test]
@@ -1211,10 +1249,13 @@ fn open_interest_has_a_level_and_a_change_in_either_unit() {
         })
     );
     // How far it moved over the bar, and over a bucket of two.
-    assert_eq!(level.values(&output, 1, 1..2), "110.00  +10.00%");
-    assert_eq!(level.values(&output, 2, 1..3), "99.00  -1.00%");
-    assert_eq!(level.values(&output, 0, 0..1), "100.00  --");
-    assert_eq!(level.values(&output, 4, 4..5), "--");
+    assert_eq!(
+        level.values(&output, 1, 1..2, None).text(),
+        "110.00  +10.00%"
+    );
+    assert_eq!(level.values(&output, 2, 1..3, None).text(), "99.00  -1.00%");
+    assert_eq!(level.values(&output, 0, 0..1, None).text(), "100.00  --");
+    assert_eq!(level.values(&output, 4, 4..5, None).text(), "--");
 
     // Its change is columns about nothing, in their side's color; none
     // where one of the two is not known, and nothing where nothing came.
@@ -1226,7 +1267,7 @@ fn open_interest_has_a_level_and_a_change_in_either_unit() {
         [None, Some(10.0), Some(-11.0), None, None, None, Some(0.0)]
     );
     assert_eq!(columns.of(0..3), Some(-1.0));
-    assert_eq!(columns.rises(-1.0, &hours[0]), Some(false));
+    assert_eq!(columns.rises(Some(-1.0), &hours[0]), Some(false));
     assert_eq!((change.levels(), level.levels()), (&[0.0][..], &[][..]));
     assert_eq!((change.text())(12_300.0), "+12.3k");
     // On shorter bars it changed in the one that has the new figure.
@@ -1296,7 +1337,10 @@ fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
     );
     let bars = flat(3, two);
     let output = over(&kind, &bars, two, &outside);
-    assert_eq!(kind.values(&output, 0, 0..1), "Shorts 1.00  Longs 7.00");
+    assert_eq!(
+        kind.values(&output, 0, 0..1, None).text(),
+        "Shorts 1.00  Longs 7.00"
+    );
 
     // Both columns stand on nothing, in the color of their side, and the
     // scale holds both.
@@ -1319,8 +1363,13 @@ fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
     assert_eq!(colors, [true, false, true]);
     let range = scene.panes[0].values().unwrap();
     assert!(range.low < -7.0 && range.high > 7.0);
-    let row = said(&computed, 0, &kind, &scene, Some(1.0)).unwrap();
-    assert_eq!(row.rising, None);
+    // Each side of its row is in its color too, one of nothing as well.
+    let row = said(&computed, 0, &kind, &scene, Some(60.0)).unwrap();
+    let sides = [
+        ("Shorts 7.00".to_owned(), Hue::Rises(true)),
+        ("Longs 0".to_owned(), Hue::Rises(false)),
+    ];
+    assert_eq!(row.0, sides);
 
     // An exchange that does not say the side has one column, of neither.
     let nado = past(
@@ -1330,7 +1379,7 @@ fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
     );
     let columns = over(&kind, &bars, two, &beside_bars(nado)).columns.unwrap();
     assert_eq!(columns.each(0..1).collect::<Vec<_>>(), [(None, Some(9.0))]);
-    assert_eq!(columns.rises(9.0, &bars[0]), None);
+    assert_eq!(columns.rises(Some(9.0), &bars[0]), None);
 }
 
 #[test]
@@ -1343,7 +1392,7 @@ fn a_ratio_and_a_premium_are_written_as_traders_read_them() {
     let points = [(0.0, [61.7, NO, NO, NO])];
     let outside = beside_bars(past(Metric::LongShortTopAccounts, hour, &points));
     let output = over(&ratio, &bars, HOUR, &outside);
-    assert_eq!(ratio.values(&output, 0, 0..1), "61.7%  1.61");
+    assert_eq!(ratio.values(&output, 0, 0..1, None).text(), "61.7%  1.61");
     assert_eq!(ratio.levels(), [50.0]);
 
     let premium = made(Kind::Premium, &[]);
@@ -1352,7 +1401,7 @@ fn a_ratio_and_a_premium_are_written_as_traders_read_them() {
     history.start = Some(0.0);
     history.stale = true;
     let output = over(&premium, &bars, HOUR, &beside_bars((metric, history)));
-    assert_eq!(premium.values(&output, 0, 0..1), "+5.50 bps");
+    assert_eq!(premium.values(&output, 0, 0..1, None).text(), "+5.50 bps");
     let said = "impact price, hourly · not up to date".to_owned();
     let from = Some(0.0);
     assert_eq!(output.note, Some(Note::Past { said, from }));
