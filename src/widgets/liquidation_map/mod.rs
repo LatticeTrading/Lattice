@@ -5,7 +5,7 @@
 //! a line that adds them up from the mark outward.
 //!
 //! Where the Liquidation Feed lists forced closes that have happened, this
-//! shows what is waiting. It is no forecast, and it is never all there is:
+//! shows what is waiting. It is no forecast, and it is seldom all there is:
 //! the strip under the plot always says what part of the open interest is on
 //! it.
 //!
@@ -24,6 +24,9 @@
 //! How positions become bars is in [`tally`], as plain functions. The
 //! exchanges stand on each other by how far a price is from each one's own
 //! mark, in percent; the axis has the first one's prices.
+//!
+//! Jupiter is offered beside the two shown at first, where Ferris counts it.
+//! It trades against a pool: closing a position there moves no price.
 //!
 //! A press on a price pins a move there: the bars it takes out stay filled,
 //! and a line an exchange says what closing them would do to the price, by

@@ -32,7 +32,7 @@ use crate::{
             },
         },
         host::KindSettings,
-        liquidation_map::settings::VENUES,
+        liquidation_map::settings::{COUNTED, VENUES},
     },
 };
 
@@ -544,7 +544,7 @@ impl From<Value> for LargePositionsSettings {
             let mut saved = saved.into_iter().flatten().filter_map(Value::as_str);
             saved.any(|saved| saved == venue)
         };
-        let venues = VENUES.into_iter().filter(|venue| named(venue)).collect();
+        let venues = COUNTED.into_iter().filter(|venue| named(venue)).collect();
         Self {
             positions: Arrangement::read(members.get("positions")),
             changes: Arrangement::read(members.get("changes")),
@@ -577,8 +577,8 @@ impl LargePositionsSettings {
         self.venues.as_deref().unwrap_or(&VENUES)
     }
 
-    /// These settings showing `venues`, in [`VENUES`]' order (none: every
-    /// one).
+    /// These settings showing `venues`, in [`COUNTED`]'s order (none:
+    /// [`VENUES`]).
     fn with_venues(mut self, venues: Vec<&'static str>) -> Self {
         self.venues = (!venues.is_empty() && venues != VENUES).then_some(venues);
         self
@@ -588,7 +588,7 @@ impl LargePositionsSettings {
     #[must_use]
     pub fn toggled(self, venue: &'static str) -> Self {
         let shown = self.venues();
-        let venues: Vec<&'static str> = VENUES
+        let venues: Vec<&'static str> = COUNTED
             .into_iter()
             .filter(|kept| shown.contains(kept) != (*kept == venue))
             .collect();

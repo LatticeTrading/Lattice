@@ -5,7 +5,8 @@
 //! - My Liquidations: whether the connected wallet's own are marked;
 //! - Link Color: whose picks the map takes;
 //! - Exchanges: whose positions show, in the order they are stacked in. One
-//!   that is checked goes on top; the last one cannot be unchecked.
+//!   that is checked goes on top; the last one cannot be unchecked. Jupiter is
+//!   among them where Lattice's server counts it.
 
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use nsh_core::prelude::*;
 
 use super::{
     session::MapSession,
-    settings::{LiquidationMapSettings, RANGE, VENUES},
+    settings::{LiquidationMapSettings, RANGE},
 };
 use crate::{
     exchanges,
@@ -52,7 +53,7 @@ pub(super) fn panel(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSet
         .test_id("liquidation-map-settings")
         .flex_col()
         .child(options)
-        .child(venues(tab.clone()));
+        .child(venues(session, tab.clone()));
     let close = {
         let tab = tab.clone();
         move || tab.close_settings()
@@ -138,13 +139,14 @@ fn link_row(tab: TabContext<LiquidationMapSettings>) -> View {
 }
 
 /// "Exchanges": a checked row each, those shown first, as they are stacked.
-fn venues(tab: TabContext<LiquidationMapSettings>) -> View {
-    let saved = tab.settings;
+fn venues(session: &Rc<MapSession>, tab: TabContext<LiquidationMapSettings>) -> View {
+    let (saved, offered) = (tab.settings, session.offered);
     let shown = computed(move || saved.with(|settings| settings.venues().to_vec()));
     let rows = dynamic(move || {
         let shown = shown.get();
         let last = shown.len() == 1;
-        let others = VENUES.into_iter().filter(|venue| !shown.contains(venue));
+        let others = offered.get().into_iter();
+        let others = others.filter(|venue| !shown.contains(venue));
         let listed: Vec<&'static str> = shown.iter().copied().chain(others).collect();
         let rows = listed.into_iter().map(|venue| {
             let tab = tab.clone();

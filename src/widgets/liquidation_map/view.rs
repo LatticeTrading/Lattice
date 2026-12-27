@@ -22,7 +22,7 @@ use nsh_core::{LineHeight, prelude::*};
 use super::{
     cascade::{Cascade, End},
     session::{self, Asset, MapSession, Part, Pinned, Shown, Stands},
-    settings::{LiquidationMapSettings, RANGE, VENUES},
+    settings::{COUNTED, LiquidationMapSettings, POOLED, RANGE},
     tally::{Map, Mine, Pin, Place, Side, Stack},
 };
 use crate::{
@@ -54,9 +54,9 @@ use crate::{
 pub(super) const ID: &str = "liquidation-map";
 /// The range select's width in the bar: `Range ±20%` and its padding.
 const SELECT_WIDTH: f32 = 104.0;
-/// The color of each exchange's bars, by its place among [`VENUES`]: its
+/// The color of each exchange's bars, by its place among [`COUNTED`]: its
 /// own, whichever others show.
-const INKS: [Role; VENUES.len()] = [theme::LINK_BLUE, theme::LINK_ORANGE];
+const INKS: [Role; COUNTED.len()] = [theme::LINK_BLUE, theme::LINK_ORANGE, theme::LINK_GREEN];
 /// What the running total is drawn in, and how wide.
 const RUNNING: Role = theme::TEXT_MUTED;
 const RUNNING_WIDTH: f32 = 1.5;
@@ -79,7 +79,7 @@ const UNTRACKED: &str = "Builder markets aren't tracked";
 const NAME_LENGTH: usize = 20;
 
 fn ink(exchange: &str) -> Role {
-    let at = VENUES.iter().position(|venue| *venue == exchange);
+    let at = COUNTED.iter().position(|venue| *venue == exchange);
     at.map_or(theme::TEXT_FAINT, |at| INKS[at])
 }
 
@@ -255,12 +255,21 @@ pub(super) fn chain(pin: Pin, made: &Cascade) -> String {
         End::ShortOfPin(at) => format!("book ends at {}", price(at)),
         End::Waiting => "reading the order book…".to_owned(),
         End::NoBook => "no order book to fill it against".to_owned(),
+        End::Pool => "closed against its pool, no price effect".to_owned(),
     });
     said.join(" → ")
 }
 
 /// What a cascade rests on, for its tooltip.
 fn assumed(exchange: &str, made: &Cascade) -> String {
+    if POOLED.contains(&exchange) {
+        return format!(
+            "{} has no order book: its positions are held against a pool, which takes those that \
+             are liquidated. So closing them moves no price there, and forces nobody else out.\n\
+             Wallets that aren't followed are left out, so the total may be higher.",
+            exchanges::display_name(exchange)
+        );
+    }
     let mut said = vec![
         "Worked out from the positions followed here and the order book as it is now.".to_owned(),
         "Wallets that aren't followed are left out, so the total may be higher. No new orders \
@@ -373,6 +382,9 @@ pub(super) fn standing(part: &Part, stack: Option<&Stack>) -> String {
                 return format!("{name}: Reading positions, {long} of longs so far");
             }
             let (long, short) = (share(covered.mapped_long), share(covered.mapped_short));
+            if long == short && long != NONE {
+                return format!("{name}: {long} of longs and shorts");
+            }
             format!("{name}: {long} of longs, {short} of shorts")
         }
         (Stands::Loading | Stands::Mapped, _) => format!("{name}: Loading…"),
@@ -421,11 +433,13 @@ pub(super) fn detail(part: &Part, map: &Map) -> String {
         said.push(format!("{UNTRACKED}."));
     }
     if let Some(stack) = stack {
-        said.push(
+        let covered = &stack.coverage;
+        let all = [covered.mapped_long, covered.mapped_short].map(share) == ["100%", "100%"];
+        let rest = if all { "" } else { " The rest is not known." };
+        said.push(format!(
             "How much of one side's open interest is held by wallets followed here, with a known \
-             liquidation price. The rest is not known."
-                .to_owned(),
-        );
+             liquidation price.{rest}"
+        ));
         if stack.coverage.mapped_long.is_none() || stack.coverage.mapped_short.is_none() {
             said.push("A dash: the market's open interest is not known.".to_owned());
         }

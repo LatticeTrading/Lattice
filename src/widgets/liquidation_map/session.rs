@@ -8,7 +8,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     cascade::{self, Book, Cascade},
-    settings::LiquidationMapSettings,
+    settings::{COUNTED, LiquidationMapSettings, POOLED, VENUES},
     tally::{Map, Mine, Pin, Stack},
 };
 use crate::{
@@ -109,6 +109,17 @@ pub(super) struct Shown {
 /// builder's exchange, where that is part of this one.
 fn is_builders(exchange: &str, asset: &str) -> bool {
     Venue::of(exchange).hosts_builders && asset.contains(':')
+}
+
+/// The exchanges the settings offer: those shown at first, and each other
+/// that `census` counts. A server that does not count it has nothing of it to
+/// show.
+pub(in crate::widgets) fn offered(census: Option<&Census>) -> Vec<&'static str> {
+    let counted = |venue: &&str| census.is_some_and(|census| census.venue(venue).is_some());
+    let offered = COUNTED.into_iter();
+    offered
+        .filter(|venue| VENUES.contains(venue) || counted(venue))
+        .collect()
 }
 
 /// The market of `census` in `asset` on `exchange`. A builder's market is
@@ -323,6 +334,8 @@ impl Read {
 
 /// A Liquidation Map's session state.
 pub(crate) struct MapSession {
+    /// The exchanges the settings offer.
+    pub(super) offered: Memo<Vec<&'static str>>,
     /// The coins the exchanges shown have positions in.
     pub(super) assets: Memo<Vec<Asset>>,
     /// Whether the picker of them is open, and what is typed in it.
@@ -528,6 +541,9 @@ impl MapSession {
                 let run = |book: Book| cascade::run(pin.direction, exits, stack.mark, price, book);
                 let is_listed =
                     listed.with(|listed| listed.iter().any(|(of, ..)| *of == stack.exchange));
+                if POOLED.contains(&stack.exchange) {
+                    return (stack.exchange, run(Book::Pool));
+                }
                 let made = books.with(|books| {
                     let mut books = books.0.iter();
                     match books.find(|(of, _)| *of == stack.exchange) {
@@ -551,7 +567,12 @@ impl MapSession {
             })
         });
 
+        let offered = computed(move || {
+            counted.with(|census| offered(census.as_ref().map(|census| &*census.0)))
+        });
+
         Self {
+            offered,
             assets,
             picking: signal(false),
             typed: signal(String::new()),
