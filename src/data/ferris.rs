@@ -120,7 +120,7 @@ pub use catalog::{
 pub use liquidations::{
     Began, Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind, RecordedPage,
 };
-pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
+pub use market::{MarketKey, MarketSelection, MarketType, RestTarget, expires_at};
 pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Metric, Past};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
