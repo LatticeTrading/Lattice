@@ -9,7 +9,8 @@
 //!   middle with nothing to show ([`Standing::said`]) and what its strip
 //!   warns of ([`Standing::warning`], [`warnings`]), in the words its
 //!   source's widgets share ([`Words`]);
-//! - when Ferris got what shows ([`as_of`]).
+//! - whether the server has what was asked for at all ([`unserved`]), and
+//!   when Ferris got what shows ([`as_of`]).
 //!
 //! A request that never changes is watched with `scope.run(..)` and its
 //! watch held by the session; only one a setting names is followed.
@@ -248,6 +249,12 @@ pub(crate) fn warnings(words: &Words, parts: &[(&Standing, &str)]) -> Option<Str
         )
         .collect();
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// Whether `error` says that the server does not have a route: it is older
+/// than it, or the route's source is switched off there.
+pub(crate) fn unserved(error: &ApiError) -> bool {
+    error.status == Some(404) || error.code == "SOURCE_OFF"
 }
 
 /// When Ferris got a reply from its source, on the clock `prefs` set:

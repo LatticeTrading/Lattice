@@ -15,7 +15,6 @@ use crate::{
             Ferris,
             rankings::{Head, Ranked, Ranking, Trader, Traders, Vault, Vaults},
         },
-        net::ApiError,
     },
     format,
     widgets::common::{
@@ -152,12 +151,6 @@ pub(super) fn vault_cell(
     }
 }
 
-/// Whether `error` says that the server has no such lists: it is older than
-/// them, or their source is switched off there.
-fn unserved(error: &ApiError) -> bool {
-    error.status == Some(404) || error.code == "SOURCE_OFF"
-}
-
 /// One list as its table shows it.
 pub(crate) struct Board<L: Rows> {
     /// The rows, made again while the widget shows.
@@ -198,7 +191,7 @@ impl<L: Listing> Board<L> {
         });
         let trouble = computed(move || {
             let gone = feed.get().is_some_and(|state| {
-                state.with(|state| state.error.as_ref().is_some_and(unserved))
+                state.with(|state| state.error.as_ref().is_some_and(request::unserved))
             });
             if gone {
                 return Some(UNAVAILABLE.to_owned());

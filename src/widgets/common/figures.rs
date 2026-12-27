@@ -1,6 +1,6 @@
 //! How the widgets that show a source's figures write one there is none
 //! of ([`NONE`]) and color one that says a change, by which way it reads
-//! ([`Sign`]). The account widgets write and color theirs to the cent
+//! ([`Sign`]), and a stretch of time ([`span`]). The account widgets write and color theirs to the cent
 //! ([`super::accounts`]).
 
 use nsh_core::prelude::*;
@@ -48,10 +48,37 @@ impl Sign {
     }
 }
 
+/// A stretch of time in its two largest units: `6d 8h`, `3h 12m`,
+/// `10m 18s`, `42s`; a smaller unit of nothing is still written
+/// (`3h 0m`), where a chart measurement's time leaves it out.
+pub(crate) fn span(ms: f64) -> String {
+    if !ms.is_finite() || ms < 0.0 {
+        return NONE.to_owned();
+    }
+    let secs = (ms / 1000.0).round() as u64;
+    let (days, hours, minutes, seconds) =
+        (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m {seconds}s"),
+        (0, _, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{days}d {hours}h"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::format;
+
+    #[test]
+    fn a_stretch_of_time_reads_in_its_two_largest_units() {
+        assert_eq!(span(618_326.0), "10m 18s");
+        assert_eq!(span(547_218_510.0), "6d 8h");
+        assert_eq!(span(11_520_000.0), "3h 12m");
+        assert_eq!(span(42_000.0), "42s");
+        assert_eq!(span(-1.0), NONE);
+    }
 
     #[test]
     fn a_change_is_signed_by_what_shows_of_it() {

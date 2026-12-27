@@ -22,7 +22,8 @@ pub(crate) fn heading(name: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// A figure's cell in a grid of them ([`stat_grid`]): its title with
-/// `note` at the far edge, over what it reads in `color`; `hint` is its
+/// `note` at the far edge, which cuts the title where both have no room,
+/// over what it reads in `color`; `hint` is its
 /// tooltip. Its test id is `id`, its figure's `<id>-value`.
 pub(crate) fn stat(
     id: &str,
@@ -37,7 +38,7 @@ pub(crate) fn stat(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(heading(title))
+        .child(heading(title).flex_1())
         .child(
             text(note)
                 .flex_none()

@@ -59,6 +59,9 @@
 //! - Hyperliquid's wallets and vaults ranked by what they earn
 //!   ([`rankings`]): the top of either list in one order, each a shared
 //!   query ([`Ferris::watch_ranked`]).
+//! - Hyperliquid's own business ([`hyperliquid_network`]): its Assistance
+//!   Fund, HYPE's supply and staking, its revenue and its listing auctions,
+//!   one shared query ([`Ferris::watch_hyperliquid_network`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list and one
 //!   protocol's TVL now, by chain and over time, each a shared query
@@ -109,6 +112,7 @@ pub mod ethos;
 pub mod exchange_comparison;
 pub mod fear_greed;
 pub mod funding_history;
+pub mod hyperliquid_network;
 pub mod impact;
 pub mod liquidations;
 mod market;
