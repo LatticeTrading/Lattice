@@ -104,16 +104,6 @@ struct Held {
     close: f64,
 }
 
-/// When the period before the one `time` is in began.
-fn before(time: f64, period: Period) -> f64 {
-    let last = period.number(time) - 1;
-    let mut day = (time / DAY).floor();
-    while period.number((day - 1.0) * DAY) >= last {
-        day -= 1.0;
-    }
-    day * DAY
-}
-
 /// Its lines over `over`'s bars (P, then the levels over and under it by
 /// turns, nearest first), or why there is none.
 pub(super) fn over(over: &Over, period: Period, method: Method) -> Output {
@@ -169,7 +159,7 @@ pub(super) fn over(over: &Over, period: Period, method: Method) -> Output {
     }
 
     let missing = levels.0.is_nan();
-    let wanted = ((oldest.time - before(newest.time, period)) / step).ceil();
+    let wanted = ((oldest.time - period.start(period.start(newest.time) - DAY)) / step).ceil();
     let names = LEVELS.iter().flat_map(|(up, down)| [*up, *down]);
     let names = std::iter::once("P").chain(names);
     let lines = lines.into_iter().zip(names).map(|(values, name)| {

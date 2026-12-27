@@ -15,7 +15,8 @@
 //!   timeframe: live trades for a tick chart, candle history and live
 //!   candles otherwise. With a market picked, the picker's Clear goes back
 //!   to the default one.
-//! - Show Grid, Show OHLC on Hover: the old square checkboxes.
+//! - Show Grid, Show OHLC on Hover: the old square checkboxes; and Key
+//!   Levels & Sessions ([`super::key_levels`]) as one.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
@@ -78,6 +79,11 @@ pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
             "Show OHLC on Hover",
             ChartSettings::ohlc,
             ChartSettings::with_ohlc,
+        ))
+        .child(toggle(
+            "Key Levels & Sessions",
+            ChartSettings::key_levels,
+            ChartSettings::with_key_levels,
         ))
         .child(picker);
     let close = {

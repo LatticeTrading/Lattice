@@ -6,13 +6,15 @@
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
 //! over them: [`Indicator`]), `fastMode` (whether its newest candle is
-//! made from the market's trades: [`super::fast`]) and `style` (how its
-//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]).
+//! made from the market's trades: [`super::fast`]), `style` (how its
+//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]) and
+//! `keyLevels` (whether the last periods' highs and lows and the sessions'
+//! opens are marked: [`super::key_levels`]).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual, `1m`, all three shown, linked to blue, no drawing,
-//! no indicator, fast mode off, plain candles) and read leniently: an unreadable market or a member of
-//! the wrong type reads as its default, a timeframe under one of the old
+//! no indicator, fast mode off, plain candles, no key levels) and read
+//! leniently: an unreadable market or a member of the wrong type reads as its default, a timeframe under one of the old
 //! app's other spellings (`1`, `60`, `1T`) as the one it meant and an
 //! unknown one as `1m`, a link color Lattice does not know as the default
 //! one, a style it does not know as plain candles, and a drawing or an
@@ -142,6 +144,9 @@ pub(crate) struct ChartSettings {
     /// How its candles are drawn; `None` is as plain candles.
     #[serde(skip_serializing_if = "Option::is_none")]
     style: Option<Style>,
+    /// `Some(true)` marks the key levels and the sessions; `None` does not.
+    #[serde(rename = "keyLevels", skip_serializing_if = "Option::is_none")]
+    key_levels: Option<bool>,
 }
 
 impl From<Value> for ChartSettings {
@@ -177,6 +182,7 @@ impl From<Value> for ChartSettings {
                     .and_then(Style::from_id)
                     .unwrap_or_default(),
             )
+            .with_key_levels(members.get("keyLevels").and_then(Value::as_bool) == Some(true))
     }
 }
 
@@ -305,6 +311,16 @@ impl ChartSettings {
 
     pub fn with_style(mut self, style: Style) -> Self {
         self.style = (style != Style::default()).then_some(style);
+        self
+    }
+
+    /// Whether the key levels and the sessions are marked.
+    pub fn key_levels(&self) -> bool {
+        self.key_levels.unwrap_or(false)
+    }
+
+    pub fn with_key_levels(mut self, shown: bool) -> Self {
+        self.key_levels = shown.then_some(true);
         self
     }
 }

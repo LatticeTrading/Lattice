@@ -28,6 +28,7 @@ use super::{
         self, COLORS, Computed, Indicator,
         tests::{charted, ticked},
     },
+    key_levels, marks, sessions,
     settings::{ChartSettings, Interval},
     style::{Redrawn, Style, heikin_ashi},
 };
@@ -3265,12 +3266,12 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     };
     let newest = said(&computed, &volume, &scene(), None);
     assert_eq!(
-        (newest.text.as_str(), newest.rising),
+        (newest.text().as_str(), newest.rising()),
         ("100.00", Some(false))
     );
     let hovered = said(&computed, &volume, &scene(), Some(4.0));
     assert_eq!(
-        (hovered.text.as_str(), hovered.rising),
+        (hovered.text().as_str(), hovered.rising()),
         ("51.00", Some(true))
     );
     // With the newest bar panned out of view, still the newest.
@@ -3281,7 +3282,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     let panned = Scene::build(&bars, &back, Mode::Candles, 500.0, 116.0);
     let newest = said(&computed, &volume, &panned, None);
     assert_eq!(
-        (newest.text.as_str(), newest.rising),
+        (newest.text().as_str(), newest.rising()),
         ("100.00", Some(false))
     );
     // Large amounts in thousands to trillions, one that rounds to a
@@ -3351,7 +3352,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     );
     assert_eq!(merged.bucket, 4);
     let computed = charted(std::slice::from_ref(&volume), &many);
-    assert_eq!(said(&computed, &volume, &merged, None).text, "6.00");
+    assert_eq!(said(&computed, &volume, &merged, None).text(), "6.00");
     let record = Record::of(&indicators::paint(&merged, &merged.whole(), &computed, &ink).finish());
     assert!(near(record.boxes[0].0[3], 23.0 / 1.08));
 
@@ -3679,7 +3680,7 @@ fn volume_says_plainly_where_there_is_none() {
         let said = |x| indicators::said(&computed, 0, &volume, &scene, x).unwrap();
         assert_eq!(computed.note_of(0, &volume), None);
         assert_eq!(
-            (said(None).text.as_str(), said(Some(4.0)).text.as_str()),
+            (said(None).text().as_str(), said(Some(4.0)).text().as_str()),
             ("2.00", "--")
         );
         assert_eq!(boxes(&computed, scene), 25);
@@ -3695,7 +3696,7 @@ fn volume_says_plainly_where_there_is_none() {
     let (bars, scene) = plotted();
     let computed = ticked(std::slice::from_ref(&ema), &bars);
     let said = indicators::said(&computed, 0, &ema, &scene, None).unwrap();
-    assert!(computed.note_of(0, &ema).is_none() && said.text == "200.000");
+    assert!(computed.note_of(0, &ema).is_none() && said.text() == "200.000");
 }
 
 #[test]
@@ -4584,4 +4585,287 @@ fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
     assert!(!appears(&app, "chart-last-price"));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Unix seconds of midnight UTC of a day of 2027, by its month and day.
+fn on_2027(month: i64, date: i64) -> f64 {
+    let mut day = 20_819; // 2027-01-01
+    while crate::format::civil_date(day) != (2027, month, date) {
+        day += 1;
+    }
+    day as f64 * 86_400.0
+}
+
+#[test]
+fn sessions_open_by_their_own_clocks() {
+    // When `name` opens on a day of 2027, in minutes after midnight UTC.
+    let opens = |name: &str, month: i64, date: i64| -> Option<i64> {
+        let from = on_2027(month, date);
+        let all = sessions::opens(from, from);
+        let mut marks = all
+            .iter()
+            .flatten()
+            .filter(|mark| mark.name == name && (from..from + 86_400.0).contains(&mark.time));
+        let first = marks.next().map(|mark| ((mark.time - from) / 60.0) as i64);
+        assert!(marks.next().is_none());
+        first
+    };
+    // New York's 09:30 is 14:30 UTC on the Friday before its clocks go
+    // forward (Sunday, March 14) and 13:30 on the Monday after; back again
+    // on November 7.
+    assert_eq!(opens("NY", 3, 12), Some(14 * 60 + 30));
+    assert_eq!(opens("NY", 3, 15), Some(13 * 60 + 30));
+    assert_eq!(opens("NY", 11, 5), Some(13 * 60 + 30));
+    assert_eq!(opens("NY", 11, 8), Some(14 * 60 + 30));
+    // London's change on March 28 and October 31, both the month's last
+    // Sundays, the second also its last day.
+    assert_eq!(opens("LDN", 3, 26), Some(8 * 60));
+    assert_eq!(opens("LDN", 3, 29), Some(7 * 60));
+    assert_eq!(opens("LDN", 10, 29), Some(7 * 60));
+    assert_eq!(opens("LDN", 11, 1), Some(8 * 60));
+    // Deep in summer and winter.
+    assert_eq!(
+        (opens("NY", 7, 1), opens("LDN", 7, 1)),
+        (Some(810), Some(420))
+    );
+    assert_eq!(
+        (opens("NY", 1, 4), opens("LDN", 12, 31)),
+        (Some(870), Some(480))
+    );
+    // Tokyo has one clock; every day has its midnight, and a weekend no
+    // open.
+    assert_eq!(
+        (opens("TYO", 3, 12), opens("TYO", 7, 1)),
+        (Some(0), Some(0))
+    );
+    for name in ["NY", "LDN", "TYO"] {
+        assert_eq!((opens(name, 3, 13), opens(name, 3, 14)), (None, None));
+    }
+    assert_eq!(opens("D", 3, 13), Some(0));
+}
+
+/// Daily candles from `from` to the day before `to`: each opens at its
+/// number, from 100, and goes from a half under that to a half over it.
+fn days(from: f64, to: f64) -> Vec<Candle> {
+    let count = ((to - from) / 86_400.0) as i32;
+    let day = |day: i32| {
+        let price = 100.0 + f64::from(day);
+        ohlc(
+            from + f64::from(day) * 86_400.0,
+            price,
+            price + 0.5,
+            price - 0.5,
+            price,
+        )
+    };
+    (0..count).map(day).collect()
+}
+
+#[test]
+fn key_levels_are_the_last_periods_reach_and_the_current_opens() {
+    let named = |days: &[Candle], now: f64, step: f64| -> Vec<(&'static str, f64)> {
+        let levels = key_levels::levels(days, now, step);
+        levels
+            .iter()
+            .map(|level| (level.name, level.price))
+            .collect()
+    };
+    // The first day of a month, March 1st 2027, a Monday: the day, the week
+    // and the month all began on it. From January 25th (100, a Monday) on,
+    // it is day 35: 135.
+    let (first, march) = (on_2027(1, 25), on_2027(3, 1));
+    let held = days(first, march + 86_400.0);
+    let noon = march + 12.0 * 3_600.0;
+    assert_eq!(
+        named(&held, noon, 60.0),
+        [
+            ("PDH", 134.5),
+            ("PDL", 133.5),
+            ("DO", 135.0),
+            // February 22nd to 28th.
+            ("PWH", 134.5),
+            ("PWL", 127.5),
+            ("WO", 135.0),
+            // All of February: from day 7.
+            ("PMH", 134.5),
+            ("PML", 106.5),
+            ("MO", 135.0),
+        ]
+    );
+    let levels = key_levels::levels(&held, noon, 60.0);
+    assert!(levels.iter().all(|level| level.from == march));
+
+    // The day before, all three periods are the earlier ones; January is
+    // not whole, so its high is not the month's.
+    let before = march - 3_600.0;
+    let levels = key_levels::levels(&held[..35], before, 60.0);
+    let of = |name: &str| levels.iter().find(|level| level.name == name);
+    assert_eq!(of("PDH").map(|level| level.price), Some(133.5));
+    assert_eq!(
+        of("WO").map(|level| (level.price, level.from)),
+        Some((128.0, on_2027(2, 22)))
+    );
+    assert_eq!(
+        of("MO").map(|level| (level.price, level.from)),
+        Some((107.0, on_2027(2, 1)))
+    );
+    assert!(of("PMH").is_none() && of("PML").is_none());
+
+    // Before the new day's candle is there its open is unknown, and the
+    // last day is the one that was.
+    let waiting = named(&held[..35], noon, 60.0);
+    assert!(waiting.contains(&("PDH", 134.5)) && !waiting.iter().any(|(name, _)| *name == "DO"));
+    // Candles that stopped days ago say nothing of the last day.
+    assert!(
+        !named(&held[..30], noon, 60.0)
+            .iter()
+            .any(|(name, _)| *name == "PDH")
+    );
+
+    // A period's show on bars shorter than it.
+    let names = |step: f64| -> Vec<&str> {
+        named(&held, noon, step)
+            .iter()
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    let (day, week) = (86_400.0, 604_800.0);
+    assert_eq!(names(day), ["PWH", "PWL", "WO", "PMH", "PML", "MO"]);
+    assert_eq!(names(week), ["PMH", "PML", "MO"]);
+    assert!(names(30.0 * day).is_empty() && named(&[], noon, 60.0).is_empty());
+}
+
+#[test]
+fn marks_that_would_overlap_join_or_make_way() {
+    // A hundred hourly bars from 100 to 200, ten points each on a plot of
+    // fifty.
+    let bars: Vec<Candle> = (0..100)
+        .map(|bar| ohlc(f64::from(bar) * 3_600.0, 150.0, 200.0, 100.0, 150.0))
+        .collect();
+    let scene = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
+    let times = || Timeline::new(&bars, Some(3_600.0));
+    let level = |name, price, from| marks::Level { name, price, from };
+    let placed = marks::place(
+        &scene,
+        times(),
+        &[
+            level("A", 150.0, 60.0 * 3_600.0),
+            level("B", 180.0, 0.0),
+            level("C", 151.0, 60.0 * 3_600.0),
+            level("D", 150.0, 60.0 * 3_600.0),
+            level("E", 300.0, 0.0),
+        ],
+        &[],
+        40.0,
+    );
+    // Down the plot, B alone, and the three that are near share a name; E
+    // is off the plot, whose prices stay the bars'.
+    let names: Vec<&str> = placed.names.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["B", "C A D"]);
+    // Each line from its own moment on: bar 60 is a hundred points in, bar
+    // 0 left of the plot.
+    let starts: Vec<f64> = placed.levels.iter().map(|(x, _)| x.round()).collect();
+    assert_eq!(starts, [0.0, 100.0, 100.0, 100.0]);
+
+    // Moments: one at the place of another shares its line, one too near to
+    // another of a group before its own is left out, and so are two of one
+    // group too near to each other.
+    let mark = |name, bar: f64| marks::Mark {
+        name,
+        time: bar * 3_600.0,
+    };
+    let groups = [
+        vec![mark("D", 60.0), mark("D", 84.0)],
+        vec![mark("N", 74.0), mark("N", 81.0)],
+        vec![mark("L", 63.0), mark("L", 79.0)],
+        vec![mark("T", 60.0), mark("T", 84.0), mark("T", 105.0)],
+        vec![mark("X", 94.0), mark("X", 97.0)],
+    ];
+    let shown = |apart: f64| -> Vec<(f64, String)> {
+        let mut moments = marks::place(&scene, times(), &[], &groups, apart).moments;
+        moments.sort_by(|left, right| left.0.total_cmp(&right.0));
+        moments
+    };
+    assert_eq!(
+        shown(40.0),
+        [
+            (100.5, "D T".to_owned()),
+            (240.5, "N".to_owned()),
+            (290.5, "L".to_owned()),
+            (340.5, "D T".to_owned()),
+        ]
+    );
+    // Where nothing need be apart, all that show do.
+    assert_eq!(shown(0.0).len(), 8);
+
+    // What is painted: a line each, down the plot and across it, and the
+    // names.
+    let ink = marks::Ink {
+        level: hsla(0.1, 1.0, 0.5, 1.0),
+        moment: hsla(0.2, 1.0, 0.5, 1.0),
+        name: hsla(0.3, 1.0, 0.5, 1.0),
+        ground: hsla(0.4, 1.0, 0.5, 1.0),
+    };
+    let placed = marks::place(&scene, times(), &[level("A", 150.0, 0.0)], &groups, 40.0);
+    let record = Record::of(&marks::paint(&placed, &ink).finish());
+    assert_eq!(record.ruled(ink.moment).len(), 4);
+    assert_eq!(record.ruled(ink.level).len(), 1);
+    assert_eq!(record.words(), ["D T", "D T", "N", "L", "A"]);
+}
+
+#[test]
+fn key_levels_are_on_a_chart_once_its_settings_say_so() {
+    let saved = |settings: &ChartSettings| serde_json::to_value(settings).unwrap();
+    assert!(!ChartSettings::default().key_levels());
+    let on = ChartSettings::default().with_key_levels(true);
+    assert_eq!(saved(&on), json!({ "keyLevels": true }));
+    assert_eq!(ChartSettings::from(saved(&on)), on);
+    assert_eq!(saved(&on.with_key_levels(false)), json!({}));
+    assert!(!ChartSettings::from(json!({ "keyLevels": "yes" })).key_levels());
+
+    // Daily candles are asked for only once they are wanted, and the chart
+    // says so when there are none.
+    let answer = |request: HttpRequest, reply: StubReply| {
+        let body: Value = match &request.body {
+            HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
+            _ => Value::Null,
+        };
+        if body["timeframe"] == "1d" {
+            let mut response = StubResponse::default();
+            response.status = 500;
+            reply.send(response);
+        } else {
+            stub_candles(request, reply);
+        }
+    };
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(answer)),
+    );
+    let (mut app, storage, network) = start_chart_over(1280.0, [candles], CacheOptions::off());
+    let daily = move || {
+        let asked = network.requests().into_iter();
+        asked
+            .filter(|request| {
+                matches!(&request.body, HttpBody::Bytes(bytes)
+            if String::from_utf8_lossy(bytes).contains("\"1d\""))
+            })
+            .count()
+    };
+    app.wait_for("1108.08").unwrap();
+    assert!(placed(&app, "chart-marks").is_none() && daily() == 0);
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:chart-settings").unwrap();
+    app.press("Key Levels & Sessions").unwrap();
+    app.wait_until("the setting", WAIT, |_| {
+        saved_member(&storage, "keyLevels") == Some(json!(true))
+    })
+    .unwrap();
+    app.wait_for("No daily candles for key levels").unwrap();
+    // The days and the sessions are marked all the same.
+    assert!(daily() > 0 && placed(&app, "chart-marks").is_some());
+    app.press("Key Levels & Sessions").unwrap();
+    app.wait_for_gone("No daily candles for key levels", WAIT)
+        .unwrap();
+    assert!(placed(&app, "chart-marks").is_none());
 }

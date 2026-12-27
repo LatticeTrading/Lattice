@@ -66,6 +66,14 @@
 //! where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
+//! Key levels and sessions ([`key_levels`]): off until the settings turn
+//! them on. The last UTC day's, week's and month's highs and lows and the
+//! current ones' opens, from the market's daily candles, as labeled lines
+//! from where the current period began; and on bars of an hour or less a
+//! faint line down the plot at each UTC midnight and at the opens of Tokyo,
+//! London and New York ([`sessions`]). Both are plain data the plot's marks
+//! layer paints ([`marks`]), which knows nothing of what they are.
+//!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says
 //! `FAST MODE`, turns it on and off. On, a candle chart leases its
 //! market's trade feed beside its candle feed and makes its newest candle
@@ -99,8 +107,11 @@ mod badges;
 mod drawings;
 mod fast;
 mod indicators;
+mod key_levels;
+mod marks;
 mod panel;
 mod session;
+mod sessions;
 mod settings;
 mod style;
 #[cfg(test)]
