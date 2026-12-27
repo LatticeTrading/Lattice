@@ -20,6 +20,11 @@
 //! long, two trades, a day's, a week's and a month's figures, a fee tier and
 //! a vault share. Any other address is an empty account there, and
 //! [`LIMITED`]'s requests are refused.
+//!
+//! The stubbed Ferris answers candles alone, the same for every market:
+//! their closes climb by 500 an hour from 100,000 as [`USER`]'s history
+//! begins ([`HISTORY`]), and there are none that opened over a thousand days
+//! before that.
 
 use std::{
     sync::Arc,
@@ -39,8 +44,12 @@ use serde_json::{Value, json};
 use super::AddressGroups;
 use crate::{
     data::{
-        DataConfig, DataServices, ferris::FerrisConfig, hyperliquid::HyperliquidConfig,
-        lighter::LighterConfig, net::ScriptedSocket, txflow::TxFlowConfig,
+        DataConfig, DataServices,
+        ferris::{FerrisConfig, Timeframe},
+        hyperliquid::HyperliquidConfig,
+        lighter::LighterConfig,
+        net::ScriptedSocket,
+        txflow::TxFlowConfig,
     },
     layout,
     shell::clock::Clock as BarClock,
@@ -78,6 +87,10 @@ pub(crate) const TRADER: &str = "0xe117d3d94b30f7e7aa4f29704d0d2f43c009b9a8";
 pub(crate) const TRADER_MAIN: u64 = 2_180;
 pub(crate) const TRADER_SUB: u64 = 281_474_976_689_919;
 const TRADER_POOL: u64 = 281_474_976_710_000;
+/// When [`USER`]'s history begins, in Unix milliseconds.
+pub(crate) const HISTORY: u64 = 1_741_886_630_493;
+/// The stubbed Ferris: its candles are answered, no more.
+const FERRIS: &str = "https://ferris.test";
 
 /// What settings save for `address` on Hyperliquid.
 pub(crate) fn account(address: &str) -> Value {
@@ -137,7 +150,7 @@ fn silent_lighter(frame: &str) -> Vec<String> {
 pub(crate) fn config(weight_per_minute: u32) -> DataConfig {
     DataConfig {
         ferris: FerrisConfig {
-            http_base: "https://ferris.test".to_owned(),
+            http_base: FERRIS.to_owned(),
             ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
             ..FerrisConfig::production()
         },
@@ -249,7 +262,19 @@ pub(crate) fn routes() -> Vec<(String, StubRoute)> {
             format!("POST {TXFLOW}/info"),
             StubRoute::Handler(Arc::new(stub_txflow)),
         ),
+        (
+            format!("POST {FERRIS}/v1/fetchOHLCV"),
+            StubRoute::Handler(Arc::new(stub_candles)),
+        ),
     ]
+}
+
+/// [`start`] on a clock that begins at `now_ms` (Unix milliseconds) and
+/// moves only when the test moves it, for what is told by the time since a
+/// stubbed history.
+pub(crate) fn start_at(root: Root, now_ms: u64) -> (Headless, Arc<StubNetwork>) {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_millis(now_ms);
+    start_on(root, Clock::manual(now), MemoryStorage::new([]))
 }
 
 fn start_on(root: Root, clock: Clock, storage: Arc<MemoryStorage>) -> (Headless, Arc<StubNetwork>) {
@@ -460,9 +485,8 @@ pub(crate) fn spot_state() -> Value {
 /// value climbs from `from` by `step` each, the profit and loss counted
 /// from the first.
 fn window(points: u32, from: f64, step: f64) -> Value {
-    const START: u64 = 1_741_886_630_493;
     const HOUR: u64 = 3_600_000;
-    let at = |n: u32| START + u64::from(n) * HOUR;
+    let at = |n: u32| HISTORY + u64::from(n) * HOUR;
     let value: Vec<Value> = (0..points)
         .map(|n| json!([at(n), format!("{:.2}", from + step * f64::from(n))]))
         .collect();
@@ -632,6 +656,35 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
     };
     response.status = 200;
     response.body = serde_json::to_vec(&answer).expect("the answer is JSON");
+    reply.send(response);
+}
+
+/// Answers the stubbed Ferris's candles: a thousand a reply from the start
+/// of the range asked for.
+fn stub_candles(request: HttpRequest, reply: StubReply) {
+    const HOUR: i64 = 3_600_000;
+    let body: Value = match &request.body {
+        HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
+        _ => Value::Null,
+    };
+    let step = body["timeframe"]
+        .as_str()
+        .and_then(Timeframe::parse)
+        .map_or(60_000, |timeframe| timeframe.seconds() as i64 * 1_000);
+    let ms = |name: &str| body[name].as_i64().unwrap_or(0);
+    let began = HISTORY as i64 / HOUR * HOUR;
+    let since = ms("since").max(began - 24_000 * HOUR);
+    let bars: Vec<Value> = ((since + step - 1).div_euclid(step)..=ms("until").div_euclid(step))
+        .take(1_000)
+        .map(|slot| {
+            let hours = ((slot + 1) * step - began) as f64 / HOUR as f64;
+            let close = 100_000.0 + 500.0 * hours.max(-150.0);
+            json!([slot * step, close, close, close, close, 1.0])
+        })
+        .collect();
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(&bars).expect("the bars are JSON");
     reply.send(response);
 }
 

@@ -9,10 +9,16 @@
 //! What it plots: the account's history as its exchange samples it
 //! ([`Performance`](crate::data::portfolio::Performance)), one window of it
 //! at a time ([`settings`]: the period, the whole account or its
-//! perpetuals alone, and its value or its profit and loss), as a line green
-//! above its baseline and red below it (no profit, or the value as the
-//! window began), with the area under it filled or not. Over the plot
-//! are its account and period, and what the window made and traded.
+//! perpetuals alone, and its value, its profit and loss or its return), as a
+//! line green above its baseline and red below it (no profit, or the value
+//! as the window began), with the area under it filled or not. Over the
+//! plot are its account and period, and what the window made and traded.
+//!
+//! Its return ([`returns`]) is in percent, of its profit and loss alone, so
+//! money moved in or out is none of it, and shows beside BTC's over the
+//! same samples: a thinner line, and in place of what the window made and
+//! traded both returns, and the account's beta to BTC and correlation with
+//! it.
 //!
 //! Data (the widget's session, [`AccountPerformanceSession`] in
 //! [`session`]):
@@ -31,6 +37,12 @@
 //!   each is on. Each is plotted as soon as it arrives, none waiting for
 //!   another: while some are still on their way the frame says how many
 //!   show, and with some missing it says which are not.
+//! - While it plots a return it leases the candles of the app's default BTC
+//!   market ([`Ferris::candles`](crate::data::ferris::Ferris::candles)), the
+//!   feed a Chart of it draws from, and asks for older ones where they do
+//!   not reach the period's start. Until they come the account's line shows
+//!   alone. What it plots of them changes when a candle closes, not with
+//!   every print.
 //! - While it shows, a new report or another window marks its plot, which
 //!   makes the scene its view draws at most once a frame, and at once when
 //!   the viewport moves or the plot is resized. A hidden widget does none
@@ -51,6 +63,7 @@
 //! in [`crate::widgets::common::accounts`].
 
 mod panel;
+mod returns;
 mod session;
 mod settings;
 #[cfg(test)]
@@ -73,7 +86,8 @@ pub(crate) struct AccountPerformance;
 impl Widget for AccountPerformance {
     const ID: &'static str = "account-performance";
     const TITLE: &'static str = "Account Performance";
-    const DESCRIPTION: &'static str = "Chart an account's value and profit over time.";
+    const DESCRIPTION: &'static str =
+        "Chart an account's value, its profit, or its return against BTC.";
     const CATEGORY: Category = Category::Portfolio;
 
     type Settings = AccountPerformanceSettings;
@@ -84,7 +98,12 @@ impl Widget for AccountPerformance {
         services: &DataServices,
         settings: Signal<AccountPerformanceSettings>,
     ) -> AccountPerformanceSession {
-        AccountPerformanceSession::new(scope, services.portfolio.clone(), settings)
+        AccountPerformanceSession::new(
+            scope,
+            services.portfolio.clone(),
+            services.ferris.clone(),
+            settings,
+        )
     }
 
     /// Its controls and its plot, for the account and the window its tab's

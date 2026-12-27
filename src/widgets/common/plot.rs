@@ -25,6 +25,8 @@
 //! - [`series`]: the series of one value over time a widget plots
 //!   ([`bars_of`]), the stretch of a history it plots ([`Range`]) and how
 //!   its line is drawn about a baseline ([`Style`]);
+//! - [`line`]: a line a widget draws over a plot beside the plot's own
+//!   ([`polyline`], [`stroke`]), and the room it needs ([`extent`]);
 //! - [`session`]: a widget's plot of a series as its session keeps it
 //!   ([`SeriesPlot`]), which draws what the widget states of the series
 //!   ([`Series`]) each time that changes, for the widgets that plot one
@@ -53,6 +55,7 @@
 //! as it was before there were panes.
 
 mod block;
+mod line;
 mod panes;
 mod roll;
 mod scene;
@@ -73,11 +76,15 @@ use std::{
 
 use nsh_core::prelude::*;
 
+/// Where a line goes, which the tests of a widget that draws one read.
+#[cfg(test)]
+pub(crate) use self::line::polyline;
 /// The grid's rows, which a widget's tests read the lines it writes on.
 #[cfg(test)]
 pub(crate) use self::view::GRID_ROWS;
 pub(crate) use self::{
     block::{LINE, figure, plot_block},
+    line::{extent, stroke, value_in},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     roll::Stretch,
     scene::{Laid, Mode, Scene},

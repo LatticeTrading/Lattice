@@ -7,7 +7,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::data::ferris::{Candle, Timeframe};
+use crate::{
+    data::ferris::{Candle, Timeframe},
+    widgets::common::plot::value_in,
+};
 
 /// The most points a range gives a line: what bounds each market's part of
 /// the plot, whatever the range. A candle feed's first history is longer
@@ -131,13 +134,6 @@ pub(super) fn normalised(series: &[Vec<Close>]) -> Aligned {
 pub(super) fn value_by(line: &[Option<f64>], bar: usize) -> Option<f64> {
     let upto = line.len().min(bar.saturating_add(1));
     value_in(line, 0, upto)
-}
-
-/// A line's newest value among its bars from `from` up to (not with)
-/// `to`.
-pub(super) fn value_in(line: &[Option<f64>], from: usize, to: usize) -> Option<f64> {
-    let to = to.min(line.len());
-    line.get(from..to)?.iter().rev().find_map(|value| *value)
 }
 
 /// The bars the plot is framed by: one a time of `aligned`, resting on the

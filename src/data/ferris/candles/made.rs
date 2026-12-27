@@ -475,6 +475,12 @@ impl CandleFeed {
         self.read(false, BarFeed::loading_older)
     }
 
+    /// No bar older than its oldest will come: the venue has none, or its
+    /// history could not be fetched.
+    pub fn whole(&self) -> bool {
+        self.read(false, BarFeed::whole)
+    }
+
     /// Wants `slots` more bars before the oldest kept, instead of what it
     /// wanted before: they are asked for until they are there, the venue has
     /// no more or the feed is full ([`older`](super::older)), and `on_change`

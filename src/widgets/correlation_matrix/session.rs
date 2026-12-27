@@ -7,12 +7,15 @@ use std::{cell::Cell, rc::Rc};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
-    correlation::{self, Correlation, Return},
+    correlation::{self, Return},
     settings::{CorrelationSettings, Refused},
 };
-use crate::data::{
-    Keyed, SessionScope,
-    ferris::{CandleFeed, Ferris, MarketKey, Timeframe},
+use crate::{
+    data::{
+        Keyed, SessionScope,
+        ferris::{CandleFeed, Ferris, MarketKey, Timeframe},
+    },
+    widgets::common::correlation::Comovement,
 };
 
 /// How a market's candles stand.
@@ -34,7 +37,7 @@ pub(super) struct Matrix {
     keys: Vec<MarketKey>,
     standing: Vec<Standing>,
     /// A row of figures per market, row by row.
-    cells: Vec<Correlation>,
+    cells: Vec<Comovement>,
 }
 
 impl Matrix {
@@ -57,7 +60,7 @@ impl Matrix {
     /// Found by the markets, not by where they are listed, so a matrix of
     /// other markets still gives the pairs it has while the next one is
     /// worked out.
-    pub fn cell(&self, row: &MarketKey, column: &MarketKey) -> Option<Correlation> {
+    pub fn cell(&self, row: &MarketKey, column: &MarketKey) -> Option<Comovement> {
         let (row, column) = (self.position(row)?, self.position(column)?);
         self.cells.get(row * self.keys.len() + column).copied()
     }
