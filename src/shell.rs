@@ -14,7 +14,10 @@ use crate::{
     notify::Notifications,
     storage, theme,
     updates::Updates,
-    widgets::{common::accounts::AddressGroups, picker::Picker},
+    widgets::{
+        common::{accounts::AddressGroups, intervals::CustomIntervals},
+        picker::Picker,
+    },
 };
 
 /// The root shell: Everything Bar above the persistent workspace grid, and
@@ -36,6 +39,8 @@ pub fn shell() -> impl IntoElement {
     // The address groups the account widgets share, whichever one changes
     // them.
     AddressGroups::provide();
+    // The user's own bar lengths, which every chart lists.
+    CustomIntervals::provide();
     // The bar's button, Settings and the prompt below all show it.
     let updates = Updates::provide();
     updates.start();

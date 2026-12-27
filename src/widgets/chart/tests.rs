@@ -22,10 +22,11 @@ use super::{
         Anchor, Draft, Drawing, Emphasis, Grip, Ink, Item, Kind, Scale, hit, market_key, moved,
         paint,
     },
-    fast::{Forming, print_price},
+    fast::Forming,
     indicators::{self, COLORS, Computed, Indicator},
     settings::{ChartSettings, Interval},
     style::{Redrawn, Style, heikin_ashi},
+    timeframe,
 };
 use crate::{
     data::{
@@ -40,6 +41,7 @@ use crate::{
         WidgetKind,
         common::{
             books::testing::{Record, same},
+            intervals::CustomIntervals,
             plot::{Mode, Pane, Scene, Timeline, Viewport},
         },
         picker::Picker,
@@ -77,8 +79,20 @@ fn settings_save_only_what_differs_and_read_leniently() {
     let read = |timeframe: Value| ChartSettings::from(json!({ "timeframe": timeframe })).interval();
     assert_eq!(read(json!("60")), Interval::Candles(Timeframe::H1));
     assert_eq!(read(json!("1T")), Interval::Tick);
-    assert_eq!(read(json!("3m")), Interval::Candles(Timeframe::M1));
+    assert_eq!(read(json!("4H")), Interval::Candles(Timeframe::H4));
+    assert_eq!(read(json!("soon")), Interval::Candles(Timeframe::M1));
     assert_eq!(read(json!(5)), Interval::Candles(Timeframe::M1));
+    // Any length is saved and read back as itself: a month is no minute, and
+    // a second no tick.
+    for saved_as in ["1M", "45m", "10s", "1s", "3d"] {
+        let interval = read(json!(saved_as));
+        let Interval::Candles(timeframe) = interval else {
+            panic!("{saved_as} is a bar length");
+        };
+        assert_eq!(timeframe.to_string(), saved_as);
+        let settings = ChartSettings::default().with_interval(interval);
+        assert_eq!(saved(&settings), json!({ "timeframe": saved_as }));
+    }
     let damaged = ChartSettings::from(json!({ "market": "BTC", "showGrid": "no" }));
     assert_eq!(damaged, ChartSettings::default());
 
@@ -379,6 +393,7 @@ fn Harness() -> impl IntoElement {
         ..FerrisConfig::production()
     });
     provide_context(Clock::restore());
+    CustomIntervals::provide();
     let mut saved = StoredWorkspace::default();
     layout::normalize(&mut saved);
     layout::spawn(&mut saved, WidgetKind::Chart);
@@ -3964,8 +3979,8 @@ fn the_timeframe_badge_charts_the_interval_picked() {
     // the menu.
     app.press("id:chart-timeframe").unwrap();
     app.wait_for("id:chart-timeframe-menu").unwrap();
-    for interval in Interval::ALL {
-        let row = format!("chart-timeframe-{}", interval.id());
+    for interval in ["tick", "1s", "3m", "8h", "1w", "1M"] {
+        let row = format!("chart-timeframe-{interval}");
         assert!(placed(&app, &row).is_some(), "{row}");
     }
     app.press("id:chart-timeframe-15m").unwrap();
@@ -4000,6 +4015,98 @@ fn the_timeframe_badge_charts_the_interval_picked() {
     app.wait_for("label:Timeframe 1m").unwrap();
     app.wait_until("nothing saved", WAIT, |_| saved().is_none())
         .unwrap();
+}
+
+#[test]
+fn an_interval_of_the_users_own_joins_its_units_line() {
+    let of = |names: &[&str]| -> Vec<Timeframe> {
+        let parsed = names.iter().map(|name| Timeframe::parse(name));
+        parsed.collect::<Option<_>>().expect("bar lengths")
+    };
+    let listed = |custom: &[&str], charted: Interval| -> Vec<String> {
+        let lines = timeframe::lines(&of(custom), charted);
+        let line = |line: &Vec<Interval>| {
+            let names: Vec<String> = line.iter().map(|interval| interval.label()).collect();
+            names.join(" ")
+        };
+        lines.iter().map(line).collect()
+    };
+    assert_eq!(
+        listed(&[], Interval::Tick),
+        [
+            "Tick",
+            "1s 5s 15s 30s",
+            "1m 3m 5m 15m 30m",
+            "1h 2h 4h 8h 12h",
+            "1d 3d 1w 1M"
+        ]
+    );
+    // One charted is listed though it is not kept (a layout from elsewhere).
+    let charted = Interval::Candles(of(&["2w"])[0]);
+    assert_eq!(
+        listed(&["90m", "10s", "45m", "3M"], charted),
+        [
+            "Tick",
+            "1s 5s 10s 15s 30s",
+            "1m 3m 5m 15m 30m 45m 90m",
+            "1h 2h 4h 8h 12h",
+            "1d 3d 1w 2w 1M 3M"
+        ]
+    );
+}
+
+#[test]
+fn an_interval_is_added_charted_and_removed_in_the_menu() {
+    let (mut app, storage, _) = start_chart(1280.0, []);
+    let charted = {
+        let storage = storage.clone();
+        move || saved_member(&storage, "timeframe")
+    };
+    let kept = move || -> Value {
+        let entries = storage.entries();
+        let settings = entries.get("lattice.settings.v1").map(String::as_str);
+        let settings: Value = serde_json::from_str(settings.unwrap_or("{}")).unwrap();
+        settings["custom_intervals"].clone()
+    };
+    app.wait_for("label:Timeframe 1m").unwrap();
+    app.press("id:chart-timeframe").unwrap();
+    app.wait_for("id:chart-timeframe-custom").unwrap();
+
+    // What is no interval is said, and nothing is charted.
+    app.type_text("id:chart-timeframe-custom", "x").unwrap();
+    app.press("id:chart-timeframe-add").unwrap();
+    app.wait_for("Not an interval. Try 45m, 10s, 2h, 3d, 2w or 1M.")
+        .unwrap();
+    assert_eq!((charted(), kept()), (None, Value::Null));
+
+    // One is charted, kept, and in the menu from then on.
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone("id:chart-timeframe-menu", WAIT).unwrap();
+    app.press("id:chart-timeframe").unwrap();
+    app.wait_for("id:chart-timeframe-custom").unwrap();
+    app.type_text("id:chart-timeframe-custom", "7").unwrap();
+    app.press("id:chart-timeframe-add").unwrap();
+    app.wait_for_gone("id:chart-timeframe-menu", WAIT).unwrap();
+    app.wait_for("label:Timeframe 7m").unwrap();
+    app.wait_until("the interval saved", WAIT, |_| {
+        charted() == Some(json!("7m")) && kept() == json!(["7m"])
+    })
+    .unwrap();
+    app.press("id:chart-timeframe").unwrap();
+    app.wait_for("id:chart-timeframe-remove-7m").unwrap();
+    assert!(placed(&app, "chart-timeframe-remove-5m").is_none());
+
+    // Its × takes it off the list, and the chart stays on it.
+    app.press("id:chart-timeframe-remove-7m").unwrap();
+    app.wait_for_gone("id:chart-timeframe-remove-7m", WAIT)
+        .unwrap();
+    assert_eq!(kept(), Value::Null);
+    assert_eq!(charted(), Some(json!("7m")));
+    app.press("id:chart-timeframe-1h").unwrap();
+    app.wait_for("label:Timeframe 1h").unwrap();
+    app.press("id:chart-timeframe").unwrap();
+    app.wait_for("id:chart-timeframe-menu").unwrap();
+    assert!(placed(&app, "chart-timeframe-7m").is_none());
 }
 
 #[test]
@@ -4049,7 +4156,7 @@ fn fast_mode_makes_the_newest_candles_from_prints() {
         bar(60.0, 10.0, 11.0, 9.0, 10.5),
         bar(120.0, 10.5, 12.0, 10.0, 11.0),
     ];
-    let mut forming = Forming::new(60.0);
+    let mut forming = Forming::new(Timeframe::M1);
 
     // Without a candle of the venue's to count from, a print is not placed.
     forming.print(130.0, 11.5, 1.0, now);
@@ -4123,20 +4230,20 @@ fn fast_mode_places_a_liquidation_and_no_deleverage_or_priceless_print() {
         }))
     };
     // An ordinary print, and a liquidation, at what they traded at.
-    assert_eq!(print_price(&print(json!(9.5), Value::Null)), Some(9.5));
+    assert_eq!(print(json!(9.5), Value::Null).candle_price(), Some(9.5));
     assert_eq!(
-        print_price(&print(json!(9.5), json!("liquidation"))),
+        print(json!(9.5), json!("liquidation")).candle_price(),
         Some(9.5)
     );
     // A deleverage is off the book, whatever price it names.
-    assert_eq!(print_price(&print(json!(9.5), json!("deleverage"))), None);
+    assert_eq!(print(json!(9.5), json!("deleverage")).candle_price(), None);
     // A forced print with no price has none: not a price of zero, which a
     // candle would take for a wick to nothing.
     for forced in ["liquidation", "deleverage", "something newer"] {
         for price in [Value::Null, json!(0), json!("0.00")] {
             let read = print(price.clone(), json!(forced));
             assert_eq!(read.price, None, "{forced} at {price}");
-            assert_eq!(print_price(&read), None, "{forced} at {price}");
+            assert_eq!(read.candle_price(), None, "{forced} at {price}");
         }
     }
     // The old `type` says nothing: it is the venue's order type.
@@ -4144,7 +4251,7 @@ fn fast_mode_places_a_liquidation_and_no_deleverage_or_priceless_print() {
         "id": "2", "timestamp": 1_000.0, "side": "sell", "amount": 2.0, "price": 9.5,
         "type": "LIQUIDATION",
     }));
-    assert_eq!((typed.forced, print_price(&typed)), (None, Some(9.5)));
+    assert_eq!((typed.forced, typed.candle_price()), (None, Some(9.5)));
 }
 
 /// What the stubbed print traded at: above every stubbed candle. The

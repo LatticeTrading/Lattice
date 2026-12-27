@@ -66,16 +66,6 @@ pub(super) fn date(day: Day) -> String {
     clock::format_date(day * 86_400, ClockPrefs::default())
 }
 
-/// The day that is `day` of `month` of `year` (Howard Hinnant's
-/// days-from-civil algorithm, the other way of [`format::civil_date`]).
-fn day_on(year: i64, month: i64, day: i64) -> Day {
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, year_of_era) = (year.div_euclid(400), year.rem_euclid(400));
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
 /// A month of a year. Months order as they come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Month {
@@ -93,7 +83,7 @@ impl Month {
 
     /// Its first day.
     pub fn first(self) -> Day {
-        day_on(self.year, self.month, 1)
+        format::civil_days(self.year, self.month, 1)
     }
 
     /// The month after it.

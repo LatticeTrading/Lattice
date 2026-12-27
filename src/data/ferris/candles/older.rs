@@ -101,6 +101,11 @@ impl Older {
             .any(|piece| piece.bars.is_none() && !piece.waiting)
     }
 
+    /// The venue has none older.
+    pub(super) fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
     /// Lets the pieces go that hold nothing from `goal` on, but those a
     /// landed one waits for. Given back to be dropped outside the state.
     fn unwanted(&mut self, goal: f64) -> Vec<Piece> {

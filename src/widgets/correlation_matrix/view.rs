@@ -185,13 +185,7 @@ pub(super) fn missing(
         .filter(|(_, standing)| **standing == Some(Standing::Unavailable))
         .map(|(market, _)| short_name(market))
         .collect();
-    (!names.is_empty()).then(|| {
-        format!(
-            "No {} candles for {}.",
-            timeframe.as_str(),
-            names.join(", ")
-        )
-    })
+    (!names.is_empty()).then(|| format!("No {timeframe} candles for {}.", names.join(", ")))
 }
 
 /// How wide and how high a matrix of `count` markets is at its smallest.
@@ -359,13 +353,8 @@ fn readout(
     let note = move || {
         read.with(|read| read.as_ref().map(|read| read.note.clone()))
             .unwrap_or_else(|| {
-                saved.with(|settings| {
-                    format!(
-                        "{} · {} bars",
-                        settings.timeframe().as_str(),
-                        settings.bars()
-                    )
-                })
+                saved
+                    .with(|settings| format!("{} · {} bars", settings.timeframe(), settings.bars()))
             })
     };
     view()

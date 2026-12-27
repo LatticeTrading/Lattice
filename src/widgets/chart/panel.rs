@@ -7,30 +7,27 @@
 //! - Link Color: the old first row, a compact select of None and the five
 //!   link colors; the same choice as the pane header's link button
 //!   ([`crate::link`]).
-//! - Timeframe: the old compact select (ticks, or candles of one of the
-//!   seven timeframes).
+//! - Timeframe: the old compact select, of what the timeframe badge's menu
+//!   lists ([`super::timeframe`]).
 //! - Market: the market charted, in the old chooser box (logo, pair, type,
 //!   detail) the Trade Stream's markets are in; pressing it opens the
 //!   market picker, which offers the markets whose exchange can serve the
-//!   timeframe: live trades for a tick chart, candle history and live
-//!   candles otherwise. With a market picked, the picker's Clear goes back
-//!   to the default one.
+//!   timeframe: live trades for ticks and seconds, candle history and live
+//!   candles (or the trades to make them of) otherwise. With a market
+//!   picked, the picker's Clear goes back to the default one.
 //! - Show Grid, Show OHLC on Hover: the old square checkboxes.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{
-    ChartSettings,
-    settings::{Interval, TIMEFRAME},
-};
+use super::{ChartSettings, settings::Interval, timeframe};
 use crate::{
-    data::ferris::{Channel, Operation, Requirement},
+    data::ferris::{Channel, Requirement, Unit},
     link::LinkColor,
     ui::{self, Side},
     widgets::{
         TabContext,
-        common::{MarketPicker, choice::choice_row, market_chooser, market_name},
+        common::{MarketPicker, market_chooser, market_name},
     },
 };
 
@@ -67,7 +64,7 @@ pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
         .flex_col()
         .py(px(4.0))
         .child(link_row(tab.clone()))
-        .child(choice_row(&tab, &TIMEFRAME))
+        .child(timeframe::row(&tab))
         .child(market_row(saved, picking))
         .child(toggle(
             "Show Grid",
@@ -155,12 +152,9 @@ fn picker(tab: &TabContext<ChartSettings>, picking: Signal<bool>) -> View {
     let saved = tab.settings;
     let settings = saved.get_untracked();
     let requirement = match settings.interval() {
-        // A tick chart never asks for trade history.
-        Interval::Tick => Requirement::realtime(Channel::Trades),
-        Interval::Candles(_) => Requirement {
-            snapshot: Some(Operation::FetchOhlcv),
-            realtime: Some(Channel::Ohlcv),
-        },
+        // Made of trades wherever the exchange has no such candles.
+        Interval::Candles(timeframe) if timeframe.unit() != Unit::Second => Requirement::candles(),
+        Interval::Tick | Interval::Candles(_) => Requirement::realtime(Channel::Trades),
     };
     let pick = {
         let tab = tab.clone();

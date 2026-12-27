@@ -8,7 +8,7 @@
 //! Data (the widget's session, [`ChartSession`] in [`session`]):
 //!
 //! - It holds one lease on what its settings chart: the market's shared
-//!   candle feed for the timeframe
+//!   candle feed for the timeframe, whether its exchange has such bars or not
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles)), or for a
 //!   tick chart its shared trade feed
 //!   ([`Ferris::trades`](crate::data::ferris::Ferris::trades)), whose
@@ -44,8 +44,9 @@
 //!
 //! The timeframe ([`timeframe`]): the plot's header says the market and
 //! its exchange, and the first badge floating beside it ([`badges`]) says
-//! the interval charted and opens the menu of them, so it is changed
-//! without the settings panel.
+//! the interval charted and opens the menu of them, a line a unit, with a
+//! field for one of the user's own, so it is changed without the settings
+//! panel.
 //!
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
 //! says `INDICATORS`, opens the menu of them (a simple moving average,

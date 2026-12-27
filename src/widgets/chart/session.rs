@@ -52,6 +52,7 @@ pub(super) enum Status {
     LiveOnly,
     LiveMeanwhile,
     CatchingUp,
+    Building,
     LastRun,
     LastRunOnly,
     WaitingForTicks,
@@ -71,6 +72,12 @@ impl Status {
         }
     }
 
+    /// Its bars are made of the trades since it began: it says so for as long
+    /// as it shows them, for there is no history to come.
+    pub fn building(self) -> bool {
+        self == Self::Building
+    }
+
     /// What it says (the old chart's messages), nothing while all is well.
     pub fn text(self) -> &'static str {
         match self {
@@ -82,8 +89,9 @@ impl Status {
             Self::LiveOnly => "Showing live candles; historical candles unavailable",
             Self::LiveMeanwhile => "Showing live candles; trying for historical candles again...",
             Self::CatchingUp => "Loading the candles missed while disconnected...",
-            // The view says these where they cannot be missed ([`Self::not_live`]).
-            Self::LastRun | Self::LastRunOnly => "",
+            // The view says these in a place of their own ([`Self::not_live`],
+            // [`Self::building`]).
+            Self::LastRun | Self::LastRunOnly | Self::Building => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -274,6 +282,13 @@ impl Source {
                 _ => Status::Ready,
             };
         };
+        if feed.of_trades() {
+            return match empty {
+                true if feed.failed() => Status::Unavailable,
+                true => Status::WaitingForTicks,
+                false => Status::Building,
+            };
+        }
         if !empty {
             return if feed.of_last_run() && feed.history_failed() {
                 Status::LastRunOnly

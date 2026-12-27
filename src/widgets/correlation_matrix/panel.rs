@@ -171,11 +171,11 @@ fn interval_row(tab: TabContext<CorrelationSettings>) -> View {
         || {
             Timeframe::ALL
                 .iter()
-                .map(|timeframe| SelectItem::new(timeframe.as_str(), timeframe.as_str()))
+                .map(|timeframe| SelectItem::new(timeframe.to_string(), timeframe.to_string()))
                 .collect()
         },
-        move || SharedString::from(saved.with(|settings| settings.timeframe().as_str())),
-        move || saved.with(|settings| settings.timeframe().as_str().to_owned()),
+        move || SharedString::from(saved.with(|settings| settings.timeframe().to_string())),
+        move || saved.with(|settings| settings.timeframe().to_string()),
         move |id| {
             if let Some(timeframe) = Timeframe::parse(id) {
                 tab.save(&saved.get_untracked().with_timeframe(timeframe));

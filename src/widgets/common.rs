@@ -44,6 +44,7 @@ pub(crate) mod ferris_bench;
 pub(crate) mod figures;
 #[cfg(test)]
 pub(crate) mod gpu_bench;
+pub(crate) mod intervals;
 mod market_chooser;
 mod market_picker;
 mod market_tags;

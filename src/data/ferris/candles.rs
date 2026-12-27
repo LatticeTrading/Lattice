@@ -2,7 +2,12 @@
 //! widget charting it (the old app's `FerrisOHLCVService`,
 //! `OHLCVCacheService` and `ChartFeedSession`).
 //!
-//! A [`CandleFeed`] is a lease on the feed of one market and timeframe. The
+//! A consumer leases a market's bars at any [`Timeframe`] ([`CandleFeed`],
+//! [`made`]): its exchange's own, others folded from smaller ones, or ones
+//! made of its trades. This module is the bars an exchange gives, which those
+//! are made of.
+//!
+//! A [`BarFeed`] is a lease on the feed of one market and timeframe. The
 //! first lease starts it: it subscribes to the market's `ohlcv` topic (the
 //! timeframe among its params), then asks `fetchOHLCV` for the timeframe's
 //! lookback (subscribing first, so the bar forming while the history is in
@@ -27,6 +32,9 @@
 //! update of the bar still forming. What is older than the oldest bar is
 //! asked for as far back as a lease says it has room for
 //! ([`CandleFeed::want_older`], [`older`]).
+//!
+//! A market whose exchange streams no candles has its forming bar made of its
+//! trades ([`Live`], [`prints`]).
 //!
 //! A stream that was cut leaves bars out: the one forming then never got its
 //! last prints, and those that opened meanwhile never came. So the feed
@@ -55,7 +63,10 @@
 //! a frame.
 
 mod last_run;
+mod made;
 mod older;
+mod prints;
+mod timeframe;
 
 use std::{
     cell::{Cell, RefCell},
@@ -67,10 +78,17 @@ use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::{Value, json};
 
 pub(super) use self::older::History;
-use self::older::{Older, Want, pursue};
+pub use self::{
+    made::CandleFeed,
+    timeframe::{Timeframe, Unit},
+};
+use self::{
+    older::{Older, Want, pursue},
+    prints::Prints,
+};
 use super::{
     Channel, Ferris, FerrisPush, FerrisTopic, MarketKey, MarketSelection, Operation, Requirement,
-    RestTarget, Venue,
+    RestTarget, TradeFeed, Venue,
 };
 use crate::data::net::{ApiError, FeedLease, FeedNode, Keep, TaskHandle, TopicPhase, backoff};
 
@@ -92,75 +110,20 @@ const RETRY_LONG: Duration = Duration::from_secs(5 * 60);
 /// there, and the stream coming back asks at once; this is for a network
 /// that lets requests through and no socket.
 const CUT_COUNTS: u32 = 6;
+/// How long after a bar closes an exchange that streams no candles is asked
+/// for it, and the shortest time between two such requests.
+const SETTLES: f64 = 3.0;
+const ASKED_EVERY: f64 = 60.0;
 
-/// A bar's length.
+/// What tells a feed of the bar forming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Timeframe {
-    M1,
-    M5,
-    M15,
-    H1,
-    H4,
-    D1,
-    W1,
-}
-
-impl Timeframe {
-    pub const ALL: [Self; 7] = [
-        Self::M1,
-        Self::M5,
-        Self::M15,
-        Self::H1,
-        Self::H4,
-        Self::D1,
-        Self::W1,
-    ];
-
-    /// Ferris's name for it (`1m`), also what settings save.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::M1 => "1m",
-            Self::M5 => "5m",
-            Self::M15 => "15m",
-            Self::H1 => "1h",
-            Self::H4 => "4h",
-            Self::D1 => "1d",
-            Self::W1 => "1w",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|timeframe| timeframe.as_str() == name)
-    }
-
-    /// A bar's length in seconds.
-    pub fn seconds(self) -> f64 {
-        match self {
-            Self::M1 => 60.0,
-            Self::M5 => 300.0,
-            Self::M15 => 900.0,
-            Self::H1 => 3_600.0,
-            Self::H4 => 14_400.0,
-            Self::D1 => 86_400.0,
-            Self::W1 => 604_800.0,
-        }
-    }
-
-    /// The bars of history a new feed asks for (the old chart's
-    /// `lookbackBars`).
-    pub fn lookback(self) -> u32 {
-        match self {
-            Self::M1 => 1_600,
-            Self::M5 => 1_500,
-            Self::M15 => 1_400,
-            Self::H1 => 1_200,
-            Self::H4 => 1_000,
-            Self::D1 => 720,
-            Self::W1 => 520,
-        }
-    }
+enum Live {
+    /// The exchange's stream of candles.
+    Candles,
+    /// Its trades: it streams no candles, but has them.
+    Trades,
+    /// Its trades, which are all there is of these bars.
+    TradesAlone,
 }
 
 /// One bar, as Ferris's unified candle shape gives it.
@@ -295,6 +258,10 @@ struct State {
     live_from: Option<f64>,
     /// How often the stream was cut so far.
     cuts: u64,
+    /// The stream is one of trades, which make its live bars; what it knows
+    /// of them.
+    by_trades: bool,
+    prints: Prints,
 }
 
 impl State {
@@ -395,6 +362,9 @@ impl State {
         }
         // Not before the stream is back: until then the hole still grows.
         let missed = self.open.filter(|open| {
+            if self.by_trades {
+                return self.prints.due;
+            }
             let later = match self.live_from {
                 Some(live) => live > *open,
                 None => now >= open + step,
@@ -426,7 +396,7 @@ impl State {
             Lack::Since(_) => {
                 // Cut since it was asked: what it brings may be older than
                 // what the stream said last, and what is in doubt stays so.
-                let current = asked.cuts == self.cuts;
+                let current = asked.cuts == self.cuts || self.by_trades;
                 let since = self.recent.take();
                 let joining = since.filter(|_| !self.last_run.is_empty());
                 let said = joining.map(|since| (since, bars.clone()));
@@ -436,6 +406,14 @@ impl State {
                 }
                 self.loading = false;
                 self.history_failed = false;
+                if self.by_trades {
+                    // The newest one given is asked for again: it may not
+                    // have closed.
+                    self.open = newest.or(self.open).or(Some(asked.at));
+                    self.prints
+                        .given(newest, asked.traded.unwrap_or(asked.at), whole);
+                    return;
+                }
                 if !current {
                     let reached = newest.unwrap_or(asked.at);
                     self.open = Some(self.open.map_or(reached, |open| open.min(reached)));
@@ -479,8 +457,8 @@ impl State {
     /// nothing is kept for. Where one is kept already it stays, unless the
     /// fetched ones are `newer` than what the stream said before it was cut:
     /// then only what it has sent since is, and a bar that holds less volume
-    /// than the kept one (it only grows) is an older picture of it. True when
-    /// any bar was added or replaced.
+    /// than the kept one (it only grows) is an older picture of it, unless
+    /// trades made that one. True when any bar was added or replaced.
     fn fill(&mut self, fetched: Vec<Candle>, newer: bool) -> bool {
         let before = self.candles.len();
         let mut kept = std::mem::take(&mut self.candles).into_iter().peekable();
@@ -491,7 +469,8 @@ impl State {
             match (kept.peek(), fetched.peek()) {
                 (Some(bar), Some(new)) if new.time == bar.time => {
                     let live = self.live_from.is_some_and(|from| bar.time >= from);
-                    let shrunk = matches!((new.volume, bar.volume), (Some(a), Some(b)) if a < b);
+                    let shrunk = !self.by_trades
+                        && matches!((new.volume, bar.volume), (Some(a), Some(b)) if a < b);
                     let better = newer && !live && !shrunk && new != bar;
                     replaced |= better;
                     let (old, new) = (kept.next(), fetched.next());
@@ -527,8 +506,11 @@ impl State {
     }
 }
 
+/// What tells a feed from another: its market, its timeframe, and what tells
+/// of its forming bar.
+type Key = (MarketKey, Timeframe, Live);
 /// A market and timeframe's feed, shared by its leases.
-type Feed = FeedNode<(MarketKey, Timeframe), Bars>;
+type Feed = FeedNode<Key, Bars>;
 
 /// What a feed keeps: its market and timeframe, its buffer and status, and
 /// what streams into them.
@@ -536,8 +518,15 @@ struct Bars {
     ferris: Ferris,
     market: MarketSelection,
     timeframe: Timeframe,
+    live: Live,
     state: RefCell<State>,
     subscription: RefCell<Option<super::Subscription>>,
+    /// The trades its live bars are made of, where they are, and the newest
+    /// one taken in, by its arrival number.
+    trades: RefCell<Option<TradeFeed>>,
+    taken: Cell<Option<u64>>,
+    /// The task that asks for each bar those made once it closed.
+    closing: RefCell<Option<TaskHandle>>,
     /// The task that asks for what the feed lacks, and what it is at.
     asking: RefCell<Option<TaskHandle>>,
     work: Cell<Work>,
@@ -559,13 +548,21 @@ enum Work {
 }
 
 impl Bars {
-    fn new(ferris: &Ferris, market: &MarketSelection, timeframe: Timeframe) -> Self {
+    fn new(ferris: &Ferris, market: &MarketSelection, timeframe: Timeframe, live: Live) -> Self {
         Self {
             ferris: ferris.clone(),
             market: market.clone(),
             timeframe,
-            state: RefCell::default(),
+            live,
+            state: RefCell::new(State {
+                by_trades: live != Live::Candles,
+                denied: live == Live::TradesAlone,
+                ..State::default()
+            }),
             subscription: RefCell::new(None),
+            trades: RefCell::new(None),
+            taken: Cell::new(None),
+            closing: RefCell::new(None),
             asking: RefCell::new(None),
             work: Cell::new(Work::Idle),
             wants: RefCell::default(),
@@ -577,7 +574,7 @@ impl Bars {
     fn shelved(&self) -> String {
         let name = format!(
             "candles {} {}",
-            self.timeframe.as_str(),
+            self.timeframe,
             self.market.identity().as_str()
         );
         self.ferris.shelved(&name)
@@ -586,9 +583,7 @@ impl Bars {
     fn label(&self) -> String {
         format!(
             "{} {} {}",
-            self.market.exchange,
-            self.market.request_symbol,
-            self.timeframe.as_str()
+            self.market.exchange, self.market.request_symbol, self.timeframe
         )
     }
 }
@@ -600,15 +595,19 @@ fn topic(
 ) -> Result<FerrisTopic, crate::data::net::ApiError> {
     let mut topic = market.topic(Channel::Ohlcv)?;
     if let FerrisTopic::Market { params, .. } = &mut topic {
-        params.insert("timeframe".to_owned(), json!(timeframe.as_str()));
+        params.insert("timeframe".to_owned(), json!(timeframe.to_string()));
     }
     Ok(topic)
 }
 
-/// Starts a new feed: subscribes to its topic. Its history is another
-/// matter ([`history`]), which a lease of the bar forming never asks for.
+/// Starts a new feed: subscribes to its topic, or to its market's trades. Its
+/// history is another matter ([`history`]), which a lease of the bar forming
+/// never asks for.
 fn start(feed: &Rc<Feed>) {
     let bars = feed.state();
+    if bars.live != Live::Candles {
+        return follow_trades(feed);
+    }
     match topic(&bars.market, bars.timeframe) {
         Ok(topic) => {
             let (on_data, on_phase) = (Rc::downgrade(feed), Rc::downgrade(feed));
@@ -634,6 +633,112 @@ fn start(feed: &Rc<Feed>) {
     }
 }
 
+/// Leases the trades `feed`'s live bars are made of. Where the exchange has
+/// the bars too, each is asked for once it closed.
+fn follow_trades(feed: &Rc<Feed>) {
+    let bars = feed.state();
+    let weak = Rc::downgrade(feed);
+    let trades = bars.ferris.trades(&bars.market, move || {
+        if let Some(feed) = weak.upgrade() {
+            take(&feed);
+        }
+    });
+    // What was cut before it began is not missing from it.
+    bars.state.borrow_mut().cuts = trades.cuts();
+    *bars.trades.borrow_mut() = Some(trades);
+    take(feed);
+    if bars.live == Live::TradesAlone {
+        return;
+    }
+    let (weak, timeframe) = (Rc::downgrade(feed), bars.timeframe);
+    let skipped = (ASKED_EVERY - timeframe.seconds()).max(0.0);
+    let closing = TaskHandle::spawn(async move {
+        loop {
+            let now = unix_ms() / 1_000.0;
+            let wait = timeframe.closes(now + skipped) - now + SETTLES;
+            timer(Duration::from_secs_f64(wait)).await;
+            let Some(feed) = weak.upgrade() else {
+                return;
+            };
+            feed.state().state.borrow_mut().prints.due = true;
+            catch_up(&feed);
+        }
+    });
+    *bars.closing.borrow_mut() = Some(closing);
+}
+
+/// Takes in the prints that arrived since the last call, and whether they
+/// still do.
+fn take(feed: &Rc<Feed>) {
+    let bars = feed.state();
+    let (changed, back) = {
+        let trades = bars.trades.borrow();
+        let Some(trades) = trades.as_ref() else {
+            return;
+        };
+        let mut state = bars.state.borrow_mut();
+        let mut changed = std::mem::replace(&mut state.failed, trades.failed()) != trades.failed();
+        state.streaming = trades.streaming();
+        let cuts = trades.cuts();
+        state.prints.missed |= std::mem::replace(&mut state.cuts, cuts) != cuts;
+        // Back after a cut: the exchange has what they missed.
+        let back = state.streaming && state.prints.missed && !state.prints.due;
+        state.prints.due |= back;
+        let taken = bars.taken.get();
+        trades.with_rows(|rows| {
+            let mut newest = taken;
+            for row in rows.iter().filter(|row| Some(row.sequence) > taken) {
+                newest = newest.max(Some(row.sequence));
+                if let Some(price) = row.trade.candle_price() {
+                    let at = row.trade.timestamp / 1_000.0;
+                    changed |= state.print(bars.timeframe, at, price, row.trade.amount);
+                }
+            }
+            bars.taken.set(newest);
+        });
+        (changed, back)
+    };
+    if back {
+        catch_up(feed);
+    }
+    if changed || back {
+        feed.notify();
+    }
+}
+
+impl Bars {
+    /// When the newest print there is printed (Unix seconds).
+    fn traded(&self) -> Option<f64> {
+        let trades = self.trades.borrow();
+        let newest = |rows: &std::collections::VecDeque<Rc<super::TradeRow>>| {
+            rows.back().map(|row| row.trade.timestamp / 1_000.0)
+        };
+        trades.as_ref()?.with_rows(newest)
+    }
+
+    /// The exchange gave the bar still forming in place of the one made of
+    /// prints: those that came while it was asked are added to it again.
+    fn resume_prints(&self, state: &mut State) {
+        let (trades, resumes) = (self.trades.borrow(), state.prints.resumes());
+        let (Some(trades), Some(bar)) = (trades.as_ref(), resumes) else {
+            return;
+        };
+        trades.with_rows(|rows| {
+            for row in rows {
+                let at = row.trade.timestamp / 1_000.0;
+                if self.timeframe.opens(at) != bar {
+                    continue;
+                }
+                // Taken in already: what is new is for [`take`].
+                let known = Some(row.sequence) <= self.taken.get();
+                if let Some(price) = row.trade.candle_price().filter(|_| known) {
+                    state.print(self.timeframe, at, price, row.trade.amount);
+                }
+            }
+        });
+    }
+}
+
 /// Now, in whole Unix seconds.
 fn now_secs() -> f64 {
     (unix_ms() / 1_000.0).floor()
@@ -645,6 +750,9 @@ fn now_secs() -> f64 {
 /// forming meanwhile is not lost.
 fn history(feed: &Rc<Feed>) {
     let bars = feed.state();
+    if bars.live == Live::TradesAlone {
+        return;
+    }
     {
         let mut state = bars.state.borrow_mut();
         if std::mem::replace(&mut state.wanted, true) {
@@ -736,8 +844,13 @@ fn catch_up(feed: &Rc<Feed>) {
                     return;
                 };
                 bars.work.set(Work::Asking(state.cuts));
-                let (cuts, streamed) = (state.cuts, state.streaming);
-                (lack, Asked { at, cuts, streamed })
+                let asked = Asked {
+                    at,
+                    cuts: state.cuts,
+                    streamed: state.streaming,
+                    traded: bars.traded(),
+                };
+                (lack, asked)
             };
             let (since, until) = match lack {
                 // A bar more than is in doubt: a venue may leave out the one
@@ -763,6 +876,9 @@ fn catch_up(feed: &Rc<Feed>) {
                 } else {
                     let whole = fetched.missing.is_none() && !fetched.capped;
                     state.fetched(lack, fetched.bars, whole, asked, step);
+                    if matches!(lack, Lack::Since(_)) {
+                        bars.resume_prints(&mut state);
+                    }
                     failures = 0;
                 }
                 let wait = fetched.missing.map(|missing| {
@@ -893,12 +1009,14 @@ fn rest_target(market: &MarketSelection) -> Option<RestTarget> {
 }
 
 /// When and how a request for bars was made: at `at` (Unix seconds), the
-/// stream having been cut `cuts` times, and streaming or not.
+/// stream having been cut `cuts` times, and streaming or not; where trades
+/// are the stream, the newest of them having printed at `traded`.
 #[derive(Clone, Copy, Debug)]
 struct Asked {
     at: f64,
     cuts: u64,
     streamed: bool,
+    traded: Option<f64>,
 }
 
 /// A range's bars, oldest first: all of them, unless `missing` or `capped`.
@@ -1010,7 +1128,7 @@ async fn fetch(
     let body = json!({
         "exchange": exchange,
         "symbol": symbol,
-        "timeframe": timeframe.as_str(),
+        "timeframe": timeframe.to_string(),
         "since": (since * 1_000.0) as i64,
         "until": (until * 1_000.0) as i64,
         "limit": wanted.clamp(50.0, 5_000.0) as u32,
@@ -1032,62 +1150,49 @@ async fn fetch(
     }
 }
 
-impl Ferris {
-    /// A lease on `market`'s candles at `timeframe`: its shared feed (by
-    /// [`MarketSelection::identity`] and timeframe), started if no lease
-    /// holds it, and its history, asked for if no lease before did.
-    /// `on_change` is told each time the feed's bars or status change,
-    /// until the lease drops.
-    pub fn candles(
-        &self,
-        market: &MarketSelection,
-        timeframe: Timeframe,
-        on_change: impl Fn() + 'static,
-    ) -> CandleFeed {
-        let feed = self.live_candles(market, timeframe, on_change);
-        // After the lease: the feed has subscribed, and this lease hears
-        // the history arrive. Nobody is told that it started (a lease's
-        // `on_change` is not run from inside the call that makes it): the
-        // caller reads `loading` when it has its lease, and the leases
-        // before it read no history.
-        history(feed.lease.node());
-        feed
-    }
+/// A lease on the bars an exchange gives of a market at one timeframe, or its
+/// trades make, which a [`CandleFeed`]'s are made of. The last lease dropping
+/// ends the feed.
+struct BarFeed {
+    lease: FeedLease<Key, Bars>,
+    want: Want,
+}
 
-    /// A lease on the same feed for a consumer that reads only the bar
-    /// forming (its close is the market's last traded price, streamed):
-    /// the feed subscribes to the `ohlcv` topic and no history is asked
-    /// for on this lease's account. Bars before the first live one are
-    /// there only if another lease asked for them
-    /// ([`CandleFeed::loading`] is false until one does).
-    pub fn live_candles(
-        &self,
+impl BarFeed {
+    /// A lease on `market`'s shared feed at `timeframe` with its forming bar
+    /// from `live`, started if no lease holds it. No history is asked for
+    /// until [`Self::want_history`].
+    fn lease(
+        ferris: &Ferris,
         market: &MarketSelection,
         timeframe: Timeframe,
+        live: Live,
         on_change: impl Fn() + 'static,
-    ) -> CandleFeed {
-        let lease = self.feeds.hub::<(MarketKey, Timeframe), Bars>().lease(
-            (market.identity(), timeframe),
-            || Bars::new(self, market, timeframe),
+    ) -> Self {
+        let lease = ferris.feeds.hub::<Key, Bars>().lease(
+            (market.identity(), timeframe, live),
+            || Bars::new(ferris, market, timeframe, live),
             start,
             on_change,
         );
         let want: Want = Rc::new(Cell::new(f64::INFINITY));
         let wants = &lease.state().wants;
         wants.borrow_mut().push(Rc::downgrade(&want));
-        CandleFeed { lease, want }
+        Self { lease, want }
     }
-}
 
-/// One consumer's lease on a market's candles (see [`Ferris::candles`]).
-/// Dropping it stops its `on_change`, and the last lease ends the feed.
-#[must_use = "dropping a candle feed releases it"]
-pub struct CandleFeed {
-    lease: FeedLease<(MarketKey, Timeframe), Bars>,
-    want: Want,
-}
+    /// Asks for its history, if no lease before did.
+    fn want_history(&self) {
+        history(self.lease.node());
+    }
 
-impl CandleFeed {
+    /// Whether no bar older than its oldest will come: the venue has none, or
+    /// none is asked for.
+    fn whole(&self) -> bool {
+        let state = self.state();
+        !state.wanted || state.denied || state.history_failed || state.older.exhausted()
+    }
+
     fn state(&self) -> std::cell::Ref<'_, State> {
         self.lease.state().state.borrow()
     }
@@ -1147,7 +1252,9 @@ impl CandleFeed {
     pub fn catching_up(&self) -> bool {
         let state = self.state();
         let bars = self.lease.state();
+        // A bar asked for because it closed is no hole.
         state.recent.is_none()
+            && (!state.by_trades || state.prints.missed)
             && bars.work.get() != Work::Idle
             && matches!(
                 state.lack(now_secs(), bars.timeframe.seconds()),
@@ -1165,24 +1272,15 @@ impl CandleFeed {
         self.state().older.asking()
     }
 
-    /// Wants `slots` more bars before the oldest kept, instead of what it
-    /// wanted before: they are asked for until they are there, the venue has
-    /// no more or the feed is full ([`older`]), and `on_change` hears as they
-    /// come. What no lease wants any more is not asked for any further.
-    /// Before the first bar nothing is wanted: say it again once there are
-    /// some.
-    pub fn want_older(&self, slots: usize) {
-        let step = self.lease.state().timeframe.seconds();
-        let oldest = self.state().candles.first().map(|bar| bar.time);
-        let goal = oldest
-            .filter(|_| slots > 0)
-            .map_or(f64::INFINITY, |oldest| oldest - slots as f64 * step);
+    /// Wants the bars from `goal` (Unix seconds) on, infinity for none,
+    /// instead of those it wanted before ([`CandleFeed::want_older`]).
+    fn want_since(&self, goal: f64) {
         self.want.set(goal);
         pursue(self.lease.node());
     }
 }
 
-impl Drop for CandleFeed {
+impl Drop for BarFeed {
     /// What it alone wanted is not asked for any further.
     fn drop(&mut self) {
         self.want.set(f64::INFINITY);
