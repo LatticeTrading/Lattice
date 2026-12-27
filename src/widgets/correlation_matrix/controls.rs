@@ -15,7 +15,7 @@ use super::{
     settings::{CorrelationSettings, MAX_MARKETS, Refused},
 };
 use crate::{
-    data::ferris::{Channel, MarketKey, MarketSelection, Operation, Requirement},
+    data::ferris::{MarketKey, MarketSelection, Requirement},
     widgets::{TabContext, common::MarketPicker},
 };
 
@@ -110,10 +110,7 @@ impl Controls {
             }
         };
         let mut picker = MarketPicker::new(pick)
-            .requires(Requirement {
-                snapshot: Some(Operation::FetchOhlcv),
-                realtime: Some(Channel::Ohlcv),
-            })
+            .requires(Requirement::candles())
             .current(current);
         if let Picking::Change(key) = target {
             let controls = self.clone();

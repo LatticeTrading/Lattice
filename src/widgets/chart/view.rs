@@ -7,10 +7,10 @@
 //! ([`marks::layer`]), its drawings ([`drawings::layer`]), whose
 //! editor hears the plot's pointer first ([`Editor`]) but for the click
 //! that picks an anchored indicator's bar ([`indicators::Picker`]), the
-//! header (the
-//! market charted and its exchange) and the note that a page of older
-//! candles is on its way. Over the plot's view, where a press is their
-//! own, float the badges beside the header ([`badges`]: the one that says
+//! header (the market charted and its exchange) and the note that a page of
+//! older candles is on its way, or that the bars are made of live trades.
+//! Over the plot's view, where a press is their own, float the badges beside
+//! the header ([`badges`]: the one that says
 //! the interval charted and opens the menu of them, [`timeframe::badge`],
 //! the one that opens the indicators' menu, [`indicators::badge`], the
 //! one that turns fast mode on and off, [`fast::badge`], and the one that
@@ -37,6 +37,7 @@ use super::{
     style, timeframe,
 };
 use crate::{
+    data::ferris::{Timeframe, Unit},
     exchanges, theme,
     widgets::{
         TabContext,
@@ -58,11 +59,15 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let legend =
         computed(move || saved.with(|chart| indicators::legend_height(chart.indicators())));
     // A candle is named by its day and time however it is drawn (as a
-    // line too); a tick by its time of day, as the plot names a line's
-    // point.
+    // line too), one longer than a day by its date, whose year a chart of
+    // them needs; a tick or a bar of seconds by its time of day.
     let interval = computed(move || saved.with(ChartSettings::interval));
     let times = computed(move || match interval.get() {
         Interval::Tick => Times::ByMode,
+        Interval::Candles(timeframe) if timeframe.unit() == Unit::Second => Times::Seconds,
+        Interval::Candles(timeframe) if timeframe.seconds() > Timeframe::D1.seconds() => {
+            Times::Date
+        }
         Interval::Candles(_) => Times::DayTime,
     });
     let look = PlotLook {
@@ -82,7 +87,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(marks::layer(key_levels::placed(session, saved)))
         .child(drawings::layer(&editor))
         .child(plot::header(move || title.get()).test_id("chart-header"))
-        .child(loading_older(session, legend));
+        .child(note(session, legend));
     // Where the badges beside the header start: the timeframe's, as wide
     // as the interval it says, then the indicators', then fast mode's,
     // then the style's, as wide as the style it says. A tick chart hides
@@ -183,18 +188,27 @@ fn not_live(status: Signal<Status>) -> View {
         )
 }
 
-/// "Loading older candles..." under the header and the indicators' rows
-/// (`legend` points of them), while a page of history is on its way; else
-/// why the key levels the settings ask for are not there.
-fn loading_older(session: &ChartSession, legend: Memo<f32>) -> Text {
-    let (loading, missing) = (session.loading_older, session.key_levels.missing);
-    let said = computed(move || match (loading.get(), missing.get()) {
-        (true, _) => "Loading older candles...",
-        (false, true) => "No daily candles for key levels",
-        (false, false) => "",
+/// What the chart says of its bars under the header and the indicators' rows
+/// (`legend` points of them): that they are made of the trades since it began,
+/// or that a page of history is on its way; else why the key levels the
+/// settings ask for are not there.
+fn note(session: &ChartSession, legend: Memo<f32>) -> Text {
+    let (loading, status) = (session.loading_older, session.status);
+    let missing = session.key_levels.missing;
+    let said = computed(move || {
+        if status.get().building() {
+            "Building from live trades"
+        } else if loading.get() {
+            "Loading older candles..."
+        } else if missing.get() {
+            "No daily candles for key levels"
+        } else {
+            ""
+        }
     });
     let (left, top) = plot::UNDER_HEADER;
     text(move || said.get().to_owned())
+        .test_id("chart-note")
         .absolute()
         .left(px(left))
         .top(move || px(top + legend.get()))

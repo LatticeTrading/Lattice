@@ -84,6 +84,8 @@ pub(crate) enum Times {
     /// seconds apart), the day and the time for a candle.
     #[default]
     ByMode,
+    /// The time of day to the second, whatever is drawn: bars of seconds.
+    Seconds,
     /// The day and the time: a line whose points are hours or days apart.
     DayTime,
     /// The day with its year: a line over months or years.
@@ -503,9 +505,8 @@ fn unavailable(frame: View) -> View {
 fn time_text(mode: Mode, times: Times, time: f64, prefs: ClockPrefs) -> String {
     let secs = time.floor() as i64;
     match (times, mode) {
-        (Times::ByMode, Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area) => {
-            clock::format_time(secs, prefs)
-        }
+        (Times::ByMode, Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area)
+        | (Times::Seconds, _) => clock::format_time(secs, prefs),
         (Times::ByMode, Mode::Candles | Mode::Hollow | Mode::Bars) | (Times::DayTime, _) => {
             clock::format_day_time(secs, prefs)
         }

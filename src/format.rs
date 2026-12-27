@@ -413,6 +413,16 @@ pub fn civil_date(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// The days from 1970-01-01 to `day` of `month` (1 to 12) of `year`: the
+/// other way of [`civil_date`].
+pub fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let (era, year_of_era) = (year.div_euclid(400), year.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 /// A Unix time in milliseconds as ISO 8601 UTC (`2026-11-12T08:30:00.000Z`,
 /// what the old app's tooltips showed), or `unknown` without one or outside
 /// years 0-9999.

@@ -13,7 +13,7 @@ use nsh_core::prelude::*;
 
 use super::settings::MarketDataSettings;
 use crate::{
-    data::ferris::{Channel, Operation, Requirement},
+    data::ferris::Requirement,
     link::LinkColor,
     ui::{self, Side},
     widgets::{
@@ -122,10 +122,7 @@ pub(super) fn picker(tab: &TabContext<MarketDataSettings>, picking: Signal<bool>
         move |picked| tab.save(&saved.get_untracked().with_market(Some(picked)))
     };
     let mut picker = MarketPicker::new(pick)
-        .requires(Requirement {
-            snapshot: Some(Operation::FetchOhlcv),
-            realtime: Some(Channel::Ohlcv),
-        })
+        .requires(Requirement::candles())
         .current(Some(settings.market()));
     if settings.has_market() {
         let tab = tab.clone();
