@@ -286,15 +286,24 @@ impl<L: Rows> Shown<L> {
             .flex_col()
             .child(titles(columns, heads(name_width)))
             .child(rows(cells, label, empty, list, vertical));
-        pane(body, viewport, vertical, scrollbar, TITLE_HEIGHT)
+        pane(
+            body,
+            element_ref(),
+            viewport,
+            vertical,
+            scrollbar,
+            TITLE_HEIGHT,
+        )
     }
 }
 
 /// A table's place in its widget: `body` (its titles and its rows) in what
 /// room there is, which `viewport` is told, scrolled sideways past it. The
-/// rows' scrollbar, called `scrollbar`, is `top` under the pane's top.
+/// rows' scrollbar, called `scrollbar`, is `top` under the pane's top;
+/// `sideways` is what scrolls the body across.
 pub(super) fn pane(
     body: View,
+    sideways: ElementRef,
     viewport: Signal<Size<Points>>,
     vertical: RowScroll,
     scrollbar: &'static str,
@@ -311,7 +320,14 @@ pub(super) fn pane(
         .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .child(scroll().horizontal().absolute().inset_0().child(body))
+        .child(
+            scroll()
+                .horizontal()
+                .element_ref(&sideways)
+                .absolute()
+                .inset_0()
+                .child(body),
+        )
         // Beside the rows, at the pane's edge whatever the sideways scroll.
         .child(
             vertical
