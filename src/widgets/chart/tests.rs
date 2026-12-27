@@ -4615,7 +4615,14 @@ fn a_chart_of_the_last_runs_candles_says_so_and_no_price_until_the_new_ones_come
     .unwrap();
     // No newest price anywhere, on the axis or beside it.
     assert!(!appears(&app, "chart-last-price"));
-    assert_eq!(held.lock().unwrap().len(), 1);
+    // The last run's candles show before the new ones are asked for, and
+    // the request draws nothing, which is when `wait_until` looks again.
+    let asked = || held.lock().unwrap().len();
+    let since = std::time::Instant::now();
+    while asked() == 0 && since.elapsed() < WAIT {
+        app.wait(Duration::from_millis(10)).unwrap();
+    }
+    assert_eq!(asked(), 1);
 
     for (request, reply) in held.lock().unwrap().drain(..) {
         stub_candles(request, reply);
