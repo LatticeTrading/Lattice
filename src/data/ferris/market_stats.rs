@@ -535,6 +535,13 @@ pub struct StatsMarket {
     /// The settlement asset (`USDT`; the base for inverse contracts).
     #[serde(default)]
     pub settle: Option<String>,
+    /// What its exchange calls it (`BTCUSDT_270326`).
+    #[serde(default)]
+    pub exchange_market_id: Option<String>,
+    /// When it expires (Unix milliseconds); none for one that does not, and
+    /// from a server that does not say.
+    #[serde(default, deserialize_with = "lenient_time")]
+    pub expiry: Option<f64>,
     #[serde(default)]
     pub fields: StatsFields,
 }
