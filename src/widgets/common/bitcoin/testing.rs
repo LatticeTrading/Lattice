@@ -1,8 +1,9 @@
 //! What the tests of the widgets that show Bitcoin's network share: the
 //! routes of a stubbed Ferris ([`routes`], for
 //! [`crate::widgets::common::ferris_bench`]) that answer as the live one
-//! does (shapes and figures read off it on 2026-12-20, its lists cut
-//! short), and what they answer ([`answered`]).
+//! does (shapes and figures read off it on 2026-12-20, the blocks' and
+//! the miners' on 2026-12-27, its lists cut short), and what they answer
+//! ([`answered`]).
 
 use std::sync::Arc;
 
@@ -206,6 +207,78 @@ fn pools(period: &str) -> Value {
     })
 }
 
+/// What blocks earned over `period`: a point a day, 50 blocks each, whose
+/// fees fall from 0.02 BTC a block to the latest day's 0.0125 BTC.
+fn revenue(period: &str) -> Value {
+    let days = hashrate_days(period);
+    let points: Vec<Value> = (0..days)
+        .rev()
+        .map(|ago| {
+            let fees = if ago + 1 == days { 2e6 } else { 1.25e6 };
+            let reward = 312.5e6 + fees;
+            json!({
+                "timestamp": LATEST_DAY_MS - ago * DAY_MS, "avgHeight": 980_000 - ago * 50,
+                "avgRewards": reward, "avgFees": fees, "avgSubsidy": 312.5e6,
+                "feeSharePercent": fees / reward * 100.0,
+            })
+        })
+        .collect();
+    json!({ "period": period, "points": points })
+}
+
+/// What miners earned over the last blocks, of a day and a week.
+fn rewards() -> Value {
+    json!({
+        "windows": [
+            { "window": "24h", "startHeight": 981_656, "endHeight": 981_799, "blockCount": 144,
+              "totalReward": 45_168_768_436.0, "totalFees": 168_768_436.0,
+              "totalSubsidy": 45_000_000_000.0, "feeSharePercent": 0.373_639_667_061_388_6,
+              "txCount": 820_325, "avgFeesPerBlock": 1_172_003.027_777_777_8,
+              "avgFeePerTx": 205.733, "avgTxPerBlock": 5696.7 },
+            { "window": "1w", "startHeight": 980_792, "endHeight": 981_799, "blockCount": 1008,
+              "totalReward": 316_900_329_962.0, "totalFees": 1_900_329_962.0,
+              "totalSubsidy": 315_000_000_000.0, "feeSharePercent": 0.599_661 },
+        ],
+    })
+}
+
+/// The blocks mined last: one of a pool, one of none known, and one less
+/// than half full, whose median mempool.space says is 0.
+fn blocks() -> Value {
+    json!({
+        "blocks": [
+            { "height": 981_799, "timestamp": 1_798_351_318_000_u64, "txCount": 1614,
+              "weight": 2_404_303, "pool": { "slug": "viabtc", "name": "ViaBTC" },
+              "totalFees": 1_352_858.0, "reward": 313_852_858.0,
+              "medianFee": 1.001_107_133_940_476_7, "avgFeeRate": 2.0,
+              "feeRange": [1.0, 1.0, 1.0, 1.316, 2.113, 3.841, 76.608] },
+            { "height": 981_798, "timestamp": 1_798_350_385_000_u64, "txCount": 7278,
+              "weight": 3_996_279, "pool": null, "totalFees": 316_990.0,
+              "reward": 312_816_990.0, "medianFee": 0.173_228_346_456_692_9,
+              "avgFeeRate": 0.0, "feeRange": [0.168, 0.168, 0.171, 0.173, 0.174, 0.179, 20.1] },
+            { "height": 981_794, "timestamp": 1_798_348_571_000_u64, "txCount": 633,
+              "weight": 1_154_902, "pool": { "slug": "viabtc", "name": "ViaBTC" },
+              "totalFees": 537_864.0, "reward": 313_037_864.0, "medianFee": 0.0,
+              "avgFeeRate": 1.0, "feeRange": [1.0, 1.0, 1.011, 1.363, 2.278, 4.04, 300.0] },
+        ],
+    })
+}
+
+/// The larger pools' shares over three weeks: Foundry USA's fell by 1.5
+/// points, AntPool's rose by 0.84, F2Pool has none in the first week.
+fn dominance(period: &str) -> Value {
+    const WEEK_MS: u64 = 7 * DAY_MS;
+    let week = |ago: u64, share: f64| json!([LATEST_DAY_MS - ago * WEEK_MS, share * 1e21, share]);
+    json!({
+        "period": period,
+        "pools": [
+            { "name": "Foundry USA", "points": [week(2, 0.265), week(1, 0.3), week(0, 0.25)] },
+            { "name": "AntPool", "points": [week(2, 0.1963), week(1, 0.2), week(0, 0.2047)] },
+            { "name": "F2Pool", "points": [week(1, 0.13), week(0, 0.1354)] },
+        ],
+    })
+}
+
 /// What the stubbed Ferris answers at `path` (under `/v1/bitcoin/`) for
 /// `period` while mempool.space answers it; nothing at a path it has no
 /// route for.
@@ -217,6 +290,23 @@ pub(crate) fn answered(path: &str, period: &str) -> Option<Value> {
         "hashrate" => (
             "https://mempool.space/graphs/mining/hashrate-difficulty",
             hashrate(period),
+        ),
+        "overview" => (
+            "https://mempool.space",
+            json!({ "tipHeight": 981_799, "hashrate": 8.702_049_696_807_881e20 }),
+        ),
+        "blocks" => ("https://mempool.space/blocks", blocks()),
+        "blocks/revenue" => (
+            "https://mempool.space/graphs/mining/block-rewards",
+            revenue(period),
+        ),
+        "mining/rewards" => (
+            "https://mempool.space/graphs/mining/block-rewards",
+            rewards(),
+        ),
+        "mining/dominance" => (
+            "https://mempool.space/graphs/mining/pools-dominance",
+            dominance(period),
         ),
         "difficulty-adjustment" => ("https://mempool.space/mining", epoch()),
         "mining/pools" => ("https://mempool.space/graphs/mining/pools", pools(period)),

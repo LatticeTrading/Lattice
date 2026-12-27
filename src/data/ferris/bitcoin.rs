@@ -16,15 +16,29 @@
 //! - `GET /v1/bitcoin/mempool/history?period=`
 //!   ([`Ferris::watch_bitcoin_mempool_history`]): the mempool over time, a
 //!   point a minute over two hours or a day, averages over longer.
-//! - `GET /v1/bitcoin/hashrate?period=` ([`Ferris::watch_bitcoin_hashrate`]):
+//! - `GET /v1/bitcoin/blocks` ([`Ferris::watch_bitcoin_blocks`]): the 15
+//!   blocks mined last, the newest first.
+//! - `GET /v1/bitcoin/hashrate?period=` ([`Ferris::watch_bitcoin_mining`]):
 //!   the network's hashrate, a point a day, and the difficulty retargets
 //!   inside the period.
+//! - `GET /v1/bitcoin/blocks/revenue?period=`
+//!   ([`Ferris::watch_bitcoin_mining`]): what a block earned its miner and
+//!   the fees in it, averages of several blocks a point beyond three days.
+//! - `GET /v1/bitcoin/mining/rewards` ([`Ferris::watch_bitcoin_rewards`]):
+//!   what miners earned over the last 144 blocks (about a day; longer
+//!   windows are not read).
+//! - `GET /v1/bitcoin/overview` ([`Ferris::watch_bitcoin_overview`]): the
+//!   network now, of which its hashrate is read.
 //! - `GET /v1/bitcoin/difficulty-adjustment`
 //!   ([`Ferris::watch_bitcoin_epoch`]): how far the current difficulty
 //!   epoch is, and what the next retarget is estimated to be and when.
 //! - `GET /v1/bitcoin/mining/pools?period=`
 //!   ([`Ferris::watch_bitcoin_pools`]): the pools ranked by the blocks they
 //!   found in the period.
+//! - `GET /v1/bitcoin/mining/dominance?period=`
+//!   ([`Ferris::watch_bitcoin_dominance`]): the larger pools' share of the
+//!   hashrate, a point a week. It takes a month and longer, and names a
+//!   pool without its slug.
 //!
 //! Units, which are easy to mix up: fee rates are satoshis per virtual
 //! byte (sat/vB) and are fractions well under 1 in a quiet mempool, so
@@ -43,9 +57,10 @@
 //! hours or a day) for 30 seconds and charts for ten minutes, and all its
 //! callers share 60 requests a minute to mempool.space. So a watched
 //! request is asked again as Ferris's own guidance says and never sooner:
-//! fees and the mempool every 30 seconds ([`LIVE_REFRESH`]), the epoch and
-//! a short history every minute ([`EPOCH_REFRESH`]), anything charted over
-//! longer every ten minutes ([`CHART_REFRESH`]).
+//! fees, the mempool and the mined blocks every 30 seconds
+//! ([`LIVE_REFRESH`]), the epoch and a short history every minute
+//! ([`EPOCH_REFRESH`]), anything charted over longer and what is read
+//! beside it every ten minutes ([`CHART_REFRESH`]).
 //!
 //! Replies are read leniently, member by member: a figure of the wrong
 //! type is no figure, a row without what names it is left out, and only a
@@ -61,12 +76,14 @@ use super::{
 };
 use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 
-/// How often watched fees and the watched mempool are asked again.
+/// How often watched fees, the watched mempool and the watched mined blocks
+/// are asked again.
 pub const LIVE_REFRESH: Duration = Duration::from_secs(30);
 /// How often the watched epoch and a watched history of two hours or a day
 /// are asked again.
 pub const EPOCH_REFRESH: Duration = Duration::from_secs(60);
-/// How often a watched chart or ranking is asked again.
+/// How often a watched chart or ranking, and what is read beside one, is
+/// asked again.
 pub const CHART_REFRESH: Duration = Duration::from_secs(10 * 60);
 /// What the data is credited to.
 pub const SOURCE: &str = "mempool.space";
@@ -130,7 +147,7 @@ impl Period {
         Self::All,
     ];
     /// The ones the hashrate takes: its points are a day apart, so nothing
-    /// shorter than a month.
+    /// shorter than a month. The blocks' revenue takes them all.
     pub const HASHRATE: [Self; 7] = [
         Self::M1,
         Self::M3,
@@ -471,6 +488,211 @@ impl Hashrate {
     }
 }
 
+/// What a block earned its miner: one block's, or the average of several.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevenuePoint {
+    /// When it was mined, in Unix milliseconds.
+    pub time_ms: f64,
+    /// Its height; the mean of several.
+    pub height: Option<f64>,
+    /// The subsidy and the fees together, in satoshis.
+    pub reward: Option<f64>,
+    /// The fees, in satoshis.
+    pub fees: Option<f64>,
+    /// The fees' part of the reward, in percent.
+    pub fee_share_percent: Option<f64>,
+}
+
+/// What blocks earned their miners over a period, as Ferris last had it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revenue {
+    /// The points, oldest first.
+    pub points: Vec<RevenuePoint>,
+    pub credit: Credit,
+}
+
+impl Revenue {
+    /// The revenue in `reply`; an error when it holds no list of points.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("points")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply holds no miner revenue"))?;
+        let mut points: Vec<RevenuePoint> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(RevenuePoint {
+                    time_ms: number(row, "timestamp")?,
+                    height: amount(row, "avgHeight"),
+                    reward: amount(row, "avgRewards"),
+                    fees: amount(row, "avgFees"),
+                    fee_share_percent: amount(row, "feeSharePercent"),
+                })
+            })
+            .collect();
+        // A block may be dated before the one it follows.
+        points.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        points.dedup_by(|later, earlier| later.time_ms == earlier.time_ms);
+        Ok(Self {
+            points,
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+
+    /// How many blocks a point averages: the heights the points span, a
+    /// point's part of them.
+    pub fn blocks_a_point(&self) -> Option<f64> {
+        let gaps = self.points.len().checked_sub(1).filter(|gaps| *gaps > 0)?;
+        let (first, last) = (self.points.first()?.height?, self.points.last()?.height?);
+        Some((last - first) / gaps as f64).filter(|blocks| *blocks > 0.0)
+    }
+}
+
+/// Which history of Bitcoin's mining is asked for: each is a route of its
+/// own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MiningSeries {
+    /// The hashrate, with the difficulty.
+    Hashrate,
+    /// What blocks earned their miners.
+    Revenue,
+}
+
+/// A history of Bitcoin's mining over a period: what
+/// [`Ferris::watch_bitcoin_mining`] watches, of the series it was asked
+/// for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MiningHistory {
+    Hashrate(Hashrate),
+    Revenue(Revenue),
+}
+
+impl MiningHistory {
+    pub fn credit(&self) -> &Credit {
+        match self {
+            Self::Hashrate(hashrate) => &hashrate.credit,
+            Self::Revenue(revenue) => &revenue.credit,
+        }
+    }
+}
+
+/// What miners earned over the last day's worth of blocks, as Ferris last
+/// had it. Amounts are satoshis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayRewards {
+    /// The blocks counted: 144, a day's at ten minutes a block.
+    pub block_count: Option<f64>,
+    /// The subsidies and the fees together.
+    pub reward: Option<f64>,
+    /// The fees' part of it, in percent.
+    pub fee_share_percent: Option<f64>,
+    /// The fees a block, on average.
+    pub fees_per_block: Option<f64>,
+    pub credit: Credit,
+}
+
+impl DayRewards {
+    /// The last day's rewards in `reply`; an error when it holds none.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let day = reply
+            .get("windows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|window| window.get("window").and_then(Value::as_str) == Some("24h"))
+            .ok_or_else(|| ApiError::invalid_response("the reply holds no rewards of a day"))?;
+        Ok(Self {
+            block_count: amount(day, "blockCount"),
+            reward: amount(day, "totalReward"),
+            fee_share_percent: amount(day, "feeSharePercent"),
+            fees_per_block: amount(day, "avgFeesPerBlock"),
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+}
+
+/// The network now, as Ferris last had it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overview {
+    /// The hashrate, in hashes a second.
+    pub hashrate: f64,
+    pub credit: Credit,
+}
+
+impl Overview {
+    /// The network in `reply`; an error when it says no hashrate.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let hashrate = amount(reply, "hashrate")
+            .filter(|hashrate| *hashrate > 0.0)
+            .ok_or_else(|| ApiError::invalid_response("the reply holds no hashrate"))?;
+        Ok(Self {
+            hashrate,
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+}
+
+/// A mined block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinedBlock {
+    pub height: f64,
+    /// The pool that found it; nothing when mempool.space knows none.
+    pub pool: Option<String>,
+    /// When its miner dated it, in Unix milliseconds.
+    pub time_ms: Option<f64>,
+    /// The fee rate at the middle of the block, in sat/vB. A block less
+    /// than half full has none: mempool.space counts the empty space as
+    /// paying nothing, and says 0 or what lies under the block's lowest
+    /// rate.
+    pub median_fee: Option<f64>,
+    /// The fees in it, in satoshis.
+    pub total_fees: Option<f64>,
+    /// The fees and the subsidy together, in satoshis.
+    pub reward: Option<f64>,
+    /// How many transactions it holds.
+    pub tx_count: Option<f64>,
+}
+
+impl MinedBlock {
+    fn read(value: &Value) -> Option<Self> {
+        let lowest = value.get("feeRange").and_then(|range| at(range, 0));
+        Some(Self {
+            height: amount(value, "height")?,
+            pool: value.get("pool").and_then(|pool| string(pool, "name")),
+            time_ms: amount(value, "timestamp"),
+            median_fee: amount(value, "medianFee")
+                .filter(|median| *median > 0.0 && lowest.is_none_or(|lowest| *median >= lowest)),
+            total_fees: amount(value, "totalFees"),
+            reward: amount(value, "reward"),
+            tx_count: amount(value, "txCount"),
+        })
+    }
+}
+
+/// The blocks mined last, as Ferris last had them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinedBlocks {
+    /// The blocks, the newest first.
+    pub blocks: Vec<MinedBlock>,
+    pub credit: Credit,
+}
+
+impl MinedBlocks {
+    /// The blocks in `reply`; an error when it lists none.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("blocks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no mined blocks"))?;
+        let mut blocks: Vec<MinedBlock> = rows.iter().filter_map(MinedBlock::read).collect();
+        blocks.sort_by(|a, b| b.height.total_cmp(&a.height));
+        Ok(Self {
+            blocks,
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+}
+
 /// The current difficulty epoch, as Ferris last had it. An epoch is 2,016
 /// blocks, after which the difficulty is set again so that blocks come ten
 /// minutes apart.
@@ -583,6 +805,77 @@ impl Pools {
     }
 }
 
+/// A pool's share of the hashrate, week by week.
+#[derive(Clone, Debug, PartialEq)]
+struct PoolShares {
+    name: String,
+    /// When a week began, in Unix milliseconds, and the share then, from 0
+    /// to 1.
+    weeks: Vec<(f64, f64)>,
+}
+
+/// The larger pools' share of the hashrate over a period, week by week, as
+/// Ferris last had it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dominance {
+    pools: Vec<PoolShares>,
+    /// The first and the last week of the period, of any pool.
+    weeks: Option<(f64, f64)>,
+    pub credit: Credit,
+}
+
+impl Dominance {
+    /// The shares in `reply`; an error when it lists no pools.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("pools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no pools' shares"))?;
+        let pools: Vec<PoolShares> = rows
+            .iter()
+            .filter_map(|row| {
+                let points = row.get("points")?.as_array()?;
+                let weeks = points
+                    .iter()
+                    .filter_map(|week| Some((at(week, 0)?, at(week, 2)?)))
+                    .filter(|(_, share)| *share >= 0.0)
+                    .collect();
+                Some(PoolShares {
+                    name: string(row, "name")?,
+                    weeks,
+                })
+            })
+            .collect();
+        let weeks = pools
+            .iter()
+            .flat_map(|pool| &pool.weeks)
+            .fold(None, |weeks, &(week, _)| match weeks {
+                None => Some((week, week)),
+                Some((first, last)) => Some((week.min(first), week.max(last))),
+            });
+        Ok(Self {
+            pools,
+            weeks,
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+
+    /// How far the share of the pool called `name` moved from the period's
+    /// first week to its last, as a fraction of the whole hashrate: `0.02`
+    /// is two points. Nothing for a pool without a share in both.
+    pub fn change(&self, name: &str) -> Option<f64> {
+        let (first, last) = self.weeks.filter(|(first, last)| first < last)?;
+        let pool = self.pools.iter().find(|pool| pool.name == name)?;
+        let share_in = |week: f64| {
+            pool.weeks
+                .iter()
+                .find(|(began, _)| *began == week)
+                .map(|(_, share)| *share)
+        };
+        Some(share_in(last)? - share_in(first)?)
+    }
+}
+
 /// [`number`] for what is counted or measured: one below zero is no
 /// figure.
 fn amount(value: &Value, name: &str) -> Option<f64> {
@@ -596,6 +889,9 @@ fn at(value: &Value, place: usize) -> Option<f64> {
         .as_f64()
         .filter(|number| number.is_finite())
 }
+
+/// Reads a reply.
+type Read<T> = fn(&Value) -> Result<T, ApiError>;
 
 /// What the connection panel calls a request for `detail`.
 fn subject(detail: &str) -> Subject {
@@ -615,7 +911,7 @@ impl Ferris {
         path: String,
         refresh: Duration,
         detail: &str,
-        read: fn(&Value) -> Result<T, ApiError>,
+        read: Read<T>,
     ) -> QuerySpec<T> {
         let route = format!("/v1/bitcoin/{path}");
         self.get_query(format!("ferris:bitcoin:{path}"), Ok(route), read)
@@ -661,14 +957,64 @@ impl Ferris {
         ))
     }
 
-    /// Watches the hashrate over `period` with its retargets, asked again
-    /// every [`CHART_REFRESH`].
-    pub fn watch_bitcoin_hashrate(&self, period: Period) -> Watch<Hashrate> {
+    /// Watches the blocks mined last, asked again every [`LIVE_REFRESH`].
+    pub fn watch_bitcoin_blocks(&self) -> Watch<MinedBlocks> {
         self.queries.watch(self.bitcoin_query(
-            format!("hashrate?period={}", period.id()),
+            "blocks".to_owned(),
+            LIVE_REFRESH,
+            "Mined blocks",
+            MinedBlocks::read,
+        ))
+    }
+
+    /// Watches `series` over `period`, asked again every
+    /// [`CHART_REFRESH`]: the hashrate with its retargets, or what blocks
+    /// earned their miners. Only the one named is asked for.
+    pub fn watch_bitcoin_mining(
+        &self,
+        series: MiningSeries,
+        period: Period,
+    ) -> Watch<MiningHistory> {
+        let id = period.id();
+        let (path, detail, read): (_, _, Read<MiningHistory>) = match series {
+            MiningSeries::Hashrate => (
+                format!("hashrate?period={id}"),
+                "Hashrate and difficulty",
+                |reply| Hashrate::read(reply).map(MiningHistory::Hashrate),
+            ),
+            MiningSeries::Revenue => (
+                format!("blocks/revenue?period={id}"),
+                "Miner revenue",
+                |reply| Revenue::read(reply).map(MiningHistory::Revenue),
+            ),
+        };
+        self.queries.watch(self.bitcoin_query(
+            path,
             CHART_REFRESH,
-            &format!("Hashrate and difficulty · {}", period.label()),
-            Hashrate::read,
+            &format!("{detail} · {}", period.label()),
+            read,
+        ))
+    }
+
+    /// Watches what miners earned over the last 144 blocks, asked again
+    /// every [`CHART_REFRESH`].
+    pub fn watch_bitcoin_rewards(&self) -> Watch<DayRewards> {
+        self.queries.watch(self.bitcoin_query(
+            "mining/rewards".to_owned(),
+            CHART_REFRESH,
+            "Miner revenue of a day",
+            DayRewards::read,
+        ))
+    }
+
+    /// Watches the network now, asked again every [`CHART_REFRESH`]: its
+    /// hashrate moves over days.
+    pub fn watch_bitcoin_overview(&self) -> Watch<Overview> {
+        self.queries.watch(self.bitcoin_query(
+            "overview".to_owned(),
+            CHART_REFRESH,
+            "Hashrate now",
+            Overview::read,
         ))
     }
 
@@ -693,6 +1039,18 @@ impl Ferris {
             Pools::read,
         ))
     }
+
+    /// Watches the larger pools' share of the hashrate week by week over
+    /// `period` (one of [`Period::HASHRATE`]), asked again every
+    /// [`CHART_REFRESH`].
+    pub fn watch_bitcoin_dominance(&self, period: Period) -> Watch<Dominance> {
+        self.queries.watch(self.bitcoin_query(
+            format!("mining/dominance?period={}", period.id()),
+            CHART_REFRESH,
+            &format!("Mining pools' share · {}", period.label()),
+            Dominance::read,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -715,7 +1073,7 @@ mod tests {
     }
 
     /// Each Bitcoin route watched twice, as by two widgets showing it, and
-    /// how many of the fourteen watches have their reply.
+    /// how many of the watches have their reply.
     #[component]
     fn Watching() -> impl IntoElement {
         let ferris = ferris_bench::services().ferris;
@@ -727,7 +1085,12 @@ mod tests {
                     came(ferris.watch_bitcoin_mempool_history(Period::H24)),
                     came(ferris.watch_bitcoin_mempool_history(Period::Y1)),
                     came(ferris.watch_bitcoin_epoch()),
-                    came(ferris.watch_bitcoin_hashrate(Period::Y1)),
+                    came(ferris.watch_bitcoin_mining(MiningSeries::Hashrate, Period::Y1)),
+                    came(ferris.watch_bitcoin_mining(MiningSeries::Revenue, Period::Y1)),
+                    came(ferris.watch_bitcoin_blocks()),
+                    came(ferris.watch_bitcoin_rewards()),
+                    came(ferris.watch_bitcoin_overview()),
+                    came(ferris.watch_bitcoin_dominance(Period::M3)),
                     came(ferris.watch_bitcoin_pools(Period::W1)),
                 ]
             })
@@ -749,35 +1112,39 @@ mod tests {
         };
         // Live data, the epoch and a short history, and what is charted
         // over longer.
-        const LIVE: [&str; 2] = ["fees", "mempool"];
+        const LIVE: [&str; 3] = ["fees", "mempool", "blocks"];
         const MINUTELY: [&str; 2] = ["difficulty-adjustment", "mempool/history?period=24h"];
-        const CHARTED: [&str; 3] = [
+        const CHARTED: [&str; 7] = [
             "hashrate?period=1y",
+            "blocks/revenue?period=1y",
+            "mining/rewards",
+            "overview",
+            "mining/dominance?period=3m",
             "mempool/history?period=1y",
             "mining/pools?period=1w",
         ];
 
         // One request a route answers both its watchers.
-        app.wait_for("14 answered").unwrap();
-        assert_eq!(asked(&network).len(), 7);
+        app.wait_for("24 answered").unwrap();
+        assert_eq!(asked(&network).len(), 12);
 
         // Not asked again before its time.
         app.run_for(Duration::from_secs(25)).unwrap();
-        assert_eq!(asked(&network).len(), 7);
+        assert_eq!(asked(&network).len(), 12);
         // Live data every half minute.
         app.run_for(Duration::from_secs(10)).unwrap();
-        assert_eq!(times(&LIVE), [2, 2]);
+        assert_eq!(times(&LIVE), [2; 3]);
         assert_eq!(times(&MINUTELY), [1, 1]);
         // The epoch and a short history every minute.
         app.run_for(Duration::from_secs(30)).unwrap();
-        assert_eq!(times(&LIVE), [3, 3]);
+        assert_eq!(times(&LIVE), [3; 3]);
         assert_eq!(times(&MINUTELY), [2, 2]);
-        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        assert_eq!(times(&CHARTED), [1; 7]);
         // The rest every ten minutes.
         app.run_for(Duration::from_secs(8 * 60 + 30)).unwrap();
-        assert_eq!(times(&CHARTED), [1, 1, 1]);
+        assert_eq!(times(&CHARTED), [1; 7]);
         app.run_for(Duration::from_secs(60)).unwrap();
-        assert_eq!(times(&CHARTED), [2, 2, 2]);
+        assert_eq!(times(&CHARTED), [2; 7]);
     }
 
     #[test]
@@ -978,6 +1345,121 @@ mod tests {
             Some(-7.176_798_582_077_026)
         );
         assert!(Hashrate::read(&json!({ "difficulty": [] })).is_err());
+    }
+
+    #[test]
+    fn revenue_reads_oldest_first_and_how_many_blocks_a_point_averages() {
+        // As the live route answered on 2026-12-27, cut to its ends, out of
+        // order.
+        let revenue = Revenue::read(&json!({
+            "source": "mempool.space",
+            "sourceUrl": "https://mempool.space/graphs/mining/block-rewards",
+            "fetchedAt": 1_798_352_790_227_u64, "stale": false, "period": "1y",
+            "points": [
+                { "timestamp": 1_766_837_705_000_u64, "avgHeight": 929_714,
+                  "avgRewards": 314_139_247.0, "avgFees": 1_639_247.0,
+                  "avgSubsidy": 312_500_000.0, "feeSharePercent": 0.521_821 },
+                { "timestamp": 1_766_820_729_000_u64, "avgHeight": 929_689,
+                  "avgRewards": 314_041_116.0, "avgFees": 1_541_116.0,
+                  "avgSubsidy": 312_500_000.0, "feeSharePercent": 0.490_737 },
+                { "timestamp": 1_798_339_315_000_u64, "avgHeight": 929_789,
+                  "avgRewards": null, "avgFees": -1.0, "feeSharePercent": "low" },
+                { "avgHeight": 1 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(revenue.points.len(), 3);
+        assert_eq!(revenue.points[0].height, Some(929_689.0));
+        assert_eq!(revenue.points[1].reward, Some(314_139_247.0));
+        assert_eq!(revenue.points[1].fees, Some(1_639_247.0));
+        assert_eq!(revenue.points[1].fee_share_percent, Some(0.521_821));
+        let last = revenue.points[2];
+        assert_eq!(
+            (last.reward, last.fees, last.fee_share_percent),
+            (None, None, None)
+        );
+        assert_eq!(revenue.blocks_a_point(), Some(50.0));
+
+        let none = Revenue::read(&json!({ "points": [] })).unwrap();
+        assert_eq!(none.blocks_a_point(), None);
+        assert!(Revenue::read(&json!({ "period": "1y" })).is_err());
+    }
+
+    #[test]
+    fn a_days_rewards_and_the_hashrate_now_are_read_or_refused() {
+        let day = DayRewards::read(&json!({
+            "windows": [
+                { "window": "1w", "blockCount": 1008, "totalReward": 316_900_329_962.0 },
+                { "window": "24h", "blockCount": 144, "totalReward": 45_168_768_436.0,
+                  "totalFees": 168_768_436.0, "feeSharePercent": 0.373_64,
+                  "avgFeesPerBlock": 1_172_003.0 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            (day.block_count, day.reward),
+            (Some(144.0), Some(45_168_768_436.0))
+        );
+        assert_eq!(day.fees_per_block, Some(1_172_003.0));
+        assert!(DayRewards::read(&json!({ "windows": [{ "window": "1w" }] })).is_err());
+
+        let now = Overview::read(&json!({ "hashrate": 8.702e20, "tipHeight": 981_799 })).unwrap();
+        assert_eq!(now.hashrate, 8.702e20);
+        // No hashrate is none, never one to divide by.
+        for hashrate in [json!(null), json!(0.0), json!("fast")] {
+            assert!(Overview::read(&json!({ "hashrate": hashrate })).is_err());
+        }
+    }
+
+    #[test]
+    fn a_block_less_than_half_full_has_no_median_rate() {
+        // As the live route answered on 2026-12-27, cut to three blocks.
+        let mined = MinedBlocks::read(&json!({
+            "blocks": [
+                { "height": 981_794, "timestamp": 1_798_348_571_000_u64, "txCount": 633,
+                  "weight": 1_154_902, "pool": { "slug": "viabtc", "name": "ViaBTC" },
+                  "totalFees": 537_864.0, "reward": 313_037_864.0, "medianFee": 0.0,
+                  "feeRange": [1.0, 1.0, 1.011, 1.363, 2.278, 4.04, 300.0] },
+                { "height": 981_798, "timestamp": 1_798_350_385_000_u64, "txCount": 7278,
+                  "pool": null, "totalFees": 316_990.0, "reward": 312_816_990.0,
+                  "medianFee": 0.173_228, "feeRange": [0.168, 0.173, 20.1] },
+                { "height": 981_793, "medianFee": 0.4, "feeRange": [1.0, 2.0] },
+                { "medianFee": 1.0 },
+            ],
+        }))
+        .unwrap();
+        let heights: Vec<f64> = mined.blocks.iter().map(|block| block.height).collect();
+        assert_eq!(heights, [981_798.0, 981_794.0, 981_793.0]);
+        let medians: Vec<Option<f64>> = mined.blocks.iter().map(|block| block.median_fee).collect();
+        assert_eq!(medians, [Some(0.173_228), None, None]);
+        assert_eq!(mined.blocks[0].pool, None);
+        assert_eq!(mined.blocks[1].pool.as_deref(), Some("ViaBTC"));
+        assert!(MinedBlocks::read(&json!({ "blocks": null })).is_err());
+    }
+
+    #[test]
+    fn a_pools_share_moves_from_the_first_week_of_all_to_the_last() {
+        let dominance = Dominance::read(&json!({
+            "pools": [
+                { "name": "AntPool", "points": [[1000, 1e20, 0.2], [2000, 1e20, 0.5],
+                                                [3000, 1e20, 0.17]] },
+                { "name": "Late", "points": [[2000, 1e18, 0.01], [3000, 1e18, 0.02]] },
+                { "name": "Gone", "points": [[1000, 1e18, 0.01], [2000, 1e18, 0.02]] },
+                { "points": [[1000, 1e18, 0.3]] },
+            ],
+        }))
+        .unwrap();
+        assert!((dominance.change("AntPool").unwrap() + 0.03).abs() < 1e-9);
+        // A week without a share is no share of nothing.
+        for name in ["Late", "Gone", "Unheard Of"] {
+            assert_eq!(dominance.change(name), None, "{name}");
+        }
+        let week = Dominance::read(&json!({
+            "pools": [{ "name": "AntPool", "points": [[1000, 1e20, 0.2]] }],
+        }))
+        .unwrap();
+        assert_eq!(week.change("AntPool"), None);
+        assert!(Dominance::read(&json!({})).is_err());
     }
 
     #[test]

@@ -14,8 +14,9 @@ use std::borrow::Cow;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::session::PoolRow;
 use crate::{
-    data::ferris::bitcoin::{Period, Pool},
+    data::ferris::bitcoin::Period,
     widgets::common::{
         choice::{self, Choice, Offer, save},
         table::{self, By, Sort, TableSettings},
@@ -33,6 +34,7 @@ pub(crate) enum Column {
     Name,
     Blocks,
     Share,
+    ShareChange,
     Empty,
     Health,
     FeeDelta,
@@ -44,6 +46,7 @@ impl Choice for Column {
         Self::Name,
         Self::Blocks,
         Self::Share,
+        Self::ShareChange,
         Self::Empty,
         Self::Health,
         Self::FeeDelta,
@@ -55,6 +58,7 @@ impl Choice for Column {
             Self::Name => "name",
             Self::Blocks => "blocks",
             Self::Share => "share",
+            Self::ShareChange => "shareChange",
             Self::Empty => "empty",
             Self::Health => "health",
             Self::FeeDelta => "feeDelta",
@@ -67,6 +71,7 @@ impl Choice for Column {
             Self::Name => "Pool",
             Self::Blocks => "Blocks",
             Self::Share => "Share",
+            Self::ShareChange => "3M Change",
             Self::Empty => "Empty",
             Self::Health => "Health",
             Self::FeeDelta => "Fee Delta",
@@ -75,7 +80,7 @@ impl Choice for Column {
 }
 
 impl table::Column for Column {
-    type Row = Pool;
+    type Row = PoolRow;
 
     const DEFAULT: Self = Self::Blocks;
     const NAME: Self = Self::Name;
@@ -89,6 +94,11 @@ impl table::Column for Column {
                 "Its part of every block found over the period: about its part of the \
                  network's hashrate"
             }
+            Self::ShareChange => {
+                "How far its share of the network's hashrate moved over three months, in points: \
+                 the latest week's less the first week's, whatever the period ranked. A dash: \
+                 mempool.space has no share of it for one of the two weeks"
+            }
             Self::Empty => "Its blocks that held no transaction but the coinbase",
             Self::Health => {
                 "How alike its blocks were to the ones mempool.space projected from the \
@@ -101,15 +111,16 @@ impl table::Column for Column {
         }
     }
 
-    /// The name's is its narrowest.
+    /// The name's is its narrowest. Together they fit a pane half as wide
+    /// as a window of 1280.
     fn width(self) -> f32 {
         match self {
             Self::Rank => 40.0,
-            Self::Name => 150.0,
-            Self::Blocks | Self::Health => 76.0,
-            Self::Share => 96.0,
+            Self::Name => 144.0,
+            Self::Blocks | Self::Health => 68.0,
+            Self::Share => 72.0,
             Self::Empty => 64.0,
-            Self::FeeDelta => 84.0,
+            Self::ShareChange | Self::FeeDelta => 84.0,
         }
     }
 
@@ -117,15 +128,16 @@ impl table::Column for Column {
         self != Self::Name
     }
 
-    fn by(self) -> Option<By<Pool>> {
+    fn by(self) -> Option<By<PoolRow>> {
         Some(match self {
             Self::Rank => return None,
-            Self::Name => By::Text(|pool| Some(Cow::Borrowed(&pool.name))),
-            Self::Blocks => By::Figure(|pool| pool.block_count),
-            Self::Share => By::Figure(|pool| pool.share),
-            Self::Empty => By::Figure(|pool| pool.empty_blocks),
-            Self::Health => By::Figure(|pool| pool.avg_match_rate),
-            Self::FeeDelta => By::Figure(|pool| pool.avg_fee_delta),
+            Self::Name => By::Text(|row| Some(Cow::Borrowed(&row.pool.name))),
+            Self::Blocks => By::Figure(|row| row.pool.block_count),
+            Self::Share => By::Figure(|row| row.pool.share),
+            Self::ShareChange => By::Figure(|row| row.share_change),
+            Self::Empty => By::Figure(|row| row.pool.empty_blocks),
+            Self::Health => By::Figure(|row| row.pool.avg_match_rate),
+            Self::FeeDelta => By::Figure(|row| row.pool.avg_fee_delta),
         })
     }
 }

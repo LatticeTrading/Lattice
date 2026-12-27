@@ -38,12 +38,19 @@ pub(super) const UNAVAILABLE: &str = "Mempool history unavailable.";
 
 impl PeriodMeasure for Measure {
     type History = MempoolHistory;
+    /// One reply carries every measure.
+    type Request = ();
 
-    const SAYS: [&'static str; 3] = [LOADING, UNAVAILABLE, EMPTY];
     /// A backlog that grew is not a gain: the change has no color.
     const GAINS: bool = false;
 
-    fn watch(ferris: &Ferris, period: Period) -> Watch<MempoolHistory> {
+    fn request(self) {}
+
+    fn says(self) -> [&'static str; 3] {
+        [LOADING, UNAVAILABLE, EMPTY]
+    }
+
+    fn watch(ferris: &Ferris, (): (), period: Period) -> Watch<MempoolHistory> {
         ferris.watch_bitcoin_mempool_history(period)
     }
 

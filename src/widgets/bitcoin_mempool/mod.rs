@@ -26,8 +26,8 @@
 //! its settings panel all of them.
 //!
 //! All of it but its measures and what its strip says is the shared plot
-//! of a measure over a period ([`period_plot`]), which the Bitcoin
-//! Hashrate is too.
+//! of a measure over a period ([`period_plot`]), which the Bitcoin Mining
+//! is too.
 
 mod session;
 mod settings;

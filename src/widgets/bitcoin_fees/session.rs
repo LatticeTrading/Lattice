@@ -1,29 +1,36 @@
-//! The Bitcoin Fees' session: its two watches, and what its view reads of
+//! The Bitcoin Fees' session: its watches, and what its view reads of
 //! them.
 //!
 //! - The fee rates with the projected blocks, and the mempool, are each
 //!   one watched request, shared with every widget showing the same and
 //!   asked again every 30 seconds
 //!   ([`LIVE_REFRESH`](crate::data::ferris::bitcoin::LIVE_REFRESH)).
+//! - The blocks mined last are another, watched only while the settings
+//!   show them.
 //! - What the view reads ([`Board`]) is made again from a new reply while
 //!   the widget shows; a hidden one keeps its watches and makes nothing.
 
 use nsh_core::prelude::*;
 
+use super::settings::BitcoinFeesSettings;
 use crate::{
     data::{
         SessionScope,
         ferris::{
             Ferris,
-            bitcoin::{BLOCK_VSIZE, Fees, Mempool, ProjectedBlock, Recommended, SATS_PER_BTC},
+            bitcoin::{
+                BLOCK_VSIZE, Fees, Mempool, MinedBlock, MinedBlocks, ProjectedBlock, Recommended,
+                SATS_PER_BTC,
+            },
         },
         net::{QueryState, Watch},
     },
-    format::{self, reaches},
+    format::reaches,
+    shell::clock::{self, ClockPrefs},
     widgets::common::{
-        bitcoin::{count, counted, fee_rate, fee_rate_unit, vsize},
+        bitcoin::{btc, count, counted, fee_rate, fee_rate_unit, vsize},
         figures::NONE,
-        request::Standing,
+        request::{self, Standing},
     },
 };
 
@@ -31,6 +38,8 @@ use crate::{
 pub(super) const LOADING: &str = "Loading fee rates…";
 /// What the blocks' table says of a queue with nothing in it.
 pub(super) const NO_BLOCKS: &str = "No blocks projected.";
+/// What the mined blocks' table says of a reply without one.
+pub(super) const NO_MINED: &str = "No mined blocks.";
 /// How far apart blocks come, in minutes: what a projected block's place
 /// in the queue is said in.
 const BLOCK_MINUTES: usize = 10;
@@ -205,13 +214,12 @@ pub(super) fn sats(amount: f64) -> String {
     if !reaches(amount.abs(), 1_000_000.0, 0) {
         return counted(amount, "sat", "sats");
     }
-    let btc = amount / SATS_PER_BTC;
-    let places = match btc.abs() {
-        size if reaches(size, 100.0, 3) => 2,
-        size if reaches(size, 1.0, 4) => 3,
-        _ => 4,
-    };
-    format!("{} BTC", format::grouped(btc, places))
+    btc(amount / SATS_PER_BTC)
+}
+
+/// What `write` makes of `figure`; a dash for none.
+fn read(figure: Option<f64>, write: fn(f64) -> String) -> String {
+    figure.map_or_else(|| NONE.to_owned(), write)
 }
 
 /// How many blocks `vbytes` of transactions fill, the last one counted
@@ -223,9 +231,6 @@ pub(super) fn blocks_deep(vbytes: f64) -> String {
 impl BlockRow {
     /// The row of `block`, the one `place` blocks from now.
     fn of(place: usize, block: &ProjectedBlock) -> Self {
-        let read = |figure: Option<f64>, write: fn(f64) -> String| {
-            figure.map_or_else(|| NONE.to_owned(), write)
-        };
         let deep = block.blocks() > 1.0;
         let range = match (block.fee_range.first(), block.fee_range.last()) {
             (Some(low), Some(high)) => format!("{} – {}", fee_rate(*low), fee_rate(*high)),
@@ -257,6 +262,70 @@ impl BlockRow {
     }
 }
 
+/// A mined block's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MinedRow {
+    pub height: String,
+    /// The pool that found it.
+    pub pool: String,
+    /// The fee rate at its middle.
+    pub median: String,
+    /// The fees it collected.
+    pub fees: String,
+    /// How many transactions it holds.
+    pub transactions: String,
+    /// What its miner earned.
+    reward: Option<String>,
+    /// When it was mined, in seconds since the Unix epoch.
+    mined_at: Option<i64>,
+}
+
+impl MinedRow {
+    fn of(block: &MinedBlock) -> Self {
+        Self {
+            height: count(block.height),
+            pool: block.pool.clone().unwrap_or_else(|| NONE.to_owned()),
+            median: read(block.median_fee, fee_rate),
+            fees: read(block.total_fees, sats),
+            transactions: read(block.tx_count, count),
+            reward: block.reward.map(sats),
+            mined_at: block.time_ms.map(|ms| (ms / 1000.0).floor() as i64),
+        }
+    }
+
+    /// How long ago it was mined, `now` in seconds since the Unix epoch.
+    pub fn age(&self, now: i64) -> String {
+        self.mined_at
+            .map_or_else(|| NONE.to_owned(), |mined| age(now - mined))
+    }
+
+    /// Its tooltip: when it was mined, on the clock `prefs` set, and what
+    /// that earned.
+    pub fn hint(&self, prefs: ClockPrefs) -> String {
+        let mined = self.mined_at.map_or_else(
+            || "Mined".to_owned(),
+            |at| format!("Mined {}", clock::format_day_time(at, prefs)),
+        );
+        match &self.reward {
+            Some(reward) => format!("{mined}, for {reward} with the subsidy."),
+            None => format!("{mined}."),
+        }
+    }
+}
+
+/// How long ago `seconds` is, in whole minutes, its two largest units:
+/// `12m`, `1h 5m`, `2d 3h`. A miner's clock may run ahead: a block dated
+/// after now reads as one of this minute, `<1m`.
+pub(super) fn age(seconds: i64) -> String {
+    let minutes = seconds / 60;
+    match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        _ if minutes < 1 => "<1m".to_owned(),
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (days, hours, _) => format!("{days}d {hours}h"),
+    }
+}
+
 /// What the view reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Board {
@@ -266,11 +335,14 @@ pub(super) struct Board {
     pub waiting: Vec<Figure>,
     /// The projected blocks, the next one first.
     pub blocks: Vec<BlockRow>,
+    /// The mined blocks, the newest first.
+    pub mined: Vec<MinedRow>,
 }
 
 impl Board {
-    /// What `fees` and `mempool` have to show; dashes for what is missing.
-    pub fn of(fees: Option<&Fees>, mempool: Option<&Mempool>) -> Self {
+    /// What `fees`, `mempool` and `mined` have to show; dashes for what is
+    /// missing.
+    pub fn of(fees: Option<&Fees>, mempool: Option<&Mempool>, mined: Option<&MinedBlocks>) -> Self {
         let rates = Tier::ALL
             .into_iter()
             .map(|tier| rate_of(tier, fees, mempool))
@@ -286,10 +358,14 @@ impl Board {
                 .map(|(place, block)| BlockRow::of(place, block))
                 .collect()
         });
+        let mined = mined.map_or_else(Vec::new, |mined| {
+            mined.blocks.iter().map(MinedRow::of).collect()
+        });
         Self {
             rates,
             waiting,
             blocks,
+            mined,
         }
     }
 
@@ -375,16 +451,24 @@ pub(crate) struct BitcoinFeesSession {
     /// How each stands.
     pub(super) fees_standing: Memo<Standing>,
     pub(super) mempool_standing: Memo<Standing>,
+    /// Loading while the mined blocks are hidden, and not watched.
+    pub(super) mined_standing: Memo<Standing>,
     /// What the view reads, made again while the widget shows.
     pub(super) board: Signal<Board>,
-    /// The watches, held while the widget is in the workspace.
+    /// The fees' and the mempool's watches, held while the widget is in
+    /// the workspace.
     _watches: (Watch<Fees>, Watch<Mempool>),
 }
 
 impl BitcoinFeesSession {
-    pub(super) fn new(scope: SessionScope, ferris: Ferris) -> Self {
-        // Both are the same request whatever the settings: watched once,
-        // under the session.
+    /// A session following `settings`, the session's copy of the tab's.
+    pub(super) fn new(
+        scope: SessionScope,
+        ferris: Ferris,
+        settings: Signal<BitcoinFeesSettings>,
+    ) -> Self {
+        // The fees and the mempool are the same requests whatever the
+        // settings: watched once, under the session.
         let watches = scope.run(|| (ferris.watch_bitcoin_fees(), ferris.watch_bitcoin_mempool()));
         let (fees, mempool) = (watches.0.state(), watches.1.state());
         let fees_standing =
@@ -392,13 +476,19 @@ impl BitcoinFeesSession {
         let mempool_standing = computed(move || {
             Standing::read(Some(mempool), |mempool: &Mempool| mempool.credit.stale)
         });
+        let mined_shown = computed(move || settings.with(BitcoinFeesSettings::mined));
+        let mined =
+            request::follow_while(scope, mined_shown, move || ferris.watch_bitcoin_blocks());
+        let mined_standing =
+            computed(move || Standing::read(mined.get(), |mined| mined.credit.stale));
 
-        let board = signal(Board::of(None, None));
+        let board = signal(Board::of(None, None, None));
         scope.while_visible(move || {
             effect(move || {
                 let fees = fees.with(|state| state.data.clone());
                 let mempool = mempool.with(|state| state.data.clone());
-                let next = Board::of(fees.as_deref(), mempool.as_deref());
+                let mined = request::data_of(mined.get());
+                let next = Board::of(fees.as_deref(), mempool.as_deref(), mined.as_deref());
                 if board.with_untracked(|board| *board != next) {
                     board.set(next);
                 }
@@ -409,6 +499,7 @@ impl BitcoinFeesSession {
             fees,
             fees_standing,
             mempool_standing,
+            mined_standing,
             board,
             _watches: watches,
         }
