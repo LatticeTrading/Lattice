@@ -34,6 +34,7 @@ mod correlation_matrix;
 mod data_chart;
 mod defi_protocols;
 mod depth_chart;
+mod dex_pools;
 mod ethos_market;
 mod ethos_markets;
 mod ethos_score;
@@ -43,6 +44,8 @@ mod funding_arb;
 mod funding_heatmap;
 mod funding_rates;
 mod futures_curve;
+mod hyperliquid_apps;
+mod hyperliquid_network;
 mod large_positions;
 mod liquidation_feed;
 mod liquidation_map;
@@ -88,6 +91,7 @@ registry::registry! {
     data_chart::DataChart,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
+    dex_pools::DexPools,
     ethos_market::EthosMarket,
     ethos_markets::EthosMarkets,
     ethos_score::EthosScore,
@@ -98,6 +102,8 @@ registry::registry! {
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
     large_positions::LargePositions,
+    hyperliquid_apps::HyperliquidApps,
+    hyperliquid_network::HyperliquidNetwork,
     liquidation_feed::LiquidationFeed,
     liquidation_map::LiquidationMap,
     macro_strip::MacroStrip,

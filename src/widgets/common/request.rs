@@ -9,7 +9,8 @@
 //!   middle with nothing to show ([`Standing::said`]) and what its strip
 //!   warns of ([`Standing::warning`], [`warnings`]), in the words its
 //!   source's widgets share ([`Words`]);
-//! - when Ferris got what shows ([`as_of`]).
+//! - whether the server has what was asked for at all ([`unserved`]), and
+//!   when Ferris got what shows ([`as_of`]).
 //!
 //! A request that never changes is watched with `scope.run(..)` and its
 //! watch held by the session; only one a setting names is followed.

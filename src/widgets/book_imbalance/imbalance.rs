@@ -13,6 +13,10 @@
 //!   side whose last level is still inside the band may have more resting
 //!   beyond what was loaded. Its depth is then a floor
 //!   ([`SideDepth::reached`] is false), and is shown as one.
+//! - A level of a book grouped by price holds a stretch of prices
+//!   ([`BookLevel::width`]). One the band's edge falls in counts for as much
+//!   of its amount as it has of that stretch inside the band: an estimate
+//!   ([`SideDepth::estimated`]), which its tooltip says.
 //! - The imbalance of a band is its bids less its asks over their sum
 //!   ([`imbalance`]): +1 is all bids, −1 all asks. Both sides are in the
 //!   same unit, so it reads the same whatever the book's amounts are in.
@@ -63,6 +67,8 @@ pub(super) struct SideDepth {
     /// The loaded levels go to the band's edge or past it, so the amount
     /// is all that rests in the band and not a floor.
     pub reached: bool,
+    /// The band's edge falls within a price group, which was split there.
+    pub estimated: bool,
 }
 
 impl SideDepth {
@@ -104,6 +110,11 @@ impl BandDepth {
     /// The bids' share of what rests in the band, which the bar draws.
     pub fn bid_share(&self) -> Option<f64> {
         self.imbalance().map(|ratio| (ratio + 1.0) / 2.0)
+    }
+
+    /// The band's edge is an estimate on a side.
+    pub fn estimated(&self) -> bool {
+        self.bid.estimated || self.ask.estimated
     }
 
     /// Both sides were loaded to the band's edge.
@@ -174,6 +185,7 @@ pub(super) fn side_depth(levels: &[BookLevel], edge: f64, bids: bool, unit: Unit
         amount: 0.0,
         quote: matches!(unit, Unit::Base | Unit::Quote).then_some(0.0),
         reached: false,
+        estimated: false,
     };
     for level in levels {
         if !level.price.is_finite() {
@@ -186,17 +198,29 @@ pub(super) fn side_depth(levels: &[BookLevel], edge: f64, bids: bool, unit: Unit
         };
         // On the edge is both: counted, and far enough.
         depth.reached |= outside;
-        if !inside {
+        // How much of what it holds is inside: some of a group that begins
+        // there and ends outside.
+        let part = if inside {
+            1.0
+        } else if level.width > 0.0 {
+            let beyond = (edge - level.price).abs();
+            1.0 - (beyond / level.width).min(1.0)
+        } else {
+            0.0
+        };
+        if part <= 0.0 {
             break;
         }
+        depth.estimated |= part < 1.0;
         if !(level.amount.is_finite() && level.amount > 0.0) {
             continue;
         }
-        depth.amount += level.amount;
+        let amount = level.amount * part;
+        depth.amount += amount;
         if let Some(quote) = depth.quote.as_mut() {
             *quote += match unit {
-                Unit::Quote => level.amount,
-                _ => level.price * level.amount,
+                Unit::Quote => amount,
+                _ => level.price * amount,
             };
         }
     }

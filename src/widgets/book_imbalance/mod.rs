@@ -11,6 +11,11 @@
 //!   band's edge. A feed holds a book's best levels, not every level out
 //!   to a price, so where the loaded book ends before the edge the depth
 //!   is a floor and is shown as one (`+` after it);
+//! - an exchange that streams few levels (Hyperliquid: 20 a side) may stream
+//!   them grouped by price too: past its finest levels the book goes on in
+//!   those, no further than the bands on screen need
+//!   ([`Coarser`](crate::widgets::common::books::Coarser)), and the group a
+//!   band's edge falls in is split in proportion;
 //! - the imbalance is the bids less the asks over their sum: +100% is all
 //!   bids, −100% all asks.
 //!

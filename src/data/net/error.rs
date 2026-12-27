@@ -115,6 +115,18 @@ impl ApiError {
             ErrorKind::InvalidRequest | ErrorKind::InvalidResponse | ErrorKind::Internal => false,
         }
     }
+
+    /// Whether the server does not have what it was asked at all: no such
+    /// route, or one it says it does not implement. It will not have it in
+    /// the next seconds either. A `404` with a code of the API's own is about
+    /// what was looked for (a person nobody knows), not the route.
+    pub fn is_unserved(&self) -> bool {
+        match self.status {
+            Some(404) => self.code == HTTP_ERROR,
+            Some(501) => true,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for ApiError {

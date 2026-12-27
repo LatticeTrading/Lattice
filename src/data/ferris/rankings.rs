@@ -44,7 +44,7 @@ pub const VENUE: &str = "hyperliquid";
 /// The site the lists are credited to, and where a view sends its reader
 /// when a reply names no page of its own.
 pub const SOURCE_URL: &str = "https://app.hyperliquid.xyz";
-const SITE: Site = Site {
+pub(super) const SITE: Site = Site {
     within: SOURCE_URL,
     home: SOURCE_URL,
 };

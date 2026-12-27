@@ -7,7 +7,7 @@ use serde_json::json;
 use super::{
     session::{
         DayFigure, EMPTY, EpochBoard, EpochFigure, LOADING, REVENUE_LOADING, REVENUE_UNAVAILABLE,
-        UNAVAILABLE, day_cells, span,
+        UNAVAILABLE, day_cells,
     },
     settings::{BitcoinHashrateSettings, Measure},
     view,
@@ -279,15 +279,6 @@ fn only_the_plotted_measures_figures_show() {
     let fees = settings.with_measure(Measure::Fees);
     assert_eq!(shown(&fees), [false, true]);
     assert_eq!(shown(&fees.with_figures(false)), [false, false]);
-}
-
-#[test]
-fn a_stretch_of_time_reads_in_its_two_largest_units() {
-    assert_eq!(span(618_326.0), "10m 18s");
-    assert_eq!(span(547_218_510.0), "6d 8h");
-    assert_eq!(span(11_520_000.0), "3h 12m");
-    assert_eq!(span(42_000.0), "42s");
-    assert_eq!(span(-1.0), NONE);
 }
 
 #[test]

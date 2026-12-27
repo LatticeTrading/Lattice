@@ -9,6 +9,11 @@
 //! 3. The positions liquidated between the two prices follow, against what
 //!    the book has left, until nothing new is liquidated or the book ends.
 //!
+//! Past an exchange's finest levels the book may come grouped by price
+//! ([`BookLevel::width`]). What a group holds is taken to be spread evenly
+//! over its prices: the one the pinned price falls in counts for the part past
+//! it, and one that is not used up is reached as far as it was.
+//!
 //! Nothing is guessed at: where the loaded book ends the effect is unknown
 //! from there, and what the wallets that are not followed hold is left out.
 
@@ -65,6 +70,9 @@ pub(super) struct Cascade {
     pub end: End,
     /// How many of the side's positions are forced out, the nearest first.
     pub taken: usize,
+    /// It was filled against levels grouped by price, so where it gets to is
+    /// an estimate.
+    pub estimated: bool,
 }
 
 /// What a move from `mark` to `pin` sets off among `exits`, the positions it
@@ -91,6 +99,7 @@ pub(super) fn run(
         exits[from..taken].iter().map(|exit| exit.size).sum::<f64>()
     };
     let mut rounds = Vec::new();
+    let mut estimated = false;
     let mut size = take(pin);
     let mut push = |size: f64, reached: Option<f64>| {
         rounds.push(Round {
@@ -118,10 +127,12 @@ pub(super) fn run(
             push(size, None);
             break 'end End::ShortOfPin(last);
         }
-        // A move to the pinned price has been through the levels before it.
+        // A move to the pinned price has been through the levels before it,
+        // and the part before it of a group it is in.
         let mut levels = levels.iter().filter(|level| passes(pin, level.price));
-        // What the level reached last has left, and its price.
-        let (mut left, mut at) = (0.0, pin);
+        // The level reached last: what it has left of what it had, and the
+        // prices it goes from and to.
+        let (mut left, mut had, mut from, mut to) = (0.0, 1.0, pin, pin);
         loop {
             let mut open = size;
             while open > left {
@@ -130,9 +141,29 @@ pub(super) fn run(
                     push(size, None);
                     break 'end End::BookEnds(last);
                 };
-                (left, at) = (level.amount, level.price);
+                to = level.price;
+                let whole = match direction {
+                    Direction::Long => to + level.width,
+                    Direction::Short => to - level.width,
+                };
+                from = if passes(whole, pin) { pin } else { whole };
+                let part = if level.width > 0.0 {
+                    ((from - to).abs() / level.width).min(1.0)
+                } else {
+                    1.0
+                };
+                estimated |= level.width > 0.0;
+                had = level.amount * part;
+                left = had;
             }
             left -= open;
+            // Reached whole, unless it is a group with something left.
+            let share = if had > 0.0 { 1.0 - left / had } else { 1.0 };
+            let at = if from == to {
+                to
+            } else {
+                from + (to - from) * share
+            };
             push(size, Some(at));
             size = take(at);
             if size <= 0.0 {
@@ -145,6 +176,7 @@ pub(super) fn run(
         rounds,
         end,
         taken,
+        estimated,
     }
 }
 
@@ -303,6 +335,52 @@ mod tests {
             let made = run(Direction::Long, &held, 100.0, 95.0, book);
             assert_eq!(rounds(&made), [(6.0, None)]);
             assert_eq!((made.end, made.taken), (end, 1));
+        }
+    }
+
+    #[test]
+    fn a_group_the_price_is_in_counts_for_its_part() {
+        // One group of 10 coins holds 97 to 99, one of 4 holds 95 to 97.
+        for up in [false, true] {
+            let at = |price: f64| if up { 200.0 - price } else { price };
+            let (direction, book) = if up {
+                (
+                    Direction::Short,
+                    levels(&[(at(97.0), 10.0), (at(95.0), 4.0)]),
+                )
+            } else {
+                (Direction::Long, levels(&[(97.0, 10.0), (95.0, 4.0)]))
+            };
+            let mut book = book;
+            for level in &mut book {
+                level.width = 2.0;
+            }
+            let run = |held: &[(f64, f64)]| {
+                let held: Vec<_> = held.iter().map(|(p, size)| (at(*p), *size)).collect();
+                run(
+                    direction,
+                    &exits(&held),
+                    100.0,
+                    at(98.0),
+                    Book::Levels(&book),
+                )
+            };
+            let near = |reached: Option<f64>, wanted: f64| {
+                let reached = reached.expect("it is in the book");
+                assert!((reached - at(wanted)).abs() < 1e-9, "{reached}, {wanted}");
+            };
+            // Half of it is past the pinned price: five coins, of which two
+            // are taken, two fifths of the way to 97.
+            let made = run(&[(98.5, 2.0), (97.0, 1.0)]);
+            assert!(made.estimated);
+            near(made.rounds[0].reached, 97.6);
+            assert_eq!((made.rounds.len(), made.end), (1, End::Stops));
+            // A position there is next, and starts where the first ended.
+            let made = run(&[(98.5, 2.0), (97.8, 4.0)]);
+            near(made.rounds[1].reached, 96.5);
+            // More than the five and the four is past the end.
+            let made = run(&[(98.5, 9.5)]);
+            assert_eq!(made.end, End::BookEnds(at(95.0)));
         }
     }
 }

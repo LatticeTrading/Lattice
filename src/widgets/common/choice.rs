@@ -31,7 +31,7 @@ use nsh_core::{
 use serde::Serializer;
 use serde_json::Value;
 
-use super::{accounts::menu_badge, books::quick_select};
+use super::{accounts::menu_badge, books::fitted_select};
 use crate::{
     theme, ui,
     widgets::{TabContext, host::KindSettings},
@@ -147,6 +147,21 @@ pub(crate) fn choice_select<S: KindSettings, C: Choice>(
     offer: &Offer<S, C>,
     width: f32,
 ) -> impl IntoElement + use<S, C> {
+    fitted_choice_select(tab, offer, move || width, || true)
+}
+
+/// [`choice_select`] in a bar that has not always room for it: as wide as
+/// `width` says, and showing its name while `named` does (both tracked).
+pub(crate) fn fitted_choice_select<S: KindSettings, C: Choice, W, N>(
+    tab: &TabContext<S>,
+    offer: &Offer<S, C>,
+    width: W,
+    named: N,
+) -> impl IntoElement + use<S, C, W, N>
+where
+    W: Fn() -> f32 + 'static,
+    N: Fn() -> bool + 'static,
+{
     let &Offer {
         name,
         choices,
@@ -161,9 +176,10 @@ pub(crate) fn choice_select<S: KindSettings, C: Choice>(
         .text_right()
         .truncate()
         .tabular_nums();
-    quick_select(
+    fitted_select(
         name,
         width,
+        named,
         shown,
         move || items(choices),
         move || SharedString::from(held.get().id()),

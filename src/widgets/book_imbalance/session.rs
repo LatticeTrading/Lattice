@@ -6,7 +6,10 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{imbalance::Reading, settings::BookImbalanceSettings};
+use super::{
+    imbalance::Reading,
+    settings::{Band, BookImbalanceSettings},
+};
 use crate::{
     data::{
         SessionScope,
@@ -17,7 +20,10 @@ use crate::{
         net::Watch,
     },
     exchanges,
-    widgets::common::{Keyed, Shared},
+    widgets::common::{
+        Keyed, Shared,
+        books::{Coarser, within},
+    },
 };
 
 /// How one market's row stands.
@@ -223,6 +229,9 @@ pub(crate) struct Imbalances {
     /// The rows, in the settings' order, updated while the widget is
     /// visible.
     pub(super) rows: Signal<Shared<Vec<Row>>>,
+    /// Whether the table has room for every band, which its view says: a
+    /// book is followed no further out than the bands on screen.
+    pub(super) wide: Signal<bool>,
 }
 
 impl Imbalances {
@@ -235,6 +244,7 @@ impl Imbalances {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
         let rows = signal(Shared::new(Vec::new()));
+        let wide = signal(false);
         let feeds: Rc<Keyed<(MarketKey, u32), OrderBookFeed>> = Rc::default();
         // A book changed (or the settings did) since the rows were made.
         let dirty = Rc::new(Cell::new(true));
@@ -250,6 +260,16 @@ impl Imbalances {
                 }
             })
         };
+
+        let coarser = Rc::new(Coarser::new(ferris.clone(), mark.clone()));
+        // The bands on screen.
+        let bands = computed(move || {
+            if wide.get() {
+                Band::ALL.to_vec()
+            } else {
+                vec![settings.with(BookImbalanceSettings::band)]
+            }
+        });
 
         let watched = computed(move || settings.with(|settings| Rc::new(watched(settings))));
         let refresh_every = computed(move || settings.with(BookImbalanceSettings::refresh));
@@ -288,16 +308,21 @@ impl Imbalances {
             let last = Rc::new(Cell::new(f64::NEG_INFINITY));
             let refresh: Rc<dyn Fn()> = {
                 let (feeds, dirty, last) = (feeds.clone(), dirty.clone(), last.clone());
+                let coarser = coarser.clone();
                 Rc::new(move || {
                     dirty.set(false);
                     last.set(unix_ms());
                     let (watched, supported) = (watched.get_untracked(), supported.get_untracked());
                     let next = feeds.with(|held| {
+                        let books = held.iter().map(|(_, feed)| (feed.market(), feed.book()));
+                        let shares = bands.with_untracked(|bands| {
+                            bands.iter().map(|band| band.fraction()).collect()
+                        });
+                        let books = coarser.continued(books.collect(), &within(shares));
                         rows_of(&watched, &supported, |watched| {
                             let lease = watched.lease();
-                            held.iter()
-                                .find(|(key, _)| *key == lease)
-                                .map(|(_, feed)| (feed.book(), feed.failed()))
+                            let at = held.iter().position(|(key, _)| *key == lease)?;
+                            Some((books[at].clone(), held[at].1.failed()))
                         })
                     });
                     // Only what changed: a book that moved outside every
@@ -307,12 +332,13 @@ impl Imbalances {
                     }
                 })
             };
-            // The settings and the capabilities: at once.
+            // The settings, the bands on screen and the capabilities: at once.
             {
                 let refresh = refresh.clone();
                 effect(move || {
                     watched.get();
                     supported.get();
+                    bands.with(|_| ());
                     untracked(|| refresh());
                 });
             }
@@ -347,6 +373,7 @@ impl Imbalances {
         Self {
             _discovery: discovery,
             rows,
+            wide,
         }
     }
 }

@@ -63,6 +63,15 @@
 //!   query ([`Ferris::watch_ranked`]).
 //! - Hyperliquid's TWAP orders in progress ([`twaps`]): everybody's, with how
 //!   much of each is filled ([`Ferris::watch_twaps`]).
+//! - The apps people trade on Hyperliquid through ([`hyperliquid_apps`]):
+//!   what each traded and charged over a day, a week or 30 days, a shared
+//!   query each ([`Ferris::watch_hyperliquid_apps`]).
+//! - Hyperliquid's own business ([`hyperliquid_network`]): its Assistance
+//!   Fund, HYPE's supply and staking, its revenue and its listing auctions,
+//!   one shared query ([`Ferris::watch_hyperliquid_network`]).
+//! - A coin's largest pools on decentralized exchanges ([`dex_pools`]), as
+//!   GeckoTerminal reports them, a shared query a coin
+//!   ([`Ferris::watch_dex_pools`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list, a shared
 //!   query ([`Ferris::defillama_protocols_query`]).
@@ -71,6 +80,10 @@
 //!   one series' past, and the newest values of several
 //!   ([`Ferris::series_catalog_query`], [`Ferris::series_query`],
 //!   [`Ferris::series_latest_query`]).
+//! - Options ([`options`]): what Deribit, Bybit and Binance list, and one
+//!   underlying's chain with its expiries' volatilities and max pain, in one
+//!   shape for all three ([`Ferris::options_list_query`],
+//!   [`Ferris::options_chain_query`]).
 //! - Ethos Network ([`ethos`]): reputation markets and people's
 //!   credibility scores, which Ferris proxies and caches: every market,
 //!   one market's price over time, one person and their score's history,
@@ -107,17 +120,21 @@ pub mod coin;
 mod comeback;
 pub mod correlations;
 pub mod defillama;
+pub mod dex_pools;
 pub mod ethos;
 pub mod events;
 pub mod exchange_comparison;
 pub mod fear_greed;
 pub mod funding_history;
+pub mod hyperliquid_apps;
+pub mod hyperliquid_network;
 pub mod impact;
 pub mod liquidations;
 mod market;
 pub mod market_history;
 pub mod market_stats;
 pub mod market_totals;
+pub mod options;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
@@ -155,7 +172,9 @@ pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Me
 pub use market_stats::{
     AssetClass, Filed, MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes,
 };
-pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
+pub use order_book::{
+    AmountUnit, BookLevel, BookTraits, Figures, Liquidity, OrderBook, OrderBookFeed,
+};
 pub use price_pair::{PairSample, PricePairFeed};
 pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;
