@@ -42,6 +42,8 @@ mod funding_arb;
 mod funding_heatmap;
 mod funding_rates;
 mod futures_curve;
+mod hyperliquid_apps;
+mod hyperliquid_network;
 mod large_positions;
 mod liquidation_feed;
 mod liquidation_map;
@@ -96,6 +98,8 @@ registry::registry! {
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
     large_positions::LargePositions,
+    hyperliquid_apps::HyperliquidApps,
+    hyperliquid_network::HyperliquidNetwork,
     liquidation_feed::LiquidationFeed,
     liquidation_map::LiquidationMap,
     macro_strip::MacroStrip,

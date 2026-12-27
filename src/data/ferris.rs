@@ -61,6 +61,12 @@
 //!   query ([`Ferris::watch_ranked`]).
 //! - Hyperliquid's TWAP orders in progress ([`twaps`]): everybody's, with how
 //!   much of each is filled ([`Ferris::watch_twaps`]).
+//! - The apps people trade on Hyperliquid through ([`hyperliquid_apps`]):
+//!   what each traded and charged over a day, a week or 30 days, a shared
+//!   query each ([`Ferris::watch_hyperliquid_apps`]).
+//! - Hyperliquid's own business ([`hyperliquid_network`]): its Assistance
+//!   Fund, HYPE's supply and staking, its revenue and its listing auctions,
+//!   one shared query ([`Ferris::watch_hyperliquid_network`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list, a shared
 //!   query ([`Ferris::defillama_protocols_query`]).
@@ -113,6 +119,8 @@ pub mod ethos;
 pub mod exchange_comparison;
 pub mod fear_greed;
 pub mod funding_history;
+pub mod hyperliquid_apps;
+pub mod hyperliquid_network;
 pub mod impact;
 pub mod liquidations;
 mod market;
