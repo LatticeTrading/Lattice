@@ -2,9 +2,11 @@
 //! its items is nearest the pointer ([`Hit`]). Points are from the top left
 //! of the plot's area.
 
+use std::borrow::Cow;
+
 use super::{
     axis::{Axis, Span, extent, joined},
-    figure::{Figure, Layer},
+    figure::{Figure, Layer, heights},
 };
 use crate::widgets::common::width_of;
 
@@ -198,8 +200,9 @@ impl Frame {
                     }
                     continue;
                 }
-                Layer::Bars(bars) => &bars.points,
-                Layer::Line(line) => &line.points,
+                Layer::Bars(bars) => Cow::Borrowed(&bars.points),
+                Layer::Stack(stack) => Cow::Owned(heights(stack)),
+                Layer::Line(line) => Cow::Borrowed(&line.points),
             };
             for (item, (x, y)) in points.iter().enumerate() {
                 if let Some(y) = y {

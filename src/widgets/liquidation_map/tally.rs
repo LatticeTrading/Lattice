@@ -81,6 +81,8 @@ pub(super) struct Stack {
     pub coverage: Coverage,
     pub long: Side,
     pub short: Side,
+    /// Whether a whole account backs one of those with a liquidation price.
+    pub cross: bool,
 }
 
 fn wallet(held: &CensusPosition, value: f64) -> Wallet {
@@ -152,6 +154,9 @@ impl Stack {
             coverage: positions.coverage,
             long: made(long),
             short: made(short),
+            cross: positions.positions.iter().any(|held| {
+                held.cross == Some(true) && matches!(held.liquidation, Liquidation::At(_))
+            }),
         }
     }
 
@@ -213,10 +218,9 @@ impl Map {
         self.stacks.first().map(|stack| stack.mark)
     }
 
-    /// How high the first `count` exchanges' bars at `place` stand on each
-    /// other.
-    pub fn height(&self, place: Place, count: usize) -> f64 {
-        let stacks = self.stacks.iter().take(count);
+    /// What every exchange has at `place`.
+    pub fn height(&self, place: Place) -> f64 {
+        let stacks = self.stacks.iter();
         stacks
             .map(|stack| stack.side(place.direction).steps[place.step].value)
             .sum()
@@ -225,9 +229,7 @@ impl Map {
     /// Everything liquidated from the mark through `place`.
     pub fn running(&self, place: Place) -> f64 {
         let steps = 0..=place.step;
-        steps
-            .map(|step| self.height(Place { step, ..place }, self.stacks.len()))
-            .sum()
+        steps.map(|step| self.height(Place { step, ..place })).sum()
     }
 
     /// The fractions of the mark `place` lies between, the nearer one first:

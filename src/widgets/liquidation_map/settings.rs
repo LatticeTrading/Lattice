@@ -33,7 +33,7 @@ pub(super) const DEFAULT_ASSET: &str = "BTC";
 const ASSET_LIMIT: usize = 32;
 /// The exchanges whose accounts Ferris counts, from the bottom of the stack
 /// up until the settings say otherwise.
-pub(super) const VENUES: [&str; 1] = ["lighterxyz"];
+pub(super) const VENUES: [&str; 2] = ["lighterxyz", "hyperliquid"];
 
 /// How far from the price the map reaches, either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

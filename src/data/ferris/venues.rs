@@ -78,6 +78,10 @@ pub struct Venue {
     /// (Hyperliquid: deployers can share a route).
     pub catalog_keys_by_id: bool,
 
+    /// Others run exchanges of their own on it (`xyz:TSLA`), whose markets
+    /// are not among its own: the census follows none of theirs.
+    pub hosts_builders: bool,
+
     /// The products whose topics pick them by `type` (`{"type":"perp"}`);
     /// on such a venue the category never picks a product, and spot needs
     /// none. Elsewhere the category does (`{"category":"linear"}`).
@@ -175,6 +179,7 @@ const DEFAULT: Venue = Venue {
     catalog_profiles: &[(None, &[Product::Spot, Product::Perp, Product::Future])],
     catalog_timeout: secs(20),
     catalog_keys_by_id: false,
+    hosts_builders: false,
     routes_by_type: &[],
     rest_by_market_id: false,
     candles_by_type: false,
@@ -287,6 +292,7 @@ pub static VENUES: &[Venue] = &[
         // 20s for every catalog.
         catalog_timeout: secs(30),
         catalog_keys_by_id: true,
+        hosts_builders: true,
         derive_symbol: Some(market::hyperliquid_symbol),
         stats_profiles: &[
             ("linear-perp", "Linear perpetuals", Product::Perp, TYPE_PERP),

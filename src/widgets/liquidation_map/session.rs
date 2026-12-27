@@ -13,7 +13,10 @@ use super::{
 use crate::{
     data::{
         DataServices, Keyed, SessionScope, Shared,
-        ferris::census::{Census, CensusMarket, Positions, same_coin},
+        ferris::{
+            Venue,
+            census::{Census, CensusMarket, Positions, same_coin},
+        },
         net::{ApiError, QueryState, Watch},
         portfolio::MarginAccount,
     },
@@ -51,6 +54,8 @@ pub(super) enum Stands {
     Uncounted,
     /// It has no such market.
     Unlisted,
+    /// It is a market of a builder's exchange there, which is not counted.
+    Builders,
     /// Its positions are on the map.
     Mapped,
 }
@@ -89,11 +94,21 @@ pub(super) struct Shown {
     pub map: Map,
 }
 
-/// The market of `census` in `asset` on `exchange`. An asset of a builder's
-/// exchange is on others by its coin alone.
+/// Whether `asset` is a builder's own market on `exchange`: named after the
+/// builder's exchange, where that is part of this one.
+fn is_builders(exchange: &str, asset: &str) -> bool {
+    Venue::of(exchange).hosts_builders && asset.contains(':')
+}
+
+/// The market of `census` in `asset` on `exchange`. A builder's market is
+/// none of the exchange's own, whatever that has in the same coin; other
+/// exchanges have it by its coin alone.
 fn market_of<'a>(census: &'a Census, exchange: &str, asset: &str) -> Option<&'a CensusMarket> {
-    let asset = asset.rsplit_once(':').map_or(asset, |(_, coin)| coin);
-    census.venue(exchange)?.of(asset)
+    if is_builders(exchange, asset) {
+        return None;
+    }
+    let coin = asset.rsplit_once(':').map_or(asset, |(_, coin)| coin);
+    census.venue(exchange)?.of(coin)
 }
 
 /// A coin the exchanges shown have positions in, as the picker lists it.
@@ -335,6 +350,9 @@ impl MapSession {
                 let (part, stack) = match (venue, market_of(known, exchange, settings.asset())) {
                     _ if census.is_none() => (Part::new(exchange, Stands::Loading), None),
                     (None, _) => (Part::new(exchange, Stands::Uncounted), None),
+                    (_, None) if is_builders(exchange, settings.asset()) => {
+                        (Part::new(exchange, Stands::Builders), None)
+                    }
                     (_, None) => (Part::new(exchange, Stands::Unlisted), None),
                     (_, Some(market)) => {
                         let feed = feeds.with(|feeds| {

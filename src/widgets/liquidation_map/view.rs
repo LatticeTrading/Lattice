@@ -23,7 +23,7 @@ use super::{
     tally::{Map, Mine, Place, Side, Stack},
 };
 use crate::{
-    data::portfolio::Direction,
+    data::{ferris::Venue, portfolio::Direction},
     exchanges, format,
     shell::clock::{self, Clock, ClockPrefs},
     theme::{self, Role},
@@ -53,7 +53,7 @@ pub(super) const ID: &str = "liquidation-map";
 const SELECT_WIDTH: f32 = 104.0;
 /// The color of each exchange's bars, by its place among [`VENUES`]: its
 /// own, whichever others show.
-const INKS: [Role; VENUES.len()] = [theme::LINK_BLUE];
+const INKS: [Role; VENUES.len()] = [theme::LINK_BLUE, theme::LINK_ORANGE];
 /// What the running total is drawn in, and how wide.
 const RUNNING: Role = theme::TEXT_MUTED;
 const RUNNING_WIDTH: f32 = 1.5;
@@ -66,6 +66,8 @@ const STRIP_LINE: f32 = 28.0;
 const STRIP_CELL: f32 = 300.0;
 /// The square that says which bars are an exchange's.
 const SWATCH: f32 = 8.0;
+/// What is said of the markets builders run on an exchange.
+const UNTRACKED: &str = "Builder markets aren't tracked";
 /// The longest a wallet's name is in the box beside the pointer.
 const NAME_LENGTH: usize = 20;
 
@@ -119,21 +121,22 @@ pub(super) fn figure(map: &Map) -> Figure {
         let (near, far) = map.between(*place);
         mark * (1.0 + (near + far) / 2.0)
     };
-    // The whole stack first and each one under it over that, so that what is
-    // left to see of a bar is its own exchange's.
-    for count in (1..=map.stacks.len()).rev() {
-        let bar = |place: &Place| (middle(place), Some(map.height(*place, count)));
-        figure.layers.push(Layer::Bars(Bars {
+    let stacked = map.stacks.iter().map(|stack| {
+        let bar = |place: &Place| {
+            let step = &stack.side(place.direction).steps[place.step];
+            (middle(place), Some(step.value))
+        };
+        Bars {
             points: longs.iter().chain(&shorts).map(bar).collect(),
-            ink: ink(map.stacks[count - 1].exchange),
-        }));
-    }
+            ink: ink(stack.exchange),
+        }
+    });
+    figure.layers.push(Layer::Stack(stacked.collect()));
 
-    let all = map.stacks.len();
     let tallest = longs
         .iter()
         .chain(&shorts)
-        .map(|place| map.height(*place, all))
+        .map(|place| map.height(*place))
         .fold(0.0, f64::max);
     let last = map.range.steps() - 1;
     let most = SIDES
@@ -270,7 +273,12 @@ pub(super) fn standing(part: &Part, stack: Option<&Stack>) -> String {
         (Stands::Loading | Stands::Mapped, _) => format!("{name}: Loading…"),
         (Stands::Failed(_), _) => format!("{name}: Could not load its positions"),
         (Stands::Uncounted, _) => format!("{name}: Lattice's server has not counted it"),
+        // It may be a builder's market there, which its own are not.
+        (Stands::Unlisted, _) if Venue::of(part.exchange).hosts_builders => {
+            format!("{name} has no such market of its own")
+        }
         (Stands::Unlisted, _) => format!("{name} doesn't list this market"),
+        (Stands::Builders, _) => format!("{name}: {UNTRACKED}"),
     }
 }
 
@@ -304,10 +312,13 @@ pub(super) fn detail(part: &Part, map: &Map) -> String {
     if let Stands::Failed(why) = &part.stands {
         said.push(why.clone());
     }
+    if part.stands == Stands::Unlisted && Venue::of(part.exchange).hosts_builders {
+        said.push(format!("{UNTRACKED}."));
+    }
     if let Some(stack) = stack {
         said.push(
-            "The part of one side's open interest that is held by wallets followed here, with a \
-             known liquidation price. The rest is not on the map."
+            "How much of one side's open interest is held by wallets followed here, with a known \
+             liquidation price. The rest is not known."
                 .to_owned(),
         );
         if stack.coverage.mapped_long.is_none() || stack.coverage.mapped_short.is_none() {
@@ -315,6 +326,12 @@ pub(super) fn detail(part: &Part, map: &Map) -> String {
         }
         said.push(accounted("Longs", &stack.long, map));
         said.push(accounted("Shorts", &stack.short, map));
+        if stack.cross {
+            said.push(
+                "A cross-margin liquidation price moves with the wallet's other positions."
+                    .to_owned(),
+            );
+        }
         let mine = map.mine.iter().filter(|m| m.exchange == stack.exchange);
         said.extend(mine.map(|mine| format!("{}.", own(mine, map))));
     }
@@ -596,7 +613,8 @@ fn plot(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSettings>) -> V
 }
 
 /// The strip under the plot: a cell an exchange, side by side where they
-/// have the room, else one under the other.
+/// have the room, else one under the other. Hidden where there is no census
+/// to say anything of.
 fn strip(session: &Rc<MapSession>) -> View {
     let shown = session.shown;
     let exchanges = computed(move || {
@@ -605,6 +623,10 @@ fn strip(session: &Rc<MapSession>) -> View {
             parts.map(|part| part.exchange).collect::<Vec<_>>()
         })
     });
+    let absent = {
+        let session = session.clone();
+        move || !session.has_census() && session.trouble().is_some()
+    };
     let width = signal(0.0_f32);
     let beside = computed(move || width.get() >= STRIP_CELL * exchanges.with(Vec::len) as f32);
     let cells = dynamic(move || {
@@ -641,6 +663,7 @@ fn strip(session: &Rc<MapSession>) -> View {
         .bg(theme::SURFACE)
         .text_size(px(11.0))
         .text_color(theme::TEXT_MUTED)
+        .style_when(absent, |s| s.hidden())
         .on_layout(move |bounds: &Bounds<Points>| {
             let measured = bounds.size.width.0;
             if width.get_untracked() != measured {

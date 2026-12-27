@@ -1,7 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, StubNetwork, StubRoute, WAIT};
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
@@ -11,20 +12,25 @@ use super::{
 };
 use crate::{
     data::{
+        DataServices,
         ferris::{
             MarketSelection,
             census::{Census, Positions},
         },
         portfolio::Direction,
+        wallet::{Reach, testing::StandIn},
     },
     layout,
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
     widgets::{
-        Category, WidgetKind,
+        Category, WidgetKind, WidgetSettings,
         common::{
-            ferris_bench::{FERRIS, Routes, answer, asked, services, start, workspace_of},
+            ferris_bench::{
+                FERRIS, Routes, answer, asked, route_of, services, start, workspace_of,
+            },
+            trade_bench::{self, Exchange, RENDEZVOUS},
             xy_plot::{Ends, Figure, Layer},
         },
         picker::Picker,
@@ -114,7 +120,12 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!((defaults.asset(), defaults.range()), ("BTC", Range::P20));
     assert!(defaults.mine());
 
-    let saved = json!({ "asset": "ETH", "range": "50", "showMine": false, "linkColor": "red" });
+    assert_eq!(defaults.venues(), ["lighterxyz", "hyperliquid"]);
+
+    let saved = json!({
+        "asset": "ETH", "venues": ["hyperliquid", "lighterxyz"], "range": "50", "showMine": false,
+        "linkColor": "red",
+    });
     let settings = LiquidationMapSettings::from(saved.clone());
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
 
@@ -123,13 +134,22 @@ fn settings_save_only_what_differs_and_read_leniently() {
     });
     assert_eq!(LiquidationMapSettings::from(damaged), defaults);
     assert_eq!(LiquidationMapSettings::from(json!("BTC")), defaults);
+}
+
+#[test]
+fn an_exchange_checked_goes_on_top_and_the_last_one_stays() {
+    let both = LiquidationMapSettings::default();
+    let one = both.clone().toggled("lighterxyz");
     assert_eq!(
-        settings.with_asset("  "),
-        defaults
-            .with_range(Range::P50)
-            .with_mine(false)
-            .with_link(Some(LinkColor::Red))
+        serde_json::to_value(&one).unwrap(),
+        json!({ "venues": ["hyperliquid"] })
     );
+    assert_eq!(one.clone().toggled("hyperliquid"), one);
+    let turned = one.toggled("lighterxyz");
+    assert_eq!(turned.venues(), ["hyperliquid", "lighterxyz"]);
+    // Stacked as at first, there is nothing to save.
+    let back = turned.toggled("hyperliquid").toggled("hyperliquid");
+    assert_eq!(back, both);
 }
 
 #[test]
@@ -202,7 +222,8 @@ fn a_position_is_in_the_step_its_liquidation_price_is_in() {
     assert_eq!(map.at(30_000.0), None);
 }
 
-/// The bars and lines of `figure`: where each is across, and how high.
+/// The bars of each exchange in `figure`, and its lines: where each is
+/// across, and how high.
 type Points = Vec<(f64, Option<f64>)>;
 
 fn drawn(figure: &Figure) -> (Vec<Points>, Vec<Points>) {
@@ -210,7 +231,7 @@ fn drawn(figure: &Figure) -> (Vec<Points>, Vec<Points>) {
     let mut lines = Vec::new();
     for layer in &figure.layers {
         match layer {
-            Layer::Bars(drawn) => bars.push(drawn.points.clone()),
+            Layer::Stack(stack) => bars.extend(stack.iter().map(|bars| bars.points.clone())),
             Layer::Line(drawn) => lines.push(drawn.points.clone()),
             _ => panic!("nothing else is drawn"),
         }
@@ -311,6 +332,51 @@ fn a_step_reads_its_prices_its_worth_and_its_largest_wallets() {
     assert_eq!(rows[1..], ["Lighter: none followed", "Running total: $0"]);
 }
 
+/// Hyperliquid's in BTC, marked a little lower: a long 2% down, on the
+/// account's margin, and a short 10% up.
+fn hyperliquid() -> Value {
+    let read = now();
+    let mut reply = reply(
+        49_900.0,
+        &[
+            held(1, 1.0, Some(48_902.0), "price", read),
+            held(2, -2.0, Some(54_890.0), "price", read),
+        ],
+    );
+    reply["coverage"] = json!({ "long": 0.30, "short": 0.35, "mappedLong": 0.27,
+                                "mappedShort": 0.29 });
+    reply["rest"] = json!({ "long": 0, "short": 0, "positions": 0 });
+    reply
+}
+
+#[test]
+fn exchanges_stand_on_each_other_by_how_far_from_their_own_mark_a_price_is() {
+    let map = map(
+        vec![
+            stack("lighterxyz", &lighter(), Range::P20),
+            stack("hyperliquid", &hyperliquid(), Range::P20),
+        ],
+        Range::P20,
+    );
+    // 2% down on each, though the prices differ.
+    assert!(near(map.height(long(4)), 349_900.0));
+    assert!(near(map.running(short(39)), 100_000.0 + 99_800.0));
+    // The axis has the first one's prices.
+    assert_eq!(map.mark(), Some(50_000.0));
+    assert!(near(map.moved(44_910.0, 49_900.0).unwrap(), 45_000.0));
+
+    // Each its own part of the bar.
+    let (bars, _) = drawn(&view::figure(&map));
+    let at = |bars: &Points, place: Place| {
+        let (from, to) = map.between(place);
+        let x = 50_000.0 * (1.0 + (from + to) / 2.0);
+        bars.iter().find(|(at, _)| near(*at, x)).unwrap().1.unwrap()
+    };
+    assert_eq!(bars.len(), 2);
+    assert!(near(at(&bars[0], long(4)), 300_000.0));
+    assert!(near(at(&bars[1], long(4)), 49_900.0));
+}
+
 /// The census of [`lighter`]: BTC and ether.
 fn census() -> Value {
     json!({ "venues": [{
@@ -335,7 +401,7 @@ fn routes(
         (
             format!("GET {FERRIS}/v1/census/*"),
             StubRoute::Handler(Arc::new(move |request, reply| {
-                let (path, query) = crate::widgets::common::ferris_bench::route_of(&request);
+                let (path, query) = route_of(&request);
                 let exchange = path.split('/').nth(3).unwrap_or_default();
                 let (_, market) = &query[0];
                 let (status, body) = positions(exchange, market);
@@ -361,6 +427,17 @@ fn both(_: &str, market: &str) -> (u16, Value) {
 
 #[component]
 fn Alone() -> impl IntoElement {
+    workspace_of(WidgetKind::LiquidationMap, Some(of_lighter()))
+}
+
+/// The settings of a map of Lighter alone.
+fn of_lighter() -> Value {
+    json!({ "venues": ["lighterxyz"] })
+}
+
+/// A map as a new one is.
+#[component]
+fn Whole() -> impl IntoElement {
     workspace_of(WidgetKind::LiquidationMap, None)
 }
 
@@ -372,6 +449,9 @@ fn Linked() -> impl IntoElement {
     let mut saved = StoredWorkspace::default();
     layout::normalize(&mut saved);
     layout::spawn(&mut saved, WidgetKind::LiquidationMap);
+    let widget = layout::widget_ids(&saved).into_iter().next().unwrap();
+    let settings = WidgetSettings::read(WidgetKind::LiquidationMap, of_lighter());
+    assert!(layout::set_tab_settings(&mut saved, widget, &settings));
     let workspace = signal(saved);
     let picker = Picker::new();
     services
@@ -519,6 +599,7 @@ fn a_server_without_a_census_is_said_plainly() {
         app.wait(Duration::from_millis(50)).unwrap();
         assert!(app.shows("No positions to show."), "{code}");
         assert!(!app.shows("Loading positions…"), "{code}");
+        assert!(!app.shows("Lighter: Loading…"), "{code}");
     }
 }
 
@@ -552,4 +633,150 @@ fn the_registry_lists_the_map() {
     let kind = WidgetKind::from_id("liquidation-map").expect("it is registered");
     assert_eq!(kind.title(), "Liquidation Map");
     assert_eq!(kind.category(), Category::OrderFlow);
+}
+
+/// The census of both exchanges.
+fn census_of_both() -> Value {
+    let mut census = census();
+    let venues = census["venues"].as_array_mut().unwrap();
+    venues.push(json!({
+        "exchange": "hyperliquid", "fetchedAt": now(), "stale": false, "state": "ready",
+        "markets": [{ "market": "BTC", "base": "BTC", "markPrice": 49_900.0,
+                      "openInterest": 1.26e9 }],
+    }));
+    census
+}
+
+fn of_both(exchange: &str, market: &str) -> (u16, Value) {
+    match exchange {
+        "hyperliquid" => (200, hyperliquid()),
+        _ => both(exchange, market),
+    }
+}
+
+const ON_HYPERLIQUID: &str = "Hyperliquid: 27% of longs, 29% of shorts";
+
+#[test]
+fn hyperliquid_stands_on_lighter_until_it_is_unchecked() {
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Whole>(),
+        routes(census_of_both(), of_both),
+    );
+    app.wait_for(ON_HYPERLIQUID).unwrap();
+    app.wait_for(MAPPED).unwrap();
+    assert!(app.shows("Longs $399.9K") && app.shows("Shorts $199.8K"));
+    let mut asked = positions_asked(&network);
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "/v1/census/hyperliquid/positions?market=BTC",
+            "/v1/census/lighterxyz/positions?market=1",
+        ]
+    );
+    app.hover("id:liquidation-map-covered-hyperliquid").unwrap();
+    app.wait_until("the note on cross margin", WAIT, |screen| {
+        screen.texts().iter().any(|text| {
+            text.contains("A cross-margin liquidation price moves with the wallet's other")
+        })
+    })
+    .unwrap();
+
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-map-settings").unwrap();
+    app.press("id:liquidation-map-venue-hyperliquid").unwrap();
+    app.wait_for_gone("id:liquidation-map-covered-hyperliquid", WAIT)
+        .unwrap();
+    assert!(!app.shows(ON_HYPERLIQUID) && app.shows(MAPPED));
+    app.wait_for("Longs $350.0K").unwrap();
+    assert!(app.shows("Shorts $100.0K"));
+    // The one left cannot go, and the other comes back on top.
+    app.press("id:liquidation-map-venue-hyperliquid").unwrap();
+    app.wait_for(ON_HYPERLIQUID).unwrap();
+}
+
+/// A map of a market a builder runs on Hyperliquid.
+#[component]
+fn OfABuilder() -> impl IntoElement {
+    let saved = json!({ "asset": "xyz:BTC" });
+    workspace_of(WidgetKind::LiquidationMap, Some(saved))
+}
+
+#[test]
+fn a_builders_market_is_not_taken_for_hyperliquids_own() {
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<OfABuilder>(),
+        routes(census_of_both(), of_both),
+    );
+    // Another exchange has the coin all the same.
+    app.wait_for(MAPPED).unwrap();
+    app.wait_for("Hyperliquid: Builder markets aren't tracked")
+        .unwrap();
+    assert_eq!(
+        positions_asked(&network),
+        ["/v1/census/lighterxyz/positions?market=1"]
+    );
+}
+
+/// A map, and a button that connects the wallet.
+#[component]
+fn Connected() -> impl IntoElement {
+    let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
+    let services = DataServices::provide_with(trade_bench::config(&wallets));
+    provide_context(Clock::restore());
+    let mut saved = StoredWorkspace::default();
+    layout::normalize(&mut saved);
+    layout::spawn(&mut saved, WidgetKind::LiquidationMap);
+    let workspace = signal(saved);
+    let picker = Picker::new();
+    services
+        .sessions
+        .follow(move || layout::widget_ids(&workspace.get()));
+    let wallet = services.wallet.clone();
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            view()
+                .role(AccessibilityRole::Button)
+                .label("the wallet connects")
+                .on_press(move || wallet.connect())
+                .child(text("connect")),
+        )
+        .child(layout::workspace(workspace, picker))
+}
+
+#[test]
+fn the_connected_wallets_own_liquidation_prices_are_marked() {
+    let exchange = Exchange::new();
+    let position = |coin: &str, liquidation: &str| {
+        json!({ "type": "oneWay", "position": {
+            "coin": coin, "szi": "0.1", "leverage": { "type": "cross", "value": 5 },
+            "entryPx": "50000.0", "positionValue": "4990.0", "unrealizedPnl": "0.0",
+            "returnOnEquity": "0.0", "liquidationPx": liquidation, "marginUsed": "998.0",
+            "cumFunding": { "sinceOpen": "0.0" },
+        } })
+    };
+    exchange.book.lock().unwrap().position = Some(position("BTC", "45210.0"));
+    let mut routes = routes(census_of_both(), of_both);
+    routes.extend(trade_bench::routes(&exchange));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Connected>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([(
+        RENDEZVOUS.to_owned(),
+        exchange.id.clone(),
+    )]));
+    config.network = Some(Arc::new(StubNetwork::new(routes)));
+    let mut app = Headless::start(config).unwrap();
+
+    let bars = "label:BTC liquidations by price, ±20%: Longs $399.9K, Shorts $199.8K";
+    app.wait_for(bars).unwrap();
+    app.press("label:the wallet connects").unwrap();
+    app.wait_for(&format!("{bars}, Your long on Hyperliquid 45210.0"))
+        .unwrap();
+    // The setting takes it away.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-map-mine").unwrap();
+    app.press("id:liquidation-map-mine").unwrap();
+    app.wait_for(bars).unwrap();
 }
