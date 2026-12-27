@@ -33,7 +33,7 @@ use std::{
 };
 
 use nsh_core::{
-    AccessibilityActionDef, AccessibilityValue, NodeId, PanActivation, TouchEvent, TouchPhase,
+    AccessibilityActionDef, AccessibilityValue, NodeId, TouchEvent, TouchPhase,
     element::Spawned,
     overlay::{HINT_DELAY, Placement},
     prelude::*,
@@ -42,14 +42,19 @@ use nsh_core::{
 use super::{
     columns::{self, Column, NumberCell, Tone},
     session::{Screener, Table, WatchKey},
-    settings::{self, MAX_WIDTH, MIN_WIDTH, ScreenerSettings, Side},
+    settings::{self, MAX_WIDTH, MIN_WIDTH, ScreenerSettings},
 };
 use crate::{
     theme,
     ui::{self, RowScroll},
     widgets::{
         TabContext,
-        common::{Ground, LogoStyle, Shared, bound_exchange_logo, sends},
+        common::{
+            Ground, LogoStyle, Shared, bound_exchange_logo,
+            choice::Choice,
+            sends,
+            table::columns::{Dragged, HOW_TO_MOVE, Moves, Places, undragged},
+        },
     },
 };
 
@@ -70,9 +75,6 @@ const LOGO: LogoStyle = LogoStyle {
 const PIN_MIN_WIDTH: f32 = 420.0;
 /// Where the symbol column is "pinned" from when it is not: past any offset.
 const NEVER: f32 = 1.0e7;
-/// How far a title is dragged sideways before it moves its column instead
-/// of sorting by it.
-const REORDER_SLOP: f32 = 6.0;
 /// The resize grip at a title's trailing edge.
 const GRIP: f32 = 6.0;
 /// One step of resizing a column from an assistive technology.
@@ -98,8 +100,7 @@ pub(super) struct Editing {
 /// The columns shown and where each is, as laid out.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Geometry {
-    /// Each column, its left edge and its width.
-    columns: Vec<(Column, f32, f32)>,
+    places: Places<Column>,
     total: f32,
 }
 
@@ -107,85 +108,31 @@ impl Geometry {
     /// `visible` side by side, each `width_of` wide, all grown in
     /// proportion to `fill` when that is wider.
     fn lay_out(visible: &[Column], width_of: impl Fn(Column) -> f32, fill: Option<f32>) -> Self {
-        let widths: Vec<f32> = visible.iter().map(|&column| width_of(column)).collect();
-        let natural: f32 = widths.iter().sum();
+        let widths = visible.iter().map(|&column| (column, width_of(column)));
+        let natural: f32 = widths.clone().map(|(_, width)| width).sum();
         let scale = match fill {
             Some(fill) if natural > 0.0 && fill > natural => fill / natural,
             _ => 1.0,
         };
-        let mut left = 0.0;
-        let columns = visible
-            .iter()
-            .zip(widths)
-            .map(|(&column, width)| {
-                let width = width * scale;
-                let placed = (column, left, width);
-                left += width;
-                placed
-            })
-            .collect();
         Self {
-            columns,
-            total: left,
+            places: Places::of(widths.map(|(column, width)| (column, width * scale))),
+            total: natural * scale,
         }
     }
 
-    fn find(&self, column: Column) -> Option<(f32, f32)> {
-        self.columns
-            .iter()
-            .find(|(shown, ..)| *shown == column)
-            .map(|&(_, left, width)| (left, width))
-    }
-
     fn width(&self, column: Column) -> f32 {
-        self.find(column).map_or(0.0, |(_, width)| width)
+        self.places.width(column)
     }
 
     fn left(&self, column: Column) -> f32 {
-        self.find(column).map_or(0.0, |(left, _)| left)
+        self.places.left(column)
     }
 
     /// Every column's width as laid out.
     fn widths(&self) -> Vec<(Column, f32)> {
-        self.columns
-            .iter()
-            .map(|&(column, _, width)| (column, width))
-            .collect()
+        let places = self.places.0.iter();
+        places.map(|&(column, _, width)| (column, width)).collect()
     }
-
-    /// The column under `x` (table coordinates; past either end, the end
-    /// one) and which half of it `x` is in.
-    fn drop_at(&self, x: f32) -> Option<(Column, Side)> {
-        let &(column, left, width) = self
-            .columns
-            .iter()
-            .find(|(_, left, width)| x < left + width)
-            .or(self.columns.last())?;
-        let side = if x < left + width / 2.0 {
-            Side::Before
-        } else {
-            Side::After
-        };
-        Some((column, side))
-    }
-
-    /// The column `by` places from `column`.
-    fn neighbour(&self, column: Column, by: isize) -> Option<Column> {
-        let at = self
-            .columns
-            .iter()
-            .position(|(shown, ..)| *shown == column)?;
-        let to = at.checked_add_signed(by)?;
-        self.columns.get(to).map(|&(column, ..)| column)
-    }
-}
-
-/// A title being dragged onto another column's place.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Reorder {
-    source: Column,
-    /// Where it would go if dropped now.
-    target: Option<(Column, Side)>,
 }
 
 /// What the table's parts share about its columns. Everything here is
@@ -197,7 +144,6 @@ struct Columns {
     geometry: Memo<Geometry>,
     /// The widths while a divider is dragged.
     preview: Signal<Option<Vec<(Column, f32)>>>,
-    reorder: Signal<Option<Reorder>>,
     /// The table's horizontal scroll offset, as last reported.
     offset: Signal<f32>,
     /// Where the symbol column starts staying put (its left edge), or
@@ -269,7 +215,7 @@ pub(super) fn table_view(
     // The pane's size, which the table fills (and scrolls past sideways).
     let viewport = signal(Size::new(px(0.0), px(0.0)));
     let preview = signal(None::<Vec<(Column, f32)>>);
-    let visible = computed(move || saved.with(ScreenerSettings::visible));
+    let visible = settings::ARRANGING.columns(&tab);
     let geometry = computed(move || {
         let width = viewport.get().width.0;
         preview.with(|preview| {
@@ -301,7 +247,6 @@ pub(super) fn table_view(
         visible,
         geometry,
         preview,
-        reorder: signal(None),
         offset: signal(0.0),
         pin_from,
         pin: scrolled
@@ -538,8 +483,12 @@ fn status(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
 /// same way, [`cell_text`]). The symbol column's stays at the table's left
 /// edge while the table scrolls past it, above the titles it passes over
 /// (its background is what hides them).
-fn title_box(column: Column, last: bool, layout: Columns) -> View {
+fn title_box(column: Column, layout: Columns) -> View {
     let geometry = layout.geometry;
+    let last = move || {
+        let visible = layout.visible;
+        visible.with(|visible| visible.last() == Some(&column))
+    };
     let cell = view()
         .h_full()
         .w(move || px(geometry.with(|g| g.width(column))))
@@ -554,7 +503,7 @@ fn title_box(column: Column, last: bool, layout: Columns) -> View {
             CELL_PADDING
         }))
         .border_color(theme::BORDER);
-    let cell = if last { cell } else { cell.border_r_1() };
+    let cell = cell.style_when(move || !last(), |s| s.border_r_1());
     let cell = match column {
         Column::Exchange => cell.justify_center(),
         _ if column.numeric() => cell.justify_end(),
@@ -577,6 +526,11 @@ fn header(
     layout: Columns,
     vertical: RowScroll,
 ) -> View {
+    let moves = Moves::new(
+        move || layout.geometry.with(|geometry| geometry.places.clone()),
+        move |column| layout.shift(column),
+        settings::ARRANGING.mover(&tab),
+    );
     view()
         .h(px(ROW_HEIGHT))
         .flex_none()
@@ -584,24 +538,21 @@ fn header(
         .bg(theme::SURFACE)
         .border_b_1()
         .border_color(theme::BORDER)
-        .child(dynamic(move || {
-            let visible = layout.visible.get();
-            let count = visible.len();
-            visible
-                .into_iter()
-                .enumerate()
-                .map(|(index, column)| {
-                    title(
-                        column,
-                        index + 1 == count,
-                        screener.clone(),
-                        tab.clone(),
-                        layout,
-                        vertical,
-                    )
-                })
-                .collect::<Vec<_>>()
-        }))
+        .child(each(
+            layout.visible,
+            |column| *column,
+            move |column, _| {
+                let column = column.get_untracked();
+                title(
+                    column,
+                    screener.clone(),
+                    tab.clone(),
+                    layout,
+                    &moves,
+                    vertical,
+                )
+            },
+        ))
         // Over a watchlist's × column.
         .children((layout.trailing > 0.0).then(|| {
             view()
@@ -613,20 +564,13 @@ fn header(
         }))
 }
 
-/// Moves `column` to `side` of `target` in the saved order.
-fn move_column(tab: &TabContext<ScreenerSettings>, column: Column, target: Column, side: Side) {
-    if let Some(next) = tab.settings.get_untracked().moved(column, target, side) {
-        tab.save(&next);
-    }
-}
-
 /// One title.
 fn title(
     column: Column,
-    last: bool,
     screener: Rc<Screener>,
     tab: TabContext<ScreenerSettings>,
     layout: Columns,
+    moves: &Moves<Column>,
     vertical: RowScroll,
 ) -> View {
     let current = {
@@ -638,9 +582,9 @@ fn title(
         move || {
             let sort = current();
             match (sort.column == column, sort.descending) {
-                (false, _) => column.title().to_owned(),
-                (true, false) => format!("{} ↑", column.title()),
-                (true, true) => format!("{} ↓", column.title()),
+                (false, _) => column.label().to_owned(),
+                (true, false) => format!("{} ↑", column.label()),
+                (true, true) => format!("{} ↓", column.label()),
             }
         }
     };
@@ -653,69 +597,23 @@ fn title(
         }
         .to_owned()
     };
-    let reorder = layout.reorder;
-    let dragged = move || reorder.with(|r| r.is_some_and(|r| r.source == column));
-    let dropping =
-        move |side: Side| reorder.with(|r| r.and_then(|r| r.target) == Some((column, side)));
     // A press that ends a drag (of this title, or of its grip) does not sort.
-    let dragging = Rc::new(Cell::new(false));
-    // Where the pointer was in the table when the title was picked up.
-    let start = Rc::new(Cell::new(None::<f32>));
+    let dragged = Dragged::default();
     let tip = if column.denominated() {
         format!(
-            "{} · native units depend on market family; see cell tooltip. Click to sort; drag to move.",
+            "{} · native units depend on market family; see cell tooltip. Click to sort. {HOW_TO_MOVE}",
             column.name()
         )
     } else {
-        format!("{}. Click to sort; drag to move.", column.name())
+        format!("{}. Click to sort. {HOW_TO_MOVE}", column.name())
     };
     let sort_by = move || {
         let next = untracked(|| screener.current_sort()).pressed(column);
         screener.sort.set(Some(next));
         vertical.to(0.0);
     };
-    let marker = |side: Side| {
-        let bar = view()
-            .absolute()
-            .top(px(0.0))
-            .bottom(px(0.0))
-            .w(px(3.0))
-            .bg(theme::ACCENT)
-            .pointer_events(PointerEvents::None)
-            .style_when(move || !dropping(side), |s| s.hidden());
-        match side {
-            Side::Before => bar.left(px(0.0)),
-            Side::After => bar.right(px(0.0)),
-        }
-    };
-    let actions = vec![
-        AccessibilityActionDef {
-            name: "moveLeft".into(),
-            label: Some("Move column left".into()),
-        },
-        AccessibilityActionDef {
-            name: "moveRight".into(),
-            label: Some("Move column right".into()),
-        },
-    ];
-    let grip = grip(column, tab.clone(), layout, dragging.clone());
-    let on_action = {
-        let tab = tab.clone();
-        move |name: &str| {
-            let (by, side) = match name {
-                "moveLeft" => (-1, Side::Before),
-                "moveRight" => (1, Side::After),
-                _ => return,
-            };
-            if let Some(target) = layout.geometry.with_untracked(|g| g.neighbour(column, by)) {
-                move_column(&tab, column, target, side);
-            }
-        }
-    };
-    let (grant_dragging, press_dragging, down_dragging) =
-        (dragging.clone(), dragging.clone(), dragging);
-    let (grant_start, move_start, release_start) = (start.clone(), start.clone(), start);
-    title_box(column, last, layout)
+    let grip = grip(column, tab, layout, dragged.clone());
+    let title = title_box(column, layout)
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
         .letter_spacing(px(0.3))
@@ -723,71 +621,16 @@ fn title(
         .role(AccessibilityRole::Button)
         .label(format!("Sort by {}", column.name()))
         .hint(state)
-        .accessibility_actions(actions)
-        .on_accessibility_action(on_action)
         .tooltip(ui::hint(move || tip.clone()))
-        .opacity(move || if dragged() { 0.5_f32 } else { 1.0 })
         .hover(|s| s.bg(theme::ACCENT.opacity(0.08)))
         .active(|s| s.bg(theme::ACCENT.opacity(0.16)))
-        .on_press_down(move || down_dragging.set(false))
-        .on_press(move || {
-            if !press_dragging.replace(false) {
-                sort_by();
-            }
-        })
-        .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(
-            px(REORDER_SLOP),
-            px(ROW_HEIGHT),
-        )))
-        .keep_touches(true)
-        .on_responder_grant(move |event: &ResponderEvent| {
-            grant_dragging.set(true);
-            let left = layout.geometry.with_untracked(|g| g.left(column));
-            grant_start.set(Some(left + layout.shift(column) + event.location.x.0));
-            reorder.set(Some(Reorder {
-                source: column,
-                target: None,
-            }));
-        })
-        .on_responder_move(move |event: &ResponderEvent| {
-            let Some(from) = move_start.get() else {
-                return;
-            };
-            let x = from + event.gesture.delta.x.0;
-            let target = layout
-                .geometry
-                .with_untracked(|g| g.drop_at(x))
-                .filter(|(target, _)| *target != column);
-            // Signal::set compares values: moves within a half redraw nothing.
-            reorder.set(Some(Reorder {
-                source: column,
-                target,
-            }));
-        })
-        .on_responder_release({
-            let tab = tab.clone();
-            move |_: &ResponderEvent| {
-                release_start.set(None);
-                let ended = reorder.get_untracked();
-                reorder.set(None);
-                if let Some(Reorder {
-                    target: Some((target, side)),
-                    ..
-                }) = ended
-                {
-                    move_column(&tab, column, target, side);
-                }
-            }
-        })
-        .on_responder_terminate(move |_: &ResponderEvent| reorder.set(None))
         .child(
             text(label)
                 .number_of_lines(1)
                 .pointer_events(PointerEvents::None),
-        )
-        .child(marker(Side::Before))
-        .child(marker(Side::After))
-        .child(grip)
+        );
+    let title = moves.title(title, column, &dragged).child(grip);
+    undragged(title, &dragged, sort_by)
 }
 
 /// `widths` with `column`'s grown by `by` (within the limits).
@@ -819,7 +662,7 @@ fn grip(
     column: Column,
     tab: TabContext<ScreenerSettings>,
     layout: Columns,
-    dragging: Rc<Cell<bool>>,
+    dragging: Dragged,
 ) -> View {
     // The widths when the drag began.
     let start = Rc::new(std::cell::RefCell::new(None::<Vec<(Column, f32)>>));

@@ -67,7 +67,7 @@ impl Refused {
 }
 
 /// A period a funding rate is restated for: a column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Period {
     Hour,
     EightHours,

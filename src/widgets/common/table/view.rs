@@ -21,7 +21,10 @@ use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use nsh_core::prelude::*;
 
-use super::{Column, Listed, Rows, Table, TableSettings, Tone};
+use super::{
+    Column, Listed, Rows, Table, TableSettings, Tone,
+    columns::{Dragged, HOW_TO_MOVE, Moves, Places, undragged},
+};
 use crate::{
     theme,
     ui::{self, RowScroll},
@@ -94,9 +97,14 @@ pub(crate) struct RowPress<R> {
 /// in.
 type Read<L, C> = Rc<dyn Fn(Listed<'_, L>, C) -> (String, Tone)>;
 
+/// What makes a column's title.
+type Head<C> = Box<dyn Fn(C) -> View>;
+
 /// What the cells of a table are made from.
 struct Cells<L: Rows, C> {
     table: Signal<Shared<Table<L>>>,
+    /// The columns shown, in order.
+    columns: Memo<Vec<C>>,
     /// The name's column's width.
     name_width: Memo<f32>,
     read: Read<L, C>,
@@ -127,7 +135,7 @@ pub(crate) struct Shown<L: Rows> {
 
 impl<L: Rows> Shown<L> {
     /// The table of a list that comes in its source's order, a page at a
-    /// time: its titles order nothing, and `end` is called while the last
+    /// time: its titles neither order nor move anything, and `end` is called while the last
     /// of its rows shows, and again when more came and the last of those
     /// does. It starts at the top again when what `anew` reads changes.
     pub fn paged<C: Column<Row = L::Row>>(
@@ -137,17 +145,21 @@ impl<L: Rows> Shown<L> {
         read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
         extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
     ) -> View {
-        let id = self.id;
+        let (id, columns) = (self.id, computed(|| C::ALL.to_vec()));
         self.laid(
+            columns,
             anew,
-            move |column, name_width, last| {
-                heading(
-                    id,
-                    column,
-                    move || column.label().to_owned(),
-                    name_width,
-                    last,
-                )
+            move |name_width| {
+                Box::new(move |column: C| {
+                    heading(
+                        id,
+                        column,
+                        columns,
+                        move || column.label().to_owned(),
+                        column.hint().to_owned(),
+                        name_width,
+                    )
+                })
             },
             Some(Box::new(end)),
             read,
@@ -174,24 +186,41 @@ impl<L: Rows> Shown<L> {
         let (id, saved, tab) = (self.id, tab.settings, tab.clone());
         let sorting =
             computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
+        let columns = match S::ARRANGING {
+            Some(arranging) => arranging.columns(&tab),
+            None => computed(|| S::Column::ALL.to_vec()),
+        };
         self.laid(
+            columns,
             move || {
                 sorting.get();
                 anew();
             },
-            move |column, name_width, last| title(id, tab.clone(), column, name_width, last),
+            move |name_width| {
+                let moves = S::ARRANGING.map(|arranging| {
+                    let places = move || {
+                        let columns = columns.get().into_iter();
+                        Places::of(columns.map(|column| (column, laid_out(column, name_width))))
+                    };
+                    Moves::new(places, |_| 0.0, arranging.mover(&tab))
+                });
+                Box::new(move |column| {
+                    title(id, tab.clone(), column, columns, name_width, moves.as_ref())
+                })
+            },
             None,
             read,
             extra,
         )
     }
 
-    /// The table: `head` makes a column's title, given the name's width and
-    /// whether it is the last.
+    /// The table of `columns`: `heads` gives what makes a column's title,
+    /// given the name's width.
     fn laid<C: Column<Row = L::Row>>(
         self,
+        columns: Memo<Vec<C>>,
         anew: impl Fn() + 'static,
-        head: impl Fn(C, Memo<f32>, bool) -> View,
+        heads: impl FnOnce(Memo<f32>) -> Head<C>,
         end: Option<Box<dyn Fn()>>,
         read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
         extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
@@ -230,14 +259,16 @@ impl<L: Rows> Shown<L> {
         // sideways).
         let viewport = signal(Size::new(px(0.0), px(0.0)));
         let name = C::NAME;
-        let fixed: f32 = C::ALL
-            .iter()
-            .filter(|column| **column != name)
-            .map(|column| column.width())
-            .sum();
-        let name_width = computed(move || (viewport.get().width.0 - fixed).max(name.width()));
+        let fixed = computed(move || {
+            columns.with(|columns| {
+                let others = columns.iter().filter(|column| **column != name);
+                others.map(|column| column.width()).sum::<f32>()
+            })
+        });
+        let name_width = computed(move || (viewport.get().width.0 - fixed.get()).max(name.width()));
         let cells = Cells {
             table,
+            columns,
             name_width,
             read: Rc::new(read),
             extra: Box::new(extra),
@@ -248,10 +279,10 @@ impl<L: Rows> Shown<L> {
         let empty = move || standing.with(|standing| standing.said(false, says));
         let body = view()
             .test_id(&format!("{id}-table"))
-            .w(move || px(fixed + name_width.get()))
+            .w(move || px(fixed.get() + name_width.get()))
             .h(move || px(viewport.get().height.0))
             .flex_col()
-            .child(titles(head, name_width))
+            .child(titles(columns, heads(name_width)))
             .child(rows(cells, label, empty, list, vertical));
         pane(body, viewport, vertical, scrollbar, TITLE_HEIGHT)
     }
@@ -290,27 +321,32 @@ pub(super) fn pane(
         )
 }
 
+/// How wide `column` is (tracked).
+fn laid_out<C: Column>(column: C, name_width: Memo<f32>) -> f32 {
+    if column == C::NAME {
+        name_width.get()
+    } else {
+        column.width()
+    }
+}
+
 /// `cell` as a cell of `column`, in the titles or in a row: the column's
 /// width and its row's height, with a line at its right unless it is the
 /// `last`. Sized by its style, it is never measured.
 fn placed<E: Styled, C: Column>(cell: E, column: C, name_width: Memo<f32>, last: bool) -> E {
-    let cell = if column == C::NAME {
-        cell.w(move || px(name_width.get()))
-    } else {
-        cell.w(px(column.width()))
-    };
+    let cell = cell.w(move || px(laid_out(column, name_width)));
     let cell = cell.h_full().flex_none().border_color(theme::BORDER);
     if last { cell } else { cell.border_r_1() }
 }
 
 /// The titles, over the rows: a cell a column, made by `head`, as wide as
 /// its cells.
-fn titles<C: Column>(head: impl Fn(C, Memo<f32>, bool) -> View, name_width: Memo<f32>) -> View {
-    let last = C::ALL.len() - 1;
-    let cells = C::ALL
-        .iter()
-        .enumerate()
-        .map(|(at, column)| head(*column, name_width, at == last));
+fn titles<C: Column>(columns: Memo<Vec<C>>, head: Head<C>) -> View {
+    let cells = each(
+        columns,
+        |column| column.id(),
+        move |column, _| head(column.get_untracked()),
+    );
     view()
         .h(px(TITLE_HEIGHT))
         .w_full()
@@ -319,7 +355,7 @@ fn titles<C: Column>(head: impl Fn(C, Memo<f32>, bool) -> View, name_width: Memo
         .border_b_1()
         .border_color(theme::BORDER)
         .bg(theme::SURFACE)
-        .children(cells)
+        .child(cells)
 }
 
 /// A column's title, its test id `{id}-title-{column}`. A press orders
@@ -329,8 +365,9 @@ fn title<S: TableSettings>(
     id: &'static str,
     tab: TabContext<S>,
     column: S::Column,
+    columns: Memo<Vec<S::Column>>,
     name_width: Memo<f32>,
-    last: bool,
+    moves: Option<&Moves<S::Column>>,
 ) -> View {
     let saved = tab.settings;
     let ordered = move || saved.with(|settings| settings.sort() == column);
@@ -343,11 +380,21 @@ fn title<S: TableSettings>(
             },
         )
     };
-    let cell = heading(id, column, says, name_width, last);
+    let hint = match moves {
+        Some(_) => format!("{} {HOW_TO_MOVE}", column.hint()),
+        None => column.hint().to_owned(),
+    };
+    let cell = heading(id, column, columns, says, hint, name_width);
+    let dragged = Dragged::default();
+    let cell = match moves {
+        Some(moves) => moves.title(cell, column, &dragged),
+        None => cell,
+    };
     if !column.sorts() {
         return cell;
     }
-    cell.role(AccessibilityRole::Button)
+    let cell = cell
+        .role(AccessibilityRole::Button)
         .label(format!("Sort by {}", column.label()))
         .accessibility_state(move || AccessibilityState {
             selected: ordered(),
@@ -355,18 +402,21 @@ fn title<S: TableSettings>(
         })
         .hover(|s| s.bg(theme::PANEL))
         .active(|s| s.bg(theme::BORDER))
-        .style_when(ordered, |s| s.text_color(theme::ACCENT))
-        .on_press(move || tab.save(&saved.get_untracked().sorted_by(column)))
+        .style_when(ordered, |s| s.text_color(theme::ACCENT));
+    undragged(cell, &dragged, move || {
+        tab.save(&saved.get_untracked().sorted_by(column));
+    })
 }
 
-/// A column's title as a cell that reads `says`, its test id
-/// `{id}-title-{column}`.
+/// A column's title as a cell that reads `says`, and `hint` on hover, its
+/// test id `{id}-title-{column}`.
 fn heading<C: Column>(
     id: &'static str,
     column: C,
+    columns: Memo<Vec<C>>,
     says: impl Fn() -> String + 'static,
+    hint: String,
     name_width: Memo<f32>,
-    last: bool,
 ) -> View {
     let cell = view()
         .flex()
@@ -374,7 +424,7 @@ fn heading<C: Column>(
         .px(px(CELL_PADDING))
         .text_size(px(10.0))
         .text_color(theme::TEXT_FAINT)
-        .tooltip(ui::hint(move || column.hint().to_owned()))
+        .tooltip(ui::hint(move || hint.clone()))
         .test_id(&format!("{id}-title-{}", column.id()))
         .child(
             text(says)
@@ -382,7 +432,9 @@ fn heading<C: Column>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .letter_spacing(px(0.4)),
         );
-    let cell = placed(cell, column, name_width, last);
+    let last = move || columns.with(|columns| columns.last() == Some(&column));
+    let cell =
+        placed(cell, column, name_width, true).style_when(move || !last(), |s| s.border_r_1());
     if column.numeric() {
         cell.justify_end()
     } else {
@@ -404,7 +456,7 @@ where
     L: Rows,
     C: Column<Row = L::Row>,
 {
-    let table = cells.table;
+    let (table, cells) = (cells.table, Rc::new(cells));
     vertical
         .drive(nsh_core::element::list(
             move || table.with(|table| table.0.len()),
@@ -425,23 +477,27 @@ where
 }
 
 /// One row: its cells, bound to the row of the list at its position.
-fn row<L, C>(cells: &Cells<L, C>, at: Position) -> View
+fn row<L, C>(cells: &Rc<Cells<L, C>>, at: Position) -> View
 where
     L: Rows,
     C: Column<Row = L::Row>,
 {
-    let last = C::ALL.len() - 1;
-    let shown = C::ALL
-        .iter()
-        .enumerate()
-        .map(|(index, column)| cell(cells, *column, at, index == last));
+    let made = cells.clone();
+    let shown = dynamic(move || {
+        let columns = made.columns.get();
+        let last = columns.last().copied();
+        let cells = columns.into_iter();
+        cells
+            .map(|column| cell(&made, column, at, Some(column) == last))
+            .collect::<Vec<_>>()
+    });
     let row = view()
         .h(px(ROW_HEIGHT))
         .w_full()
         .flex_row()
         .border_b_1()
         .border_color(theme::BORDER)
-        .children(shown);
+        .child(shown);
     match &cells.press {
         Some(press) => pressed(row, cells.table, at, press.clone()),
         None => row.hover(|s| s.bg(theme::ACCENT.opacity(0.06))),
@@ -611,6 +667,7 @@ mod tests {
         let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
         let cells = Cells::<Names, Name> {
             table,
+            columns: computed(|| Name::ALL.to_vec()),
             name_width: computed(|| 200.0),
             read: Rc::new(|listed, _| ((*listed.row).to_owned(), Tone::Plain)),
             extra: Box::new(|_, _| Extra::None),

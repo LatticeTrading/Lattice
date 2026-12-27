@@ -71,7 +71,7 @@ const BUTTON_GAP: f32 = 6.0;
 const NAME_GAP: f32 = 7.0;
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Exchange,
     Pair,
@@ -327,10 +327,8 @@ fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
 fn table(shown: Memo<Vec<Column>>, rows: Signal<Shared<Vec<Row>>>, controls: &Controls) -> View {
     let cells = controls.clone();
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: Some(Rc::new(move |column| {
-            shown.with(|shown| shown.contains(&column))
-        })),
+        columns: shown,
+        moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.text(),
         template: Rc::new(move || shown.with(|shown| rows.with(|rows| tracks(shown, &rows.0)))),
