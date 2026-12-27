@@ -20,10 +20,14 @@
 
 use std::time::Duration;
 
+use nsh_core::time::unix_ms;
 use serde::Deserialize;
 
 use super::{Hyperliquid, Info, accounts::subject};
-use crate::data::net::{ApiError, Figure, QuerySpec, Urgency};
+use crate::data::{
+    net::{ApiError, Figure, QuerySpec, Urgency},
+    trading::Surplus,
+};
 
 /// How often it is asked for again while watched (4 of weight each): it moves
 /// with the market.
@@ -73,7 +77,7 @@ fn surplus(mode: &str, perpetuals: &Perpetuals, tokens: &Tokens) -> Option<f64> 
 
 impl Hyperliquid {
     /// What the cross margin of `address` can lose.
-    pub(super) fn surplus_of(&self, address: &str) -> QuerySpec<Option<f64>> {
+    pub(super) fn surplus_of(&self, address: &str) -> QuerySpec<Surplus> {
         let user = address.to_owned();
         let mode = self
             .info_query(
@@ -91,11 +95,16 @@ impl Hyperliquid {
                     .upgrade()
                     .ok_or_else(|| ApiError::network("the data services shut down"))?;
                 let mode = hub.get_at(mode, &pace).await?;
+                let asked_at_ms = unix_ms();
                 let tokens = Info::SpotClearinghouseState { user: user.clone() };
                 let tokens: Tokens = api.info(&tokens, &pace).await?;
                 let perpetuals = Info::ClearinghouseState { user, dex: None };
                 let perpetuals: Perpetuals = api.info(&perpetuals, &pace).await?;
-                Ok(surplus(&mode, &perpetuals, &tokens))
+                Ok(Surplus {
+                    left: surplus(&mode, &perpetuals, &tokens),
+                    asked_at_ms,
+                    every: REFRESH,
+                })
             }
         })
         .refresh_every(REFRESH)

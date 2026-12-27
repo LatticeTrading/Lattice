@@ -161,7 +161,10 @@ impl Market {
     /// What a position must keep: the same share however large it is.
     fn tiers(&self) -> Option<Tiers> {
         let whole = f64::from(WHOLE_FRACTION);
-        let most = (self.min_fraction > 0).then(|| whole / f64::from(self.min_fraction))?;
+        // To the hundredth, as a setting's leverage reads: the most a market
+        // gives is what many start with (15.02x of 6.66%).
+        let most = |least: f64| (whole / least * 100.0).round() / 100.0;
+        let most = (self.min_fraction > 0).then(|| most(f64::from(self.min_fraction)))?;
         Tiers::stepped([(0.0, most, f64::from(self.kept_fraction) / whole)])
     }
 
@@ -433,6 +436,7 @@ pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::data::{margin::Opening, portfolio::Direction};
 
     /// Markets as Lighter answered on 2026-11-22, cut to what is read: BTC,
     /// a market with a position's own margin only, and a symbol two markets
@@ -495,6 +499,21 @@ pub(super) mod tests {
         assert_eq!((btc.size_decimals, btc.price_decimals), (5, 1));
         assert_eq!((btc.min_size, btc.min_worth), (Some(0.000_07), Some(10.0)));
         assert_eq!(btc.tiers(), Tiers::stepped([(0.0, 50.0, 0.012)]));
+        // The most it gives is what an account that never set it trades it
+        // with (UNI: 6.66%, 15.015x, which reads as 15.02x).
+        let uni = Market {
+            default_fraction: 666,
+            min_fraction: 666,
+            kept_fraction: 400,
+            ..btc.clone()
+        };
+        let long = Opening {
+            direction: Direction::Long,
+            entry: 6.0,
+            size: 10.0,
+            leverage: uni.default_setting().unwrap().value,
+        };
+        assert!(uni.tiers().unwrap().isolated(long).is_ok());
         // One that does not say what a position must keep says no tiers.
         assert_eq!(markets.find("1000PEPE").unwrap().tiers(), None);
         // 2% at the least is 50x at the most; 5% to start with is 20x.

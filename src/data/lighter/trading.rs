@@ -77,7 +77,7 @@ use serde::Deserialize;
 
 use super::{
     Lighter, Request,
-    accounts::{VENUE, parse_address},
+    accounts::{VENUE, parse_address, report_key},
     key::{self, ApiKey},
     markets::{BookTop, Market, Markets, MarketsReply, WHOLE_FRACTION},
     orders::{Active, ActiveOrdersReply},
@@ -90,7 +90,8 @@ use crate::data::{
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
         CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
-        OpenOrders, OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
+        OpenOrders, OrderKind, OrderRequest, Placed, Pressed, Side, Surplus, TimeInForce,
+        TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
@@ -535,11 +536,18 @@ impl TradingVenue for Lighter {
         )
     }
 
-    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Option<f64>>> {
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Surplus>> {
         let (this, user) = (self.downgrade(), address.to_owned());
-        let query = QuerySpec::paced(format!("surplus {address}"), move |pace| {
+        let query = QuerySpec::paced(report_key("surplus", address), move |pace| {
             let (this, user) = (this.clone(), user.clone());
-            async move { Ok(this.upgrade()?.accounts(&user, &pace).await?.surplus()) }
+            async move {
+                let accounts = this.upgrade()?.accounts_now(&user, &pace).await?;
+                Ok(Surplus {
+                    left: accounts.surplus(),
+                    asked_at_ms: accounts.asked_at_ms,
+                    every: MARGIN_REFRESH,
+                })
+            }
         });
         Some(
             query

@@ -17,6 +17,8 @@
 //! what would have to be rounded to fit ([`super::TradingVenue::place`]):
 //! an order is never sent for another size or price than was asked.
 
+use std::time::Duration;
+
 use crate::data::{
     margin::Tiers,
     portfolio::{Direction, Fill},
@@ -239,6 +241,19 @@ pub struct CancelRequest {
     pub instrument: String,
     /// [`OpenOrder::id`].
     pub id: String,
+}
+
+/// What the cross margin of an account can lose before its positions are
+/// liquidated, and as of when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surplus {
+    /// `None` where it is not known for certain how the account is margined.
+    pub left: Option<f64>,
+    /// When the venue was asked, in Unix milliseconds: what happened to the
+    /// account after is not in it, whenever the answer came.
+    pub asked_at_ms: f64,
+    /// How often it is asked again while watched.
+    pub every: Duration,
 }
 
 /// Something a venue trades.

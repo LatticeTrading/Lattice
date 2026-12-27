@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::data::{
@@ -30,9 +30,29 @@ use crate::data::{
 pub(super) struct Meta {
     #[serde(default)]
     universe: Vec<Asset>,
-    /// Each with the number assets name it by.
-    #[serde(default)]
+    /// Each with the number assets name it by. One that does not read is left
+    /// out: its assets have no tiers, and trade all the same.
+    #[serde(default, deserialize_with = "readable")]
     margin_tables: Vec<(u32, MarginTable)>,
+}
+
+/// The entries of a list that read, of whatever is there.
+fn readable<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let entries = Value::deserialize(deserializer)?;
+    let entries = entries.as_array().into_iter().flatten();
+    Ok(entries
+        .filter_map(|entry| T::deserialize(entry).ok())
+        .collect())
+}
+
+/// The number that is there, if one is.
+fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    let number = Value::deserialize(deserializer)?.as_u64();
+    Ok(number.and_then(|number| u32::try_from(number).ok()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +101,7 @@ struct Asset {
     #[serde(default)]
     sz_decimals: u32,
     max_leverage: Option<u32>,
+    #[serde(default, deserialize_with = "number")]
     margin_table_id: Option<u32>,
     #[serde(default)]
     is_delisted: bool,
@@ -207,6 +228,44 @@ mod tests {
             Instruments::from(meta).find("BTC").unwrap().tiers,
             Tiers::stepped([(0.0, 40.0, 0.0125), (150_000_000.0, 20.0, 0.025)])
         );
+    }
+
+    #[test]
+    fn a_margin_table_that_does_not_read_takes_no_market_away() {
+        let read = |tables: Value, id: Value| {
+            let meta: Meta = serde_json::from_value(json!({
+                "universe": [
+                    { "szDecimals": 5, "name": "BTC", "maxLeverage": 40, "marginTableId": id },
+                    { "szDecimals": 4, "name": "ETH", "maxLeverage": 25, "marginTableId": 55 },
+                ],
+                "marginTables": tables,
+            }))
+            .unwrap();
+            let read = Instruments::from(meta);
+            assert_eq!(read.0.len(), 2);
+            assert!(read.find("BTC").unwrap().tradable);
+            read.find("BTC")
+                .unwrap()
+                .tiers
+                .clone()
+                .zip(read.find("ETH").unwrap().tiers.clone())
+        };
+        let sound = json!([55, { "marginTiers": [{ "lowerBound": "0.0", "maxLeverage": 25 }] }]);
+        let of = |table: Value| read(json!([[56, table], sound]), json!(56));
+        let whole = json!({ "marginTiers": [{ "lowerBound": "0.0", "maxLeverage": 40 }] });
+        assert!(of(whole.clone()).is_some());
+        for damaged in [
+            json!(null),
+            json!({}),
+            json!({ "marginTiers": null }),
+            json!({ "marginTiers": [{ "lowerBound": "x", "maxLeverage": 40 }] }),
+            json!({ "marginTiers": [{ "lowerBound": "0.0" }] }),
+            json!({ "marginTiers": [{ "lowerBound": "0.0", "maxLeverage": 0 }] }),
+        ] {
+            assert_eq!(of(damaged.clone()), None, "{damaged}");
+        }
+        assert_eq!(read(json!(null), json!(56)), None);
+        assert_eq!(read(json!({ "56": whole }), json!("56")), None);
     }
 
     #[test]

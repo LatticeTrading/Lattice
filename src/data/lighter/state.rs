@@ -295,24 +295,26 @@ impl AccountState {
 /// sub-accounts, in Lighter's order. None for an address Lighter knows no
 /// account of.
 #[derive(Debug, Default)]
-pub(super) struct AccountStates(Vec<AccountState>);
+pub(super) struct AccountStates {
+    accounts: Vec<AccountState>,
+    /// When Lighter was asked for them, in Unix milliseconds.
+    pub asked_at_ms: f64,
+}
 
 impl From<AccountsReply> for AccountStates {
     fn from(reply: AccountsReply) -> Self {
-        Self(
-            reply
-                .accounts
-                .into_iter()
-                .filter(|account| account.account_type <= 1)
-                .collect(),
-        )
+        let own = reply.accounts.into_iter();
+        Self {
+            accounts: own.filter(|account| account.account_type <= 1).collect(),
+            asked_at_ms: 0.0,
+        }
     }
 }
 
 impl AccountStates {
     /// The accounts' indexes, which the requests about one of them name.
     pub fn indexes(&self) -> Vec<u64> {
-        self.0.iter().map(|account| account.index).collect()
+        self.accounts.iter().map(|account| account.index).collect()
     }
 
     /// The index of the account orders are placed for: the address's main
@@ -322,7 +324,9 @@ impl AccountStates {
     }
 
     fn main(&self) -> Option<&AccountState> {
-        self.0.iter().find(|account| account.account_type == 0)
+        self.accounts
+            .iter()
+            .find(|account| account.account_type == 0)
     }
 
     /// How the main account is set to trade the market named `symbol`,
@@ -347,13 +351,13 @@ impl AccountStates {
     /// Every market an account of the address has an entry for: its symbol
     /// and its index.
     pub fn markets(&self) -> impl Iterator<Item = (&str, u64)> {
-        let entries = self.0.iter().flat_map(|account| &account.positions);
+        let entries = self.accounts.iter().flat_map(|account| &account.positions);
         entries.filter_map(|entry| Some((entry.symbol.as_str(), entry.market_id?)))
     }
 
     /// The address's margin trading: its accounts' together.
     pub fn margin(&self) -> MarginAccount {
-        let parts: Vec<MarginAccount> = self.0.iter().map(AccountState::margin).collect();
+        let parts: Vec<MarginAccount> = self.accounts.iter().map(AccountState::margin).collect();
         match parts.is_empty() {
             // An address with no account has nothing open, and says so.
             true => MarginAccount {
@@ -368,7 +372,7 @@ impl AccountStates {
 
     /// The assets the address holds: its accounts' together.
     pub fn balances(&self) -> Balances {
-        let parts: Vec<Balances> = self.0.iter().map(AccountState::balances).collect();
+        let parts: Vec<Balances> = self.accounts.iter().map(AccountState::balances).collect();
         Balances::combined(&parts)
     }
 }
@@ -484,7 +488,7 @@ mod tests {
         // What the main one can lose, whatever the sub-account has.
         assert!((states.surplus().unwrap() - 545_798.890_853_999_8).abs() < 1e-6);
 
-        let main = states.0[0].margin();
+        let main = states.accounts[0].margin();
         assert_eq!(main.equity, Some(731_199.966_353_999_8));
         assert_eq!(main.cross_equity, main.equity);
         assert_eq!(main.maintenance_margin, Some(185_401.075_5));
@@ -538,7 +542,7 @@ mod tests {
 
         // Its assets: what it holds, not what backs its perpetuals.
         assert_eq!(
-            states.0[0].balances(),
+            states.accounts[0].balances(),
             Balances(vec![Balance {
                 asset: "LIT".to_owned(),
                 total: 20_000.733_3,

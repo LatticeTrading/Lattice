@@ -69,6 +69,7 @@ use nsh_core::time::unix_ms;
 
 use super::model::{
     AccountEvent, CancelRequest, Exits, Instrument, Instruments, OpenOrders, OrderRequest, Placed,
+    Surplus,
 };
 use crate::data::{
     net::{ApiError, Queries, QuerySpec},
@@ -176,9 +177,9 @@ pub trait TradingVenue {
     /// for can lose before its positions are liquidated: what it is worth
     /// less what they must keep. It is what a new cross position is backed
     /// by ([`Tiers::cross`](crate::data::margin::Tiers::cross)), so
-    /// `Some(None)` where it is not known for certain. `None` for a venue
-    /// that does not say it at all.
-    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Option<f64>>>;
+    /// it says when it does not know for certain. `None` for a venue that
+    /// does not say it at all.
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Surplus>>;
 
     /// The price nearest `price` that a limit order for `instrument` may
     /// have here (its tick, its precision): what a price read off the

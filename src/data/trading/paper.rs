@@ -24,7 +24,7 @@ use alloy::signers::Signer;
 
 use super::{
     CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
-    OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TradingVenue,
+    OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, Surplus, TradingVenue,
 };
 use crate::data::{
     net::{ApiError, Queries, QuerySpec, StatusBoard},
@@ -199,7 +199,7 @@ impl TradingVenue for Paper {
         None
     }
 
-    fn surplus_query(&self, _address: &str) -> Option<QuerySpec<Option<f64>>> {
+    fn surplus_query(&self, _address: &str) -> Option<QuerySpec<Surplus>> {
         None
     }
 

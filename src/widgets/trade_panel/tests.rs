@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 
 use super::{
     session::{
-        Backing, Draft, Listing, SLIPPAGE, Surplus, exits_of, leverage_of, leverage_text,
-        liquidation_of, open_order_line, order_amount, order_line, order_price, placed_line,
-        position_in, protected_line, request_of, typed,
+        Backing, Draft, LOADING, Listing, NO_TIERS, SLIPPAGE, Surplus, exits_of, leverage_now,
+        leverage_of, leverage_text, liquidation_of, open_order_line, order_amount, order_line,
+        order_price, placed_line, position_in, protected_line, request_of, surplus_of, typed,
     },
     settings::TradePanelSettings,
 };
@@ -27,11 +27,11 @@ use crate::{
         DataServices,
         ferris::MarketSelection,
         margin::Tiers,
-        net::QuerySpec,
+        net::{ApiError, QuerySpec, QueryState},
         portfolio::{Direction, Leverage, MarginAccount, MarginMode, Position},
         trading::{
             Exits, Instrument, Instruments, OpenOrder, OrderKind, OrderRequest, Placed, Side,
-            TimeInForce,
+            Surplus as Reported, TimeInForce,
         },
     },
     link::LinkColor,
@@ -1618,7 +1618,7 @@ fn an_orders_position_is_liquidated_where_its_margin_ends() {
     };
     let backing = || Backing {
         mid: Some(49_500.0),
-        leverage: Some(isolated),
+        leverage: Some(Ok(isolated)),
         tiers: Some(&tiers),
         held: Ok(false),
         surplus: Surplus::Unknown("Loading the account".to_owned()),
@@ -1646,10 +1646,10 @@ fn an_orders_position_is_liquidated_where_its_margin_ends() {
 
     // Backed by the whole account: what that can lose is its margin.
     let cross = |surplus| Backing {
-        leverage: Some(Leverage {
+        leverage: Some(Ok(Leverage {
             value: 20.0,
             mode: MarginMode::Cross,
-        }),
+        })),
         surplus,
         ..backing()
     };
@@ -1708,7 +1708,14 @@ fn an_orders_position_is_liquidated_where_its_margin_ends() {
             tiers: None,
             ..backing()
         }),
-        "Not available for this contract"
+        NO_TIERS
+    );
+    assert_eq!(
+        failed(Backing {
+            leverage: Some(Err("offline".to_owned())),
+            ..backing()
+        }),
+        "offline"
     );
     assert!(
         failed(Backing {
@@ -1777,4 +1784,134 @@ fn a_way_of_margining_nobody_checked_gives_no_price() {
     app.wait_for("Not known for how this account is margined.")
         .unwrap();
     liquidated_at(&mut app, NONE);
+}
+
+#[test]
+fn an_old_figure_of_the_account_prices_nothing() {
+    let loading = || Surplus::Unknown(LOADING.to_owned());
+    let state = |left, error| QueryState {
+        data: Some(Rc::new(Reported {
+            left,
+            asked_at_ms: 100_000.0,
+            every: Duration::from_secs(10),
+        })),
+        error,
+        ..QueryState::default()
+    };
+    let known = state(Some(500.0), None);
+    // As long as it is due, and the time its request takes.
+    for now in [100_000.0, 110_000.0, 113_000.0] {
+        assert_eq!(surplus_of(&known, 0.0, now), Surplus::Known(500.0));
+    }
+    assert_eq!(surplus_of(&known, 0.0, 113_001.0), loading());
+    // Asked for before the account last changed, whenever it came.
+    assert_eq!(surplus_of(&known, 100_000.0, 100_500.0), loading());
+    assert_eq!(surplus_of(&QueryState::default(), 0.0, 0.0), loading());
+    for (state, why) in [
+        (state(None, None), "margined"),
+        (
+            state(Some(500.0), Some(ApiError::network("offline"))),
+            "offline",
+        ),
+    ] {
+        let Surplus::Unknown(said) = surplus_of(&state, 0.0, 100_000.0) else {
+            panic!("{why}");
+        };
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn an_old_leverage_prices_nothing() {
+    let times = |value| Leverage {
+        value,
+        mode: MarginMode::Cross,
+    };
+    let state = |error| QueryState {
+        data: Some(Rc::new(Some(times(5.0)))),
+        error,
+        updated_at_ms: Some(100_000.0),
+        ..QueryState::default()
+    };
+    let known = state(None);
+    let loading = Some(Err(LOADING.to_owned()));
+    assert_eq!(leverage_now(&known, None, 163_000.0), Some(Ok(times(5.0))));
+    assert_eq!(leverage_now(&known, None, 163_001.0), loading);
+    // After another was set, only that one, until an answer is surely newer.
+    let set = |value, at| leverage_now(&known, Some((times(value), at)), 100_500.0);
+    assert_eq!(set(20.0, 100_400.0), loading);
+    assert_eq!(set(20.0, 99_000.0), loading);
+    assert_eq!(set(5.0, 100_400.0), Some(Ok(times(5.0))));
+    assert_eq!(set(20.0, 97_000.0), Some(Ok(times(5.0))));
+    // The latest request failed: the last answer may not hold any more.
+    let failed = leverage_now(&state(Some(ApiError::network("offline"))), None, 100_500.0);
+    assert!(failed.unwrap().unwrap_err().contains("offline"));
+    // Nothing said yet, and a market with no setting.
+    assert_eq!(leverage_now(&QueryState::default(), None, 0.0), None);
+    let none = QueryState {
+        data: Some(Rc::new(None)),
+        updated_at_ms: Some(0.0),
+        ..QueryState::default()
+    };
+    assert_eq!(leverage_now(&none, None, 0.0), None);
+}
+
+#[test]
+fn what_happens_to_the_account_prices_the_next_order() {
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = start_on(
+        nsh_testing::windowed_root::<Fresh>(),
+        1280.0,
+        &Exchange::new(),
+        BTreeMap::new(),
+        Clock::manual(SystemTime::now()),
+    );
+    enable(&mut app);
+    assert!(holds(&mut app, LEVERAGE, "5"));
+    let at = |equity: f64| format!("{:.1}", (620.0 + equity - 7.5) / (0.01 * 1.0125));
+    let shows = |app: &Headless, text: &str| {
+        let selector = format!("{LIQUIDATION} >> text:{text}");
+        app.screen().matches(&selector).unwrap()
+    };
+    app.type_text(PRICE, "62000").unwrap();
+    app.press("id:trade-panel-side-sell").unwrap();
+    app.type_text(SIZE, "0.01").unwrap();
+    app.run_for(Duration::from_secs(3)).unwrap();
+    assert!(shows(&app, &at(1_234.5)));
+
+    // No order is written, and the account loses most of its money: the
+    // figure still held is not what prices the next one.
+    app.clear(SIZE).unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    exchange.worth("200.0");
+    app.run_for(Duration::from_millis(100)).unwrap();
+    app.type_text(SIZE, "0.01").unwrap();
+    assert!(!shows(&app, &at(1_234.5)));
+    app.run_for(Duration::from_secs(3)).unwrap();
+    assert!(shows(&app, &at(200.0)));
+
+    // Money comes while one is written: it is asked for at once, not at the
+    // next poll.
+    let asked_before = asked(&network, "spotClearinghouseState");
+    exchange.worth("900.0");
+    app.run_for(Duration::from_secs(3)).unwrap();
+    assert!(shows(&app, &at(900.0)));
+    assert!(asked(&network, "spotClearinghouseState") > asked_before);
+
+    // An order of the account's trades: nothing is said until the account is
+    // read again.
+    exchange.sold(3001, "ETH", "1891.4", "2.0");
+    app.run_for(Duration::from_millis(20)).unwrap();
+    assert!(shows(&app, LOADING), "{:?}", app.screen().texts());
+    app.run_for(Duration::from_secs(14)).unwrap();
+    assert!(shows(&app, &at(900.0)));
+
+    // It comes to be margined another way: the figure is let go.
+    exchange.book.lock().unwrap().margined = "portfolioMargin".to_owned();
+    app.run_for(Duration::from_secs(75)).unwrap();
+    assert!(shows(&app, NONE));
 }
