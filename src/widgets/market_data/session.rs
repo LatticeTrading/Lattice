@@ -19,8 +19,7 @@ use crate::{
         Prices, SessionScope,
         ferris::{
             CandleFeed, Capabilities, Ferris, MarketSelection, MarketStatsScope, MarketType,
-            Product, StatsFieldName, StatsSnapshot, Timeframe, Venue, stats_scopes,
-            universe::FeedSnap,
+            StatsFieldName, StatsSnapshot, Timeframe, Venue, stats_scopes, universe::FeedSnap,
         },
         net::{QueryState, Watch},
         prices::PriceKind,
@@ -46,7 +45,7 @@ struct Leased {
 
 /// One scope the session polls, and its query's state.
 #[derive(Clone)]
-struct Feed {
+pub(in crate::widgets) struct Feed {
     scope: Rc<MarketStatsScope>,
     state: ReadSignal<QueryState<StatsSnapshot>>,
 }
@@ -58,7 +57,7 @@ impl PartialEq for Feed {
 }
 
 /// Whose statistics are polled: an exchange's, for one product.
-type Polled = (String, MarketType);
+pub(in crate::widgets) type Polled = (String, MarketType);
 
 /// One shared statistics watch per scope, by query key, with the scope it
 /// was made for.
@@ -107,17 +106,19 @@ impl MarketDataSession {
 
         // The statistics of the market's exchange, for its product.
         let feeds = signal(Vec::<Feed>::new());
-        let polled = computed(move || market.with(|market| (market.exchange.clone(), market.kind)));
+        let polled =
+            computed(move || market.with(|market| Some((market.exchange.clone(), market.kind))));
         // Whose scopes `feeds` lists; `None` until the capabilities said.
         let scoped = signal(None::<Polled>);
-        follow_scopes(scope, ferris.clone(), found, polled, feeds, scoped);
+        let every = &StatsFieldName::ALL;
+        follow_scopes(scope, ferris.clone(), found, polled, every, feeds, scoped);
         let discovery_state = computed(move || {
             found.with(|state| match (&state.data, &state.error) {
                 (None, None) => Discovery::Loading,
                 (None, Some(error)) => Discovery::Failed(error.message.clone()),
                 // Known once the scopes listed are this market's: until
                 // then nothing says what its statistics carry.
-                _ if scoped.with(|scoped| *scoped != Some(polled.get())) => Discovery::Loading,
+                _ if scoped.with(|scoped| *scoped != polled.get()) => Discovery::Loading,
                 _ => Discovery::Known,
             })
         });
@@ -276,7 +277,7 @@ impl MarketDataSession {
 }
 
 /// The feeds' statistics as they stand (tracked).
-fn snaps_of(feeds: Signal<Vec<Feed>>) -> Vec<FeedSnap> {
+pub(in crate::widgets) fn snaps_of(feeds: Signal<Vec<Feed>>) -> Vec<FeedSnap> {
     feeds.with(|feeds| {
         feeds
             .iter()
@@ -320,23 +321,25 @@ fn instrument(market: &MarketSelection) -> Option<&str> {
 }
 
 /// Keeps one statistics watch per scope of the exchange and product
-/// `polled` names, and `feeds` listing them: a scope no longer needed is
-/// let go (the shared query keeps its value for a while, so watching it
+/// `polled` names (none while it names nothing), and `feeds` listing them: a
+/// scope no longer needed is let go (the shared query keeps its value for a while, so watching it
 /// again soon is instant), and a kept scope keeps its watch and its data.
-/// Every field is asked for, which is what the Market Screener and the
-/// search's ranking ask: a scope one of them polls is the same request.
+/// `fields` are asked for. Two widgets asking a scope for the same ones share
+/// the request: every one is what the Market Screener and the search's ranking
+/// ask.
 /// `scoped` says whose scopes `feeds` lists. Runs under the session, so
 /// the watches live as long as it does.
-fn follow_scopes(
+pub(in crate::widgets) fn follow_scopes(
     session: SessionScope,
     ferris: Ferris,
     discovery: ReadSignal<QueryState<Capabilities>>,
-    polled: Memo<Polled>,
+    polled: Memo<Option<Polled>>,
+    fields: &'static [StatsFieldName],
     feeds: Signal<Vec<Feed>>,
     scoped: Signal<Option<Polled>>,
 ) {
     let watches: Watches = Rc::default();
-    let followed: RefCell<Option<(Rc<Capabilities>, Polled)>> = RefCell::new(None);
+    let followed: RefCell<Option<(Rc<Capabilities>, Option<Polled>)>> = RefCell::new(None);
     effect(move || {
         let Some(capabilities) = discovery.with(|state| state.data.clone()) else {
             return;
@@ -354,12 +357,12 @@ fn follow_scopes(
             return;
         }
         *followed.borrow_mut() = Some((capabilities.clone(), wanted.clone()));
-        let (exchange, kind) = wanted;
         untracked(|| {
-            let products: [Product; 1] = [kind.product()];
-            let scopes = stats_scopes(&capabilities, &products, &StatsFieldName::ALL)
-                .into_iter()
-                .filter(|scope| scope.exchange.eq_ignore_ascii_case(&exchange));
+            let scopes = wanted.iter().flat_map(|(exchange, kind)| {
+                stats_scopes(&capabilities, &[kind.product()], fields)
+                    .into_iter()
+                    .filter(|scope| scope.exchange.eq_ignore_ascii_case(exchange))
+            });
             // A kept scope keeps its watch unless its cadence changed (the
             // new watch is made before the old one goes, so the value stays
             // cached between them).
@@ -386,7 +389,7 @@ fn follow_scopes(
                     })
                     .collect()
             }));
-            scoped.set(Some((exchange, kind)));
+            scoped.set(wanted.clone());
         });
     });
 }
