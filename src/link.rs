@@ -197,7 +197,7 @@ mod tests {
     };
 
     /// The widgets that send the markets they list and take none.
-    const SENDERS: [WidgetKind; 14] = [
+    const SENDERS: &[WidgetKind] = &[
         WidgetKind::MarketScreener,
         WidgetKind::Watchlist,
         WidgetKind::Positions,
@@ -212,11 +212,12 @@ mod tests {
         WidgetKind::FundingHeatmap,
         WidgetKind::MarketTotals,
         WidgetKind::RunningTwaps,
+        WidgetKind::LargePositions,
     ];
 
     #[test]
     fn a_widget_that_lists_markets_saves_the_color_it_sends_them_to() {
-        for kind in SENDERS {
+        for &kind in SENDERS {
             let read = |saved: Value| WidgetSettings::read(kind, saved);
             // A tab saved before it had a color is blue, and saves none.
             let old = read(json!({}));

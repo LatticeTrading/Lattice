@@ -51,7 +51,7 @@ impl Rows for Vaults {
 }
 
 /// A list as the widget shows it.
-pub(super) trait Listing: Ranked + Rows {
+pub(in crate::widgets) trait Listing: Ranked + Rows {
     fn head(&self) -> &Head;
 }
 
@@ -68,12 +68,12 @@ impl Listing for Vaults {
 }
 
 /// An amount of US dollars as a cell writes it.
-fn dollars(amount: Option<f64>) -> (String, Tone) {
+pub(in crate::widgets) fn dollars(amount: Option<f64>) -> (String, Tone) {
     amount.map_or_else(none, |amount| (format::compact_usd(amount), Tone::Plain))
 }
 
 /// What was made, signed and toned by what shows of it.
-fn made(amount: Option<f64>) -> (String, Tone) {
+pub(in crate::widgets) fn made(amount: Option<f64>) -> (String, Tone) {
     let Some(amount) = amount else {
         return none();
     };

@@ -1,5 +1,5 @@
-//! Who the tape's prints are of ([`Traders`]): what the wallet that took one
-//! is called, whose card a press on it opens, and which wallets the user
+//! Who the tape's prints are of ([`Traders`], which the Large Positions takes
+//! its wallets from too): what the wallet that took one is called, whose card a press on it opens, and which wallets the user
 //! follows ([`Followed`]).
 //!
 //! Hyperliquid's prints name a wallet by its address, Lighter's by an
@@ -38,7 +38,7 @@ type Owners = HashMap<u64, Account>;
 
 /// The wallets the user follows: those named, and those in a group.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Followed {
+pub(in crate::widgets) struct Followed {
     wallets: HashSet<Address>,
     /// Their accounts, on an exchange whose prints number them.
     accounts: HashSet<u64>,
@@ -78,7 +78,7 @@ impl Followed {
 }
 
 /// What a tape knows of who trades.
-pub(super) struct Traders {
+pub(in crate::widgets) struct Traders {
     portfolio: Portfolio,
     names: WalletNames,
     /// Whose the numbered accounts are: the followed wallets', and those a

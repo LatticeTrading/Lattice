@@ -80,6 +80,9 @@ pub(crate) enum Extra<R> {
     /// What the cell says of its row on hover: how the figure came to be, or
     /// why there is none.
     Says(Box<dyn Fn(&R) -> String>),
+    /// A press on the cell does something of its own, which goes before what
+    /// one on its row does; and what the cell says on hover.
+    Press(RowPress<R>, Box<dyn Fn(&R) -> String>),
     /// A mark its widget places in its box (a share's bar).
     Mark(View),
 }
@@ -600,6 +603,25 @@ where
                 })
             }))
             .into_element(),
+        Extra::Press(press, says) => {
+            let block = view()
+                .flex_row()
+                .items_center()
+                .child(figure.h_full().flex_1().min_w(px(0.0)).truncate());
+            let block = placed(block, column, name_width, last);
+            pressed(block, table, at, Rc::new(press))
+                .label(move || {
+                    let said = shown.with(|(text, _)| text.clone());
+                    format!("{} {said}", column.label())
+                })
+                .tooltip(ui::hint(move || {
+                    table.with(|table| {
+                        let listed = table.0.row(at.index());
+                        listed.map_or_else(String::new, |listed| says(listed.row))
+                    })
+                }))
+                .into_element()
+        }
         Extra::Mark(mark) => placed(view().relative(), column, name_width, last)
             .child(figure.size_full())
             .child(mark)
