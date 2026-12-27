@@ -200,10 +200,13 @@ impl Data {
             }
             Err(Missing::Stale(None)) => return "Nothing has been recorded yet.".to_owned(),
             // Of one market, which is looked for here.
-            Err(Missing::Unlisted | Missing::Until(_) | Missing::Unmeasured) | Ok(Some(_)) => {}
+            Err(
+                Missing::Unlisted | Missing::NoInterest | Missing::Until(_) | Missing::Unmeasured,
+            )
+            | Ok(Some(_)) => {}
         }
         let Some(market) = self.recorded(row) else {
-            return "The server does not record this market.".to_owned();
+            return "The server has no recent value of this market.".to_owned();
         };
         match (market.oi_usd, market.bids_usd, market.asks_usd) {
             (Some(open), _, _) if open < BOOKS_FROM => {
