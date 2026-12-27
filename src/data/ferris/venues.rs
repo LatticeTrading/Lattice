@@ -135,6 +135,9 @@ pub struct Venue {
     /// The most levels a side its REST book comes in, when fewer than its
     /// live one: Ferris refuses a request that asks for more.
     pub rest_book_level_cap: Option<u32>,
+    /// How it closes the positions it liquidates, where that differs from
+    /// selling each whole at the market.
+    pub liquidates: Option<&'static str>,
     /// Its REST book takes its depth as `limit` only: `levels` among its
     /// params is refused.
     pub book_depth_by_limit: bool,
@@ -198,6 +201,7 @@ const DEFAULT: Venue = Venue {
     book_levels: &[],
     book_level_cap: None,
     rest_book_level_cap: None,
+    liquidates: None,
     book_depth_by_limit: false,
 };
 
@@ -301,6 +305,10 @@ pub static VENUES: &[Venue] = &[
         stats_typed_scopes_large: true,
         stats_large_timeout: secs(30),
         book_level_cap: Some(20),
+        liquidates: Some(
+            "Hyperliquid sends 20% of a position over $100,000 first, and hands what the book \
+             can't take to its liquidator vault. It liquidates by mark price, not the last trade.",
+        ),
         candles_per_reply: 5_000,
         ..DEFAULT
     },
