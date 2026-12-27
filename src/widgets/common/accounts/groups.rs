@@ -8,6 +8,8 @@
 //!   ([`Groups`](model::Groups)), and the accounts a group comes to;
 //! - [`store`]: the app's one copy of them ([`AddressGroups`]), which the
 //!   shell provides and which saves itself as it changes;
+//! - [`names`]: what the user calls single wallets ([`WalletNames`]), one
+//!   name each whatever groups hold it;
 //! - [`exchanges`]: the exchanges an address is watched on, as a button of
 //!   their logos that opens their checklist;
 //! - [`manager`]: the modal that lists, makes, renames and removes groups,
@@ -21,11 +23,14 @@
 mod exchanges;
 mod manager;
 mod model;
+mod names;
 mod store;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use self::{
     manager::{Use, group_manager},
+    model::NAME_LENGTH,
+    names::WalletNames,
     store::AddressGroups,
 };

@@ -100,6 +100,13 @@ pub(crate) trait AccountSettings: KindSettings {
         let watched = self.watched().clone().with_accounts(accounts);
         self.with_watched(watched)
     }
+
+    /// These settings watching `account` alone
+    /// ([`Widget::WITH_ACCOUNT`](crate::widgets::host::Widget::WITH_ACCOUNT)).
+    #[must_use]
+    fn with_account(self, account: Account) -> Self {
+        self.with_accounts([account])
+    }
 }
 
 #[cfg(test)]

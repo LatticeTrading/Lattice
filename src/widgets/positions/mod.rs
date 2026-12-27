@@ -81,7 +81,11 @@ use nsh_core::prelude::*;
 use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, Linking, TabContext, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Positions, as the registry lists it.
@@ -123,6 +127,9 @@ impl Widget for Positions {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<PositionsSettings>> =
+        Some(PositionsSettings::with_account);
 
     /// The color its markets are sent to; it takes none.
     const LINKING: Option<Linking<PositionsSettings>> = Some(Linking {

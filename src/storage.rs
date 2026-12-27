@@ -187,6 +187,24 @@ pub(crate) fn save_address_groups(groups: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+const WALLET_NAMES_KEY: &str = "lattice.wallet-names.v1";
+
+/// The saved wallet names as they were written, which their store reads
+/// leniently (`crate::widgets::common::accounts`); `None` when none are
+/// saved or what is saved is not JSON.
+pub(crate) fn load_wallet_names() -> Option<serde_json::Value> {
+    let contents = Storage::get_item(WALLET_NAMES_KEY)?;
+    serde_json::from_str(&contents)
+        .map_err(|error| log::warn!("Lattice: ignoring malformed wallet names: {error}"))
+        .ok()
+}
+
+pub(crate) fn save_wallet_names(names: &impl Serialize) -> Result<()> {
+    let contents = serde_json::to_string(names).context("serializing wallet names")?;
+    Storage::set_item(WALLET_NAMES_KEY, contents).context("saving wallet names")?;
+    Ok(())
+}
+
 const MARKET_RANKS_KEY: &str = "lattice.market-ranks.v1";
 
 /// The volumes markets were last ranked by, by exchange and catalog id

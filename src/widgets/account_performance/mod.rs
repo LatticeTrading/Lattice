@@ -64,7 +64,11 @@ use nsh_core::prelude::*;
 use self::{session::AccountPerformanceSession, settings::AccountPerformanceSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{
+        Category, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Account Performance, as the registry lists it.
@@ -102,4 +106,7 @@ impl Widget for AccountPerformance {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<AccountPerformanceSettings>> =
+        Some(AccountPerformanceSettings::with_account);
 }

@@ -50,7 +50,11 @@ use nsh_core::prelude::*;
 use self::{session::TradeHistorySession, settings::TradeHistorySettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, Linking, TabContext, common::accounts::account_panel, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::{AccountSettings, account_panel},
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Trade History, as the registry lists it.
@@ -94,6 +98,9 @@ impl Widget for TradeHistory {
             [],
         ))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<TradeHistorySettings>> =
+        Some(TradeHistorySettings::with_account);
 
     /// The color its markets are sent to; it takes none.
     const LINKING: Option<Linking<TradeHistorySettings>> = Some(Linking {

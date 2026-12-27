@@ -53,7 +53,11 @@ use nsh_core::prelude::*;
 use self::{session::AccountSummarySession, settings::AccountSummarySettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{
+        Category, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Account Summary, as the registry lists it.
@@ -88,4 +92,7 @@ impl Widget for AccountSummary {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<AccountSummarySettings>> =
+        Some(AccountSummarySettings::with_account);
 }
