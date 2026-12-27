@@ -21,6 +21,7 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings,
     compare::{self, Compare, Compared},
+    events::ChartEvents,
     fast::FastBars,
     histories::Histories,
     indicators::{self, Computed, Over},
@@ -515,6 +516,8 @@ pub(crate) struct ChartSession {
     pub(super) status: Signal<Standing>,
     /// The market's last periods' levels, while the settings mark them.
     pub(super) key_levels: Rc<KeyLevels>,
+    /// The events the settings mark.
+    pub(super) events: Rc<ChartEvents>,
     /// The market compared to the chart's, while the settings name one.
     pub(super) compare: Rc<Compare>,
     /// Older candles are on their way.
@@ -558,6 +561,7 @@ impl ChartSession {
         };
 
         let key_levels = KeyLevels::new(ferris.clone(), settings, plot.marker());
+        let events = ChartEvents::new(scope, ferris.clone(), markets, settings);
         // The feed follows the market and interval the settings chart, and
         // whether its newest candle is made from trades: fast mode is a
         // candle chart's, a tick chart being its market's trades already.
@@ -631,10 +635,12 @@ impl ChartSession {
         {
             let (plot, source) = (plot.clone(), source.clone());
             let (key_levels, compare) = (key_levels.clone(), compare.clone());
+            let events = events.clone();
             scope.while_visible(move || {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let (key_levels, compare) = (key_levels.clone(), compare.clone());
+                let events = events.clone();
                 let drawn = plot.clone();
                 let histories = histories.clone();
                 histories.show(true);
@@ -742,7 +748,11 @@ impl ChartSession {
                         compare::since(Timeline::new(bars, source.step()), next.left, room)
                     }));
                     let older = source.any(CandleFeed::loading_older);
-                    let newest = source.with_bars(|bars| bars.last().map(|bar| bar.time));
+                    let (newest, view) = source.with_bars(|bars| {
+                        let times = Timeline::new(bars, source.step());
+                        let view = times.time_at(next.left).zip(times.time_at(next.right));
+                        (bars.last().map(|bar| bar.time), view)
+                    });
                     batch(|| {
                         plot.show(held, next);
                         if let Some(computed) = computed {
@@ -751,6 +761,7 @@ impl ChartSession {
                         status.try_set(said);
                         loading_older.try_set(older);
                         key_levels.follow(newest);
+                        events.look(view);
                         compare.show(compared);
                     });
                 });
@@ -762,6 +773,7 @@ impl ChartSession {
             indicators,
             status,
             key_levels,
+            events,
             compare,
             loading_older,
             source,

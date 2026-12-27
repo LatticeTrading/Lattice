@@ -26,7 +26,7 @@ use nsh_core::prelude::*;
 
 use super::{
     ChartSettings,
-    settings::{Interval, SECOND_AS},
+    settings::{EVENTS, Interval, SECOND_AS},
     timeframe,
 };
 use crate::{
@@ -94,6 +94,7 @@ pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
             ChartSettings::key_levels,
             ChartSettings::with_key_levels,
         ))
+        .child(choice_row(&tab, &EVENTS))
         .child(picker);
     let close = {
         let tab = tab.clone();

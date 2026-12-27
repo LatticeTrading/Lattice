@@ -39,6 +39,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
+pub(crate) use self::board::{figures_text, time_text};
 use self::{session::EventsSession, settings::EventsSettings};
 use crate::{
     data::{DataServices, SessionScope},

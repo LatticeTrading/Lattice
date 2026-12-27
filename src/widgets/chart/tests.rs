@@ -23,6 +23,7 @@ use super::{
         Anchor, Draft, Drawing, Emphasis, Grip, Ink, Item, Kind, Scale, hit, market_key, moved,
         paint,
     },
+    events::{self, EventsShown},
     fast::Forming,
     indicators::{
         self, COLORS, Computed, Indicator,
@@ -36,12 +37,15 @@ use super::{
 use crate::{
     data::{
         DataServices,
-        ferris::{Candle, FerrisConfig, MarketSelection, Timeframe, Trade},
+        ferris::{
+            Candle, FerrisConfig, MarketSelection, Timeframe, Trade,
+            events::{DAY_MS, Events},
+        },
         net::ScriptedSocket,
     },
     layout,
     link::LinkColor,
-    shell::clock::Clock,
+    shell::clock::{Clock, ClockPrefs},
     storage::{self, StoredWorkspace},
     widgets::{
         WidgetKind,
@@ -5448,4 +5452,366 @@ fn key_levels_are_on_a_chart_once_its_settings_say_so() {
     app.wait_for_gone("No daily candles for key levels", WAIT)
         .unwrap();
     assert!(placed(&app, "chart-marks").is_none());
+}
+
+/// 13 January 2027, 13:30 UTC, in Unix seconds: when the CPI is out.
+const CPI: f64 = 1_799_847_000.0;
+
+/// An event of `kind` about `topic` at `at` (Unix milliseconds), with `more`
+/// of its members.
+fn event(title: &str, kind: &str, topic: &str, at: f64, more: Value) -> Value {
+    let mut event = json!({
+        "id": title, "source": "bls", "kind": kind, "topic": topic, "importance": "high",
+        "title": title, "at": at, "precision": "minute", "assets": [],
+    });
+    let members = event.as_object_mut().unwrap();
+    members.extend(more.as_object().unwrap().clone());
+    event
+}
+
+/// The CPI with its figures, as the contract's example has it.
+fn cpi() -> Value {
+    let more = json!({ "values": [
+        { "name": "CPI, month on month", "unit": "percent", "actual": null, "previous": -0.08 },
+    ] });
+    event("US CPI, December", "release", "cpi", CPI * 1_000.0, more)
+}
+
+/// `events` as Ferris sends them.
+fn sent(events: &[Value]) -> Value {
+    json!({ "timestamp": 0, "total": events.len(), "sources": [], "events": events })
+}
+
+/// What a chart marks of `events` a day before the CPI.
+fn marked(events: &[Value], shown: EventsShown) -> Vec<marks::Dated> {
+    let events = Events::read(&sent(events)).unwrap();
+    let now = CPI * 1_000.0 - DAY_MS;
+    events::dated(&events, shown, now, ClockPrefs::default())
+}
+
+/// Eighty bars of `step` seconds, the last but nine of them the one
+/// `CPI` is in, on a plot of all of them ten points each.
+fn about_the_cpi(step: f64) -> (Vec<Candle>, Scene) {
+    let last = (CPI / step).floor() * step;
+    let bars: Vec<Candle> = (0..80)
+        .map(|bar| {
+            ohlc(
+                last + (f64::from(bar) - 70.0) * step,
+                150.0,
+                200.0,
+                100.0,
+                150.0,
+            )
+        })
+        .collect();
+    let scene = Scene::build(&bars, &Viewport::showing(80.0), Mode::Candles, 800.0, 200.0);
+    (bars, scene)
+}
+
+#[test]
+fn a_release_is_marked_on_the_bar_it_falls_on() {
+    let dated = marked(&[cpi()], EventsShown::Macro);
+    assert_eq!(
+        &*dated[0].text,
+        "US CPI, December\nJan 13 13:30\nCPI, month on month previous -0.08%"
+    );
+    // At five minutes that bar opened at 13:30, at a day at midnight: either
+    // way it is bar 70, whose middle is 705 points in.
+    for step in [300.0, 86_400.0] {
+        let (bars, scene) = about_the_cpi(step);
+        let held = bars[70].time..bars[71].time;
+        assert!(held.contains(&CPI) && (step > 300.0 || held.start == CPI));
+        let dates = marks::place_dates(&scene, Timeline::new(&bars, Some(step)), &dated, step);
+        let spots: Vec<marks::Spot> = dates.spots.iter().map(|(spot, _)| *spot).collect();
+        assert_eq!(spots, [marks::Spot::Line(705.5)], "{step}");
+        assert_eq!(dates.tags[0].0, "CPI");
+    }
+    // Ahead of the newest bar it is where time goes on to: the slot 14 on.
+    let (bars, _) = about_the_cpi(300.0);
+    let view = Viewport {
+        pan: -20.0,
+        ..Viewport::showing(80.0)
+    };
+    let scene = Scene::build(&bars[..60], &view, Mode::Candles, 800.0, 200.0);
+    let times = Timeline::new(&bars[..60], Some(300.0));
+    let dates = marks::place_dates(&scene, times, &dated, 300.0);
+    assert_eq!(dates.spots[0].0, marks::Spot::Line(705.5));
+}
+
+#[test]
+fn what_falls_on_one_bar_shares_a_tag_and_a_day_is_shaded() {
+    let at = CPI * 1_000.0;
+    let day = |more: Value| {
+        let mut all = json!({ "precision": "day", "tentative": true });
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        event(
+            "Glamsterdam",
+            "upgrade",
+            "other",
+            at - 13.5 * 3_600_000.0,
+            all,
+        )
+    };
+    let listed = [
+        event(
+            "Real earnings",
+            "release",
+            "other",
+            at,
+            json!({ "importance": "medium" }),
+        ),
+        cpi(),
+        event(
+            "Fed decision",
+            "fed",
+            "decision",
+            at + 7_200_000.0,
+            json!({}),
+        ),
+        event(
+            "Beige Book",
+            "fed",
+            "other",
+            at,
+            json!({ "importance": "low" }),
+        ),
+        event(
+            "A listing",
+            "notice",
+            "listing",
+            at,
+            json!({ "assets": ["BTC"] }),
+        ),
+        event(
+            "Maintenance",
+            "notice",
+            "maintenance",
+            at,
+            json!({ "exchange": "bybit" }),
+        ),
+        day(json!({ "assets": ["BTC"] })),
+        event("No time", "fed", "decision", at, json!({ "at": null })),
+    ];
+    // Macro: releases and the Fed's of medium importance and up. With the
+    // coin's, those that name it too, and nothing else that names none.
+    let tags = |shown| -> Vec<&str> { marked(&listed, shown).iter().map(|one| one.tag).collect() };
+    assert_eq!(tags(EventsShown::Macro), ["DATA", "CPI", "FOMC"]);
+    let of_coin = marked(&listed, EventsShown::Coin);
+    assert_eq!(
+        tags(EventsShown::Coin),
+        ["DATA", "CPI", "FOMC", "LIST", "UPGRADE"]
+    );
+    assert!(of_coin[4].text.contains("Jan 13, which may still move"));
+
+    // At five minutes three fall on one bar, the most important naming their
+    // tag, the decision is 24 bars on, off the plot, and the upgrade's day is
+    // shaded from its midnight, before the plot, to the plot's end.
+    let (bars, scene) = about_the_cpi(300.0);
+    let times = Timeline::new(&bars, Some(300.0));
+    let dates = marks::place_dates(&scene, times, &of_coin, 300.0);
+    let spots: Vec<marks::Spot> = dates.spots.iter().map(|(spot, _)| *spot).collect();
+    assert_eq!(
+        spots,
+        [marks::Spot::Day(0.0, 800.0), marks::Spot::Line(705.5)]
+    );
+    let tags: Vec<&str> = dates.tags.iter().map(|(tag, ..)| tag.as_str()).collect();
+    assert_eq!(tags, ["UPGRADE", "CPI +2"]);
+    // A line says all that is on it, near it and at its tag; a shade says
+    // nothing but at its own.
+    let said = |x: f64, y: f64| dates.at(x, y).map_or(0, |texts| texts.len());
+    assert_eq!((said(703.0, 20.0), said(715.0, 20.0)), (3, 0));
+    assert_eq!((said(720.0, 185.0), said(10.0, 185.0)), (3, 1));
+    assert_eq!((said(400.0, 185.0), said(10.0, 20.0)), (0, 0));
+
+    // On daily bars all of it falls on one.
+    let (bars, scene) = about_the_cpi(86_400.0);
+    let times = Timeline::new(&bars, Some(86_400.0));
+    let dates = marks::place_dates(&scene, times, &of_coin, 86_400.0);
+    assert_eq!((dates.spots.len(), dates.tags[0].0.as_str()), (1, "CPI +4"));
+
+    // Tags that would touch are one, though their lines are two.
+    let close = [
+        cpi(),
+        event("Jobs", "release", "jobs", at + 300_000.0, json!({})),
+    ];
+    let (bars, scene) = about_the_cpi(300.0);
+    let times = Timeline::new(&bars, Some(300.0));
+    let dates = marks::place_dates(&scene, times, &marked(&close, EventsShown::Macro), 300.0);
+    assert_eq!((dates.spots.len(), dates.tags.len()), (2, 1));
+    assert_eq!(
+        (dates.tags[0].0.as_str(), dates.tags[0].2.clone()),
+        ("CPI +1", 0..2)
+    );
+}
+
+#[test]
+fn a_tag_with_no_room_right_of_its_line_does_not_cover_the_one_before() {
+    // On the last bar and three before it: the last one's tag goes left of
+    // its line, onto the other's.
+    let at = |bars: f64| (CPI + bars * 300.0) * 1_000.0;
+    let two = [
+        event(
+            "Jobs",
+            "release",
+            "jobs",
+            at(6.0),
+            json!({ "importance": "medium" }),
+        ),
+        event("US CPI", "release", "cpi", at(9.0), json!({})),
+    ];
+    let (bars, scene) = about_the_cpi(300.0);
+    let place = |events: &[Value]| {
+        let times = Timeline::new(&bars, Some(300.0));
+        marks::place_dates(&scene, times, &marked(events, EventsShown::Macro), 300.0)
+    };
+    let dates = place(&two);
+    assert_eq!((dates.spots.len(), dates.tags.len()), (2, 1));
+    assert_eq!(
+        (dates.tags[0].0.as_str(), dates.tags[0].2.clone()),
+        ("CPI +1", 0..2)
+    );
+    // Alone it is left of its line, and on the plot.
+    let (_, (from, to), _) = &place(&two[1..]).tags[0];
+    assert!(*from > 0.0 && *to < 795.0, "{from} {to}");
+}
+
+#[test]
+fn events_are_asked_for_in_steady_stretches_of_five_years_at_most() {
+    let day = 86_400.0;
+    let days = |view: (f64, f64)| {
+        let (from, to) = events::stretch((view.0 * day, view.1 * day));
+        (from / DAY_MS, to / DAY_MS)
+    };
+    for (from, to) in [
+        (20_000.0, 20_000.2),
+        (20_000.0, 20_009.0),
+        (20_000.0, 20_220.0),
+        (19_000.0, 20_220.0),
+        (15_000.0, 20_220.0),
+    ] {
+        let asked = days((from, to));
+        assert!(asked.1 >= to + 14.0, "{asked:?}");
+        assert!(asked.1 - asked.0 <= 5.0 * 365.0, "{asked:?}");
+        assert!(
+            asked.0 <= from || asked.1 - asked.0 == 5.0 * 365.0,
+            "{asked:?}"
+        );
+    }
+    // A pan of a few bars asks for the same.
+    assert_eq!(days((20_002.0, 20_002.2)), days((20_002.1, 20_002.3)));
+}
+
+/// The chart saved with `settings` over a Ferris that answers `events` with
+/// `status` and `body`.
+fn start_with_events(settings: &Value, status: u16, body: Value) -> (Headless, Arc<StubNetwork>) {
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    );
+    let events = (
+        format!("GET {FERRIS}/v1/events*"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, status, &body))),
+    );
+    let root = nsh_testing::windowed_root::<Refused>();
+    let (app, _, network) = start_root(
+        root,
+        holding(settings),
+        1280.0,
+        [candles, events],
+        CacheOptions::off(),
+    );
+    (app, network)
+}
+
+/// What was asked of `/v1/events`.
+fn events_asked(network: &StubNetwork) -> Vec<String> {
+    let mut asked = ferris_bench::asked(network);
+    asked.retain(|asked| asked.starts_with("/v1/events"));
+    asked
+}
+
+#[test]
+fn events_are_on_a_chart_once_its_settings_say_so() {
+    let saved = |settings: &ChartSettings| serde_json::to_value(settings).unwrap();
+    for (shown, value) in [
+        (EventsShown::Off, json!({})),
+        (EventsShown::Macro, json!({ "events": "macro" })),
+        (EventsShown::Coin, json!({ "events": "coin" })),
+    ] {
+        let settings = ChartSettings::default().with_events(shown);
+        assert_eq!(saved(&settings), value);
+        assert_eq!(ChartSettings::from(value), settings);
+    }
+    let odd = ChartSettings::from(json!({ "events": true }));
+    assert_eq!(odd, ChartSettings::default());
+
+    // Some about the middle of the plot, on the bars either side of it.
+    let now = unix_ms();
+    let cpis: Vec<Value> = (107..=112)
+        .map(|ago| {
+            event(
+                "US CPI",
+                "release",
+                "cpi",
+                now - f64::from(ago) * 60_000.0,
+                json!({}),
+            )
+        })
+        .collect();
+    let held = sent(&cpis);
+    let (mut app, network) = start_with_events(&json!({ "market": listed("perp") }), 200, held);
+    app.wait_for("1108.08").unwrap();
+    assert!(events_asked(&network).is_empty() && !appears(&app, "chart-dates"));
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:chart-settings").unwrap();
+    app.press("Events").unwrap();
+    app.press("Macro").unwrap();
+    app.wait_for("id:chart-dates").unwrap();
+    let asked = events_asked(&network);
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].ends_with("&kinds=release,fed&importance=medium"),
+        "{asked:?}"
+    );
+
+    // With the coin's, its market is named and every kind asked for.
+    app.press("Events").unwrap();
+    app.press("Macro and this coin").unwrap();
+    app.wait_until("the coin's events", WAIT, |_| {
+        events_asked(&network).len() == 2
+    })
+    .unwrap();
+    let asked = events_asked(&network);
+    assert!(
+        asked[1].ends_with("&importance=medium&marketId=the%20perp"),
+        "{asked:?}"
+    );
+    app.press("Close Chart settings").unwrap();
+    app.wait_for("id:chart-dates").unwrap();
+
+    // The pointer on its line has it say what it is: the middle of the 220
+    // minutes that show.
+    app.hover("id:chart-plot").unwrap();
+    app.wait_until("what it says", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.starts_with("US CPI\n"))
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_chart_says_when_there_are_no_events_to_be_had() {
+    let settings = json!({ "events": "macro" });
+    let old = json!({ "code": "HTTP_ERROR", "message": "404 Not Found" });
+    let (mut app, _) = start_with_events(&settings, 404, old);
+    app.wait_for("Lattice's server does not have events yet")
+        .unwrap();
+    let refused = json!({ "code": "VALIDATION_ERROR", "message": "no" });
+    let (mut app, _) = start_with_events(&settings, 400, refused);
+    app.wait_for("Events unavailable").unwrap();
+    assert!(!appears(&app, "chart-dates"));
 }
