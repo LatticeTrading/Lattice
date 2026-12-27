@@ -15,7 +15,8 @@
 //! stands ([`request`]), what perpetuals have paid in funding
 //! ([`funding_paid`]), how a figure there is none of reads and how one
 //! that says a change is colored ([`figures`]), the color of one on a heat
-//! scale ([`heat`]), a grid of figures' cells
+//! scale ([`heat`]), the cell that says what a color of a plot stands for
+//! ([`brick()`]), a grid of figures' cells
 //! ([`stats`]), how two series of returns move together ([`correlation`]),
 //! a sortable table of a list's rows ([`table`]), how the figures of the
 //! published series are written ([`units`]) and their newest values
@@ -38,6 +39,7 @@ pub(crate) mod access;
 pub(crate) mod accounts;
 pub(crate) mod bitcoin;
 pub(crate) mod books;
+mod brick;
 pub(crate) mod choice;
 mod clicks;
 pub(crate) mod correlation;
@@ -85,6 +87,7 @@ mod wheel;
 pub(crate) mod xy_plot;
 
 pub(crate) use self::{
+    brick::brick,
     clicks::{CLICK_SLOP, Clicks},
     exchange_logo::{LogoStyle, bound_exchange_logo, exchange_logo},
     market_bar::{market_named, opens_picker},
