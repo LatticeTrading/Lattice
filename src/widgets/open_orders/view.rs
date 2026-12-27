@@ -50,7 +50,7 @@ use crate::{
             access::{Said, stacked, strip, venue_rows, wallet_rows},
             accounts::mark_view,
             exchange_logo, sends,
-            table::fitted::{Columns, Fitted, breadth},
+            table::fitted::{Columns, Fitted, breadth, every},
             tag_text,
         },
     },
@@ -91,7 +91,7 @@ const LOGO: LogoStyle = LogoStyle {
 };
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Market,
     Side,
@@ -454,8 +454,8 @@ fn table(
     let rows = session.rows;
     let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: None,
+        columns: every(&Column::ALL),
+        moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| format!("{COLUMNS} {CANCEL_WIDTH}px")),

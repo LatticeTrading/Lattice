@@ -227,8 +227,9 @@ pub(super) fn board_of(
                 away: shown(away, percent_text),
                 band: away.map(|away| limits.band(away)),
                 margin: shown(position.margin_used, format::usd),
-                linked: linked
-                    .is_some_and(|market| holds(market, &part.mark.venue, &position.instrument)),
+                linked: linked.is_some_and(|market| {
+                    holds(market, &part.mark.account.venue, &position.instrument)
+                }),
             };
             listed.push((row, position.value.unwrap_or(f64::NEG_INFINITY)));
         }

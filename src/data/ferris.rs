@@ -76,6 +76,7 @@ mod comeback;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
+pub mod funding_history;
 pub mod liquidations;
 mod market;
 pub mod market_stats;

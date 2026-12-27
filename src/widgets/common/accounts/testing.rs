@@ -41,7 +41,7 @@ use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
-use super::AddressGroups;
+use super::{AddressGroups, WalletCard, WalletNames};
 use crate::{
     data::{
         DataConfig, DataServices,
@@ -187,6 +187,8 @@ pub(crate) fn workspace_within(
     let services = DataServices::provide_with(config(weight_per_minute));
     provide_context(BarClock::restore());
     AddressGroups::provide();
+    WalletNames::provide();
+    let card = WalletCard::provide();
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
     layout::spawn(&mut workspace, kind);
@@ -208,6 +210,7 @@ pub(crate) fn workspace_within(
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+        .child(card.view(workspace, services.portfolio.clone()))
 }
 
 /// The app rooted at `root` over the stubbed Hyperliquid, and the stub

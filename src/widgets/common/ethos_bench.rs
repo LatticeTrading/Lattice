@@ -118,7 +118,7 @@ fn market(
     json!({
         "id": id, "subject": subject,
         "trustPrice": trust, "distrustPrice": 1.0 - trust,
-        "trustSupply": 114.6, "distrustSupply": 158.6,
+        "trustSupply": 1000.0, "distrustSupply": 400.0,
         "backing": backing, "volume24h": day, "volumeTotal": ever,
         "priceChange24h": change,
         "createdAt": 1_792_254_913_000_u64,
@@ -237,6 +237,91 @@ fn candles_reply(id: u64, query: &[(String, String)]) -> Value {
     )
 }
 
+/// How many trades and holders the stubbed market 14 has; the others have
+/// none.
+const TRADES: u64 = 120;
+const HOLDERS: u64 = 60;
+
+/// The rows of a stubbed list that `query` asks for: `limit` of them from
+/// the one at `start`, made by `row`.
+fn page_of(
+    query: &[(String, String)],
+    start: u64,
+    count: u64,
+    row: impl Fn(u64) -> Value,
+) -> (Vec<Value>, bool) {
+    let limit = member(query, "limit").and_then(|limit| limit.parse().ok());
+    let end = count.min(start + limit.unwrap_or(50));
+    ((start..end).map(row).collect(), end < count)
+}
+
+fn cursor_of(query: &[(String, String)]) -> Option<u64> {
+    member(query, "cursor")?.parse().ok()
+}
+
+/// A wallet the stubbed Ethos knows nobody by.
+fn wallet(at: u64) -> String {
+    format!("0x{at:040x}")
+}
+
+/// What the stubbed Ferris says of market `id`'s trades: an hour apart,
+/// numbered down from [`TRADES`], the latest Brandon S buying trust, the
+/// one before Ethos selling distrust, the rest a wallet's.
+fn trades_reply(id: u64, query: &[(String, String)]) -> Value {
+    let count = if id == 14 { TRADES } else { 0 };
+    // The cursor is the number of the last trade before the page.
+    let start = cursor_of(query).map_or(0, |last| count + 1 - last);
+    let (trades, more) = page_of(query, start, count, |at| {
+        let (trader, bought) = match at {
+            0 => (people()[0].clone(), true),
+            1 => (people()[1].clone(), false),
+            _ => (Value::Null, true),
+        };
+        json!({
+            "id": count - at, "timestamp": LATEST_MS - at * HOUR_MS,
+            "type": if bought { "buy" } else { "sell" },
+            "side": if bought { "trust" } else { "distrust" },
+            "amount": 4.0, "shares": 8.0, "price": 0.5,
+            "traderAddress": wallet(at), "trader": trader,
+        })
+    });
+    let next = trades
+        .last()
+        .filter(|_| more)
+        .map(|last| last["id"].clone());
+    credited(
+        "https://app.ethos.network/markets",
+        false,
+        json!({ "unit": "WHUF", "nextCursor": next, "trades": trades }),
+    )
+}
+
+/// What the stubbed Ferris says of market `id`'s holders: Serpin Taxt with
+/// 250 of its 1,000 trust shares, Brandon S with 100 of its 400 distrust
+/// shares, then wallets with fewer and fewer of trust.
+fn holders_reply(id: u64, query: &[(String, String)]) -> Value {
+    let count = if id == 14 { HOLDERS } else { 0 };
+    // The cursor is how many come before the page.
+    let start = cursor_of(query).unwrap_or(0);
+    let (holders, more) = page_of(query, start, count, |at| {
+        let (trader, side, shares) = match at {
+            0 => (people()[2].clone(), "trust", 250.0),
+            1 => (people()[0].clone(), "distrust", 100.0),
+            _ => (Value::Null, "trust", 10.0 - at as f64 * 0.1),
+        };
+        json!({
+            "traderAddress": wallet(at), "trader": trader, "side": side, "shares": shares,
+            "firstTradeAt": LATEST_MS - DAY_MS,
+        })
+    });
+    let next = more.then(|| start + holders.len() as u64);
+    credited(
+        "https://app.ethos.network/markets",
+        false,
+        json!({ "nextCursor": next, "holders": holders }),
+    )
+}
+
 /// The score the stubbed Ethos had `person` at when the stretch `duration`
 /// names began; they are at their own now.
 pub(crate) fn score_began(duration: &str) -> f64 {
@@ -328,6 +413,8 @@ fn stub(request: HttpRequest, reply: StubReply) {
                     "message": format!("`{id}` is not a market id") }),
             ),
         },
+        ["markets", id, "trades"] => (200, trades_reply(id.parse().unwrap_or(0), &query)),
+        ["markets", id, "holders"] => (200, holders_reply(id.parse().unwrap_or(0), &query)),
         ["users"] => match of("search") {
             Some(text) if text.chars().count() >= 2 => (200, search_reply(text)),
             _ => (

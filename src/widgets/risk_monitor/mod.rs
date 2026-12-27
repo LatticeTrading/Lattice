@@ -67,7 +67,11 @@ use self::{session::RiskSession, settings::RiskMonitorSettings};
 use crate::{
     data::{DataServices, SessionScope},
     notify::Notifications,
-    widgets::{Category, Linking, TabContext, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Risk Monitor, as the registry lists it.
@@ -115,4 +119,7 @@ impl Widget for RiskMonitor {
         with_link: RiskMonitorSettings::with_link,
         with_market: Some(RiskMonitorSettings::with_linked_market),
     });
+
+    const WITH_ACCOUNT: Option<WithAccount<RiskMonitorSettings>> =
+        Some(RiskMonitorSettings::with_account);
 }

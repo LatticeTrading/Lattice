@@ -1,13 +1,13 @@
 //! The Ethos Market's session ([`EthosMarketSession`]): the price history
-//! of the market its settings name, Ethos's markets (which name the
-//! market and fill its picker), its plot, and what its picker has typed
+//! of the market its settings name, its trades and holders ([`Lists`]),
+//! Ethos's markets (which name the market and fill its picker), its plot, and what its picker has typed
 //! in it (the widget's data, described in the parent module).
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::settings::EthosMarketSettings;
+use super::{lists::Lists, settings::EthosMarketSettings};
 use crate::{
     data::{
         SessionScope,
@@ -200,6 +200,8 @@ pub(crate) struct EthosMarketSession {
     pub(super) standing: Memo<Standing>,
     /// Its plot of the series, with the latest price and how far it moved.
     pub(super) plotted: SeriesPlot<Readout>,
+    /// The market's trades and its holders, under the plot.
+    pub(super) lists: Lists,
     /// The picker's state.
     pub(super) picking: Picking,
     /// The markets' watch, held while the widget is in the workspace.
@@ -219,6 +221,8 @@ impl EthosMarketSession {
         let markets = computed(move || listed.with(|state| state.data.clone()).map(Shared));
         let listing =
             computed(move || Standing::read(Some(listed), |list: &Markets| list.credit.stale));
+
+        let lists = Lists::new(scope, &ferris, settings);
 
         let series = computed(move || {
             settings.with(|settings| (settings.market(), settings.interval(), settings.side()))
@@ -255,6 +259,7 @@ impl EthosMarketSession {
             listing,
             standing,
             plotted,
+            lists,
             picking: Picking {
                 open: signal(false),
                 text: signal(String::new()),
