@@ -16,10 +16,11 @@ use crate::{
     data::ferris::{
         AssetClass, CapabilityState, Filed, Product,
         market_stats::{FieldState, StatsField, StatsFieldName, StatsFields},
+        recorder::{self, Missing, Recorded, RecordedMarket},
         universe::{Derived, Family, Row, Universe},
         us_close::UsClose,
     },
-    data::net::ApiError,
+    data::net::QueryState,
     format,
     widgets::common::{choice::Choice, table::columns::Arranged},
 };
@@ -52,6 +53,8 @@ pub(super) enum Column {
     VolumeBase,
     OiBase,
     OiQuote,
+    /// Open interest against what rests within 1% of the price.
+    OiDepth,
 }
 
 /// A funding column's period.
@@ -98,49 +101,126 @@ enum Kind {
     Change,
     /// The change since the last New York close, in percent.
     SinceClose,
+    Crowding,
 }
 
 /// What the cells are read from.
 pub(super) struct Data {
     pub universe: Rc<Universe>,
-    pub beside: Beside,
+    /// Each exchange's prices at the last New York close.
+    closes: Vec<(String, Answer<UsClose>)>,
+    /// What Ferris's recorder has of the markets, as of the universe.
+    recorded: Result<Option<Rc<Recorded>>, Missing>,
 }
 
-/// What a column reads besides the statistics, by its own request: there
-/// only while the column shows.
+/// What the columns besides the statistics' read, each by a request of its
+/// own: there only while the column shows.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Beside {
-    /// Each exchange's prices at the last New York close.
     pub closes: Vec<(String, Answer<UsClose>)>,
+    pub recorded: Option<Answer<Recorded>>,
 }
 
 /// What a request last answered: equal while that is the same value and
 /// error, so a fetch merely starting changes nothing.
-pub(super) struct Answer<T> {
-    pub data: Option<Rc<T>>,
-    pub error: Option<ApiError>,
-}
-
-impl<T> Clone for Answer<T> {
-    fn clone(&self) -> Self {
-        Self {
-            data: self.data.clone(),
-            error: self.error.clone(),
-        }
-    }
-}
+#[derive(Clone)]
+pub(super) struct Answer<T>(pub QueryState<T>);
 
 impl<T> PartialEq for Answer<T> {
     fn eq(&self, other: &Self) -> bool {
-        let at = |answer: &Self| answer.data.as_ref().map(Rc::as_ptr);
-        at(self) == at(other) && self.error == other.error
+        let at = |answer: &Self| answer.0.data.as_ref().map(Rc::as_ptr);
+        at(self) == at(other) && self.0.error == other.0.error
     }
 }
 
+/// A market's open interest against what rests within 1% of its price.
+struct Crowding<'a> {
+    market: &'a RecordedMarket,
+    /// How many times over the thinner side's orders it is.
+    times: f64,
+    /// At most that: the book read ends before 1%.
+    at_most: bool,
+}
+
+/// The open interest, in dollars, from which Ferris records a market's book.
+const BOOKS_FROM: f64 = 5_000_000.0;
+
 impl Data {
+    pub fn new(universe: Rc<Universe>, beside: Beside) -> Self {
+        let recorded = beside.recorded.map_or(Ok(None), |Answer(state)| {
+            recorder::answer(&state, universe.evaluated_at)
+        });
+        Self {
+            universe,
+            closes: beside.closes,
+            recorded,
+        }
+    }
+
+    /// What the recorder has of `row`'s market.
+    fn recorded(&self, row: &Row) -> Option<&RecordedMarket> {
+        let (feed, market) = (self.universe.feed(row), self.universe.market(row));
+        let recorded = self.recorded.as_ref().ok()?.as_ref()?;
+        let recorded = recorded.market(&market.market_id)?;
+        (recorded.exchange == feed.scope.exchange).then_some(recorded)
+    }
+
+    /// `row`'s open interest against its book.
+    fn crowding(&self, row: &Row) -> Option<Crowding<'_>> {
+        let market = self.recorded(row)?;
+        let thinner = market.bids_usd?.min(market.asks_usd?);
+        let times = market.oi_usd? / thinner;
+        (thinner > 0.0 && times.is_finite()).then_some(Crowding {
+            market,
+            times,
+            at_most: market.depth_complete == Some(false),
+        })
+    }
+
+    /// Why `row` has none.
+    fn uncrowded(&self, row: &Row) -> String {
+        match &self.recorded {
+            Ok(None) => return "Waiting for the recorded markets.".to_owned(),
+            Err(Missing::Off) => {
+                return "The server does not record the markets, so it has no depth of them."
+                    .to_owned();
+            }
+            Err(Missing::Unserved) => {
+                return "The server is too old to record the markets, so it has no depth of them."
+                    .to_owned();
+            }
+            Err(Missing::Failed(why)) => {
+                return format!("The recorded markets could not be read: {why}");
+            }
+            Err(Missing::Stale(Some(at))) => {
+                return format!(
+                    "Nothing has been recorded since {}.",
+                    format::iso_time(Some(*at))
+                );
+            }
+            Err(Missing::Stale(None)) => return "Nothing has been recorded yet.".to_owned(),
+            // Of one market, which is looked for here.
+            Err(Missing::Unlisted | Missing::Until(_) | Missing::Unmeasured) | Ok(Some(_)) => {}
+        }
+        let Some(market) = self.recorded(row) else {
+            return "The server does not record this market.".to_owned();
+        };
+        match (market.oi_usd, market.bids_usd, market.asks_usd) {
+            (Some(open), _, _) if open < BOOKS_FROM => {
+                "Under $5M open: the books of such small markets are not recorded.".to_owned()
+            }
+            (None, _, _) => "Its open interest is not known.".to_owned(),
+            (_, Some(_), Some(_)) => {
+                "Nothing rested within 1% of the price on one side.".to_owned()
+            }
+            _ => "No order book of this market has been recorded yet; they are read once an hour."
+                .to_owned(),
+        }
+    }
+
     /// What is known of `exchange`'s last New York close.
     fn close(&self, exchange: &str) -> Option<&Answer<UsClose>> {
-        let mut closes = self.beside.closes.iter();
+        let mut closes = self.closes.iter();
         closes
             .find(|(of, _)| of == exchange)
             .map(|(_, answer)| answer)
@@ -149,14 +229,14 @@ impl Data {
     /// What `row`'s market was worth at that close, and when it was.
     fn closed(&self, row: &Row) -> Option<(f64, f64)> {
         let (feed, market) = (self.universe.feed(row), self.universe.market(row));
-        let close = self.close(&feed.scope.exchange)?.data.as_ref()?;
+        let close = self.close(&feed.scope.exchange)?.0.data.as_ref()?;
         close.price(&market.market_id)
     }
 
     /// Why there is no price of `row`'s market at that close.
     fn unclosed(&self, row: &Row) -> String {
         let exchange = &self.universe.feed(row).scope.exchange;
-        let Some(answer) = self.close(exchange) else {
+        let Some(Answer(answer)) = self.close(exchange) else {
             return "Waiting for the prices at the last New York close.".to_owned();
         };
         match (&answer.data, &answer.error) {
@@ -259,6 +339,7 @@ impl Choice for Column {
         Self::VolumeBase,
         Self::OiBase,
         Self::OiQuote,
+        Self::OiDepth,
         Self::Quote,
     ];
 
@@ -285,6 +366,7 @@ impl Choice for Column {
             Self::VolumeBase => "volumeBase",
             Self::OiBase => "oiBase",
             Self::OiQuote => "oiQuote",
+            Self::OiDepth => "oiDepth",
         }
     }
 
@@ -311,6 +393,7 @@ impl Choice for Column {
             Self::VolumeBase => "24h Vol (Base)",
             Self::OiBase => "OI amount",
             Self::OiQuote => "OI value",
+            Self::OiDepth => "OI / Depth",
         }
     }
 }
@@ -353,6 +436,7 @@ impl Column {
             Self::VolumeBase => Kind::Volume(Base),
             Self::OiBase => Kind::OpenInterest(Base),
             Self::OiQuote => Kind::OpenInterest(Quote),
+            Self::OiDepth => Kind::Crowding,
         }
     }
 
@@ -362,6 +446,20 @@ impl Column {
             Self::Exchange => "Exchange",
             other => other.label(),
         }
+    }
+
+    /// What its title's tooltip says it is, where the title does not.
+    pub fn explained(self) -> Option<&'static str> {
+        Some(match self {
+            Self::SinceUsClose => {
+                "The mark price against what it was when New York's stock exchanges last closed"
+            }
+            Self::OiDepth => {
+                "How many times over the orders within 1% of the price, on the thinner side, the \
+                 open interest is"
+            }
+            _ => return None,
+        })
     }
 
     /// Its width before the table grows to fill the pane, in points.
@@ -506,6 +604,8 @@ enum Detail {
     /// The mark price against the one at the last New York close, or why
     /// there is no such price.
     SinceClose,
+    /// Open interest against depth, or why it is not known.
+    Crowding,
 }
 
 /// `column`'s value for `row`.
@@ -731,6 +831,15 @@ fn metric<'a>(data: &'a Data, row: &'a Row, column: Column) -> Metric<'a> {
                 detail: Detail::SinceClose,
             }
         }
+        Kind::Crowding => Metric {
+            amount: data
+                .crowding(row)
+                .map(|crowding| Amount::Number(crowding.times)),
+            unit: Cow::Borrowed("×"),
+            basis: "open-interest-depth",
+            conversion: None,
+            detail: Detail::Crowding,
+        },
         Kind::Exchange | Kind::Symbol | Kind::Quote | Kind::Family | Kind::Class => Metric::EMPTY,
     }
 }
@@ -776,6 +885,10 @@ fn evaluate<'a>(data: &'a Data, row: &'a Row, column: Column) -> (FieldState, Me
             Derived::Stale => FieldState::Stale,
             Derived::Unavailable => FieldState::Unavailable,
         },
+        (Kind::Crowding, _) => match data.crowding(row) {
+            Some(_) => FieldState::Available,
+            None => FieldState::Unavailable,
+        },
         (_, Some(field)) => {
             let support = feed.scope.capability.field(product, field).map(|s| s.state);
             match support {
@@ -800,7 +913,7 @@ fn evaluate<'a>(data: &'a Data, row: &'a Row, column: Column) -> (FieldState, Me
             if kind == Kind::SinceClose
                 && data
                     .close(&feed.scope.exchange)
-                    .and_then(|answer| answer.data.as_ref())
+                    .and_then(|answer| answer.0.data.as_ref())
                     .is_some_and(|close| close.is_outdated(universe.evaluated_at)) =>
         {
             FieldState::Stale
@@ -868,6 +981,17 @@ pub(super) fn number_cell(data: &Data, row: &Row, column: Column) -> NumberCell 
                 stale,
             }
         }
+        Kind::Crowding => {
+            let at_most = data.crowding(row).is_some_and(|crowding| crowding.at_most);
+            NumberCell {
+                text: match value.amount {
+                    Some(Amount::Number(times)) => times_text(times, at_most),
+                    _ => "-".to_owned(),
+                },
+                stale,
+                ..NumberCell::BLANK
+            }
+        }
         Kind::Volume(_) | Kind::OpenInterest(_) => NumberCell {
             text: format::compact_amount(&amount),
             stale,
@@ -879,6 +1003,13 @@ pub(super) fn number_cell(data: &Data, row: &Row, column: Column) -> NumberCell 
             ..NumberCell::BLANK
         },
     }
+}
+
+/// `38×`, a small one to the tenth; `≤38×` for at most that.
+fn times_text(times: f64, at_most: bool) -> String {
+    let places = usize::from(!format::reaches(times, 10.0, 1));
+    let most = if at_most { "≤" } else { "" };
+    format!("{most}{}×", format::grouped(times, places))
 }
 
 /// A text column's text for `row`; empty for a class nobody says.
@@ -947,6 +1078,9 @@ pub(super) fn tooltip(data: &Data, row: &Row, column: Column) -> String {
         }
         _ => {}
     }
+    if column.kind() == Kind::Crowding {
+        return crowded(data, row);
+    }
     let product = feed.scope.partition.product;
     let (state, value) = evaluate(data, row, column);
     let amount = shown(state, &value);
@@ -1003,6 +1137,41 @@ pub(super) fn tooltip(data: &Data, row: &Row, column: Column) -> String {
         "
 ",
     )
+}
+
+/// The tooltip of `row`'s open interest against its book: both of them and
+/// the time, or why there is none.
+fn crowded(data: &Data, row: &Row) -> String {
+    let Some(crowding) = data.crowding(row) else {
+        return format!("Unavailable\n{}", data.uncrowded(row));
+    };
+    let Crowding {
+        market,
+        times,
+        at_most,
+    } = crowding;
+    let usd = |value: Option<f64>| value.map_or_else(|| "unknown".to_owned(), format::compact_usd);
+    let at_least = if at_most { "at least " } else { "" };
+    let recorded = data.recorded.as_ref().ok().and_then(Option::as_ref);
+    let mut lines = vec![
+        format!(
+            "Open interest is {}{} times what rests within 1% of the price, on the thinner side.",
+            if at_most { "at most " } else { "" },
+            times_text(times, false).trim_end_matches('×')
+        ),
+        format!("Open interest: {}", usd(market.oi_usd)),
+        format!("Bids within 1%: {at_least}{}", usd(market.bids_usd)),
+        format!("Asks within 1%: {at_least}{}", usd(market.asks_usd)),
+        "The depth is the median of the hourly books of up to a day.".to_owned(),
+    ];
+    if at_most {
+        lines.push("The book the exchange gives ends before 1%.".to_owned());
+    }
+    lines.push(format!(
+        "Recorded: {}",
+        format::iso_time(recorded.and_then(|recorded| recorded.recorded_at))
+    ));
+    lines.join("\n")
 }
 
 /// What `value` is and how it was derived.
@@ -1086,6 +1255,7 @@ fn detail(data: &Data, row: &Row, value: &Metric<'_>) -> String {
             ),
             None => data.unclosed(row),
         },
+        Detail::Crowding => data.uncrowded(row),
         Detail::ChangeFromOpen => {
             let open = fields
                 .price_change24h
@@ -1354,10 +1524,7 @@ mod tests {
             Some(snapshot(vec![btc, small])),
             None,
         );
-        let data = Data {
-            universe: Rc::new(Universe::build(vec![feed], now)),
-            beside: Beside::default(),
-        };
+        let data = Data::new(Rc::new(Universe::build(vec![feed], now)), Beside::default());
         let [btc, small] = [&data.universe.rows[0], &data.universe.rows[1]];
         for (column, text) in [(Column::OiBase, "90k"), (Column::OiQuote, "4.5B")] {
             let cell = number_cell(&data, btc, column);
@@ -1369,6 +1536,91 @@ mod tests {
                     .starts_with("Unavailable\nnot read yet; it comes in the first minutes"),
             );
         }
+    }
+
+    /// What a request that brought `read` holds.
+    fn answered<T>(read: Result<T, crate::data::net::ApiError>) -> Answer<T> {
+        Answer(QueryState {
+            data: Some(Rc::new(read.expect("the reply"))),
+            error: None,
+            updated_at_ms: Some(RECEIVED),
+            fetching: false,
+            partial: false,
+        })
+    }
+
+    #[test]
+    fn open_interest_against_depth_is_of_the_thinner_side_or_says_why_not() {
+        let bases = ["BTC", "PEPE", "WIF", "TINY", "NEW", "GONE"];
+        let markets = bases.map(|base| perp("binance", base, "USDT")).to_vec();
+        let feed = FeedSnap::new(scope("binance:linear-perp"), Some(snapshot(markets)), None);
+        let universe = Rc::new(Universe::build(vec![feed], RECEIVED));
+        let recorded = |stale: bool| {
+            let row = |id: &str, open: f64, bids: Value, asks: Value, whole: Value| {
+                json!(["binance", id, open, bids, asks, whole])
+            };
+            Recorded::read(&json!({
+                "recordedAt": RECEIVED, "stale": stale,
+                "columns": ["exchange", "marketId", "oiUsd", "bids1pctUsd", "asks1pctUsd",
+                            "depthComplete"],
+                "rows": [
+                    row("BTC-USDT", 3.8e9, json!(2e8), json!(1e8), json!(false)),
+                    row("PEPE-USDT", 1.54e7, json!(402_000.0), json!(388_000.0), json!(true)),
+                    row("WIF-USDT", 6e6, json!(4e6), json!(5e6), json!(true)),
+                    row("TINY-USDT", 4e6, Value::Null, Value::Null, Value::Null),
+                    row("NEW-USDT", 9e6, Value::Null, Value::Null, Value::Null),
+                    json!(["bybit", "GONE-USDT", 9e6, 1.0, 1.0, true]),
+                ],
+            }))
+        };
+        let of = |recorded: Option<Answer<Recorded>>| {
+            let beside = Beside {
+                recorded,
+                ..Beside::default()
+            };
+            Data::new(universe.clone(), beside)
+        };
+        let data = of(Some(answered(recorded(false))));
+        let said = |data: &Data, base: &str| {
+            let of = |row: &&Row| universe.market(row).base == base;
+            let row = universe.rows.iter().find(of).expect("a row");
+            (
+                number_cell(data, row, Column::OiDepth).text,
+                tooltip(data, row, Column::OiDepth),
+            )
+        };
+        let (text, why) = said(&data, "BTC");
+        assert_eq!(text, "≤38×");
+        assert!(why.contains("at most 38 times") && why.contains("Asks within 1%: at least $100"));
+        let (text, why) = said(&data, "PEPE");
+        assert_eq!(text, "40×");
+        assert!(why.contains("Bids within 1%: $402"), "{why}");
+        assert_eq!(said(&data, "WIF").0, "1.5×");
+        for (base, why) in [
+            ("TINY", "Under $5M open"),
+            ("NEW", "No order book"),
+            // Recorded of another exchange.
+            ("GONE", "does not record this market"),
+        ] {
+            let (text, said) = said(&data, base);
+            assert_eq!(text, "-");
+            assert!(said.contains(why), "{said}");
+        }
+        // The most crowded first, those without a figure last.
+        let mut rows: Vec<usize> = (0..universe.rows.len()).collect();
+        let sort = Sort {
+            column: Column::OiDepth,
+            descending: true,
+        };
+        sort_rows(&data, &mut rows, sort);
+        let sorted = rows
+            .iter()
+            .map(|&at| &*universe.market(&universe.rows[at]).base);
+        assert_eq!(sorted.take(3).collect::<Vec<_>>(), ["PEPE", "BTC", "WIF"]);
+        // Nothing old stands for now.
+        let old = said(&of(Some(answered(recorded(true)))), "BTC");
+        assert!(old.0 == "-" && old.1.contains("Nothing has been recorded since"));
+        assert!(said(&of(None), "BTC").1.contains("Waiting"));
     }
 
     #[test]
@@ -1395,16 +1647,29 @@ mod tests {
             let close = json!({
                 "closedAt": 1.0, "columns": ["marketId", "price"], "prices": prices,
             });
-            let data = Some(Rc::new(UsClose::read(&close).expect("the close")));
-            (exchange.to_owned(), Answer { data, error: None })
+            (exchange.to_owned(), answered(UsClose::read(&close)))
         };
+        let recorded: Vec<Value> = (0..101)
+            .map(|id| {
+                let exchange = ["bybit", "aster", "extended"][id % 3];
+                let bids = if id % 7 == 0 {
+                    Value::Null
+                } else {
+                    json!(1.0 + (id % 5) as f64)
+                };
+                json!([exchange, format!("{id:03}"), 6e6, bids, 3.0, id % 2 == 0])
+            })
+            .collect();
+        let recorded = json!({
+            "columns": ["exchange", "marketId", "oiUsd", "bids1pctUsd", "asks1pctUsd",
+                        "depthComplete"],
+            "rows": recorded,
+        });
         let beside = Beside {
             closes: vec![close("bybit", 2), close("aster", 3)],
+            recorded: Some(answered(Recorded::read(&recorded))),
         };
-        let data = Data {
-            universe: Rc::new(universe),
-            beside,
-        };
+        let data = Data::new(Rc::new(universe), beside);
         let universe = &*data.universe;
         // Of what the volume column tells apart, some of each.
         for status in [Derived::Available, Derived::Stale, Derived::Unavailable] {

@@ -617,7 +617,10 @@ fn title(
             column.name()
         )
     } else {
-        format!("{}. Click to sort. {HOW_TO_MOVE}", column.name())
+        format!(
+            "{}. Click to sort. {HOW_TO_MOVE}",
+            column.explained().unwrap_or(column.name())
+        )
     };
     let sort_by = move || {
         let next = untracked(|| screener.current_sort()).pressed(column);

@@ -15,10 +15,13 @@
 //!   ([`Table`](session::Table)). A hidden screener does none of it, and
 //!   keeps the table it last showed: shown again, it starts from that one,
 //!   and builds the next before it is drawn when anything changed meanwhile.
-//! - A column of its own request (the change since the last New York close:
-//!   [`UsClose`](crate::data::ferris::us_close::UsClose), one an exchange
-//!   polled) asks only while it shows; what it answered goes into the table
-//!   with the universe ([`Beside`](columns::Beside)).
+//! - Two columns have requests of their own, asked only while the column
+//!   shows: the change since the last New York close
+//!   ([`UsClose`](crate::data::ferris::us_close::UsClose), one request an
+//!   exchange polled), and open interest against depth
+//!   ([`Recorded`](crate::data::ferris::recorder::Recorded), one of them
+//!   all). What they answered goes into the table with the universe
+//!   ([`Beside`](columns::Beside)).
 //! - Its settings ([`ScreenerSettings`]: scope, products, classes, columns, their
 //!   order and widths) are saved in its tab record. The session keeps a
 //!   copy the host brings up to date, and polls only the scopes they

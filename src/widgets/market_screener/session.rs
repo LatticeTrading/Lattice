@@ -17,6 +17,7 @@ use crate::{
             AssetClass, Capabilities, Ferris, Filed, MarketSelection, MarketStatsScope, Product,
             StatsFieldName, StatsSnapshot,
             market_stats::StatsMarket,
+            recorder::Recorded,
             stats_scopes,
             universe::{self, FeedSnap, Universe},
             us_close::UsClose,
@@ -344,10 +345,7 @@ impl Screener {
         // Sorted before it is searched: another key typed reads the rows in
         // the order they are in.
         let sorted = computed(move || {
-            let data = Rc::new(Data {
-                universe: universe.get().0,
-                beside: beside.get(),
-            });
+            let data = Rc::new(Data::new(universe.get().0, beside.get()));
             let sort = sort
                 .get()
                 .unwrap_or_else(|| products.with(|p| default_sort(p)));
@@ -365,7 +363,19 @@ impl Screener {
         });
 
         let closes = signal(Closes::new());
-        follow_closes(scope, ferris.clone(), settings, feeds, closes);
+        let recorded = signal(None::<ReadSignal<QueryState<Recorded>>>);
+        follow_closes(
+            scope,
+            ferris.clone(),
+            polled(settings, feeds, Column::SinceUsClose),
+            closes,
+        );
+        follow_recorded(
+            scope,
+            ferris.clone(),
+            polled(settings, feeds, Column::OiDepth),
+            recorded,
+        );
         follow_scopes(
             scope,
             ferris,
@@ -393,17 +403,12 @@ impl Screener {
             });
             let answers = computed(move || Beside {
                 closes: closes.with(|closes| {
-                    let answer = |state: &ReadSignal<QueryState<UsClose>>| {
-                        state.with(|state| Answer {
-                            data: state.data.clone(),
-                            error: state.error.clone(),
-                        })
-                    };
                     let closes = closes.iter();
                     closes
-                        .map(|(exchange, state)| (exchange.clone(), answer(state)))
+                        .map(|(exchange, state)| (exchange.clone(), Answer(state.get())))
                         .collect()
                 }),
+                recorded: recorded.get().map(|state| Answer(state.get())),
             });
             effect(move || {
                 let next = answers.get();
@@ -566,18 +571,15 @@ fn demand(
     })
 }
 
-/// Keeps one request a polled exchange for its prices at the last New York
-/// close, while the column of them shows, and `closes` listing them. Runs
-/// under the session, so they live as long as it does.
-fn follow_closes(
-    session: SessionScope,
-    ferris: Ferris,
+/// The exchanges polled, each once, while `column` shows; none while it does
+/// not, so nothing is asked for it.
+fn polled(
     settings: Signal<ScreenerSettings>,
     feeds: Signal<Vec<Feed>>,
-    closes: Signal<Closes>,
-) {
-    let exchanges = computed(move || {
-        if !settings.with(|settings| settings.shows(Column::SinceUsClose)) {
+    column: Column,
+) -> Memo<Vec<String>> {
+    computed(move || {
+        if !settings.with(|settings| settings.shows(column)) {
             return Vec::new();
         }
         let mut exchanges: Vec<String> = feeds.with(|feeds| {
@@ -587,7 +589,38 @@ fn follow_closes(
         exchanges.sort();
         exchanges.dedup();
         exchanges
+    })
+}
+
+/// Keeps `recorded` the one request of what Ferris recorded of `exchanges`,
+/// none for none. Runs under the session, so it lives as long as it does.
+fn follow_recorded(
+    session: SessionScope,
+    ferris: Ferris,
+    exchanges: Memo<Vec<String>>,
+    recorded: Signal<Option<ReadSignal<QueryState<Recorded>>>>,
+) {
+    let watch: RefCell<Option<Watch<Recorded>>> = RefCell::new(None);
+    effect(move || {
+        let exchanges = exchanges.get();
+        untracked(|| {
+            let asked = (!exchanges.is_empty())
+                .then(|| session.run(|| ferris.queries().watch(ferris.recorder_query(&exchanges))));
+            recorded.set(asked.as_ref().map(Watch::state));
+            *watch.borrow_mut() = asked;
+        });
     });
+}
+
+/// Keeps one request for each of `exchanges` of its prices at the last New
+/// York close, and `closes` listing them. Runs under the session, so they
+/// live as long as it does.
+fn follow_closes(
+    session: SessionScope,
+    ferris: Ferris,
+    exchanges: Memo<Vec<String>>,
+    closes: Signal<Closes>,
+) {
     let watches: Keyed<String, Watch<UsClose>> = Keyed::default();
     effect(move || {
         let exchanges = exchanges.get();
@@ -714,10 +747,10 @@ mod tests {
             column: Column::Symbol,
             descending: false,
         };
-        let data = Data {
-            universe: Rc::new(Universe::build(vec![feed], RECEIVED)),
-            beside: Beside::default(),
-        };
+        let data = Data::new(
+            Rc::new(Universe::build(vec![feed], RECEIVED)),
+            Beside::default(),
+        );
         let of = watched.map_or(Of::Classes(None), Of::Watched);
         Rc::new(Table::sorted(Rc::new(data), sort, of))
     }
@@ -785,16 +818,20 @@ mod tests {
                 ["xyz:NVDA-USDC", 100.0],
             ],
         }));
-        let answer = Answer {
+        let answer = Answer(QueryState {
             data: close.ok().map(Rc::new),
             error: None,
-        };
-        let data = Rc::new(Data {
-            universe: Rc::new(Universe::build(vec![feed], RECEIVED)),
-            beside: Beside {
-                closes: vec![("hyperliquid".to_owned(), answer)],
-            },
+            updated_at_ms: Some(RECEIVED),
+            fetching: false,
+            partial: false,
         });
+        let data = Rc::new(Data::new(
+            Rc::new(Universe::build(vec![feed], RECEIVED)),
+            Beside {
+                closes: vec![("hyperliquid".to_owned(), answer)],
+                ..Beside::default()
+            },
+        ));
         let sort = Sort {
             column: Column::SinceUsClose,
             descending: true,

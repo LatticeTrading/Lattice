@@ -271,13 +271,40 @@ fn the_us_close_is_asked_for_while_its_column_shows_and_an_old_server_says_so() 
     assert!(!app.shows("BTC/USDT"));
 }
 
+#[test]
+fn the_recorded_markets_are_asked_for_while_their_column_shows() {
+    let recorded = json!({
+        "recordedAt": 1.0, "stale": false,
+        "columns": ["exchange", "marketId", "oiUsd", "bids1pctUsd", "asks1pctUsd",
+                    "depthComplete"],
+        "rows": [["bybit", "BTC-USDT", 3.8e9, 1e8, 2e8, true]],
+    });
+    let route = StubRoute::Handler(Arc::new(move |_, to| answer(to, 200, &recorded)));
+    let routes = vec![(format!("GET {FERRIS}/v1/recorder/markets*"), route)];
+    let (mut app, _, network) = start_at(nsh_testing::windowed_root::<Marks>(), routes);
+    let asked = || times_asked(&network, "/v1/recorder/markets?exchange=bybit");
+    app.wait_for("BTC/USDT").unwrap();
+    app.run_for(Duration::from_millis(500)).unwrap();
+    assert_eq!(asked(), 0);
+    app.press("Widget settings").unwrap();
+    app.press("label:OI / Depth").unwrap();
+    app.wait_for("38×").unwrap();
+    assert_eq!(asked(), 1);
+    // Hidden again, it is asked for no more.
+    app.press("label:OI / Depth").unwrap();
+    app.run_for(Duration::from_secs(180)).unwrap();
+    assert_eq!(asked(), 1);
+}
+
 /// How often the close was asked for.
 fn closes_asked(network: &StubNetwork) -> usize {
+    times_asked(network, "/v1/us-close?exchange=bybit")
+}
+
+/// How often `path` was asked for.
+fn times_asked(network: &StubNetwork, path: &str) -> usize {
     let asked = ferris_bench::asked(network);
-    asked
-        .iter()
-        .filter(|asked| *asked == "/v1/us-close?exchange=bybit")
-        .count()
+    asked.iter().filter(|asked| *asked == path).count()
 }
 
 /// The titles shown, from left to right.
@@ -342,7 +369,11 @@ fn saved_columns_open_as_they_were() {
     let mut kept = serde_json::to_value(&settings).unwrap();
     let order = kept["columnOrder"].as_array_mut().unwrap();
     assert_eq!(order[4], "class");
-    order.retain(|id| id != "class" && id != "sinceUsClose");
+    order.retain(|id| {
+        !["class", "sinceUsClose", "oiDepth"]
+            .iter()
+            .any(|new| id == new)
+    });
     assert_eq!(kept, saved);
     let shown: Vec<&str> = settings.visible().into_iter().map(Choice::id).collect();
     let order = [

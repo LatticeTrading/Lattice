@@ -23,10 +23,14 @@ use crate::{
 };
 
 const PANEL_WIDTH: Points = px(300.0);
-/// The classes' lines: how tall one is, and how many it holds beside the
-/// row's name.
+/// The classes' lines beside the row's name, each with room for its names,
+/// and how tall one is.
+const CLASS_LINES: [&[AssetClass]; 3] = [
+    &[AssetClass::Crypto, AssetClass::Stock, AssetClass::Index],
+    &[AssetClass::Commodity, AssetClass::Fx],
+    &[AssetClass::PreIpo, AssetClass::Rates],
+];
 const CLASS_LINE: Points = px(28.0);
-const CLASSES_A_LINE: usize = 3;
 /// What the scope dropdown saves for every exchange.
 const ALL: &str = "all";
 
@@ -173,10 +177,9 @@ fn classes_row(tab: TabContext<ScreenerSettings>) -> View {
             line
         }
     };
-    let lines = AssetClass::ALL.chunks(CLASSES_A_LINE).enumerate().map(line);
-    let count = AssetClass::ALL.len().div_ceil(CLASSES_A_LINE);
+    let lines = CLASS_LINES.into_iter().enumerate().map(line);
     ui::label_column_row("Class")
-        .h(CLASS_LINE * count as f32)
+        .h(CLASS_LINE * CLASS_LINES.len() as f32)
         .child(view().flex_1().flex_col().children(lines))
 }
 
