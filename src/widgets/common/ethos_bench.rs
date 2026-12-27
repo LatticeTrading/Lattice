@@ -34,6 +34,10 @@ fn person(userkey: &str, name: &str, handle: &str, score: f64, level: &str) -> V
         "reviews": match handle {
             "TrenchmadeB" => json!({ "positive": 15, "neutral": 1, "negative": 3 }),
             "ethos_network" => json!({ "positive": 1204, "neutral": 31, "negative": 12 }),
+            "serpinxbt" => json!({ "positive": 1856, "neutral": 90, "negative": 68 }),
+            "VitalikButerin" => json!({ "positive": 1159, "neutral": 15, "negative": 3 }),
+            "HyperliquidX" => json!({ "positive": 60, "neutral": 2, "negative": 1 }),
+            "chameleon_jeff" => json!({ "positive": 109, "neutral": 1, "negative": 0 }),
             _ => json!({ "positive": 0, "neutral": 0, "negative": 0 }),
         },
     })
@@ -78,6 +82,21 @@ fn people() -> Vec<Value> {
             "neutral",
         ),
         person(UNPROFILED, "Ada Okafor", "adaokafor", 1500.0, "known"),
+        person(
+            "service:x.com:1",
+            "Hyperliquid",
+            "HyperliquidX",
+            2096.0,
+            "exemplary",
+        ),
+        person(
+            "service:x.com:2",
+            "jeff",
+            "chameleon_jeff",
+            1997.0,
+            "reputable",
+        ),
+        person("service:x.com:3", "toly", "toly", 1250.0, "neutral"),
     ]
 }
 
@@ -93,6 +112,34 @@ fn known(userkey: &str) -> Option<Value> {
                 .strip_prefix("x:")
                 .is_some_and(|handle| person["username"] == handle)
     })
+}
+
+/// The accounts the stubbed Ferris knows of `coin`: Hyperliquid's project
+/// and a founder of it, and Solana's, for whose project Ethos does not
+/// answer.
+fn token_reply(coin: &str) -> Option<Value> {
+    let account = |role: &str, name: Value, handle: Option<&str>| {
+        json!({
+            "role": role, "roleName": name, "checkedOn": "2026-12-27", "marketId": null,
+            "user": handle.and_then(|handle| known(&format!("x:{handle}"))),
+        })
+    };
+    let accounts = match coin {
+        "HYPE" => [
+            account("project", Value::Null, Some("HyperliquidX")),
+            account("founder", json!("Co-founder"), Some("chameleon_jeff")),
+        ],
+        "SOL" => [
+            account("project", Value::Null, None),
+            account("founder", json!("Co-founder"), Some("toly")),
+        ],
+        _ => return None,
+    };
+    Some(credited(
+        "https://app.ethos.network",
+        false,
+        json!({ "symbol": coin, "geckoId": null, "accounts": accounts }),
+    ))
 }
 
 /// What every reply of the stubbed Ferris carries.
@@ -415,6 +462,14 @@ fn stub(request: HttpRequest, reply: StubReply) {
         },
         ["markets", id, "trades"] => (200, trades_reply(id.parse().unwrap_or(0), &query)),
         ["markets", id, "holders"] => (200, holders_reply(id.parse().unwrap_or(0), &query)),
+        ["tokens", coin] => match token_reply(coin) {
+            Some(reply) => (200, reply),
+            None => (
+                404,
+                json!({ "code": "TOKEN_NOT_MAPPED",
+                    "message": format!("no account is mapped to {coin}") }),
+            ),
+        },
         ["users"] => match of("search") {
             Some(text) if text.chars().count() >= 2 => (200, search_reply(text)),
             _ => (
