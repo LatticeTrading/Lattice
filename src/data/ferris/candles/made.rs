@@ -136,6 +136,18 @@ fn fold(bars: &[Candle], timeframe: Timeframe, whole: bool, into: &mut Vec<Candl
     }
 }
 
+/// How many bars the series that was `before` got after its newest or among
+/// its bars, now that it is `now` (both oldest first): what a view looking at
+/// older ones moves by to stay on them. Older ones in front move none.
+pub fn added_after(before: &[Candle], now: &[Candle]) -> u64 {
+    let (Some(old), Some(new)) = (before.first(), now.first()) else {
+        return 0;
+    };
+    let both = old.time.max(new.time);
+    let since = |bars: &[Candle]| (bars.len() - bars.partition_point(|bar| bar.time < both)) as u64;
+    since(now).saturating_sub(since(before))
+}
+
 /// The bars made, and what they were before.
 #[derive(Default)]
 struct Folded {
@@ -156,9 +168,6 @@ impl Folded {
         self.stale = false;
         std::mem::swap(&mut self.candles, &mut self.before);
         base.with_candles(|bars| fold(bars, timeframe, base.whole(), &mut self.candles));
-        let since = |bars: &[Candle], time: f64| {
-            (bars.len() - bars.partition_point(|bar| bar.time < time)) as u64
-        };
         if base.of_last_run() {
             base.with_shown(|bars| fold(bars, timeframe, false, &mut self.last_run));
         } else if let Some(last) = self.last_run.last().map(|bar| bar.time) {
@@ -166,10 +175,8 @@ impl Folded {
             let newer = self.candles.iter().rev();
             self.appended = newer.take_while(|bar| bar.time > last).count() as u64;
             self.last_run = Vec::new();
-        } else if let (Some(old), Some(new)) = (self.before.first(), self.candles.first()) {
-            // Older ones in front move no bar from the newest.
-            let both = old.time.max(new.time);
-            self.appended += since(&self.candles, both).saturating_sub(since(&self.before, both));
+        } else {
+            self.appended += added_after(&self.before, &self.candles);
         }
     }
 }
@@ -488,6 +495,13 @@ impl CandleFeed {
             .filter(|_| slots > 0)
             .map_or(f64::INFINITY, |oldest| oldest - slots as f64 * step);
         self.want.set(goal);
+        self.lease.state().aim();
+    }
+
+    /// Wants its bars from `since` (Unix seconds) on, as [`Self::want_older`]
+    /// wants slots; `None` for none before its oldest.
+    pub fn want_since(&self, since: Option<f64>) {
+        self.want.set(since.unwrap_or(f64::INFINITY));
         self.lease.state().aim();
     }
 }

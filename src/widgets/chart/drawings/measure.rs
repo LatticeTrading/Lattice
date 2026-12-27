@@ -5,7 +5,7 @@
 //! measured from, then the bars and the time between the points.
 
 use super::shape::{Brush, Shape, Spot};
-use crate::{format::price_places, widgets::common::width_of};
+use crate::widgets::common::{plot::Figures, width_of};
 
 /// The readout's text size, its lines' height, and its box's padding.
 const TEXT: f64 = 10.0;
@@ -17,22 +17,31 @@ const GAP: f64 = 6.0;
 const HEAD: f64 = 4.0;
 const HEAD_HALF: f64 = 3.0;
 
-/// What a measurement from `from` to `to` says, on two lines: the price's
-/// change, in the decimals the prices are written in, with its share of
-/// the price measured from; then the bars and the time between the two.
-pub(crate) fn readout(from: &Spot, to: &Spot) -> [String; 2] {
+/// What a measurement from `from` to `to` says of a plot of `figures`, on two
+/// lines: the price's change, in the decimals the prices are written in, with
+/// its share of the price measured from, where they have shares; then the bars
+/// and the time between the two.
+pub(crate) fn readout(from: &Spot, to: &Spot, figures: Figures) -> [String; 2] {
     let (start, end) = (from.anchor.price(), to.anchor.price());
     let change = end - start;
     let sign = if change < 0.0 { "-" } else { "+" };
-    let places = price_places(start.abs().max(end.abs()));
-    let price = if start == 0.0 {
-        format!("{sign}{:.places$}", change.abs())
+    let size = start.abs().max(end.abs());
+    let price = match figures {
+        // It has its sign, and its unit after it.
+        Figures::Percent => figures.text()(change),
+        Figures::Price | Figures::Spread | Figures::Ratio => {
+            // As many decimals as the larger of the two is written with.
+            let written = figures.text()(size);
+            let places = written
+                .split_once('.')
+                .map_or(0, |(_, places)| places.len());
+            format!("{sign}{:.places$}", change.abs())
+        }
+    };
+    let price = if start == 0.0 || !figures.have_shares() {
+        price
     } else {
-        format!(
-            "{sign}{:.places$} ({sign}{:.2}%)",
-            change.abs(),
-            (change / start).abs() * 100.0
-        )
+        format!("{price} ({sign}{:.2}%)", (change / start).abs() * 100.0)
     };
     let bars = (to.slot - from.slot).abs().round() as u64;
     let name = if bars == 1 { "bar" } else { "bars" };
@@ -94,7 +103,7 @@ impl Shape for Measure {
 
         // The readout, past the second point's end of the box: under it
         // for a lower price, over it for a higher one, kept on the plot.
-        let lines = readout(from, to);
+        let lines = readout(from, to, brush.figures);
         let widest = lines.iter().map(|line| width_of(line, TEXT));
         let width = widest.fold(0.0, f64::max) + PADDING * 2.0;
         let height = LINE * lines.len() as f64 + PADDING;

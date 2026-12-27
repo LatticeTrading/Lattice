@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// A row's height, and how far its text is from its edges.
-const ROW: f32 = 18.0;
+pub(crate) const ROW: f32 = 18.0;
 const PAD: f32 = 4.0;
 /// A control's side, and its icon's.
 const CONTROL: f32 = 16.0;
@@ -61,12 +61,13 @@ pub(crate) fn legend_height(indicators: &[Indicator]) -> f32 {
 /// its settings that is drawn over the bars, under the plot's header and
 /// kept to the plot's area (one too small for them all cuts them short).
 /// `pick` is the pick of an anchored one's bar, `opened` whose settings are
-/// open.
+/// open, and `above` a row of the chart's own over them.
 pub(crate) fn legend(
     session: &Rc<ChartSession>,
     tab: &TabContext<ChartSettings>,
     pick: Pick,
     opened: Opened,
+    above: impl IntoElement,
 ) -> View {
     let saved = tab.settings;
     let over = computed(move || saved.with(|chart| placed(chart.indicators(), Placement::Over)));
@@ -84,6 +85,7 @@ pub(crate) fn legend(
         .items_start()
         .overflow_hidden()
         .test_id("chart-legend")
+        .child(above)
         .child(each(
             move || over.get(),
             |at: &usize| *at,
@@ -260,18 +262,9 @@ fn row(
         change(&remove, at, |_| None);
     });
 
-    view()
-        .h(px(ROW))
+    row_view()
         // Kept to the plot itself: its note is cut, not its controls.
         .max_w(move || px((size.get().0 - (left - PAD - area_left)).max(0.0)))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .px(px(PAD))
-        .text_size(px(11.0))
-        .group()
-        .hover(|s| s.bg(theme::SURFACE.opacity(0.85)))
         .test_id(&format!("chart-indicator-{at}"))
         .child(
             text(move || title.get())
@@ -330,6 +323,21 @@ fn row(
         .child(settings)
 }
 
+/// A row of the legend, with nothing in it yet: what its controls show with
+/// the pointer over.
+pub(crate) fn row_view() -> View {
+    view()
+        .h(px(ROW))
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(PAD))
+        .text_size(px(11.0))
+        .group()
+        .hover(|s| s.bg(theme::SURFACE.opacity(0.85)))
+}
+
 /// The run `run` of the values a row says (`said`), in its color.
 fn value(said: Memo<Said>, run: usize) -> Text {
     let of = move || said.with(|said| said.0.get(run).cloned());
@@ -345,7 +353,7 @@ fn value(said: Memo<Said>, run: usize) -> Text {
 
 /// A control of a row: the icon `markup` gives, named `name`, which shows
 /// while the pointer is over its row.
-fn control(
+pub(crate) fn control(
     markup: impl Fn() -> &'static str + 'static,
     name: impl Fn() -> String + Clone + 'static,
 ) -> View {

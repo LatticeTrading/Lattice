@@ -56,6 +56,7 @@ pub(crate) fn paint(scale: &Scale<'_>, items: &[Item], ink: &Ink) -> Painter {
             ink,
             width,
             height,
+            figures: scale.figures(),
             weight: match item.emphasis {
                 Emphasis::Plain => 1.0,
                 Emphasis::Hovered | Emphasis::Picked => 2.0,

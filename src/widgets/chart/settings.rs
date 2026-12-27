@@ -2,7 +2,8 @@
 //! names: `market` (the market charted), `timeframe` (`tick`, `10s`, `1m`,
 //! `45m`, `1M`: [`Timeframe`]), `showGrid`, `showOhlcOnHover` and
 //! `linkColor` (the link color whose picks the chart takes, `""` for none);
-//! and under Lattice's own:
+//! and under Lattice's own: `secondMarket` and `secondAs` (a market beside
+//! the one charted, and what the chart makes of the two: [`SecondAs`]),
 //! `drawings` (what was drawn on the chart, on whatever market:
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
@@ -24,10 +25,19 @@
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use super::{drawings::Drawing, indicators::Indicator, style::Style};
+use super::{
+    drawings::{Drawing, market_key},
+    indicators::Indicator,
+    style::Style,
+};
 use crate::{
-    data::ferris::{MarketSelection, Timeframe},
+    data::ferris::{MarketSelection, Timeframe, Unit},
+    exchanges,
     link::{LinkColor, WidgetLink},
+    widgets::common::{
+        choice::{self, Choice, Offer},
+        plot::Figures,
+    },
 };
 
 /// What a chart's points are: every trade (a tick line), or candles of any
@@ -92,6 +102,159 @@ impl Serialize for Interval {
     }
 }
 
+/// What a chart makes of its second market.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SecondAs {
+    /// A line over the first one's bars ([`super::compare`]).
+    #[default]
+    Compare,
+    /// The first one's price over the second's, as candles ([`super::pair`]).
+    Ratio,
+    /// The first one's price less the second's.
+    Spread,
+    /// How far the first one's price is over the second's, in percent of it.
+    Premium,
+}
+
+impl SecondAs {
+    /// What it makes of a price of each market; none where that is no number.
+    pub fn of(self, first: f64, second: f64) -> Option<f64> {
+        let made = match self {
+            Self::Compare => first,
+            Self::Ratio => first / second,
+            Self::Spread => first - second,
+            Self::Premium => 100.0 * (first / second - 1.0),
+        };
+        made.is_finite().then_some(made)
+    }
+
+    /// What the values it makes are.
+    pub fn figures(self) -> Figures {
+        match self {
+            Self::Compare => Figures::Price,
+            Self::Ratio => Figures::Ratio,
+            Self::Spread => Figures::Spread,
+            Self::Premium => Figures::Percent,
+        }
+    }
+
+    /// What the chart's header says between the two markets.
+    fn between(self) -> &'static str {
+        match self {
+            Self::Compare => "",
+            Self::Ratio => "\u{f7}",
+            Self::Spread => "\u{2212}",
+            Self::Premium => "premium to",
+        }
+    }
+}
+
+/// What a chart's bars are of: a market, or two made into one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Charted {
+    pub first: MarketSelection,
+    /// The other market, and what is made of the two.
+    pub second: Option<(MarketSelection, SecondAs)>,
+}
+
+impl Charted {
+    /// What tells its drawings from another series': the market's key, and for
+    /// two both and what is made of them.
+    pub fn key(&self) -> String {
+        let first = market_key(&self.first);
+        match &self.second {
+            Some((second, how)) => format!("{first}|{}|{}", how.id(), market_key(second)),
+            None => first,
+        }
+    }
+
+    /// What the chart's header says it is: the pair and its exchange, or both
+    /// (`ETH/USDT ÷ BTC/USDT  ·  Bybit`), saying once what they share.
+    pub fn title(&self) -> String {
+        let (name, at) = self.named();
+        at.map_or_else(|| name.clone(), |at| format!("{name}{AT}{at}"))
+    }
+
+    /// [`Self::title`] in `most` characters: without the exchange it is all
+    /// on, then cut.
+    pub fn title_within(&self, most: usize) -> String {
+        let fits = |title: &String| title.chars().count() <= most;
+        let shorter = [self.title(), self.name()].into_iter().find(fits);
+        shorter.unwrap_or_else(|| {
+            let kept: String = self.name().chars().take(most.saturating_sub(1)).collect();
+            match most {
+                0 => kept,
+                _ => format!("{kept}\u{2026}"),
+            }
+        })
+    }
+
+    /// What it is called, without the exchange it is all on.
+    pub fn name(&self) -> String {
+        self.named().0
+    }
+
+    /// What it is called, and the exchange it is all on, where it is on one:
+    /// two are in the name, for the two markets differ in them.
+    fn named(&self) -> (String, Option<String>) {
+        let name = |market: &MarketSelection| exchanges::display_name(&market.exchange).to_owned();
+        let (first, at) = (&self.first, name(&self.first));
+        let Some((second, how)) = &self.second else {
+            return (first.symbol.clone(), Some(at));
+        };
+        let (other, sign) = (name(second), how.between());
+        let one_pair = first.symbol == second.symbol;
+        match (first.exchange == second.exchange, one_pair) {
+            (true, true) => {
+                let (kind, other) = (first.kind.label(), second.kind.label());
+                (format!("{} {kind} {sign} {other}", first.symbol), Some(at))
+            }
+            (true, false) => (
+                format!("{} {sign} {}", first.symbol, second.symbol),
+                Some(at),
+            ),
+            (false, true) => (format!("{}{AT}{at} {sign} {other}", first.symbol), None),
+            (false, false) => (
+                format!("{} {at} {sign} {} {other}", first.symbol, second.symbol),
+                None,
+            ),
+        }
+    }
+}
+
+/// What is between a name and its exchange in the header.
+const AT: &str = "  ·  ";
+
+impl Choice for SecondAs {
+    const ALL: &'static [Self] = &[Self::Compare, Self::Ratio, Self::Spread, Self::Premium];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Compare => "compare",
+            Self::Ratio => "ratio",
+            Self::Spread => "spread",
+            Self::Premium => "premium",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compare => "Compare",
+            Self::Ratio => "Ratio",
+            Self::Spread => "Spread",
+            Self::Premium => "Premium %",
+        }
+    }
+}
+
+/// What the settings panel offers of it.
+pub(super) const SECOND_AS: Offer<ChartSettings, SecondAs> = Offer {
+    name: "Shown As",
+    choices: SecondAs::ALL,
+    read: ChartSettings::second_as,
+    write: ChartSettings::with_second_as,
+};
+
 /// One chart's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct ChartSettings {
@@ -99,6 +262,16 @@ pub(crate) struct ChartSettings {
     /// selection is several times the size of other widgets' settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     market: Option<Box<MarketSelection>>,
+    /// The market beside it, if any, and what the chart makes of it; `None`
+    /// compares it.
+    #[serde(rename = "secondMarket", skip_serializing_if = "Option::is_none")]
+    second: Option<Box<MarketSelection>>,
+    #[serde(
+        rename = "secondAs",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    second_as: Option<SecondAs>,
     /// `None` is the default interval.
     #[serde(skip_serializing_if = "Option::is_none")]
     timeframe: Option<Interval>,
@@ -136,12 +309,19 @@ pub(crate) struct ChartSettings {
 
 impl From<Value> for ChartSettings {
     fn from(value: Value) -> Self {
+        let second_as = choice::read(&value, "secondAs", SecondAs::default());
         let Value::Object(members) = value else {
             return Self::default();
         };
         let shown = |name: &str| members.get(name).and_then(Value::as_bool).unwrap_or(true);
         Self::default()
             .with_market(members.get("market").and_then(MarketSelection::from_value))
+            .with_second_market(
+                members
+                    .get("secondMarket")
+                    .and_then(MarketSelection::from_value),
+            )
+            .with_second_as(second_as)
             .with_interval(
                 members
                     .get("timeframe")
@@ -183,6 +363,58 @@ impl ChartSettings {
     /// Whether a market was picked (the default one is charted otherwise).
     pub fn has_market(&self) -> bool {
         self.market.is_some()
+    }
+
+    /// The market beside it, if any.
+    pub fn second_market(&self) -> Option<MarketSelection> {
+        self.second.as_deref().cloned()
+    }
+
+    /// These settings with `market` beside the one charted (`None`: none).
+    pub fn with_second_market(mut self, market: Option<MarketSelection>) -> Self {
+        self.second = market.map(Box::new);
+        self
+    }
+
+    /// What the chart makes of the market beside it.
+    pub fn second_as(&self) -> SecondAs {
+        self.second_as.unwrap_or_default()
+    }
+
+    pub fn with_second_as(mut self, second_as: SecondAs) -> Self {
+        self.second_as = choice::kept(second_as, SecondAs::default());
+        self
+    }
+
+    /// The market compared to the one charted, if any.
+    pub fn compared(&self) -> Option<MarketSelection> {
+        match self.second_as() {
+            SecondAs::Compare => self.second_market(),
+            SecondAs::Ratio | SecondAs::Spread | SecondAs::Premium => None,
+        }
+    }
+
+    /// What its bars are of.
+    pub fn charted(&self) -> Charted {
+        let how = self.second_as();
+        Charted {
+            first: self.market(),
+            second: self
+                .second_market()
+                .filter(|_| how != SecondAs::Compare)
+                .map(|market| (market, how)),
+        }
+    }
+
+    /// Whether its newest bar may be made of trades: a tick chart is its
+    /// trades already, and a pair's ticks and seconds are live prices.
+    pub fn takes_fast(&self) -> bool {
+        match self.interval() {
+            Interval::Tick => false,
+            Interval::Candles(timeframe) => {
+                timeframe.unit() != Unit::Second || self.charted().second.is_none()
+            }
+        }
     }
 
     pub fn interval(&self) -> Interval {

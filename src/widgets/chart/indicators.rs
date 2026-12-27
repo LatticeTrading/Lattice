@@ -129,8 +129,8 @@ pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
     input::Input,
     layer::layer,
-    legend::{legend, legend_height, pane_legends},
-    menu::{BADGE_WIDTH, badge},
+    legend::{ROW, control, legend, legend_height, pane_legends, row_view},
+    menu::{badge, badge_width},
     panel::Opened,
     pick::{Pick, Picker},
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
@@ -813,13 +813,15 @@ impl Indicator {
     }
 
     /// What its row says of its values at `bar`, one of the bars `bars` of
-    /// `bucket`: its lines' there and its columns' of the bucket.
+    /// `bucket`: its lines' there and its columns' of the bucket, each as
+    /// `text` writes it.
     fn values(
         &self,
         output: &Output,
         bar: usize,
         bars: Range<usize>,
         bucket: Option<&Candle>,
+        text: fn(f64) -> String,
     ) -> Said {
         let text = |value: f64| match (self.kind, &output.moves) {
             (Kind::Ratio, _) => ratio::said(value),
@@ -827,7 +829,7 @@ impl Indicator {
                 let moved = bars.clone().filter_map(|bar| moves.at(bar));
                 interest::said(value, moved.reduce(|sum, more| sum + more))
             }
-            _ => self.text()(value),
+            _ => text(value),
         };
         let own = |steps| {
             if self.kind.colored() {
@@ -1083,12 +1085,21 @@ fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices
     Some(Prices::fitting(low, high))
 }
 
+/// How `indicator`'s values are written on `scene`'s plot: those that are
+/// prices as its own are.
+fn written(indicator: &Indicator, scene: &Scene) -> fn(f64) -> String {
+    match scene.figures {
+        Some(figures) if indicator.kind().priced() => figures.text(),
+        _ => indicator.text(),
+    }
+}
+
 /// `indicator`'s scale of its own on `scene`'s plot, as a pane shows it.
 fn scale(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Scale> {
     Some(Scale {
         values: range(indicator, output, scene)?,
         marks: indicator.kind().guides(),
-        text: indicator.text(),
+        text: written(indicator, scene),
     })
 }
 
@@ -1141,7 +1152,7 @@ fn grounds<'a>(
                 scale: Some(Scale {
                     values: scene.prices,
                     marks: &[],
-                    text: price_text,
+                    text: written(indicator, scene),
                 }),
             }),
             Placement::Over => {
@@ -1220,7 +1231,8 @@ pub(crate) fn said(
     let newest = scene.last.and(computed.bars().checked_sub(1));
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
     let bars = bars_in(scene, bar / scene.bucket);
-    Some(indicator.values(output, bar, bars, scene.bucket_holding(bar)))
+    let text = written(indicator, scene);
+    Some(indicator.values(output, bar, bars, scene.bucket_holding(bar), text))
 }
 
 /// The color `steps` after `color` in the order new indicators take them

@@ -342,7 +342,7 @@ pub(crate) fn block<S: PeriodSettings>(
         // A point is one value, which the crosshair's tag on the axis
         // names.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         times: computed(move || times(period.get())),

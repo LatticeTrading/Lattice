@@ -20,7 +20,7 @@ use crate::{
 /// A badge's height, how far right of the header's end the first one is,
 /// and how far apart they are.
 const HEIGHT: f32 = 16.0;
-const GAP: f32 = 8.0;
+pub(super) const GAP: f32 = 8.0;
 const SPACE: f32 = 4.0;
 /// A badge's text size, a character's width at it (the app's font is 0.6
 /// of its size wide everywhere) and the room either side of what it says.
@@ -52,9 +52,9 @@ pub(super) fn lefts<const N: usize>(
         let beside = (title.with(|title| plot::header_end(title)) + GAP).ceil();
         let (width, _) = size.get();
         let widths = widths();
-        let shown = widths.iter().filter(|&&badge| badge > 0.0).count();
-        let all = widths.iter().sum::<f32>() + SPACE * shown.saturating_sub(1) as f32;
-        let mut left = beside.min(area_left + width - all).max(area_left);
+        let mut left = beside
+            .min(area_left + width - together(&widths))
+            .max(area_left);
         widths.map(|badge| {
             let at = left;
             if badge > 0.0 {
@@ -63,6 +63,20 @@ pub(super) fn lefts<const N: usize>(
             at
         })
     })
+}
+
+/// How wide badges as wide as `widths` are together, with what is between
+/// them: those 0 wide are hidden.
+fn together(widths: &[f32]) -> f32 {
+    let shown = widths.iter().filter(|&&badge| badge > 0.0).count();
+    widths.iter().sum::<f32>() + SPACE * shown.saturating_sub(1) as f32
+}
+
+/// Whether a header saying `name` has no room beside badges as wide as
+/// `widths` on a plot `width` points wide.
+pub(super) fn crowd(name: &str, widths: &[f32], width: f32) -> bool {
+    let (area_left, _) = plot::AREA_ORIGIN;
+    area_left + width - together(widths) < plot::header_end(name) + GAP
 }
 
 /// A badge `width` points wide, `left` points from the plot's view's left

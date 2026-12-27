@@ -4,7 +4,7 @@
 //! its right end.
 
 use super::shape::{Brush, Shape, Spot};
-use crate::{format::price_text, widgets::common::width_of};
+use crate::widgets::common::width_of;
 
 /// The price's text size, and how far it is written above the line (under
 /// it at the plot's top, where it would not show) and in from its right
@@ -32,7 +32,7 @@ impl Shape for Horizontal {
         if !(0.0..=brush.height).contains(&y) {
             return;
         }
-        let price = price_text(at.anchor.price());
+        let price = brush.figures.text()(at.anchor.price());
         let x = (brush.width - width_of(&price, TEXT) - NAME_IN).max(0.0);
         let above = y - NAME_ABOVE;
         let middle = if above < TEXT / 2.0 {

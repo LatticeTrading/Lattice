@@ -70,7 +70,7 @@ fn plot(
         // A point is one value, which the crosshair's tag on the axis
         // names.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // Samples are hours or days apart: a time of day alone says
