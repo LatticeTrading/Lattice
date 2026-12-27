@@ -57,6 +57,11 @@
 //!   protocol's TVL now, by chain and over time, each a shared query
 //!   ([`Ferris::defillama_protocols_query`],
 //!   [`Ferris::defillama_protocol_query`]).
+//! - Series ([`series`]): published figures over time from many sources in
+//!   one catalog (protocols' revenue, stablecoins, yields): what there is,
+//!   one series' past, and the newest values of several
+//!   ([`Ferris::series_catalog_query`], [`Ferris::series_query`],
+//!   [`Ferris::series_latest_query`]).
 //! - Ethos Network ([`ethos`]): reputation markets and people's
 //!   credibility scores, which Ferris proxies and caches: every market,
 //!   one market's price over time, one person and their score's history,
@@ -107,6 +112,7 @@ mod protocol;
 pub mod recorder;
 mod reply;
 pub mod sectors;
+pub mod series;
 pub mod trades;
 pub mod universe;
 pub mod us_close;
