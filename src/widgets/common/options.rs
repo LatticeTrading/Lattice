@@ -28,7 +28,7 @@ use crate::{
         },
         net::Watch,
     },
-    theme, ui,
+    format, theme, ui,
 };
 
 const DEFAULT_COIN: &str = "BTC";
@@ -144,6 +144,18 @@ impl OptionsFeed {
         pick: Memo<OptionsPick>,
         contracts: bool,
     ) -> Self {
+        Self::follow_for(scope, ferris, pick, computed(move || Some(contracts)))
+    }
+
+    /// [`Self::follow`] for a widget that needs the contracts at times
+    /// (`Some(true)`), the expiries alone at others, and at others no chain:
+    /// what is listed is followed all the while.
+    pub fn follow_for(
+        scope: SessionScope,
+        ferris: Ferris,
+        pick: Memo<OptionsPick>,
+        needs: Memo<Option<bool>>,
+    ) -> Self {
         let listed: Signal<State<OptionsList>> = {
             let ferris = ferris.clone();
             let always = computed(|| true);
@@ -166,11 +178,11 @@ impl OptionsFeed {
             })
         });
         let named = computed(move || match listing.get() {
-            Listing::On(venue, underlying) => Some((venue, underlying.id)),
+            Listing::On(venue, underlying) => Some((venue, underlying.id, needs.get()?)),
             _ => None,
         });
-        let state = request::follow_some(scope, named, move |(venue, underlying)| {
-            let query = ferris.options_chain_query(*venue, underlying, contracts);
+        let state = request::follow_some(scope, named, move |(venue, underlying, contracts)| {
+            let query = ferris.options_chain_query(*venue, underlying, *contracts);
             ferris.queries().watch(query)
         });
         let chain = computed(move || request::data_of(state.get()).map(Shared));
@@ -214,6 +226,28 @@ impl OptionsFeed {
             }
             _ => None,
         })
+    }
+}
+
+/// The day an expiry is, as traders write it: `29 Jan 27`. A UTC day,
+/// whatever clock is set.
+pub(crate) fn expiry_day(expiry_ms: f64) -> String {
+    #[expect(clippy::cast_possible_truncation)]
+    let day = (expiry_ms / 86_400_000.0).floor() as i64;
+    let (year, month, day) = format::civil_date(day);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[(month - 1).clamp(0, 11) as usize];
+    format!("{day} {month} {:02}", year.rem_euclid(100))
+}
+
+/// The days left to an expiry: whole ones, to a tenth in the last ten.
+pub(crate) fn days_left(days: f64) -> String {
+    if days < 10.0 {
+        format!("{days:.1}")
+    } else {
+        format!("{days:.0}")
     }
 }
 
@@ -372,6 +406,15 @@ mod tests {
         assert_eq!(pick(json!({ "venue": "okx", "underlying": 3 })), start);
         let saved = json!({ "venue": "bybit", "underlying": "ETH" });
         assert_eq!(serde_json::to_value(pick(saved.clone())).unwrap(), saved);
+    }
+
+    #[test]
+    fn an_expiry_is_its_utc_day() {
+        assert_eq!(expiry_day(1_801_209_600_000.0), "29 Jan 27");
+        assert_eq!(
+            (days_left(33.16), days_left(2.25)),
+            ("33".into(), "2.2".into())
+        );
     }
 
     #[test]
