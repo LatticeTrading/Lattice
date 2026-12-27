@@ -7,7 +7,8 @@
 //!   the current ones (`DO`, `WO`, `MO`), each a line from where the current
 //!   period began. They come from the market's daily candles, which are
 //!   leased while the setting is on ([`KeyLevels`]), so a one-minute chart
-//!   has the month's too. A period's show on bars shorter than it. The
+//!   has the month's too. Those of two markets made into one are made of both
+//!   ([`super::pair`]). A period's show on bars shorter than it. The
 //!   current periods are the ones the chart's newest bar is in. A period
 //!   the daily candles hold only in part, or not at all, has no level: its
 //!   high would be another one's.
@@ -28,11 +29,11 @@ use super::{
     ChartSettings,
     indicators::{DAY, Period},
     marks::{self, Level, Placed},
-    session::ChartSession,
+    session::{ChartSession, Source},
     sessions,
     settings::Interval,
 };
-use crate::data::ferris::{Candle, CandleFeed, Ferris, Timeframe};
+use crate::data::ferris::{Candle, Ferris, Timeframe};
 
 /// The nearest two sessions' lines are to each other, in points.
 const APART: f64 = 40.0;
@@ -94,7 +95,7 @@ pub(super) struct KeyLevels {
     pub levels: Signal<Vec<Level>>,
     /// There are no daily candles to be had.
     pub missing: Signal<bool>,
-    days: Rc<RefCell<Option<CandleFeed>>>,
+    days: Rc<RefCell<Option<Source>>>,
     settings: Signal<ChartSettings>,
     /// The candles changed since the levels were worked out, and what else
     /// those were worked out for: the day, and the bars' length.
@@ -106,25 +107,27 @@ impl KeyLevels {
     /// Those of the chart with `settings`, whose plot `mark` marks: called
     /// when a daily candle changes.
     pub fn new(ferris: Ferris, settings: Signal<ChartSettings>, mark: Rc<dyn Fn()>) -> Rc<Self> {
-        let days: Rc<RefCell<Option<CandleFeed>>> = Rc::default();
+        let days: Rc<RefCell<Option<Source>>> = Rc::default();
         let stale = Rc::new(Cell::new(true));
-        let market = computed(move || {
-            settings.with(|settings| settings.key_levels().then(|| settings.market()))
+        let charted = computed(move || {
+            settings.with(|settings| settings.key_levels().then(|| settings.charted()))
         });
         {
             let (days, stale) = (days.clone(), stale.clone());
             effect(move || {
-                let market = market.get();
-                let changed = {
+                let charted = charted.get();
+                let changed: Rc<dyn Fn()> = {
                     let (stale, mark) = (stale.clone(), mark.clone());
-                    move || {
+                    Rc::new(move || {
                         stale.set(true);
                         mark();
-                    }
+                    })
                 };
                 untracked(|| {
-                    let next = market
-                        .map(|market| ferris.candles(&market, Timeframe::D1, changed.clone()));
+                    let day = Interval::Candles(Timeframe::D1);
+                    let next = charted.map(|charted| {
+                        Source::open(&ferris, &charted, day, false, changed.clone())
+                    });
                     let previous = days.replace(next);
                     drop(previous);
                     changed();
@@ -160,10 +163,9 @@ impl KeyLevels {
             let ready = !days.loading() && !days.of_last_run();
             let levels = day
                 .filter(|_| ready)
-                .map(|day| days.with_candles(|days| levels(days, day, step)));
+                .map(|day| days.with_bars(|days| levels(days, day, step)));
             self.levels.try_set(levels.unwrap_or_default());
-            self.missing
-                .try_set(days.failed() || days.history_denied() || days.history_failed());
+            self.missing.try_set(days.lacks_history());
         }
     }
 }

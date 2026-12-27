@@ -1222,7 +1222,13 @@ fn funding_holds_until_the_next_and_is_averaged_over_long_bars() {
     let line = &over(&funding, &flat(3, DAY), DAY, &outside).lines[0];
     assert_eq!(said_at(line, 3), ["15", "30", "40"]);
     // Its row says that it is a year's.
-    let row = funding.values(&over(&funding, &flat(3, DAY), DAY, &outside), 0, 0..1, None);
+    let row = funding.values(
+        &over(&funding, &flat(3, DAY), DAY, &outside),
+        0,
+        0..1,
+        None,
+        funding.text(),
+    );
     assert_eq!(row.text(), "1Y 15.00%");
 }
 
@@ -1250,12 +1256,21 @@ fn open_interest_has_a_level_and_a_change_in_either_unit() {
     );
     // How far it moved over the bar, and over a bucket of two.
     assert_eq!(
-        level.values(&output, 1, 1..2, None).text(),
+        level.values(&output, 1, 1..2, None, level.text()).text(),
         "110.00  +10.00%"
     );
-    assert_eq!(level.values(&output, 2, 1..3, None).text(), "99.00  -1.00%");
-    assert_eq!(level.values(&output, 0, 0..1, None).text(), "100.00  --");
-    assert_eq!(level.values(&output, 4, 4..5, None).text(), "--");
+    assert_eq!(
+        level.values(&output, 2, 1..3, None, level.text()).text(),
+        "99.00  -1.00%"
+    );
+    assert_eq!(
+        level.values(&output, 0, 0..1, None, level.text()).text(),
+        "100.00  --"
+    );
+    assert_eq!(
+        level.values(&output, 4, 4..5, None, level.text()).text(),
+        "--"
+    );
 
     // Its change is columns about nothing, in their side's color; none
     // where one of the two is not known, and nothing where nothing came.
@@ -1338,7 +1353,7 @@ fn liquidations_add_up_in_their_bars_shorts_up_and_longs_down() {
     let bars = flat(3, two);
     let output = over(&kind, &bars, two, &outside);
     assert_eq!(
-        kind.values(&output, 0, 0..1, None).text(),
+        kind.values(&output, 0, 0..1, None, kind.text()).text(),
         "Shorts 1.00  Longs 7.00"
     );
 
@@ -1399,7 +1414,10 @@ fn a_ratio_and_a_premium_are_written_as_traders_read_them() {
     let points = [(0.0, [61.7, NO, NO, NO])];
     let outside = beside_bars(past(Metric::LongShortTopAccounts, hour, &points));
     let output = over(&ratio, &bars, HOUR, &outside);
-    assert_eq!(ratio.values(&output, 0, 0..1, None).text(), "61.7%  1.61");
+    assert_eq!(
+        ratio.values(&output, 0, 0..1, None, ratio.text()).text(),
+        "61.7%  1.61"
+    );
     assert_eq!(ratio.levels(), [50.0]);
 
     let premium = made(Kind::Premium, &[]);
@@ -1408,7 +1426,12 @@ fn a_ratio_and_a_premium_are_written_as_traders_read_them() {
     history.start = Some(0.0);
     history.stale = true;
     let output = over(&premium, &bars, HOUR, &beside_bars((metric, history)));
-    assert_eq!(premium.values(&output, 0, 0..1, None).text(), "+5.50 bps");
+    assert_eq!(
+        premium
+            .values(&output, 0, 0..1, None, premium.text())
+            .text(),
+        "+5.50 bps"
+    );
     let said = "impact price, hourly · not up to date".to_owned();
     let from = Some(0.0);
     assert_eq!(output.note, Some(Note::Past { said, from }));

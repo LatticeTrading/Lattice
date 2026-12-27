@@ -25,6 +25,8 @@
 //! - [`series`]: the series of one value over time a widget plots
 //!   ([`bars_of`]), the stretch of a history it plots ([`Range`]) and how
 //!   its line is drawn about a baseline ([`Style`]);
+//! - [`line`]: a line a widget draws over a plot beside the plot's own
+//!   ([`polyline`], [`stroke`]), and the room it needs ([`extent`]);
 //! - [`session`]: a widget's plot of a series as its session keeps it
 //!   ([`SeriesPlot`]), which draws what the widget states of the series
 //!   ([`Series`]) each time that changes, for the widgets that plot one
@@ -53,6 +55,7 @@
 //! as it was before there were panes.
 
 mod block;
+mod line;
 mod panes;
 mod roll;
 mod scene;
@@ -73,20 +76,24 @@ use std::{
 
 use nsh_core::prelude::*;
 
+/// Where a line goes, which the tests of a widget that draws one read.
+#[cfg(test)]
+pub(crate) use self::line::polyline;
 /// The grid's rows, which a widget's tests read the lines it writes on.
 #[cfg(test)]
 pub(crate) use self::view::GRID_ROWS;
 pub(crate) use self::{
     block::{LINE, figure, plot_block},
+    line::{extent, stroke, value_in},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     roll::Stretch,
-    scene::{Laid, Mode, Scene},
+    scene::{Figures, Laid, Mode, Scene},
     series::{Range, Style, bars_of, moved},
     session::{Room, Series, SeriesPlot},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
-        header_end, on_bars, paned_view, plot_view,
+        header_end, header_room, on_bars, paned_view, plot_view,
     },
     viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };
@@ -203,6 +210,13 @@ impl Plot {
     /// at, and their scene in `mode`. [`Self::show`] shows them.
     pub fn frame(&self, bars: &[Candle], added: u64, mode: Mode) -> (Viewport, Scene) {
         self.frame_with(bars, None, added, mode, |_, _, _| None)
+    }
+
+    /// The bars [`Self::frame_with`] merges into each bucket in `mode` as the
+    /// plot looks now.
+    pub fn bucket(&self, mode: Mode) -> usize {
+        let (width, _) = self.size.get_untracked();
+        Scene::bucket_of(&self.viewport.get_untracked(), mode, width)
     }
 
     /// [`Self::frame`] for a widget that draws more than the bars over

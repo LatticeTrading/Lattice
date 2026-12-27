@@ -36,7 +36,7 @@ use nsh_core::{prelude::*, shader::UniformValue};
 use super::{
     Plot,
     panes::{MARKS, Pane},
-    scene::{Mode, Scene},
+    scene::{Figures, Mode, Scene},
     shader::{self, Palette},
     viewport::{Prices, Viewport},
 };
@@ -104,7 +104,7 @@ pub(crate) struct PlotLook {
     /// What the plot says about its data, nothing while all is well: in
     /// its middle while it has no bar ("Waiting for market data..." when
     /// there is nothing to say), above its bars otherwise.
-    pub status: Memo<&'static str>,
+    pub status: Memo<SharedString>,
     /// What hears the pointer over the plot before the plot does, for a
     /// widget with tools of its own there.
     pub pointer: Option<Rc<dyn Pointer>>,
@@ -116,7 +116,9 @@ pub(crate) struct PlotLook {
     pub times: Memo<Times>,
     /// How a value on its price axis is written, there and beside the
     /// crosshair: a price ([`crate::format::price_text`]) for a market's
-    /// series, something shorter for one whose values run to billions.
+    /// series, something shorter for one whose values run to billions. A
+    /// scene that says what its values are ([`Scene::with_figures`]) is
+    /// written so instead.
     pub values: fn(f64) -> String,
 }
 
@@ -386,6 +388,13 @@ pub(crate) fn header_end(text: &str) -> f32 {
     HEADER_ORIGIN.0 + text.chars().count() as f32 * HEADER_SIZE * ADVANCE
 }
 
+/// The most characters a [`header`] ends before `end` with, in points from the
+/// plot's view's left edge.
+pub(crate) fn header_room(end: f32) -> usize {
+    // A hair more, for what the sum of the widths rounds off.
+    ((end - HEADER_ORIGIN.0) / (HEADER_SIZE * ADVANCE) + 0.01).max(0.0) as usize
+}
+
 /// How far along `length` points, `pixels` device pixels each, line `at` of
 /// a grid of `cells` cells is and how thick: on one whole pixel, the last
 /// one's kept inside.
@@ -514,6 +523,11 @@ fn time_text(mode: Mode, times: Times, time: f64, prefs: ClockPrefs) -> String {
     }
 }
 
+/// How the values of `scene` are written: as it says, else by `values`.
+fn written(scene: &Scene, values: fn(f64) -> String) -> fn(f64) -> String {
+    scene.figures.map_or(values, Figures::text)
+}
+
 /// The price axis: a price beside each grid row, right of the plot.
 fn price_labels(
     scene: Signal<Shared<Scene>>,
@@ -525,7 +539,7 @@ fn price_labels(
         text(move || {
             scene.with(|scene| match scene.0.bars {
                 0 => String::new(),
-                _ => values(scene.0.prices.price_at(f64::from(down))),
+                _ => written(&scene.0, values)(scene.0.prices.price_at(f64::from(down))),
             })
         })
         .absolute()
@@ -633,9 +647,13 @@ fn last_price(
         scene.with(|scene| {
             let last = scene.0.last?;
             let down = scene.0.prices.fraction(last.close);
-            (0.0..=1.0)
-                .contains(&down)
-                .then(|| (down as f32, last.rising, values(last.close)))
+            (0.0..=1.0).contains(&down).then(|| {
+                (
+                    down as f32,
+                    last.rising,
+                    written(&scene.0, values)(last.close),
+                )
+            })
         })
     });
     let color = move || match last.with(|last| last.as_ref().map(|last| last.1)) {
@@ -673,10 +691,12 @@ fn last_price(
 /// What the plot says about its data: in the middle while it has no bar
 /// ("Waiting for market data..." when `status` has nothing to say), along
 /// its top otherwise.
-fn messages(id: &str, status: Memo<&'static str>, has_bars: Memo<bool>) -> View {
-    let waiting = move || match status.get() {
-        "" => "Waiting for market data...".to_owned(),
-        said => said.to_owned(),
+fn messages(id: &str, status: Memo<SharedString>, has_bars: Memo<bool>) -> View {
+    let waiting = move || {
+        status.with(|said| match said.as_ref() {
+            "" => "Waiting for market data...".to_owned(),
+            said => said.to_owned(),
+        })
     };
     view()
         .absolute()
@@ -693,7 +713,7 @@ fn messages(id: &str, status: Memo<&'static str>, has_bars: Memo<bool>) -> View 
                 .child(text(waiting).text_center().test_id(&format!("{id}-status"))),
         )
         .child(
-            text(move || status.get().to_owned())
+            text(move || status.get().to_string())
                 .absolute()
                 .left(px(LEFT))
                 .right(px(RIGHT))
@@ -736,6 +756,7 @@ impl Cross {
         values: fn(f64) -> String,
     ) -> Option<Self> {
         let (middle, bar) = scene.bucket_near(x)?;
+        let values = written(scene, values);
         let y = y.clamp(0.0, scene.height + scene.below());
         let price = match scene.pane_at(y) {
             Some(pane) if y > scene.height => pane.said(y),

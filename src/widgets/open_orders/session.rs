@@ -1,5 +1,6 @@
 //! The Open Orders' session ([`OpenOrdersSession`]): the accounts whose
-//! orders it lists, each one's open orders, the rows its view shows of them
+//! orders it lists (the wallet's own and those followed), each one's open
+//! orders, the rows its view shows of them
 //! together, and the cancelling of one or of all of them (the widget's
 //! data, described in the parent module).
 //!
@@ -18,30 +19,45 @@ use crate::{
         Portfolio, SessionScope, Trading, Wallet,
         markets::Finder,
         net::TaskSet,
-        portfolio::{Account, Unavailable},
+        portfolio::{Account, MarginAccount, MarketNames, Unavailable},
         trading::{Access, CancelRequest, Following, OpenOrder, OpenOrders, Side},
     },
     format,
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
-        accounts::{Mark, Reports, Standing, follow_all, shown},
+        accounts::{AccountSettings, Mark, Reports, Standing, follow_all, said, shown},
     },
 };
+
+use super::settings::OpenOrdersSettings;
 
 /// One open order's row, as its cells show it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Row {
     /// What tells the row apart: the order's id, after its account when the
-    /// rows are marked with whose they are.
+    /// rows are marked with whose they are. One that can only be read is
+    /// another row than the same order once it can be cancelled.
     pub key: Rc<str>,
-    /// Whose it is, where trading lists several exchanges.
+    /// Whose it is, where trading lists several exchanges or an account is
+    /// followed.
     pub mark: Option<Rc<Mark>>,
+    /// Whether it is the connected wallet's, and whose it is in words:
+    /// [`OWN`], or the address in short.
+    pub own: bool,
+    pub whose: String,
+    /// Whether it can be cancelled here: trading lists it as the connected
+    /// wallet's. Anything else is only read, and nothing here acts on it.
+    pub cancels: bool,
     /// The account it is an order of, on the exchange it rests on.
     pub account: Account,
     /// The exchange's id of the order, which cancels it.
     pub id: String,
+    /// The exchange's name for its market, which cancels it.
     pub instrument: String,
+    /// What people call it, and what there is to say of it.
+    pub market: String,
+    pub note: Option<&'static str>,
     pub side: Side,
     /// What the exchange calls its kind, and that it only reduces.
     pub kind: String,
@@ -50,7 +66,8 @@ pub(super) struct Row {
     /// Whether it waits for a price before it trades: its own price is then
     /// only how far past that it may trade.
     pub waits: bool,
-    /// What is left of it to fill; `Position` for the exit of a whole one.
+    /// What is left of it to fill; for the exit of a whole position what is
+    /// held in it, `Position` while that is not known.
     pub size: String,
     /// The price it waits for; a dash for one that waits for none.
     pub trigger: String,
@@ -62,20 +79,40 @@ pub(super) struct Row {
     pub line: String,
 }
 
+/// What [`Row::whose`] calls the connected wallet's own.
+const OWN: &str = "Yours";
+
 impl Row {
-    fn of(order: &OpenOrder, account: &Account, mark: Option<Rc<Mark>>) -> Self {
+    fn of(order: &OpenOrder, part: &Part) -> Self {
+        let key = Mark::key(part.mark.as_ref(), &order.id);
+        let named_so = part.names.and_then(|names| names.0.get(&order.instrument));
+        let market = named_so.unwrap_or(&order.instrument);
         Self {
-            key: Mark::key(mark.as_ref(), &order.id),
-            mark,
-            account: account.clone(),
+            key: if part.cancels {
+                key
+            } else {
+                format!("{key}\nread").into()
+            },
+            mark: part.mark.clone(),
+            own: part.own,
+            whose: if part.own {
+                OWN.to_owned()
+            } else {
+                part.account.short_address()
+            },
+            cancels: part.cancels,
+            account: part.account.clone(),
             id: order.id.clone(),
             instrument: order.instrument.clone(),
+            market: market.clone(),
+            note: None,
             side: order.side,
             kind: kind_of(order),
             price: shown(order.price, format::price_text),
             waits: order.trigger_price.is_some(),
             size: if order.whole_position {
-                "Position".to_owned()
+                whole_size(order, &part.held)
+                    .map_or_else(|| "Position".to_owned(), format::quantity)
             } else {
                 shown(order.size, format::quantity)
             },
@@ -85,7 +122,7 @@ impl Row {
                 shown(order.exits.take_profit, format::price_text),
                 shown(order.exits.stop_loss, format::price_text)
             ),
-            line: named(order),
+            line: named(order, market),
         }
     }
 
@@ -96,6 +133,17 @@ impl Row {
             id: self.id.clone(),
         }
     }
+}
+
+/// How much is held in the position `order` is an exit of the whole of,
+/// among the positions `held` says: the one of its instrument that it makes
+/// smaller.
+fn whole_size(order: &OpenOrder, held: &[Rc<MarginAccount>]) -> Option<f64> {
+    let mut positions = held.iter().flat_map(|margin| &margin.positions);
+    let closed = positions.find(|position| {
+        position.instrument == order.instrument && Side::closing(position.direction) == order.side
+    });
+    closed.map(|position| position.size)
 }
 
 /// What an order's kind reads: what its exchange calls it, and that it
@@ -112,13 +160,14 @@ fn kind_of(order: &OpenOrder) -> String {
 /// `Sell 4.5 BTC at 29792.0`: an open order in words, as the Trade Panel
 /// says one. An order that waits is known by the price it waits for (what
 /// it may trade at past it is only a bound), and the exit of a whole
-/// position has no size of its own (`Sell BTC position at 58000.0`).
-pub(super) fn named(order: &OpenOrder) -> String {
+/// position has no size of its own (`Sell BTC position at 58000.0`). Its
+/// market is called `market`.
+pub(super) fn named(order: &OpenOrder, market: &str) -> String {
     let amount = if order.whole_position {
-        format!("{} position", order.instrument)
+        format!("{market} position")
     } else {
         let size = order.size.map_or("?".to_owned(), format::quantity);
-        format!("{size} {}", order.instrument)
+        format!("{size} {market}")
     };
     let price = order.trigger_price.or(order.price);
     format!(
@@ -130,21 +179,46 @@ pub(super) fn named(order: &OpenOrder) -> String {
 
 /// One account's open orders, as [`rows_of`] takes them.
 pub(super) struct Part<'a> {
-    /// Whose they are, where trading lists several exchanges.
+    /// Whose they are, where trading lists several exchanges or an account
+    /// is followed.
     pub mark: Option<Rc<Mark>>,
     pub account: &'a Account,
+    /// Whether it is the connected wallet's.
+    pub own: bool,
+    /// Whether they can be cancelled here ([`Row::cancels`]).
+    pub cancels: bool,
     /// The newest first, as the exchange lists them.
-    pub orders: &'a [OpenOrder],
+    pub orders: Vec<&'a OpenOrder>,
+    /// The account's positions, as far as they are known.
+    pub held: Vec<Rc<MarginAccount>>,
+    /// What its exchange's markets are called that go by a code, once known.
+    pub names: Option<&'a MarketNames>,
 }
 
-/// The rows of `parts`, in the table's order: an account after another, as
-/// trading lists their exchanges, and each one's orders the newest first.
+/// The rows of `parts`, in the table's order: a part after another, and each
+/// one's orders the newest first.
 pub(super) fn rows_of(parts: &[Part]) -> Vec<Row> {
-    let rows = parts.iter().flat_map(|part| {
-        let row = |order| Row::of(order, part.account, part.mark.clone());
-        part.orders.iter().map(row)
-    });
+    let rows = parts
+        .iter()
+        .flat_map(|part| part.orders.iter().map(|order| Row::of(order, part)));
     rows.collect()
+}
+
+/// What the markets of `account`'s exchange are called, among the `names`
+/// that have arrived.
+fn names_on<'a>(
+    names: &'a [(Account, Rc<MarketNames>)],
+    account: &Account,
+) -> Option<&'a MarketNames> {
+    let found = names.iter().find(|(of, _)| of.venue == account.venue);
+    found.map(|(_, names)| &**names)
+}
+
+/// The keys of those of `rows` that `Cancel all` is about, in the table's
+/// order: the ones that can be cancelled, and no other.
+fn keys_to_cancel(rows: &[Row]) -> Vec<Rc<str>> {
+    let own = rows.iter().filter(|row| row.cancels);
+    own.map(|row| row.key.clone()).collect()
 }
 
 /// Where an exchange stands in the bar over the table.
@@ -180,8 +254,9 @@ fn counted(count: usize) -> String {
 }
 
 /// What an exchange called `name` standing as `stand` says in full, in its
-/// cell's tooltip.
-pub(super) fn stand_line(name: &str, stand: &Stand) -> String {
+/// cell's tooltip; `beyond` says that it has builder markets, whose orders
+/// are not counted.
+pub(super) fn stand_line(name: &str, stand: &Stand, beyond: bool) -> String {
     match stand {
         Stand::Off => format!(
             "{name}: trading is off, so its orders are not listed. Press your address in the top \
@@ -190,6 +265,12 @@ pub(super) fn stand_line(name: &str, stand: &Stand) -> String {
         Stand::Checking => format!("{name}: checking whether trading is still enabled."),
         Stand::Approving => format!("{name}: waiting for the approval in your wallet."),
         Stand::Loading => format!("{name}: loading its open orders."),
+        Stand::Listed(count) if beyond => {
+            format!(
+                "{name}: {} open, except on builder markets.",
+                counted(*count)
+            )
+        }
         Stand::Listed(count) => format!("{name}: {} open.", counted(*count)),
     }
 }
@@ -225,6 +306,21 @@ pub(super) fn standing_line(standing: &Standing) -> Option<(Voice, String)> {
             format!("Not every exchange's orders are shown. {missing}"),
         ),
     })
+}
+
+/// What is said of the wallet's orders on others' exchanges standing as
+/// `standing`: only what is wrong, since what trading lists shows meanwhile.
+pub(super) fn builders_line(standing: &Standing) -> Option<(Voice, String)> {
+    let (warns, text) = said(standing, "", "your orders on builder markets")?;
+    warns.then_some((Voice::Waiting, text))
+}
+
+/// What is said of the orders of the accounts followed, standing as
+/// `standing`; `venue` is what the exchange of the first is called.
+pub(super) fn followed_line(standing: &Standing, venue: &str) -> Option<(Voice, String)> {
+    let (warns, text) = said(standing, venue, "open orders")?;
+    let voice = if warns { Voice::Waiting } else { Voice::Plain };
+    Some((voice, text))
 }
 
 /// What cancelling every order came to: `done` of `total` were cancelled,
@@ -282,19 +378,35 @@ pub(crate) struct OpenOrdersSession {
     pub(super) wallet: Wallet,
     /// The exchanges trading lists, each with its name, in trading's order.
     pub(super) venues: Rc<[(&'static str, &'static str)]>,
-    /// The accounts whose orders are listed: the connected wallet's, on
-    /// each exchange it has enabled trading on. None until then, and
+    /// The exchanges that report accounts, which the settings list.
+    pub(super) portfolio: Portfolio,
+    /// Whether the connected wallet's orders are asked for, as the settings
+    /// say.
+    pub(super) wants_wallet: Memo<bool>,
+    /// The accounts whose orders can be cancelled: the connected wallet's,
+    /// on each exchange it has enabled trading on. None until then, and
     /// nothing is asked of an exchange before.
     pub(super) traders: Memo<Vec<Account>>,
-    /// Each one's open orders, and where they stand as one.
+    /// Each one's open orders as trading says them, and where they stand as
+    /// one.
     pub(super) reports: Reports<OpenOrders>,
+    /// Those of them whose exchange has others' exchanges on it, and each
+    /// one's open orders everywhere, of which those there are listed.
+    pub(super) beyond: Memo<Vec<Account>>,
+    pub(super) builders: Reports<OpenOrders>,
+    /// The accounts the settings name that are none of `traders`, and each
+    /// one's open orders. They are only ever read.
+    pub(super) followed: Memo<Vec<Account>>,
+    pub(super) watched: Reports<OpenOrders>,
     /// The rows, in the table's order, updated while the widget is visible.
     pub(super) rows: Signal<Shared<Vec<Row>>>,
     /// The rows whose orders are being cancelled one by one, by key.
     pub(super) cancelling: Signal<Vec<Rc<str>>>,
     /// The rows the user was asked about again before all are cancelled,
-    /// until they are or the rows change.
+    /// until they are or the rows that can be cancelled change.
     pub(super) armed: Signal<Option<Vec<Rc<str>>>>,
+    /// How many rows can be cancelled: what `Cancel all` is about.
+    pub(super) cancellable: Memo<usize>,
     /// Whether every order is being cancelled.
     pub(super) clearing: Signal<bool>,
     /// What the last cancel came to.
@@ -311,16 +423,21 @@ impl OpenOrdersSession {
         trading: Trading,
         wallet: Wallet,
         finder: Finder,
+        settings: Signal<OpenOrdersSettings>,
     ) -> Self {
         let venues: Rc<[(&'static str, &'static str)]> = trading
             .venues()
             .map(|venue| (venue.venue(), venue.name()))
             .collect();
-        // Whose orders: the connected account's, on each exchange it has
-        // enabled trading on.
+        let wants_wallet = computed(move || settings.with(OpenOrdersSettings::wallet));
+        // Whose orders can be cancelled: the connected account's, on each
+        // exchange it has enabled trading on.
         let traders = {
             let (trading, venues) = (trading.clone(), venues.clone());
             computed(move || {
+                if !wants_wallet.get() {
+                    return Vec::new();
+                }
                 let enabled = venues
                     .iter()
                     .filter(|(venue, _)| trading.access(venue) == Access::Ready);
@@ -357,32 +474,157 @@ impl OpenOrdersSession {
             });
         }
 
-        let rows = signal(Shared::new(Vec::new()));
-        // A row says whose it is where there are several exchanges to be on.
-        let several = venues.len() > 1;
-        scope.while_visible(move || {
+        // What each of them has on others' exchanges, where there are any,
+        // which trading does not list.
+        let beyond = {
             let portfolio = portfolio.clone();
-            effect(move || {
-                let arrived = reports.arrived().unwrap_or_default();
-                let parts: Vec<Part> = arrived
-                    .iter()
-                    .map(|(account, orders)| Part {
-                        mark: Mark::when(several, &portfolio, account),
-                        account,
-                        orders: &orders.0,
-                    })
-                    .collect();
-                // The session may be gone by now.
-                rows.try_set(Shared::new(rows_of(&parts)));
-            });
+            computed(move || {
+                traders.with(|traders| {
+                    let there = |account: &&Account| portfolio.has_builder_markets(account);
+                    traders.iter().filter(there).cloned().collect::<Vec<_>>()
+                })
+            })
+        };
+        // The accounts followed, each once: the wallet's own is listed as
+        // that.
+        let followed = computed(move || {
+            let mut accounts = settings.with(|settings| settings.accounts().to_vec());
+            traders.with(|traders| accounts.retain(|account| !traders.contains(account)));
+            accounts
         });
+        let read = |accounts: Memo<Vec<Account>>| {
+            let portfolio = portfolio.clone();
+            follow_all(scope, accounts, move |account| {
+                portfolio.watch_open_orders(account)
+            })
+        };
+        let (builders, watched) = (read(beyond), read(followed));
+
+        // An exit of a whole position says no size: the positions of the
+        // accounts that have one are watched, on others' exchanges apart.
+        let guarded = |of_builders: bool| {
+            let portfolio = portfolio.clone();
+            computed(move || {
+                let mut guarded: Vec<Account> = Vec::new();
+                for reports in [reports, builders, watched] {
+                    for (account, orders) in reports.arrived().unwrap_or_default() {
+                        let guards = |order: &OpenOrder| {
+                            order.whole_position
+                                && portfolio.is_builder_market(&account.venue, &order.instrument)
+                                    == of_builders
+                        };
+                        if !guarded.contains(&account) && orders.0.iter().any(guards) {
+                            guarded.push(account);
+                        }
+                    }
+                }
+                guarded
+            })
+        };
+        let positions = {
+            let portfolio = portfolio.clone();
+            follow_all(scope, guarded(false), move |account| {
+                portfolio.watch_margin(account)
+            })
+        };
+        let builder_positions = {
+            let portfolio = portfolio.clone();
+            follow_all(scope, guarded(true), move |account| {
+                portfolio.watch_builder_margin(account)
+            })
+        };
+
+        // What the markets that go by a code are called, while an order is in
+        // one.
+        let coded = {
+            let portfolio = portfolio.clone();
+            computed(move || {
+                let mut coded: Vec<Account> = Vec::new();
+                for reports in [reports, watched] {
+                    for (account, orders) in reports.arrived().unwrap_or_default() {
+                        let code = |order: &OpenOrder| {
+                            portfolio.is_market_code(&account.venue, &order.instrument)
+                        };
+                        if !coded.contains(&account) && orders.0.iter().any(code) {
+                            coded.push(account);
+                        }
+                    }
+                }
+                coded
+            })
+        };
+        let names = {
+            let portfolio = portfolio.clone();
+            follow_all(scope, coded, move |account| {
+                portfolio.watch_market_names(account)
+            })
+        };
+
+        let rows = signal(Shared::new(Vec::<Row>::new()));
+        let several = venues.len() > 1;
+        {
+            let portfolio = portfolio.clone();
+            scope.while_visible(move || {
+                let portfolio = portfolio.clone();
+                effect(move || {
+                    // A row says whose it is where there are several
+                    // exchanges to be on, or several to be of.
+                    let marked = several || followed.with(|followed| !followed.is_empty());
+                    let held: Vec<(Account, Rc<MarginAccount>)> = [positions, builder_positions]
+                        .into_iter()
+                        .flat_map(|reports| reports.arrived().unwrap_or_default())
+                        .collect();
+                    let arrived =
+                        |reports: Reports<OpenOrders>| reports.arrived().unwrap_or_default();
+                    let (trading, beyond, watched) =
+                        (arrived(reports), arrived(builders), arrived(watched));
+                    let names = names.arrived().unwrap_or_default();
+                    let part = |account, orders, own, cancels| {
+                        let of_it = held.iter().filter(|(of, _)| of == account);
+                        Part {
+                            mark: Mark::when(marked, &portfolio, account),
+                            account,
+                            own,
+                            cancels,
+                            orders,
+                            held: of_it.map(|(_, margin)| margin.clone()).collect(),
+                            names: names_on(&names, account),
+                        }
+                    };
+                    // The wallet's own, an exchange after another, then what
+                    // it has on others', then the accounts followed.
+                    let mut parts: Vec<Part> = Vec::new();
+                    for (account, orders) in &trading {
+                        parts.push(part(account, orders.0.iter().collect(), true, true));
+                    }
+                    for (account, orders) in &beyond {
+                        let there = |order: &&OpenOrder| {
+                            portfolio.is_builder_market(&account.venue, &order.instrument)
+                        };
+                        let orders = orders.0.iter().filter(there).collect();
+                        parts.push(part(account, orders, true, false));
+                    }
+                    for (account, orders) in &watched {
+                        parts.push(part(account, orders.0.iter().collect(), false, false));
+                    }
+                    // The session may be gone by now.
+                    let mut made = rows_of(&parts);
+                    for row in &mut made {
+                        row.note = portfolio.market_note(&row.account.venue, &row.instrument);
+                    }
+                    rows.try_set(Shared::new(made));
+                });
+            });
+        }
+        let cancellable =
+            computed(move || rows.with(|rows| rows.0.iter().filter(|row| row.cancels).count()));
 
         // The orders asked about again are the orders as they stood: one
-        // more, one fewer or another lets the question go.
+        // more, one fewer or another lets the question go. What only shows
+        // is no part of it.
         let armed = signal(None::<Vec<Rc<str>>>);
         effect(move || {
-            let keys: Vec<Rc<str>> =
-                rows.with(|rows| rows.0.iter().map(|row| row.key.clone()).collect());
+            let keys = rows.with(|rows| keys_to_cancel(&rows.0));
             untracked(|| {
                 if armed.with(|armed| armed.as_ref().is_some_and(|armed| *armed != keys)) {
                     armed.set(None);
@@ -401,9 +643,16 @@ impl OpenOrdersSession {
             finder,
             wallet,
             venues,
+            portfolio,
+            wants_wallet,
             traders,
             reports,
+            beyond,
+            builders,
+            followed,
+            watched,
             rows,
+            cancellable,
             cancelling: signal(Vec::new()),
             armed,
             clearing: signal(false),
@@ -424,6 +673,31 @@ impl OpenOrdersSession {
                 listed.map_or(Stand::Loading, |(_, orders)| Stand::Listed(orders.0.len()))
             }
         }
+    }
+
+    /// Whether what shows is all there is: every account's orders have
+    /// arrived or failed, and some have arrived of each kind there is
+    /// (tracked). Never while an account followed has none to show: it may
+    /// have orders nobody is told of.
+    pub(super) fn settled(&self) -> bool {
+        let settled = |accounts: Memo<Vec<Account>>, reports: Reports<OpenOrders>| {
+            accounts.with(Vec::is_empty) || reports.settled()
+        };
+        settled(self.traders, self.reports)
+            && settled(self.beyond, self.builders)
+            && settled(self.followed, self.watched)
+            && !self.watched.lacks_some()
+    }
+
+    /// How many orders of the accounts followed are open; `None` while none
+    /// of their reports has arrived, or one of them has none to show
+    /// (tracked).
+    pub(super) fn followed_count(&self) -> Option<usize> {
+        if self.watched.lacks_some() {
+            return None;
+        }
+        let arrived = self.watched.arrived()?;
+        Some(arrived.iter().map(|(_, orders)| orders.0.len()).sum())
     }
 
     /// The row whose key is `key`, as it is now.
@@ -448,7 +722,7 @@ impl OpenOrdersSession {
         }
         let Some(row) = self
             .row(key)
-            .filter(|row| Self::own(&self.trading, &row.account))
+            .filter(|row| row.cancels && Self::own(&self.trading, &row.account))
         else {
             return;
         };
@@ -476,15 +750,15 @@ impl OpenOrdersSession {
         });
     }
 
-    /// Cancels every order listed, in the table's order, an account's
-    /// together. With `confirm` the first press only asks again (the cell
+    /// Cancels every order listed that can be ([`Row::cancels`]: none that
+    /// is only read), in the table's order, an account's together. With `confirm` the first press only asks again (the cell
     /// then reads how many) and the second cancels them.
     pub(super) fn cancel_all(&self, confirm: bool) {
         if self.clearing.get_untracked() {
             return;
         }
-        let rows = self.rows.get_untracked();
-        let keys: Vec<Rc<str>> = rows.0.iter().map(|row| row.key.clone()).collect();
+        let shown = self.rows.get_untracked();
+        let keys = keys_to_cancel(&shown.0);
         if keys.is_empty() {
             return;
         }
@@ -497,10 +771,10 @@ impl OpenOrdersSession {
         }
         self.armed.set(None);
         self.clearing.set(true);
+        let rows: Vec<Row> = shown.0.iter().filter(|row| row.cancels).cloned().collect();
         let (trading, clearing, said) = (self.trading.clone(), self.clearing, self.said);
         self.tasks.spawn(async move {
             // The rows as they were confirmed, whatever is listed since.
-            let rows = &*rows.0;
             let (mut done, mut failed) = (0, None);
             let mut unanswered = None::<(usize, String)>;
             for of_one in rows.chunk_by(|row, next| row.account == next.account) {

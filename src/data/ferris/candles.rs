@@ -79,7 +79,7 @@ use serde_json::{Value, json};
 
 pub(super) use self::older::History;
 pub use self::{
-    made::CandleFeed,
+    made::{CandleFeed, added_after},
     timeframe::{Timeframe, Unit},
 };
 use self::{

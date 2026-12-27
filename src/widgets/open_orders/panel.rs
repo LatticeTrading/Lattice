@@ -1,8 +1,9 @@
-//! The Open Orders' settings panel, a row per setting as the other
-//! widgets' panels are laid out (its name on the left, its control on the
-//! right). The pane's gear opens it for the active tab; every change is
-//! saved in the tab record at once.
+//! The Open Orders' settings panel: the rows the accounts it follows are
+//! listed and added with (what every account widget's panel starts with:
+//! [`account_panel`]), then a row per setting. The pane's gear opens it for
+//! the active tab; every change is saved in the tab record at once.
 //!
+//! - Show My Wallet: whether the connected wallet's own orders are listed.
 //! - Confirm Cancel All: whether the cell that cancels every order asks
 //!   again before it does.
 
@@ -10,48 +11,48 @@ use nsh_core::prelude::*;
 
 use super::settings::OpenOrdersSettings;
 use crate::{
-    ui::{self, Side},
-    widgets::TabContext,
+    data::Portfolio,
+    ui,
+    widgets::{TabContext, common::accounts::account_panel},
 };
 
-/// As wide as the other widgets' panels.
-const PANEL_WIDTH: Points = px(340.0);
-/// What the setting is named.
+/// What the settings are named.
+const WALLET: &str = "Show My Wallet";
 const CONFIRM: &str = "Confirm Cancel All";
 
 /// The settings panel of the Open Orders' tab, below the pane's gear.
-pub(super) fn panel(tab: &TabContext<OpenOrdersSettings>) -> Overlay {
-    let saved = tab.settings;
-    let confirm = {
-        let tab = tab.clone();
-        ui::label_edge_row(CONFIRM).child(
-            ui::check_box(
-                CONFIRM,
-                move || saved.with(OpenOrdersSettings::confirm),
-                move || {
-                    let settings = saved.get_untracked();
-                    let next = !settings.confirm();
-                    tab.save(&settings.with_confirm(next));
-                },
-            )
-            .test_id("open-orders-confirm"),
+pub(super) fn panel(tab: &TabContext<OpenOrdersSettings>, portfolio: &Portfolio) -> Overlay {
+    let check = |name: &'static str,
+                 id: &str,
+                 is: fn(&OpenOrdersSettings) -> bool,
+                 with: fn(OpenOrdersSettings, bool) -> OpenOrdersSettings| {
+        let (saved, tab) = (tab.settings, tab.clone());
+        let turn = move || {
+            let settings = saved.get_untracked();
+            let next = !is(&settings);
+            tab.save(&with(settings, next));
+        };
+        ui::label_edge_row(name).child(
+            ui::check_box(name, move || saved.with(is), turn).test_id(&format!("open-orders-{id}")),
         )
     };
-    let body = view()
-        .test_id("open-orders-settings")
-        .flex_col()
-        .py(px(4.0))
-        .child(confirm);
-    let close = {
-        let tab = tab.clone();
-        move || tab.close_settings()
-    };
-    ui::settings_panel(
-        tab.settings_anchor(),
-        Side::Right,
-        PANEL_WIDTH,
+    account_panel(
+        tab,
+        portfolio,
         "Open Orders settings",
-        close,
-        body,
+        [
+            check(
+                WALLET,
+                "show-wallet",
+                OpenOrdersSettings::wallet,
+                OpenOrdersSettings::with_wallet,
+            ),
+            check(
+                CONFIRM,
+                "confirm",
+                OpenOrdersSettings::confirm,
+                OpenOrdersSettings::with_confirm,
+            ),
+        ],
     )
 }

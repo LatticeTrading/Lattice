@@ -25,7 +25,8 @@
 //!
 //! A failed fetch keeps the previous value and reports its error beside it.
 //! A key that has never succeeded retries sooner (1s, doubling up to its
-//! interval). An unwatched value is kept for ten minutes, so the next
+//! interval). An unwatched value is kept for ten minutes, or for as long as
+//! its request says ([`QuerySpec::keep_for`]), so the next
 //! widget to ask gets it immediately; then the hub drops it, whether or not
 //! anything asks of it meanwhile.
 //!
@@ -155,6 +156,7 @@ pub struct QuerySpec<T> {
     refresh: Option<Duration>,
     retry: Option<Duration>,
     fresh_for: Option<Duration>,
+    retain: Duration,
     urgency: Urgency,
     takes_in_supplies: bool,
     same: Option<Same>,
@@ -170,6 +172,7 @@ impl<T> Clone for QuerySpec<T> {
             refresh: self.refresh,
             retry: self.retry,
             fresh_for: self.fresh_for,
+            retain: self.retain,
             urgency: self.urgency,
             takes_in_supplies: self.takes_in_supplies,
             same: self.same,
@@ -205,6 +208,7 @@ impl<T: 'static> QuerySpec<T> {
             refresh: None,
             retry: None,
             fresh_for: None,
+            retain: RETAIN,
             urgency: Urgency::default(),
             takes_in_supplies: false,
             same: None,
@@ -297,6 +301,15 @@ impl<T: 'static> QuerySpec<T> {
     #[must_use]
     pub fn fresh_for(mut self, age: Duration) -> Self {
         self.fresh_for = Some(age);
+        self
+    }
+
+    /// How long the value is kept while nobody watches it, where ten minutes
+    /// is too short: for one that is only ever asked for once at a time
+    /// ([`Queries::get`]), and is good for longer.
+    #[must_use]
+    pub fn keep_for(mut self, age: Duration) -> Self {
+        self.retain = age;
         self
     }
 
@@ -579,6 +592,8 @@ struct Entry {
     watchers: Vec<Watcher>,
     poller: Option<TaskHandle>,
     idle_since: Option<Instant>,
+    /// How long it is kept from then.
+    retain: Duration,
 }
 
 struct Watcher {
@@ -624,6 +639,7 @@ impl Entry {
             watchers: Vec::new(),
             poller: None,
             idle_since: None,
+            retain: spec.retain,
         }
     }
 
@@ -714,7 +730,7 @@ impl Entry {
     fn evictable(&self, now: Instant) -> bool {
         !self.demanded()
             && self.waiters.is_empty()
-            && self.idle_since.is_some_and(|at| at + RETAIN <= now)
+            && self.idle_since.is_some_and(|at| at + self.retain <= now)
     }
 }
 
@@ -1449,8 +1465,8 @@ impl Core {
         let idle = entries
             .values()
             .filter(|entry| !entry.demanded() && entry.waiters.is_empty());
-        let oldest = idle.filter_map(|entry| entry.idle_since).min()?;
-        Some(oldest + RETAIN)
+        idle.filter_map(|entry| Some(entry.idle_since? + entry.retain))
+            .min()
     }
 
     /// Whether there is something to tidy; `cx` hears when there is.

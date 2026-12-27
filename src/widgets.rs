@@ -58,6 +58,8 @@ mod trade_panel;
 mod trade_stream;
 mod whale_tape;
 
+pub(crate) use self::positions::Alerts as WalletAlerts;
+
 pub(crate) use host::{Category, Linking, SettingsPanel, TabContext, TabHandle};
 
 registry::registry! {

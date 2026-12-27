@@ -87,6 +87,7 @@ pub mod liquidations;
 mod market;
 pub mod market_history;
 pub mod market_stats;
+pub mod market_totals;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
@@ -101,7 +102,7 @@ use nsh_core::{time::unix_ms, websocket::WebSocketTransport};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use candles::{Candle, CandleFeed, Timeframe, Unit};
+pub use candles::{Candle, CandleFeed, Timeframe, Unit, added_after};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
     Features, HistoryOffer, LiquidationSource, Product, Requirement, UpdateMode,

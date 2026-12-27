@@ -25,6 +25,18 @@ pub fn price_text(price: f64) -> String {
     format!("{price:.places$}")
 }
 
+/// One price over another: as [`price_text`] writes it, but one under 1 with
+/// five figures however small it is (`0.031984`, `0.0000012345`), for what is
+/// between two of them.
+pub fn ratio_text(ratio: f64) -> String {
+    let size = ratio.abs();
+    if !ratio.is_finite() || size >= 1.0 || size == 0.0 {
+        return price_text(ratio);
+    }
+    let places = (4.0 - size.log10().floor()).clamp(5.0, 16.0) as usize;
+    format!("{ratio:.places$}")
+}
+
 /// The decimals [`price_text`] writes a price of `price`'s size with, for
 /// what is written beside prices in their own decimals (a difference
 /// between two).
@@ -690,6 +702,21 @@ mod tests {
         assert_eq!(quantity(0.0), "0");
         assert_eq!(quantity(-0.1), "-0.1");
         assert_eq!(quantity(100.0), "100");
+    }
+
+    #[test]
+    fn a_ratio_keeps_its_figures_however_small_it_is() {
+        for (ratio, text) in [
+            (0.031984, "0.031984"),
+            (0.0000012345, "0.0000012345"),
+            (0.5, "0.50000"),
+            (31.265, "31.265"),
+            (0.0, "0.00000"),
+            (-0.031984, "-0.031984"),
+            (f64::NAN, "--"),
+        ] {
+            assert_eq!(ratio_text(ratio), text);
+        }
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //!   `"allTime"`; a month while left out);
 //! - `scope`: `"perps"` for the account's perpetuals alone; the whole
 //!   account while left out;
-//! - `metric`: `"pnl"` for what the account made; what it was worth while
+//! - `metric`: `"pnl"` for what the account made, `"return"` for that in
+//!   percent of what it was worth, against BTC's; what it was worth while
 //!   left out;
 //! - `style`: `"area"` for the area under the line filled; the line
 //!   alone while left out. Either is green above its baseline and red
@@ -81,6 +82,8 @@ pub(crate) enum Metric {
     Value,
     /// What it had made since the period began.
     Pnl,
+    /// What it had returned since then, in percent, with BTC beside it.
+    Return,
 }
 
 impl Metric {
@@ -89,12 +92,13 @@ impl Metric {
 }
 
 impl Choice for Metric {
-    const ALL: &'static [Self] = &[Self::Value, Self::Pnl];
+    const ALL: &'static [Self] = &[Self::Value, Self::Pnl, Self::Return];
 
     fn id(self) -> &'static str {
         match self {
             Self::Value => "value",
             Self::Pnl => "pnl",
+            Self::Return => "return",
         }
     }
 
@@ -102,6 +106,7 @@ impl Choice for Metric {
         match self {
             Self::Value => "Account Value",
             Self::Pnl => "PnL",
+            Self::Return => "Return vs BTC",
         }
     }
 }

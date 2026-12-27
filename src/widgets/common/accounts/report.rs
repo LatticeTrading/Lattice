@@ -86,6 +86,8 @@ struct Part<T> {
     account: Account,
     /// Its latest report, kept through later failures.
     data: Option<Rc<T>>,
+    /// When that arrived, in Unix milliseconds.
+    updated_at_ms: Option<f64>,
     /// Whether that is only a part of it, the rest being on its way.
     partial: bool,
     standing: Standing,
@@ -96,6 +98,7 @@ impl<T> Clone for Part<T> {
         Self {
             account: self.account.clone(),
             data: self.data.clone(),
+            updated_at_ms: self.updated_at_ms,
             partial: self.partial,
             standing: self.standing.clone(),
         }
@@ -143,6 +146,30 @@ impl<T> Reports<T> {
                 .collect();
             (!arrived.is_empty()).then_some(arrived)
         })
+    }
+
+    /// When the report of `account` that has arrived did, in Unix
+    /// milliseconds (tracked).
+    pub fn updated_at_ms(&self, account: &Account) -> Option<f64> {
+        self.parts.with(|parts| {
+            let part = parts.iter().find(|part| part.account == *account)?;
+            part.updated_at_ms
+        })
+    }
+
+    /// Why `account` has no report to show (tracked); `None` while it has
+    /// one, or may yet.
+    pub fn missing(&self, account: &Account) -> Option<String> {
+        self.parts.with(|parts| {
+            let part = parts.iter().find(|part| part.account == *account)?;
+            missing(&part.standing)
+        })
+    }
+
+    /// Whether some of the accounts have no report to show, and will not
+    /// unless something changes, while others do (tracked).
+    pub fn lacks_some(&self) -> bool {
+        matches!(self.standing.get(), Standing::Partial(_))
     }
 
     /// Whether a report that has arrived is only a part of it, the rest
@@ -233,14 +260,21 @@ pub(super) fn together(parts: &[(&Account, &Standing)]) -> Standing {
             _ => Standing::Failed(absent.join("; ")),
         };
     }
+    let mut stale = parts
+        .iter()
+        .filter_map(|(account, standing)| match standing {
+            Standing::Stale(why) => Some((named(account), why)),
+            _ => None,
+        });
     if !absent.is_empty() {
-        return Standing::Partial(absent.join("; "));
+        // What shows of the others may be old, which is said too.
+        let stale = stale.map(|(account, why)| format!("{account} is not up to date: {why}"));
+        let said: Vec<String> = absent.into_iter().chain(stale).collect();
+        return Standing::Partial(said.join("; "));
     }
-    let stale = parts.iter().find_map(|(account, standing)| match standing {
-        Standing::Stale(why) => Some(format!("{}: {why}", named(account))),
-        _ => None,
-    });
-    stale.map_or(Standing::Ready, Standing::Stale)
+    stale.next().map_or(Standing::Ready, |(account, why)| {
+        Standing::Stale(format!("{account}: {why}"))
+    })
 }
 
 /// The report `watch` makes of each of `accounts`, followed as they
@@ -285,16 +319,22 @@ pub(crate) fn follow_all<T: 'static>(
             current
                 .iter()
                 .map(|(account, made)| {
-                    let (data, partial, standing) = match made {
-                        Err(unavailable) => (None, false, Standing::Unavailable(*unavailable)),
-                        Ok(state) => state
-                            .with(|state| (state.data.clone(), state.partial, Standing::of(state))),
-                    };
-                    Part {
-                        account: account.clone(),
-                        data,
-                        partial,
-                        standing,
+                    let account = account.clone();
+                    match made {
+                        Err(unavailable) => Part {
+                            account,
+                            data: None,
+                            updated_at_ms: None,
+                            partial: false,
+                            standing: Standing::Unavailable(*unavailable),
+                        },
+                        Ok(state) => state.with(|state| Part {
+                            account,
+                            data: state.data.clone(),
+                            updated_at_ms: state.updated_at_ms,
+                            partial: state.partial,
+                            standing: Standing::of(state),
+                        }),
                     }
                 })
                 .collect::<Vec<_>>()
@@ -364,7 +404,9 @@ mod tests {
         );
         let partial = of(unknown.clone(), Standing::Stale("slow".to_owned()));
         assert!(
-            matches!(&partial, Standing::Partial(why) if why.starts_with("Hyperliquid 0x0123…4567: its exchange")),
+            matches!(&partial, Standing::Partial(why)
+                if why.starts_with("Hyperliquid 0x0123…4567: its exchange")
+                    && why.ends_with("; Lighter 0x0123…4567 is not up to date: slow")),
             "{partial:?}"
         );
         // All of them, one not up to date.

@@ -102,7 +102,7 @@ pub(super) fn watched<S: AccountSettings>(
 }
 
 /// A logo for each exchange `accounts` are on, side by side.
-pub(super) fn logos(accounts: Memo<Vec<(String, Account)>>) -> impl IntoElement {
+pub(crate) fn logos(accounts: Memo<Vec<(String, Account)>>) -> impl IntoElement {
     let exchanges = computed(move || accounts.with(|accounts| exchanges_of(accounts)));
     dynamic(move || {
         let logos: Vec<View> = exchanges
@@ -132,7 +132,7 @@ pub(super) fn exchange_names(accounts: &[(String, Account)]) -> String {
 
 /// What the badge says of `accounts`, each with what its exchange is
 /// called: the address in short of one, how many of several.
-pub(super) fn counted(accounts: &[(String, Account)]) -> String {
+pub(crate) fn counted(accounts: &[(String, Account)]) -> String {
     match accounts {
         [] => String::new(),
         [(_, account)] => account.short_address(),
@@ -141,7 +141,7 @@ pub(super) fn counted(accounts: &[(String, Account)]) -> String {
 }
 
 /// What the badge is named for assistive tech: what it changes, and whose.
-pub(super) fn described(accounts: &[(String, Account)]) -> String {
+pub(crate) fn described(accounts: &[(String, Account)]) -> String {
     let each: Vec<String> = accounts
         .iter()
         .map(|(exchange, account)| format!("{exchange} {}", account.short_address()))
@@ -156,7 +156,7 @@ pub(super) fn described(accounts: &[(String, Account)]) -> String {
 
 /// What the badge's tooltip reads: the whole address of one account, and
 /// of several each on a line after its exchange.
-pub(super) fn spelled(accounts: &[(String, Account)]) -> String {
+pub(crate) fn spelled(accounts: &[(String, Account)]) -> String {
     match accounts {
         [(_, account)] => account.address.clone(),
         several => several

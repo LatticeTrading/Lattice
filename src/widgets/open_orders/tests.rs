@@ -19,20 +19,23 @@ use nsh_testing::{Headless, StubNetwork, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    session::{Part, Row, Stand, cleared, named, rows_of, stand_line, standing_line},
+    session::{
+        Part, Row, Stand, builders_line, cleared, followed_line, named, rows_of, stand_line,
+        standing_line,
+    },
     settings::OpenOrdersSettings,
 };
 use crate::{
     data::{
         DataServices, Portfolio,
-        portfolio::{Account, Unavailable},
+        portfolio::{Account, Direction, MarginAccount, Position, Unavailable},
         trading::{Exits, OpenOrder, OrderKind, OrderRequest, Side, TimeInForce, paper},
     },
     widgets::{
         WidgetKind,
         common::{
             access::{Said, Voice},
-            accounts::{Mark, NONE, Standing},
+            accounts::{AccountSettings, Mark, NONE, Standing},
             trade_bench::{self, ACCOUNT, Bench, Exchange, Mishap, acted, sent, start_on},
         },
     },
@@ -41,6 +44,8 @@ use crate::{
 const ENABLE: &str = "label:Enable trading on Hyperliquid";
 const ALL: &str = "id:open-orders-cancel-all";
 const KEEP: &str = "id:open-orders-keep";
+/// An account that is not the stand-in wallet's.
+const DESK: &str = "0x00000000000000000000000000000000000000de";
 
 #[test]
 fn settings_save_what_differs_and_read_leniently() {
@@ -57,6 +62,16 @@ fn settings_save_what_differs_and_read_leniently() {
     assert!(!unasked.confirm());
     assert_eq!(unasked.with_confirm(true), defaults);
 
+    // Accounts followed, and the wallet's own orders left out.
+    let followed = json!({ "account": { "venue": "hyperliquid", "address": DESK },
+                           "showWallet": false });
+    let read = OpenOrdersSettings::from(followed.clone());
+    assert_eq!((read.accounts().len(), read.wallet()), (1, false));
+    assert!(read.confirm());
+    assert_eq!(serde_json::to_value(&read).unwrap(), followed);
+    let shown = read.with_wallet(true).with_accounts([]);
+    assert_eq!(shown, defaults);
+
     // Anything else reads as the default.
     for damaged in [
         json!(null),
@@ -66,6 +81,7 @@ fn settings_save_what_differs_and_read_leniently() {
         json!({ "confirmCancelAll": "false" }),
         json!({ "confirmCancelAll": 0 }),
         json!({ "confirmOrders": false }),
+        json!({ "showWallet": "no", "account": DESK }),
     ] {
         assert_eq!(
             OpenOrdersSettings::from(damaged.clone()),
@@ -143,7 +159,11 @@ fn rows_say_each_order_as_its_cells_read() {
     let rows = rows_of(&[Part {
         mark: None,
         account: &whose,
-        orders: &orders,
+        own: true,
+        cancels: true,
+        orders: orders.iter().collect(),
+        held: Vec::new(),
+        names: None,
     }]);
 
     // In the exchange's order, each told apart by its order's id.
@@ -196,7 +216,7 @@ fn rows_say_each_order_as_its_cells_read() {
         ["Market", NONE, NONE, NONE, &none, "Buy ? BTC at ?"]
     );
     // An order in words is what its row is cancelled by.
-    assert_eq!(named(&orders[0]), rows[0].line);
+    assert_eq!(named(&orders[0], "BTC"), rows[0].line);
     assert!(rows_of(&[]).is_empty());
 }
 
@@ -204,14 +224,23 @@ fn rows_say_each_order_as_its_cells_read() {
 fn several_exchanges_orders_are_one_table_each_marked_with_its_exchange() {
     let portfolio = Portfolio::new([]);
     let (first, second) = (account("hyperliquid"), account("lighterxyz"));
-    let part = |account, orders| Part {
-        mark: Some(Mark::of(&portfolio, account)),
-        account,
-        orders,
-    };
+    fn part<'a>(portfolio: &Portfolio, account: &'a Account, orders: &'a [OpenOrder]) -> Part<'a> {
+        Part {
+            mark: Some(Mark::of(portfolio, account)),
+            account,
+            own: true,
+            cancels: true,
+            orders: orders.iter().collect(),
+            held: Vec::new(),
+            names: None,
+        }
+    }
     // Two exchanges number their orders as they please: the same id twice.
     let (ours, theirs) = ([order("7"), order("8")], [order("7")]);
-    let rows = rows_of(&[part(&first, &ours[..]), part(&second, &theirs[..])]);
+    let rows = rows_of(&[
+        part(&portfolio, &first, &ours),
+        part(&portfolio, &second, &theirs),
+    ]);
     // An exchange after another, each one's orders in its own order.
     let listed: Vec<(&str, &str)> = rows
         .iter()
@@ -247,17 +276,17 @@ fn what_is_said_of_exchanges_reports_and_cancels() {
         assert_eq!(stand.figure(), *figure, "{stand:?}");
     }
     assert_eq!(
-        stand_line("Lighter", &Stand::Off),
+        stand_line("Lighter", &Stand::Off, false),
         "Lighter: trading is off, so its orders are not listed. Press your address in the top \
          bar, then Enable."
     );
     assert_eq!(
-        stand_line("Hyperliquid", &Stand::Listed(1)),
+        stand_line("Hyperliquid", &Stand::Listed(1), false),
         "Hyperliquid: 1 order open."
     );
     assert_eq!(
-        stand_line("Hyperliquid", &Stand::Listed(3)),
-        "Hyperliquid: 3 orders open."
+        stand_line("Hyperliquid", &Stand::Listed(3), true),
+        "Hyperliquid: 3 orders open, except on builder markets."
     );
 
     // The orders' reports: nothing while all is well, loading in plain
@@ -373,11 +402,12 @@ fn enable(app: &mut Headless) {
     app.wait_for("id:open-orders-bar").unwrap();
 }
 
-/// How many requests of `kind` the app has made of the stubbed Hyperliquid.
+/// How many requests of `kind` the app has made of the stubbed Hyperliquid
+/// about its own exchange.
 fn asked(network: &StubNetwork, kind: &str) -> usize {
     sent(network, "info")
         .iter()
-        .filter(|body| body["type"] == kind)
+        .filter(|body| body["type"] == kind && body["dex"].is_null())
         .count()
 }
 
@@ -1087,8 +1117,349 @@ fn a_rows_key_is_its_order_after_its_account() {
     let rows = rows_of(&[Part {
         mark: Some(mark),
         account: &whose,
-        orders: &orders,
+        own: true,
+        cancels: true,
+        orders: orders.iter().collect(),
+        held: Vec::new(),
+        names: None,
     }]);
     assert_eq!(rows[0].key, key);
     assert_eq!(rows[0].key, Rc::from(format!("hyperliquid\n{ACCOUNT}\n7")));
+}
+
+#[test]
+fn an_order_only_read_is_no_row_to_cancel_and_a_whole_position_says_its_size() {
+    let exit = OpenOrder {
+        side: Side::Sell,
+        size: Some(0.0),
+        reduce_only: true,
+        trigger_price: Some(58_000.0),
+        whole_position: true,
+        ..order("7")
+    };
+    let held = |instrument: &str, direction, size| Position {
+        instrument: instrument.to_owned(),
+        direction,
+        size,
+        entry_price: None,
+        mark_price: None,
+        value: None,
+        unrealized_pnl: None,
+        return_on_equity: None,
+        liquidation_price: None,
+        margin_used: None,
+        leverage: None,
+    };
+    let whose = account("hyperliquid");
+    let row = |cancels: bool, positions: Vec<Position>| {
+        let part = Part {
+            mark: None,
+            account: &whose,
+            own: cancels,
+            cancels,
+            orders: vec![&exit],
+            held: vec![Rc::new(MarginAccount {
+                positions,
+                ..MarginAccount::default()
+            })],
+            names: None,
+        };
+        rows_of(&[part]).remove(0)
+    };
+    let long = held("BTC", Direction::Long, 0.25);
+    let (own, read) = (row(true, vec![long.clone()]), row(false, vec![long]));
+    assert_eq!((own.cancels, own.whose.as_str()), (true, "Yours"));
+    assert_eq!((read.cancels, read.whose.as_str()), (false, "0x1479…9325"));
+    // The same order is another row once it can be cancelled: a row's cells
+    // are made once.
+    assert_ne!(own.key, read.key);
+    // The position's size, never the order's zero; of the position it
+    // closes alone.
+    assert_eq!((own.size.as_str(), read.size.as_str()), ("0.25", "0.25"));
+    let others = vec![
+        held("ETH", Direction::Long, 3.0),
+        held("BTC", Direction::Short, 4.0),
+    ];
+    assert_eq!(row(false, others).size, "Position");
+    assert_eq!(row(false, Vec::new()).size, "Position");
+
+    // What is said of reports that are only read.
+    let refused = Standing::Unavailable(Unavailable::NotReported);
+    assert_eq!(
+        followed_line(&refused, "Lighter"),
+        Some((
+            Voice::Waiting,
+            "Lighter does not report open orders.".to_owned()
+        ))
+    );
+    assert_eq!(builders_line(&Standing::Loading), None);
+    assert!(builders_line(&Standing::Failed("offline".to_owned())).is_some());
+}
+
+/// What the settings save to follow `listed` (`venue`, `address`).
+fn naming(listed: &[(&str, &str)]) -> Value {
+    let accounts = listed
+        .iter()
+        .map(|(venue, address)| json!({ "venue": venue, "address": address }));
+    json!({ "accounts": accounts.collect::<Vec<_>>() })
+}
+
+/// The widget following [`DESK`], over the stand-in wallet.
+#[component]
+fn Following() -> impl IntoElement {
+    let saved = naming(&[("hyperliquid", DESK)]);
+    trade_bench::workspace(WidgetKind::OpenOrders, Some(saved))
+}
+
+/// The same, with the wallet's own account named too, and an account on an
+/// exchange that tells nobody its orders.
+#[component]
+fn FollowingAll() -> impl IntoElement {
+    let saved = naming(&[
+        ("hyperliquid", ACCOUNT),
+        ("hyperliquid", DESK),
+        ("lighterxyz", DESK),
+    ]);
+    trade_bench::workspace(WidgetKind::OpenOrders, Some(saved))
+}
+
+/// An order as Hyperliquid lists it.
+fn open_order(id: u64, coin: &str, price: &str, size: &str) -> Value {
+    json!({ "coin": coin, "side": "B", "limitPx": price, "sz": size, "origSz": size, "oid": id,
+            "timestamp": id, "reduceOnly": false, "orderType": "Limit", "isTrigger": false,
+            "triggerPx": "0.0" })
+}
+
+fn over(root: nsh_core::element::Root, width: f32, exchange: &Exchange) -> Bench {
+    start_on(root, width, exchange, BTreeMap::new(), Clock::system())
+}
+
+#[test]
+fn a_followed_wallets_orders_show_with_no_wallet_and_nothing_to_cancel_them_with() {
+    let exchange = Exchange::new();
+    let mut stop = open_order(8001, "BTC", "52200.0", "0.0");
+    for (member, value) in [
+        ("side", json!("A")),
+        ("reduceOnly", json!(true)),
+        ("isTrigger", json!(true)),
+        ("triggerPx", json!("58000.0")),
+        ("orderType", json!("Stop Market")),
+        ("isPositionTpsl", json!(true)),
+    ] {
+        stop[member] = value;
+    }
+    exchange.hold("BTC", "0.25", "60000.0", "15250.0", "10.0");
+    exchange.others(
+        DESK,
+        vec![stop, open_order(8002, "xyz:SILVER", "31.5", "40")],
+    );
+    let Bench {
+        mut app, network, ..
+    } = over(nsh_testing::windowed_root::<Following>(), 1280.0, &exchange);
+
+    app.wait_for(&row(8001)).unwrap();
+    assert!(app.screen().matches(&row(8002)).unwrap());
+    assert!(!app.screen().matches("id:open-orders-ask").unwrap());
+    for cell in ["xyz:SILVER", "0x0000…00de", "WALLET", "Stop Market"] {
+        assert!(says(&app, "open-orders-table", cell), "{cell}");
+    }
+    // The stop is for all of the position: its size, not zero.
+    comes_to_say(&mut app, "open-orders-table", "0.25");
+    assert!(!says(&app, "open-orders-table", "0"));
+
+    // Nothing here cancels: no cell in a row, none over the table.
+    for id in [8001, 8002] {
+        assert!(!app.screen().matches(&cancels(id)).unwrap());
+    }
+    for id in [ALL, KEEP] {
+        assert!(!app.screen().matches(id).unwrap(), "{id}");
+    }
+    assert!(!says(&app, "open-orders-bar", "Hyperliquid"));
+    // Whose they are, and how many: the bar's cell, which opens the
+    // settings.
+    assert!(says(&app, "open-orders-account", "0x0000…00de"));
+    assert!(says(&app, "open-orders-account", "2"));
+    app.press("id:open-orders-account").unwrap();
+    app.wait_for("id:open-orders-settings").unwrap();
+    assert!(app.shows("Show My Wallet"));
+    // One request for all of it, and nothing sent.
+    let asked: Vec<Value> = sent(&network, "info")
+        .into_iter()
+        .filter(|body| body["type"] == "frontendOpenOrders")
+        .collect();
+    assert_eq!(
+        asked,
+        [json!({ "type": "frontendOpenOrders", "user": DESK, "dex": "ALL_DEXS" })]
+    );
+    assert!(sent(&network, "exchange").is_empty());
+}
+
+#[test]
+fn cancel_all_is_about_the_wallets_own_that_trading_lists_and_no_other() {
+    let exchange = Exchange::new();
+    exchange.rest(7001, "BTC", "B", "60000.0", "0.01");
+    // The wallet's own on an exchange trading does not reach.
+    exchange.rest(7002, "xyz:SILVER", "B", "30.0", "10");
+    exchange.others(
+        DESK,
+        vec![
+            open_order(8001, "BTC", "59000.0", "2"),
+            open_order(8002, "ETH", "1500.0", "3"),
+        ],
+    );
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = over(
+        nsh_testing::windowed_root::<FollowingAll>(),
+        1280.0,
+        &exchange,
+    );
+
+    // Before trading is enabled the wallet's account, named in the
+    // settings, is read as any other.
+    app.wait_for(&row(8001)).unwrap();
+    app.wait_for(&row(7001)).unwrap();
+    assert!(!app.screen().matches(&cancels(7001)).unwrap());
+    assert!(!app.screen().matches(ALL).unwrap());
+    app.wait_until("Lighter being said", WAIT, |screen| {
+        let texts = screen.texts();
+        let mut said = texts.iter();
+        said.any(|text| text.contains("Lighter 0x0000…00de: its exchange does not report this"))
+    })
+    .unwrap();
+
+    // How many there are is not claimed while one tells nothing.
+    comes_to_say(&mut app, "open-orders-account", NONE);
+
+    app.press("the wallet connects").unwrap();
+    app.press("the account enables trading").unwrap();
+    app.wait_for(&cancels(7001)).unwrap();
+    app.wait_for(&row(7002)).unwrap();
+    assert!(
+        app.screen()
+            .matches("label:Cancel all of your open orders, except on builder markets")
+            .unwrap()
+    );
+    // Each order once, and one of the four that can be cancelled.
+    for id in [7001, 7002, 8001, 8002] {
+        assert_eq!(app.screen().count(&row(id)).unwrap(), 1, "{id}");
+    }
+    for id in [7002, 8001, 8002] {
+        assert!(!app.screen().matches(&cancels(id)).unwrap(), "{id}");
+    }
+    assert!(says(&app, "open-orders-table", "Yours"));
+    assert!(says(&app, "open-orders-venue-hyperliquid", "1"));
+
+    // The question counts one, and stays when only what is read changes.
+    app.press(ALL).unwrap();
+    comes_to_say(&mut app, "open-orders-cancel-all", "Cancel 1 order?");
+    app.press(ALL).unwrap();
+    app.wait_for("Cancelled 1 order.").unwrap();
+    app.wait_for_gone(&row(7001), WAIT).unwrap();
+    assert_eq!(
+        acted(&network),
+        [json!({ "type": "cancel", "cancels": [{ "a": 0, "o": 7001 }] })]
+    );
+    // The rest is still there, and `Cancel all` has nothing to do.
+    for id in [7002, 8001, 8002] {
+        assert!(app.screen().matches(&row(id)).unwrap(), "{id}");
+    }
+    drop(app.press(ALL));
+    app.settle();
+    assert!(!app.screen().matches(KEEP).unwrap());
+    assert_eq!(cancelled(&network), [json!(7001)]);
+
+    // The wallet left out: its own account, still named, is read again.
+    exchange.rest(7003, "BTC", "B", "59500.0", "0.01");
+    app.wait_for(&cancels(7003)).unwrap();
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:open-orders-show-wallet").unwrap();
+    app.press("id:open-orders-show-wallet").unwrap();
+    app.wait_for_gone(&cancels(7003), WAIT).unwrap();
+    app.wait_for_gone(ALL, WAIT).unwrap();
+    assert!(app.screen().matches(&row(8001)).unwrap());
+    assert_eq!(cancelled(&network), [json!(7001)]);
+}
+
+#[test]
+fn a_followed_wallet_fits_a_narrow_pane() {
+    let exchange = Exchange::new();
+    exchange.rest(7001, "BTC", "B", "60000.0", "0.01");
+    exchange.others(DESK, vec![open_order(8001, "BTC", "59000.0", "2")]);
+    let mut app = over(nsh_testing::windowed_root::<Following>(), 340.0, &exchange).app;
+    app.wait_for(&row(8001)).unwrap();
+    app.press("the wallet connects").unwrap();
+    app.press("the account enables trading").unwrap();
+    app.wait_for(&row(7001)).unwrap();
+    app.press(ALL).unwrap();
+    app.wait_for(KEEP).unwrap();
+    let right = |cell: Bounds<Points>| cell.origin.x.0 + cell.size.width.0;
+    let (followed, all, keep) = (
+        placed(&app, "open-orders-account"),
+        placed(&app, "open-orders-cancel-all"),
+        placed(&app, "open-orders-keep"),
+    );
+    assert!(
+        right(followed) <= all.origin.x.0 + 0.5,
+        "{followed:?} {all:?}"
+    );
+    assert!(right(keep) <= right(placed(&app, "open-orders")) + 0.5);
+}
+
+/// The widget following an account with nothing open, and one on an exchange
+/// that tells nobody its orders.
+#[component]
+fn FollowingUntold() -> impl IntoElement {
+    let saved = naming(&[("hyperliquid", DESK), ("lighterxyz", DESK)]);
+    trade_bench::workspace(WidgetKind::OpenOrders, Some(saved))
+}
+
+#[test]
+fn nothing_open_is_not_claimed_of_an_account_that_tells_nobody() {
+    let exchange = Exchange::new();
+    exchange.others(DESK, Vec::new());
+    let root = nsh_testing::windowed_root::<FollowingUntold>();
+    let Bench {
+        mut app, network, ..
+    } = over(root, 1280.0, &exchange);
+    app.wait_until("Lighter being said", WAIT, |screen| {
+        let texts = screen.texts();
+        let mut said = texts.iter();
+        said.any(|text| text.starts_with("Not every account is shown. Lighter "))
+    })
+    .unwrap();
+    assert!(!app.shows("No open orders"));
+    assert!(says(&app, "open-orders-account", NONE));
+    // Nobody trades in spot: its names are not asked for.
+    assert!(
+        sent(&network, "info")
+            .iter()
+            .all(|body| body["type"] != "spotMeta")
+    );
+}
+
+#[test]
+fn a_spot_order_is_called_by_its_pair() {
+    let exchange = Exchange::new();
+    exchange.others(
+        DESK,
+        vec![
+            open_order(8001, "@107", "30.5", "12"),
+            open_order(8002, "@108", "1.5", "7"),
+            open_order(8003, "#895860", "0.5", "100"),
+        ],
+    );
+    let root = nsh_testing::windowed_root::<Following>();
+    let Bench {
+        mut app, network, ..
+    } = over(root, 1280.0, &exchange);
+    app.wait_for("HYPE/USDC").unwrap();
+    // One that is not listed, and an outcome's, keep the exchange's name.
+    assert!(!app.shows("@107") && app.shows("@108") && app.shows("#895860"));
+    let names = sent(&network, "info");
+    let names = names.iter().filter(|body| body["type"] == "spotMeta");
+    assert_eq!(names.count(), 1);
 }

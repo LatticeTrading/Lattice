@@ -44,18 +44,21 @@ mod history;
 mod model;
 mod source;
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 pub use account::{Account, AddressError, evm_address, short_address};
 pub(in crate::data) use history::{joined, since};
 pub use model::{
     Balance, Balances, Direction, Fees, Fill, Fills, Leverage, MarginAccount, MarginMode,
-    Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide, VaultShare, Vaults,
-    Window,
+    MarketNames, Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide,
+    VaultShare, Vaults, Window,
 };
-pub use source::AccountSource;
+pub use source::{ALERT_REFRESH, AccountSource};
 
-use super::net::{QuerySpec, Watch};
+use super::{
+    net::{QuerySpec, Urgency, Watch},
+    trading::OpenOrders,
+};
 
 /// Why a report of an account cannot be watched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,96 @@ impl Portfolio {
     /// positions. Every watcher of one account shares one request.
     pub fn watch_margin(&self, account: &Account) -> Result<Watch<MarginAccount>, Unavailable> {
         self.watch(account, |source, address| source.margin_query(address))
+    }
+
+    /// How often the margin of each of `accounts` accounts of `venue` is
+    /// asked for while somebody is alerted about them.
+    pub fn alert_every(&self, venue: &str, accounts: usize) -> Duration {
+        self.source(venue)
+            .map_or(ALERT_REFRESH, |source| source.alert_every(accounts))
+    }
+
+    /// [`Self::watch_margin`], asked for again every `interval` or sooner.
+    pub fn watch_margin_every(
+        &self,
+        account: &Account,
+        interval: Duration,
+    ) -> Result<Watch<MarginAccount>, Unavailable> {
+        self.watch(account, |source, address| {
+            Some(source.margin_query(address)?.refresh_every(interval))
+        })
+    }
+
+    /// `account`'s trades from `since_ms` (Unix milliseconds) on, asked for
+    /// now, as urgently as `urgency` says
+    /// ([`AccountSource::fills_since_query`]); `None` where its venue does
+    /// not say them, or could not.
+    pub async fn fills_since(
+        &self,
+        account: &Account,
+        since_ms: u64,
+        urgency: Urgency,
+    ) -> Option<Rc<Fills>> {
+        let source = self.source(&account.venue)?;
+        let spec = source.fills_since_query(&account.address, since_ms)?;
+        source.queries().get(spec.urgency(urgency)).await.ok()
+    }
+
+    /// Watches `account`'s open positions on the exchanges others run on its
+    /// venue ([`AccountSource::builder_margin_query`]).
+    pub fn watch_builder_margin(
+        &self,
+        account: &Account,
+    ) -> Result<Watch<MarginAccount>, Unavailable> {
+        self.watch(account, |source, address| {
+            source.builder_margin_query(address)
+        })
+    }
+
+    /// Whether `account`'s venue has exchanges others run, whose positions
+    /// [`Self::watch_builder_margin`] watches.
+    pub fn has_builder_markets(&self, account: &Account) -> bool {
+        self.source(&account.venue)
+            .is_some_and(|source| source.builder_margin_query(&account.address).is_some())
+    }
+
+    /// Watches `account`'s open orders as anybody may see them
+    /// ([`AccountSource::open_orders_query`]).
+    pub fn watch_open_orders(&self, account: &Account) -> Result<Watch<OpenOrders>, Unavailable> {
+        self.watch(account, |source, address| source.open_orders_query(address))
+    }
+
+    /// Whether `account`'s venue tells anybody its open orders
+    /// ([`Self::watch_open_orders`]).
+    pub fn reports_open_orders(&self, account: &Account) -> bool {
+        self.source(&account.venue)
+            .is_some_and(|source| source.open_orders_query(&account.address).is_some())
+    }
+
+    /// Watches what the markets `account`'s venue names by a code are
+    /// called: one request for the venue, however many accounts watch it.
+    pub fn watch_market_names(&self, account: &Account) -> Result<Watch<MarketNames>, Unavailable> {
+        self.watch(account, |source, _| source.market_names_query())
+    }
+
+    /// Whether `venue` calls `instrument` by a code
+    /// ([`AccountSource::is_market_code`]).
+    pub fn is_market_code(&self, venue: &str, instrument: &str) -> bool {
+        self.source(venue)
+            .is_some_and(|source| source.is_market_code(instrument))
+    }
+
+    /// What there is to say of `instrument` of `venue`
+    /// ([`AccountSource::market_note`]).
+    pub fn market_note(&self, venue: &str, instrument: &str) -> Option<&'static str> {
+        self.source(venue)?.market_note(instrument)
+    }
+
+    /// Whether `instrument` of `venue` is traded on an exchange somebody
+    /// else runs there, which trading does not reach.
+    pub fn is_builder_market(&self, venue: &str, instrument: &str) -> bool {
+        self.source(venue)
+            .is_some_and(|source| source.is_builder_market(instrument))
     }
 
     /// Watches the assets `account` holds.
