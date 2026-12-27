@@ -535,7 +535,8 @@ pub struct StatsMarket {
     /// The settlement asset (`USDT`; the base for inverse contracts).
     #[serde(default)]
     pub settle: Option<String>,
-    /// What its exchange calls it (`BTCUSDT_270326`).
+    /// What its exchange calls it (`BTCUSDT_270326`; `kPEPE`, whose base
+    /// reads `KPEPE`).
     #[serde(default)]
     pub exchange_market_id: Option<String>,
     /// When it expires (Unix milliseconds); none for one that does not, and

@@ -14,7 +14,8 @@
 //! source's data: how a request watched through Ferris is followed and
 //! stands ([`request`]), what perpetuals have paid in funding
 //! ([`funding_paid`]), how a figure there is none of reads and how one
-//! that says a change is colored ([`figures`]), a grid of figures' cells
+//! that says a change is colored ([`figures`]), the color of one on a heat
+//! scale ([`heat`]), a grid of figures' cells
 //! ([`stats`]), how two series of returns move together ([`correlation`]),
 //! a sortable table of a list's rows ([`table`]), and what
 //! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
@@ -49,6 +50,7 @@ pub(crate) mod figures;
 pub(crate) mod funding_paid;
 #[cfg(test)]
 pub(crate) mod gpu_bench;
+pub(crate) mod heat;
 pub(crate) mod intervals;
 mod market_bar;
 mod market_chooser;

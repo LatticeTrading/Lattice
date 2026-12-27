@@ -92,6 +92,7 @@ pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;
+pub mod coin;
 #[cfg(test)]
 mod comeback;
 pub mod correlations;

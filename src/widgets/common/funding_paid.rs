@@ -1,5 +1,5 @@
 //! What perpetuals have paid in funding, for the widgets that show it (the
-//! Funding Rates, the Funding Arb Finder): the summaries of the exchanges
+//! Funding Rates, the Funding Arb Finder, the Funding Heatmap): the summaries of the exchanges
 //! wanted, watched while something shows them ([`follow_summaries`]), what one
 //! says of a market ([`told`]), and in words why it says nothing ([`lacking`],
 //! [`unread`]).

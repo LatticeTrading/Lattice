@@ -568,6 +568,27 @@ fn a_tile_is_read_out_and_sent() {
 }
 
 #[test]
+fn a_funding_rate_is_read_out_and_sends_its_own_market() {
+    let settings = json!({ "view": "exchange" });
+    let mut heat = Beside::blue(WidgetKind::FundingHeatmap, settings.clone());
+    // A coin's name sends its market that trades most.
+    heat.press_button("id:funding-heatmap-map >> text:BTC");
+    heat.charts("bybit BTC/USDT perp");
+    // A cell sends its own exchange's.
+    heat.press("label:ETH · Bybit ETH/USDT: 20.00% a year");
+    heat.charts("bybit ETH/USDT perp");
+    assert!(heat.app.shows("20.00% a year"));
+    heat.press("label:ETH · Hyperliquid ETH/USDC: 5.00% a year");
+    heat.charts("hyperliquid ETH/USDC perp");
+
+    // With no color a cell is read out all the same.
+    let mut heat = Beside::linked(WidgetKind::FundingHeatmap, settings, None);
+    heat.press("label:ETH · Hyperliquid ETH/USDC: 5.00% a year");
+    assert!(heat.still_charts("its default"));
+    assert!(heat.app.shows("5.00% a year"));
+}
+
+#[test]
 fn a_dot_of_the_quadrant_is_sent() {
     let quadrant = json!({ "view": "quadrant" });
     let plot = "id:open-interest-quadrant-xy";
