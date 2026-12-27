@@ -318,7 +318,10 @@ fn started(refuses: bool) -> (Headless, Arc<StubNetwork>, Arc<Mutex<Vec<String>>
         format!("GET {FERRIS}/v1/market-history*"),
         StubRoute::Handler(Arc::new(answers)),
     )];
-    let (app, network) = ferris_bench::start_manual(nsh_testing::windowed_root::<Leases>(), routes);
+    // A minute into a step of five.
+    let start = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_060);
+    let root = nsh_testing::windowed_root::<Leases>();
+    let (app, network) = ferris_bench::start_manual_at(root, routes, start);
     (app, network, untils)
 }
 
