@@ -338,6 +338,7 @@ fn wallet<R: Followed + 'static>(session: &Rc<LargeSession>, names: WalletNames)
     let asks = opens.clone();
     Extra::Press(
         RowPress {
+            chosen: None,
             offered: Box::new(move |row: &R| card.is_some() && row.who().opens(&asks)),
             press: Box::new(move |row: &R| {
                 if let Some(card) = card {
@@ -357,6 +358,7 @@ fn sends<R: Followed + 'static>(
     let (finds, session) = (session.clone(), session.clone());
     let (linked, tab) = (tab.clone(), tab.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(move |row: &R| {
             linked.link_color().is_some() && finds.market(row).is_some()
         }),

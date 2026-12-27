@@ -216,6 +216,7 @@ fn anew(
 fn opens<R: 'static>(address: fn(&R) -> &String) -> Option<RowPress<R>> {
     let card = WalletCard::try_get()?;
     Some(RowPress {
+        chosen: None,
         offered: Box::new(|_| true),
         press: Box::new(move |row| {
             card.open(Account {

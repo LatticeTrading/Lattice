@@ -71,8 +71,8 @@ pub(crate) struct Said {
     pub voice: Voice,
 }
 
-/// A strip: `said`, in the color of its `voice`, with the thick left edge
-/// and the tint when it is more than something to know.
+/// A strip: `said`, in the color of its `voice`, with a tint
+/// of it when it is more than something to know.
 pub(crate) fn strip(said: impl Into<String>, voice: Voice) -> View {
     voiced(text(said.into()), voice)
 }
@@ -143,10 +143,7 @@ fn voiced(said: Text, voice: Voice) -> View {
     if voice == Voice::Plain {
         strip
     } else {
-        strip
-            .border_l(px(3.0))
-            .border_l_color(role)
-            .bg(role.opacity(0.1))
+        strip.bg(role.opacity(0.1))
     }
 }
 

@@ -227,7 +227,7 @@ fn strip<S: AccountSettings>(tab: &TabContext<S>, accounts: Memo<Vec<(String, Ac
 
 /// A strip saying how `what` of an account on `venue` stands
 /// ([`said`]), in small text with a line under it, as a warning (the
-/// warning color, on a tint of it, behind a thick left edge) when it is
+/// warning color, on a tint of it) when it is
 /// one; hidden while there is nothing to say.
 pub(super) fn note(venue: Memo<String>, standing: Memo<Standing>, what: &'static str) -> View {
     let notice = computed(move || said(&standing.get(), &venue.get(), what));
@@ -243,10 +243,7 @@ pub(super) fn note(venue: Memo<String>, standing: Memo<Standing>, what: &'static
         .role(AccessibilityRole::Text)
         .style_when(move || notice.with(Option::is_none), |s| s.hidden())
         .style_when(warns, |s| {
-            s.border_l(px(3.0))
-                .border_l_color(theme::WARNING)
-                .bg(theme::WARNING.opacity(0.1))
-                .text_color(theme::WARNING)
+            s.bg(theme::WARNING.opacity(0.1)).text_color(theme::WARNING)
         })
         .child(
             text(move || {

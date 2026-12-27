@@ -304,7 +304,6 @@ fn update_status(updates: Updates) -> impl IntoElement {
             let (voice, says) = said.get()?;
             strip(says, voice)
         };
-        // The strip's own left edge keeps its color.
         Some(
             view()
                 .test_id("update-status")

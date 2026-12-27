@@ -135,7 +135,7 @@ fn tab_button(exchange: Option<String>, tab: Signal<Option<String>>, last: bool)
         let exchange = exchange.clone();
         move || tab.with(|tab| *tab == exchange)
     };
-    let (shade, mark) = (active.clone(), active.clone());
+    let shade = active.clone();
     let mut button = view()
         .relative()
         .h(px(34.0))
@@ -149,7 +149,7 @@ fn tab_button(exchange: Option<String>, tab: Signal<Option<String>>, last: bool)
         .text_size(px(11.0))
         .text_color(move || {
             if shade() {
-                theme::TEXT.get()
+                theme::ACCENT.get()
             } else {
                 theme::TEXT_MUTED.get()
             }
@@ -180,14 +180,4 @@ fn tab_button(exchange: Option<String>, tab: Signal<Option<String>>, last: bool)
     button
         .on_press(move || tab.set(exchange.clone()))
         .child(text(name).min_w(px(0.0)).truncate())
-        .child(
-            view()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .h(px(2.0))
-                .bg(theme::ACCENT)
-                .style_when(move || !mark(), |style| style.hidden()),
-        )
 }

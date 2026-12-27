@@ -166,6 +166,7 @@ fn sends(session: &Rc<TotalsSession>, tab: &TabContext<MarketTotalsSettings>) ->
     let (finds, session) = (session.clone(), session.clone());
     let (linked, tab) = (tab.clone(), tab.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(move |line| {
             linked.link_color().is_some() && finds.market(line).is_some()
         }),

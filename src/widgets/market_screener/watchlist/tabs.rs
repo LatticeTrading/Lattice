@@ -5,7 +5,7 @@
 //!   Rename, and Remove (which asks again in place, and is disabled for the
 //!   last list left).
 //! - A tab dragged past a slop by its name is picked up, as the pane's tabs
-//!   are: it dims, a bar marks the gap among the tabs it would go to (before
+//!   are: it dims, a fill marks the gap among the tabs it would go to (before
 //!   the first tab whose middle is past the pointer, else after the last),
 //!   and dropping it there moves its list. Nothing is saved before the
 //!   drop.
@@ -45,8 +45,6 @@ const MENU_WIDTH: f32 = 140.0;
 const MENU_ROW: f32 = 30.0;
 /// How far a tab is dragged before it is picked up rather than pressed.
 const SLOP: f32 = 6.0;
-/// The bar that marks the gap a dragged tab would go to.
-const GAP_BAR: f32 = 3.0;
 
 /// A tab being dragged among the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,8 +321,8 @@ fn draggable(bar: &Bar, at: usize, label: View, on_press: impl Fn() + 'static) -
         .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
 }
 
-/// The bar over the leading edge of the tab after gap `gap` (or the
-/// trailing edge of the last tab: `after`) while the tab dragged would go
+/// The fill of the leading half of the tab after gap `gap` (or the
+/// trailing half of the last tab: `after`) while the tab dragged would go
 /// there and move. It takes no room.
 fn gap_bar(drag: Signal<Option<Drag>>, gap: usize, after: bool) -> View {
     let shown =
@@ -333,8 +331,8 @@ fn gap_bar(drag: Signal<Option<Drag>>, gap: usize, after: bool) -> View {
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .w(px(GAP_BAR))
-        .bg(theme::ACCENT)
+        .w(relative(0.5))
+        .bg(ui::DROP)
         .pointer_events(PointerEvents::None)
         .test_id(&format!("watchlist-drop-{gap}"))
         .style_when(move || !shown(), |s| s.hidden());

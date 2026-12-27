@@ -21,7 +21,7 @@ use super::{
 use crate::{
     data::ferris::bitcoin::Pools,
     shell::clock::{Clock, ClockPrefs},
-    theme,
+    theme, ui,
     widgets::{
         TabContext,
         common::{
@@ -36,9 +36,8 @@ use crate::{
 
 /// What its test ids start with.
 const ID: &str = "bitcoin-mining-pools";
-/// The period select's width, and a share's bar's thickness.
+/// The period select's width.
 const SELECT_WIDTH: f32 = 120.0;
-const BAR: f32 = 2.0;
 
 /// What the bar says of `ranking`: the blocks found over the period, and
 /// the hashrate estimated from them.
@@ -138,8 +137,8 @@ pub(super) fn pools_view(
         .child(strip(session))
 }
 
-/// The bar along the bottom edge of the share's cell of the row at `at`:
-/// as long as the pool's share is of the `largest`.
+/// The fill of the share's cell of the row at `at`, under its figure: as
+/// wide as the pool's share is of the `largest`.
 fn share_bar(table: Signal<Shared<Table<Ranking>>>, largest: Memo<f64>, at: Position) -> View {
     let length = move || {
         table.with(|table| {
@@ -149,15 +148,7 @@ fn share_bar(table: Signal<Shared<Table<Ranking>>>, largest: Memo<f64>, at: Posi
                 .map_or(0.0, |listed| session::bar(&listed.row.pool, largest.get()))
         })
     };
-    view()
-        .absolute()
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .h(px(BAR))
-        .flex_row()
-        .child(view().h_full().flex_grow(length).bg(theme::ACCENT))
-        .child(view().h_full().flex_grow(move || 1.0 - length()))
+    ui::progress_fill(move || Some(length()))
 }
 
 /// The strip under the table: how many pools show and when they are from,

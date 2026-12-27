@@ -12,14 +12,12 @@ use crate::{
         ferris::{CatalogMarket, MarketSelection},
     },
     exchanges, theme,
-    ui::RowScroll,
+    ui::{self, RowScroll},
     widgets::common::{Shared, market_tags},
 };
 
 /// The old modal's result list height.
 const LIST_HEIGHT: f32 = 400.0;
-/// The current selection's mark at a row's left edge.
-const CURRENT_EDGE: f32 = 3.0;
 
 /// What could not load, with Retry; hidden while everything did.
 pub(super) fn failures(listing: Memo<Shared<Listing>>, markets: Markets) -> View {
@@ -139,9 +137,9 @@ impl Results {
     }
 
     /// One result, as the old `.symbol-search-result`: its pair, its
-    /// exchange's name under "All", its tags in boxes; shaded while it is the
-    /// keyboard's row (the pointer moves that row too), and shaded with a bar
-    /// at its left edge while it is the current selection. The last row has no
+    /// exchange's name under "All", its tags in boxes; filled while it is the
+    /// keyboard's row (the pointer moves that row too), and shaded, its pair in
+    /// the accent, while it is the current selection. The last row has no
     /// divider under it.
     fn row(&self, at: Position) -> View {
         let (shown, highlight, names) = (self.shown, self.highlight, self.names);
@@ -206,7 +204,9 @@ impl Results {
                 }
             })
             .bg(move || {
-                if highlighted() || is_current.get() {
+                if highlighted() {
+                    ui::KEYED.get()
+                } else if is_current.get() {
                     theme::SURFACE.get()
                 } else {
                     theme::PANEL.get()
@@ -221,22 +221,18 @@ impl Results {
             .on_mouse_enter(move |_: &MouseEvent| highlight.set(at.index()))
             .on_press(move || pick(at.index()))
             .child(
-                view()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .w(px(CURRENT_EDGE))
-                    .bg(theme::ACCENT)
-                    .style_when(move || !is_current.get(), |s| s.hidden()),
-            )
-            .child(
                 text(field(|m| m.selection.symbol.clone()))
                     .flex_none()
                     .min_w(px(80.0))
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::TEXT),
+                    .text_color(move || {
+                        if is_current.get() {
+                            theme::ACCENT.get()
+                        } else {
+                            theme::TEXT.get()
+                        }
+                    }),
             )
             // The rest of the row's width, named only under "All".
             .child(

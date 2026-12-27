@@ -141,6 +141,7 @@ fn sends(
     });
     let (offered, link, tab) = (find.clone(), tab.clone(), tab.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(move |row| link.link_color().is_some() && offered(row).is_some()),
         press: Box::new(move |row| {
             if let Some(market) = untracked(|| find(row)) {

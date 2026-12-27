@@ -246,6 +246,7 @@ fn sends(session: &Rc<UnusualSession>, tab: &TabContext<UnusualSettings>) -> Row
     let (finds, session) = (session.clone(), session.clone());
     let (linked, tab) = (tab.clone(), tab.clone());
     RowPress {
+        chosen: None,
         offered: Box::new(move |row| linked.link_color().is_some() && finds.market(row).is_some()),
         press: Box::new(move |row| {
             if let Some(market) = untracked(|| session.market(row)) {

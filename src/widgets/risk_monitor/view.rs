@@ -15,7 +15,8 @@
 //!   the margin it holds. A row in the warning band is tinted in the
 //!   warning color and one in the danger band in red; a position with no
 //!   liquidation price reads a dash and has no tint. The rows of the market
-//!   the widget's link color was last sent come first, with an accent edge.
+//!   the widget's link color was last sent come first, filled, with their
+//!   instrument in the accent.
 //! - Under them: that nothing is open, once every account has said so, and
 //!   what could not be shown (an account with no margin summary, positions
 //!   with no liquidation price).
@@ -379,15 +380,17 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
             .tabular_nums()
             .select_text()
     };
+    let linked = computed(move || row.with(|row| row.linked));
     let tinted = |cell: View| {
-        cell.style_when(
-            move || band.get() == Some(Band::Warn),
-            |s| s.bg(theme::WARNING.opacity(0.1)),
-        )
-        .style_when(
-            move || band.get() == Some(Band::Danger),
-            |s| s.bg(theme::NEGATIVE.opacity(0.14)),
-        )
+        cell.style_when(move || linked.get(), |s| s.bg(theme::SURFACE))
+            .style_when(
+                move || band.get() == Some(Band::Warn),
+                |s| s.bg(theme::WARNING.opacity(0.1)),
+            )
+            .style_when(
+                move || band.get() == Some(Band::Danger),
+                |s| s.bg(theme::NEGATIVE.opacity(0.14)),
+            )
     };
     match column {
         Column::Market => {
@@ -405,16 +408,13 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
                 .child(mark_view(&account));
             tinted(boxed(ROW_HEIGHT, true, false))
                 .gap(px(8.0))
-                .style_when(
-                    move || row.with(|row| row.linked),
-                    |s| s.border_l(px(3.0)).border_l_color(theme::ACCENT),
-                )
                 .child(owner)
                 .child(
                     figure()
                         .min_w(px(0.0))
                         .truncate()
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .style_when(move || linked.get(), |s| s.text_color(theme::ACCENT)),
                 )
                 .child(
                     text(direction.label())
