@@ -59,6 +59,8 @@
 //! - Hyperliquid's wallets and vaults ranked by what they earn
 //!   ([`rankings`]): the top of either list in one order, each a shared
 //!   query ([`Ferris::watch_ranked`]).
+//! - Hyperliquid's TWAP orders in progress ([`twaps`]): everybody's, with how
+//!   much of each is filled ([`Ferris::watch_twaps`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list and one
 //!   protocol's TVL now, by chain and over time, each a shared query
@@ -124,6 +126,7 @@ mod reply;
 pub mod sectors;
 pub mod series;
 pub mod trades;
+pub mod twaps;
 pub mod universe;
 pub mod us_close;
 mod venues;

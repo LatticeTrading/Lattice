@@ -142,7 +142,7 @@ pub(crate) fn format_date_time(secs: i64, prefs: ClockPrefs) -> String {
 
 /// `secs` as a time of day on the clock, without seconds: `14:05`, or
 /// `02:05 PM` in 12-hour time.
-fn format_minute(secs: i64, prefs: ClockPrefs) -> String {
+pub(crate) fn format_minute(secs: i64, prefs: ClockPrefs) -> String {
     let time = format_time(secs, prefs);
     // `14:05:09` or `02:05:09 PM`, less its seconds.
     let (clock, suffix) = time.split_at(8.min(time.len()));

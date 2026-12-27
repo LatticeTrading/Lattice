@@ -3,7 +3,7 @@
 //! described in the parent module).
 //!
 //! The figures are worked out by plain functions the tests call:
-//! [`basis_bps`], [`annualized`] and [`countdown_text`], and [`rows_of`],
+//! [`basis_bps`] and [`annualized`], and [`rows_of`],
 //! which makes the rows from the feeds' snapshots. When a funding is next
 //! paid is the statistics' to say
 //! ([`Funding::next_payment`](FundingValue::next_payment)).
@@ -91,18 +91,6 @@ pub(super) fn annualized(funding: &FundingValue) -> Option<Rate> {
         .annualized_percent
         .as_ref()
         .map(Rate::of)
-}
-
-/// A time left as a countdown shows it: `07:59:05`, to the second above.
-pub(super) fn countdown_text(left_ms: f64) -> String {
-    // `as` saturates, and makes zero of what is no number.
-    let seconds = (left_ms / 1000.0).ceil().max(0.0) as u64;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
 }
 
 /// A price with its thousands apart, fewer decimals the larger it is.
@@ -490,7 +478,10 @@ fn row(watched: &Watched, snaps: &[FeedSnap], known: bool, now: f64) -> Row {
         .into_iter()
         .flatten()
         .find_map(|(funding, _)| funding.next_payment(now))
-        .map_or_else(|| NONE.to_owned(), |next| countdown_text(next.at() - now));
+        .map_or_else(
+            || NONE.to_owned(),
+            |next| format::countdown(next.at() - now),
+        );
     let price = |price: Option<(f64, bool)>| {
         price.map_or_else(|| NONE.to_owned(), |(price, _)| price_text(price))
     };
