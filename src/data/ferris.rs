@@ -40,6 +40,10 @@
 //!   funding and depth as Ferris last recorded them, and how far its open
 //!   interest and price moved over an hour up to a week, one shared query
 //!   per set of exchanges ([`Ferris::recorder_query`]).
+//! - The census ([`census`]): the positions of the large accounts Ferris
+//!   follows on the exchanges that publish them, with their liquidation
+//!   prices, and how much of the open interest they are
+//!   ([`Ferris::census_query`], [`Ferris::census_positions_query`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -92,6 +96,7 @@ pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;
+pub mod census;
 pub mod coin;
 #[cfg(test)]
 mod comeback;

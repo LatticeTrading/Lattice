@@ -42,6 +42,7 @@ mod funding_heatmap;
 mod funding_rates;
 mod futures_curve;
 mod liquidation_feed;
+mod liquidation_map;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
@@ -89,6 +90,7 @@ registry::registry! {
     funding_rates::FundingRates,
     futures_curve::FuturesCurve,
     liquidation_feed::LiquidationFeed,
+    liquidation_map::LiquidationMap,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
