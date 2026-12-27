@@ -29,7 +29,7 @@ use super::{
         self, COLORS, Computed, Indicator,
         tests::{charted, ticked},
     },
-    key_levels, marks, sessions,
+    key_levels, marks, oi_profile, sessions,
     settings::{ChartSettings, Interval},
     style::{Redrawn, Style, heikin_ashi},
     timeframe,
@@ -5942,4 +5942,161 @@ fn a_view_ahead_leaves_room_and_takes_none_away() {
     assert_eq!(view.ahead(0.2).pan, -40.0);
     assert_eq!(view.panned(50.0, 1_000).ahead(0.2).pan, -40.0);
     assert_eq!(view.panned(-90.0, 1_000).ahead(0.2).pan, -90.0);
+}
+
+#[test]
+fn a_stretch_is_of_whole_bars_and_a_year_at_most() {
+    let bars: Vec<Candle> = (0..100)
+        .map(|bar| ohlc(f64::from(bar) * 300.0, 1.0, 1.0, 1.0, 1.0))
+        .collect();
+    // From the bar the left edge is in to the end of the one the right is in.
+    assert_eq!(
+        oi_profile::stretch(&bars, 10.2, 20.7),
+        Some((3_000.0, Some(6_300.0)))
+    );
+    // With the newest on the plot it is up to now, and it starts with the
+    // oldest there is.
+    assert_eq!(oi_profile::stretch(&bars, -7.0, 99.5), Some((0.0, None)));
+    assert_eq!(
+        oi_profile::stretch(&bars, 50.0, 120.0),
+        Some((15_000.0, None))
+    );
+    assert_eq!(oi_profile::stretch(&[], 0.0, 1.0), None);
+    // Shorter bars go by the minute.
+    let ticks: Vec<Candle> = (0..100)
+        .map(|bar| ohlc(f64::from(bar) * 7.0, 1.0, 1.0, 1.0, 1.0))
+        .collect();
+    assert_eq!(
+        oi_profile::stretch(&ticks, 10.0, 20.0),
+        Some((60.0, Some(180.0)))
+    );
+    let days: Vec<Candle> = (0..1_000)
+        .map(|bar| ohlc(f64::from(bar) * 86_400.0, 1.0, 1.0, 1.0, 1.0))
+        .collect();
+    assert_eq!(
+        oi_profile::stretch(&days, 0.0, 1_000.0),
+        Some((634.0 * 86_400.0, None))
+    );
+}
+
+/// The chart saved with `settings` over a Ferris whose recorder answers what
+/// open interest came and went at each price with `status` and `body`.
+fn start_with_profile(
+    settings: &Value,
+    status: u16,
+    body: Value,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let profile = StubRoute::Handler(Arc::new(move |_, reply| answer(reply, status, &body)));
+    start_root(
+        nsh_testing::windowed_root::<Refused>(),
+        holding(settings),
+        1280.0,
+        [
+            (
+                format!("POST {FERRIS}/v1/fetchOHLCV"),
+                StubRoute::Handler(Arc::new(stub_candles)),
+            ),
+            (format!("GET {FERRIS}/v1/recorder/oi-profile*"), profile),
+        ],
+        CacheOptions::off(),
+    )
+}
+
+/// What was asked of `/v1/recorder/oi-profile`.
+fn profiles_asked(network: &StubNetwork) -> Vec<String> {
+    let mut asked = ferris_bench::asked(network);
+    asked.retain(|asked| asked.starts_with("/v1/recorder/oi-profile"));
+    asked
+}
+
+#[test]
+fn open_interest_by_price_is_added_saved_and_hidden_as_any_other() {
+    let rows = json!([[900, 1000, 310.2, 122.9], [1000, 1100, 95.0, 401.7]]);
+    let recorded = json!({
+        "source": "ferris", "stale": false, "coin": "BTC", "coveredFrom": 1_797_735_600_000_u64,
+        "skippedSteps": 0, "net": 1240.5, "columns": ["low", "high", "added", "removed"],
+        "rows": rows,
+    });
+    let market = json!({ "market": listed("perp") });
+    let (mut app, storage, network) = start_with_profile(&market, 200, recorded);
+    app.wait_for("1108.08").unwrap();
+    assert!(profiles_asked(&network).is_empty());
+    add_indicator(&mut app, "Open Interest Profile");
+    app.wait_for("id:chart-interest-profile").unwrap();
+    app.wait_for("OIP 60").unwrap();
+    app.wait_for("+1.2k BTC").unwrap();
+    assert!(!texts_starting(&app, "since ").is_empty());
+    let asked = profiles_asked(&network);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("marketId=the%20perp&from="), "{asked:?}");
+    assert!(
+        asked[0].ends_with("&rows=60") && !asked[0].contains("&to="),
+        "{asked:?}"
+    );
+    app.wait(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        saved_list(&storage, "indicators"),
+        [json!({ "type": "oip", "rows": 60, "color": "yellow" })]
+    );
+
+    // Zoomed out it asks once, when that has rested, and what is there stays.
+    for _ in 0..3 {
+        app.wheel("id:chart-plot", Point::new(px(0.0), px(120.0)))
+            .unwrap();
+        app.wait(Duration::from_millis(50)).unwrap();
+        assert!(appears(&app, "chart-interest-profile"));
+    }
+    app.wait_until("another stretch", WAIT, |_| {
+        profiles_asked(&network).len() == 2
+    })
+    .unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    assert_eq!(profiles_asked(&network).len(), 2);
+
+    app.press("Hide OIP 60").unwrap();
+    app.wait_until("it is gone", WAIT, |screen| {
+        !screen.matches("id:chart-interest-profile").unwrap()
+    })
+    .unwrap();
+    app.press("Show OIP 60").unwrap();
+    app.wait_for("id:chart-interest-profile").unwrap();
+}
+
+#[test]
+fn a_chart_says_why_it_has_no_open_interest_by_price() {
+    let with = |mut settings: Value| {
+        settings["indicators"] = json!([{ "type": "oip" }]);
+        settings
+    };
+    let refusal = |code: &str| json!({ "code": code, "message": "no" });
+    let perp = with(json!({ "market": listed("perp") }));
+    for (status, code, says) in [
+        (
+            404,
+            "HTTP_ERROR",
+            "Lattice's server does not have open interest by price yet",
+        ),
+        (404, "NOT_RECORDED", "Not recorded for this market"),
+        (
+            503,
+            "RECORDER_OFF",
+            "Lattice's server does not record open interest",
+        ),
+        (
+            400,
+            "VALIDATION_ERROR",
+            "Open interest by price unavailable",
+        ),
+    ] {
+        let (mut app, _, _) = start_with_profile(&perp, status, refusal(code));
+        app.wait_for(says).unwrap();
+        assert!(!appears(&app, "chart-interest-profile"));
+    }
+    // A spot market and two markets have none, and nothing is asked.
+    let two = json!({ "market": listed("perp"), "secondMarket": ether(), "secondAs": "ratio" });
+    for settings in [json!({ "market": listed("spot") }), two] {
+        let (mut app, _, network) = start_with_profile(&with(settings), 200, json!({}));
+        app.wait_for("No open interest").unwrap();
+        assert!(profiles_asked(&network).is_empty());
+    }
 }

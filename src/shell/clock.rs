@@ -136,6 +136,21 @@ pub(crate) fn format_month_day(secs: i64) -> String {
     format!("{} {day}", MONTHS[(month - 1).clamp(0, 11) as usize])
 }
 
+/// The stretch `from` a time `to` another (both since the Unix epoch) on the
+/// clock, which is up to `now` where it has no end: `since Dec 27`,
+/// `Dec 20 to Dec 27`, with times of day where it is under two days long.
+pub(crate) fn format_stretch(from: i64, to: Option<i64>, now: i64, prefs: ClockPrefs) -> String {
+    let short = to.unwrap_or(now) - from < 2 * 86_400;
+    let time = |secs: i64| match short {
+        true => format_day_time(secs, prefs),
+        false => format_month_day(secs + i64::from(prefs.offset) * 60),
+    };
+    match to {
+        Some(to) => format!("{} to {}", time(from), time(to)),
+        None => format!("since {}", time(from)),
+    }
+}
+
 /// `secs` (since the Unix epoch) as a day of a year and a time of day on
 /// the clock, without seconds: `Nov 14 2026 14:05` (an indicator's
 /// anchor).
@@ -179,6 +194,21 @@ pub(crate) fn offset_label(offset: i16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stretch_says_its_times_where_it_is_short() {
+        let (day, prefs) = (86_400, ClockPrefs::default());
+        // 27 December 2026.
+        let from = 1_798_329_600;
+        let said = |to, now| format_stretch(from, to, now, prefs);
+        assert_eq!(said(None, from + 3 * day), "since Dec 27");
+        assert_eq!(said(None, from + day), "since Dec 27 00:00");
+        assert_eq!(said(Some(from + 4 * day), from), "Dec 27 to Dec 31");
+        assert_eq!(
+            said(Some(from + 3_600), from + 9 * day),
+            "Dec 27 00:00 to Dec 27 01:00"
+        );
+    }
 
     #[test]
     fn a_chart_s_days_are_the_clock_s() {
