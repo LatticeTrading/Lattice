@@ -59,6 +59,35 @@ pub fn evm_address(input: &str) -> Option<String> {
     (digits.len() == 40 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())).then_some(address)
 }
 
+/// `input` as a Solana address (what the venues that settle on it report an
+/// account by): a public key's 32 bytes in base 58. Its letters' case is
+/// part of it, so it is kept as typed. `None` when it is not one.
+pub fn solana_address(input: &str) -> Option<String> {
+    const DIGITS: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let address = input.trim();
+    if !(32..=44).contains(&address.len()) {
+        return None;
+    }
+    // The key, its last byte first: each digit is one more to what the ones
+    // before it come to, 58 times over.
+    let mut key = [0_u8; 32];
+    for digit in address.bytes() {
+        let mut carried = DIGITS.iter().position(|known| *known == digit)?;
+        for byte in &mut key {
+            carried += usize::from(*byte) * 58;
+            *byte = (carried & 0xff) as u8;
+            carried >>= 8;
+        }
+        if carried > 0 {
+            return None;
+        }
+    }
+    // Every zero the key starts with is a `1`, and nothing else is one there.
+    let zeros = key.iter().rev().take_while(|byte| **byte == 0).count();
+    let ones = address.bytes().take_while(|digit| *digit == b'1').count();
+    (zeros == ones).then(|| address.to_owned())
+}
+
 /// Why what was typed is not an address of a venue, in words for the
 /// person who typed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +107,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_solana_address_is_a_key_in_base_58_kept_as_typed() {
+        let address = "stnkwFt5Ao6Kq9QqfuLchMHJDxBSD6sqeJfiqM3aAKr";
+        assert_eq!(
+            solana_address(&format!(" {address}\n")).as_deref(),
+            Some(address)
+        );
+        // The system program's: a key of nothing but zeros.
+        let zeros = "1".repeat(32);
+        assert_eq!(solana_address(&zeros), Some(zeros));
+        for invalid in [
+            "",
+            "0x0123456789abcdef0123456789abcdef01234567",
+            // A letter short, one base 58 leaves out (`0`), a key of more
+            // than 32 bytes, and one of fewer.
+            "stnkwFt5Ao6Kq9QqfuLchMHJDxBSD6sqeJfiqM3aAK",
+            "stnkwFt5Ao6Kq9QqfuLchMHJDxBSD6sqeJfiqM3aA0r",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "111111111111111111111111111111111111",
+        ] {
+            assert_eq!(solana_address(invalid), None, "{invalid}");
+        }
+    }
 
     #[test]
     fn an_account_reads_from_what_it_saves_and_shortens_its_address() {

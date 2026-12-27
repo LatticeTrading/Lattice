@@ -26,9 +26,9 @@ use crate::{
     },
     exchanges, format,
     link::LinkColor,
-    theme::{self, Role},
+    theme::Role,
     widgets::common::{
-        plot::{Mode, Plot, Scene, Viewport},
+        plot::{Mode, PALETTE, Plot, Scene, Viewport},
         width_of,
     },
 };
@@ -47,24 +47,6 @@ const LABEL_SHARE: f64 = 0.4;
 /// How many times the bars a rotation needs are looked through for them:
 /// exchanges leave out bars nothing traded in.
 const SPARSE: f64 = 2.0;
-/// How opaque the quieter half of the palette is.
-const QUIET: f32 = 0.55;
-
-/// The colors of the markets that have no link color: roles of the theme,
-/// none of them a link color's, so a line in one of these is never taken
-/// for a linked one.
-pub(super) const PALETTE: [Role; 10] = [
-    theme::ACCENT,
-    theme::TEXT,
-    theme::WARNING,
-    theme::TEXT_MUTED,
-    theme::POSITIVE,
-    theme::NEGATIVE,
-    theme::ACCENT.opacity(QUIET),
-    theme::WARNING.opacity(QUIET),
-    theme::POSITIVE.opacity(QUIET),
-    theme::NEGATIVE.opacity(QUIET),
-];
 
 /// What a market's line and label are drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

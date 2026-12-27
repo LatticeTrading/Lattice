@@ -2,12 +2,14 @@ use std::{sync::Arc, time::Duration};
 
 use nsh_core::prelude::*;
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubRoute, WAIT};
+use nsh_testing::{DragOptions, Headless, MemoryStorage, StubNetwork, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
+    cascade::{self, Book, Cascade, End, Round},
+    session::Pinned,
     settings::{LiquidationMapSettings, Range},
-    tally::{Map, Mine, Place, Side, Stack},
+    tally::{Map, Mine, Pin, Place, Side, Stack},
     view,
 };
 use crate::{
@@ -251,7 +253,7 @@ fn the_plot_has_the_mark_in_the_middle_and_adds_up_outward() {
         price: 45_000.0,
         mark: 50_000.0,
     });
-    let figure = view::figure(&map);
+    let figure = view::figure(&map, None);
     let Ends::Fixed(from, to) = figure.across.ends else {
         panic!("the axis ends where the range does");
     };
@@ -282,14 +284,12 @@ fn the_plot_has_the_mark_in_the_middle_and_adds_up_outward() {
 
     // Nothing within reach is an empty plot, not a broken one.
     let nothing = reply(50_000.0, &[]);
-    let figure = view::figure(&self::map(
-        vec![stack("lighterxyz", &nothing, Range::P5)],
-        Range::P5,
-    ));
+    let nothing = self::map(vec![stack("lighterxyz", &nothing, Range::P5)], Range::P5);
+    let figure = view::figure(&nothing, None);
     assert_eq!(drawn(&figure).1.len(), 0);
     assert_eq!(figure.up.ends, Ends::Fixed(0.0, 1e6));
     assert!(
-        view::figure(&self::map(Vec::new(), Range::P5))
+        view::figure(&self::map(Vec::new(), Range::P5), None)
             .layers
             .is_empty()
     );
@@ -366,7 +366,7 @@ fn exchanges_stand_on_each_other_by_how_far_from_their_own_mark_a_price_is() {
     assert!(near(map.moved(44_910.0, 49_900.0).unwrap(), 45_000.0));
 
     // Each its own part of the bar.
-    let (bars, _) = drawn(&view::figure(&map));
+    let (bars, _) = drawn(&view::figure(&map, None));
     let at = |bars: &Points, place: Place| {
         let (from, to) = map.between(place);
         let x = 50_000.0 * (1.0 + (from + to) / 2.0);
@@ -779,4 +779,197 @@ fn the_connected_wallets_own_liquidation_prices_are_marked() {
     app.wait_for("id:liquidation-map-mine").unwrap();
     app.press("id:liquidation-map-mine").unwrap();
     app.wait_for(bars).unwrap();
+}
+
+#[test]
+fn a_pinned_move_fills_what_it_takes_out() {
+    let map = map(
+        vec![
+            stack("lighterxyz", &lighter(), Range::P20),
+            stack("hyperliquid", &hyperliquid(), Range::P20),
+        ],
+        Range::P20,
+    );
+    // To 2% down: the first four steps, and who is liquidated just there.
+    let pin = map.pin(long(3));
+    assert!(near(pin.moved, -0.02));
+    let effects = map.stacks.iter().map(|stack| {
+        let price = stack.mark * (1.0 + pin.moved);
+        let exits = &stack.long.exits;
+        let made = cascade::run(pin.direction, exits, stack.mark, price, Book::Missing);
+        (stack.exchange, made)
+    });
+    let pinned = Pinned {
+        pin,
+        effects: effects.collect(),
+    };
+    let figure = view::figure(&map, Some(&pinned));
+    let marked = figure.markers.last().unwrap();
+    assert_eq!(marked.label, "Pinned 49000.0");
+    assert!(near(marked.x, 49_000.0));
+
+    // Of each exchange what is taken out, then what stays.
+    let (bars, _) = drawn(&figure);
+    assert_eq!(bars.len(), 4);
+    let sum = |bars: &Points, longs: bool| -> f64 {
+        let side = bars.iter().filter(|(x, _)| (*x < 50_000.0) == longs);
+        side.filter_map(|(_, height)| *height).sum()
+    };
+    let sums = |longs| [0, 1, 2, 3].map(|at| sum(&bars[at], longs));
+    for (is, wanted) in sums(true)
+        .into_iter()
+        .zip([250_000.0, 100_000.0, 49_900.0, 0.0])
+    {
+        assert!(near(is, wanted), "{is} is not {wanted}");
+    }
+    for (is, wanted) in sums(false).into_iter().zip([0.0, 100_000.0, 0.0, 99_800.0]) {
+        assert!(near(is, wanted), "{is} is not {wanted}");
+    }
+}
+
+#[test]
+fn a_cascade_reads_as_a_chain() {
+    let read = |moved: f64, pin: f64, rounds: &[(f64, Option<f64>)], end: End| {
+        let direction = if moved < 0.0 {
+            Direction::Long
+        } else {
+            Direction::Short
+        };
+        let round = |(value, reached): &(f64, Option<f64>)| Round {
+            value: *value,
+            reached: *reached,
+        };
+        let made = Cascade {
+            pin,
+            rounds: rounds.iter().map(round).collect(),
+            end,
+            taken: 0,
+        };
+        view::chain(Pin { direction, moved }, &made)
+    };
+    let (first, second) = ((18e6, Some(48_150.0)), (2e6, Some(48_140.0)));
+    assert_eq!(
+        read(-0.02, 48_310.0, &[first, second], End::Stops),
+        "To 48310.0 (-2%): $18.00M of longs forced out → selling reaches 48150.0 → $2.000M more \
+         → stops at 48140.0"
+    );
+    assert_eq!(
+        read(
+            -0.02,
+            48_310.0,
+            &[first, second, (1e6, None)],
+            End::BookEnds(47_100.0)
+        ),
+        "To 48310.0 (-2%): $18.00M of longs forced out → selling reaches 48150.0 → $3.000M more \
+         in 2 rounds → book ends at 47100.0; further effect unknown"
+    );
+    assert_eq!(
+        read(0.025, 50_000.0, &[(18e6, Some(50_010.0))], End::Stops),
+        "To 50000.0 (+2.5%): $18.00M of shorts forced out → stops at 50010.0"
+    );
+    assert_eq!(
+        read(0.005, 50_000.0, &[(18e6, None)], End::ShortOfPin(49_800.0)),
+        "To 50000.0 (+0.5%): $18.00M of shorts forced out → book ends at 49800.0"
+    );
+    assert_eq!(
+        read(-0.001, 49_950.0, &[], End::Stops),
+        "To 49950.0 (-0.1%): no followed longs forced out"
+    );
+}
+
+/// [`routes`] of both exchanges, with their catalogs and Lighter's book.
+fn routes_with_books() -> Routes {
+    let supported = json!({
+        "state": "supported", "supportedProducts": ["perp"], "marketScope": "marketSpecific",
+        "mode": "websocket",
+    });
+    let exchange = |id: &str| {
+        json!({ "exchange": id, "features": {
+            "fetchMarkets": supported, "fetchOrderBook": supported,
+            "realtime": { "orderbook": supported },
+        } })
+    };
+    let capabilities = json!({ "exchanges": [exchange("lighterxyz"), exchange("hyperliquid")] });
+    let mut routes = routes(census_of_both(), of_both);
+    routes.push((
+        format!("GET {FERRIS}/v1/capabilities"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, 200, &capabilities))),
+    ));
+    routes.push((
+        format!("POST {FERRIS}/v1/*"),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = trade_bench::body_of(&request);
+            let native = if body["exchange"] == "lighterxyz" {
+                "1"
+            } else {
+                "BTC"
+            };
+            let answers = match route_of(&request).0.as_str() {
+                "/v1/fetchMarkets" => json!([{
+                    "exchange": body["exchange"], "symbol": "BTC/USDC", "base": "BTC",
+                    "quote": "USDC", "type": "perp", "active": true, "settle": "USDC",
+                    "marketId": format!("perp:{native}"), "exchangeMarketId": native,
+                    "info": { "exchangeSymbol": "BTC" },
+                }]),
+                "/v1/fetchOrderBook" => json!({
+                    "bids": [[49_900.0, 5.0], [49_700.0, 3.0], [49_600.0, 3.0]],
+                    "asks": [[50_010.0, 5.0], [50_300.0, 3.0]],
+                    "timestamp": now(), "amountUnit": "base",
+                }),
+                _ => json!([]),
+            };
+            answer(reply, 200, &answers);
+        })),
+    ));
+    routes
+}
+
+#[test]
+fn a_press_pins_a_move_and_escape_or_a_second_press_lets_go_of_it() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Whole>(), routes_with_books());
+    app.wait_for(MAPPED).unwrap();
+    app.wait_for(ON_HYPERLIQUID).unwrap();
+    let books = |network: &StubNetwork| {
+        let mut asked = asked(network);
+        asked.retain(|asked| asked == "/v1/fetchOrderBook");
+        asked.len()
+    };
+    assert_eq!(books(&network), 0);
+
+    // In the middle of the plot: the step beside the mark, where a long of
+    // Lighter's is due. It is sold below the bid the price has fallen past.
+    let press = |app: &mut Headless| {
+        let still = Point::new(px(0.0), px(0.0));
+        app.drag("id:liquidation-map-xy", still, DragOptions::default())
+            .unwrap();
+    };
+    press(&mut app);
+    const LIGHTER: &str = "To 49750.0 (-0.5%): $50.00K of longs forced out → stops at 49700.0";
+    app.wait_for(LIGHTER).unwrap();
+    assert!(app.shows("To 49650.5 (-0.5%): no followed longs forced out"));
+    // How much is known is still said.
+    assert!(app.shows(MAPPED));
+    assert_eq!(books(&network), 2);
+
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone(LIGHTER, WAIT).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    press(&mut app);
+    app.wait_for(LIGHTER).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    press(&mut app);
+    app.wait_for_gone(LIGHTER, WAIT).unwrap();
+
+    // Another coin's prices are not this one's.
+    app.wait(Duration::from_millis(600)).unwrap();
+    press(&mut app);
+    app.wait_for(LIGHTER).unwrap();
+    app.press("id:liquidation-map-asset").unwrap();
+    app.wait_for("id:liquidation-map-pick-ETH").unwrap();
+    app.press("id:liquidation-map-pick-ETH").unwrap();
+    app.wait_for("Lighter: 40% of longs, — of shorts").unwrap();
+    app.wait_until("nothing is pinned", WAIT, |screen| {
+        screen.count("id:liquidation-map-effect-lighterxyz") == Ok(0)
+    })
+    .unwrap();
 }

@@ -10,7 +10,7 @@ use crate::{theme, ui};
 pub(crate) const CELL_HEIGHT: f32 = 45.0;
 
 /// A title in the widgets' small capitals.
-pub(crate) fn heading(name: &'static str) -> Text {
+pub(crate) fn heading(name: impl IntoReactive<SharedString>) -> Text {
     text(name)
         .min_w(px(0.0))
         .truncate()

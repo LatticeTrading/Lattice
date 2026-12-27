@@ -164,6 +164,18 @@ impl Finder {
             .with(|directory| find(&directory.0).cloned().map(Found::Listed))
     }
 
+    /// Whether `exchange`'s catalog is still on its way: what is not found
+    /// there may be yet.
+    pub fn awaits(&self, exchange: &str) -> bool {
+        self.0.directory().with(|directory| {
+            let directory = &directory.0;
+            match directory.listed(exchange) {
+                Some(listed) => listed.loading,
+                None => directory.capabilities.is_none() && directory.error.is_none(),
+            }
+        })
+    }
+
     /// What its exchange's catalog calls `market`
     /// ([`Directory::market_id`]).
     pub fn market_id(&self, market: &MarketSelection) -> MarketId {

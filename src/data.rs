@@ -15,6 +15,8 @@
 //! - [`lighter`] is the third: Lighter's own API, asked the same way for
 //!   the same reason, and traded on with an API key of the app's.
 //! - [`txflow`] is the fourth: TxFlow's own API, asked the same way again.
+//! - [`gmx`] and [`phoenix`] are the fifth and the sixth: GMX's and
+//!   Phoenix's own, asked for what an address has open there.
 //! - [`portfolio`] is what an account holds and has made, in one shape
 //!   whatever its exchange, and the exchanges that report accounts
 //!   ([`Portfolio`]): what the portfolio widgets read.
@@ -37,11 +39,13 @@
 //! connection go.
 
 pub mod ferris;
+pub mod gmx;
 pub mod hyperliquid;
 mod keyed;
 pub mod lighter;
 pub mod markets;
 pub mod net;
+pub mod phoenix;
 pub mod portfolio;
 pub mod prices;
 pub mod session;
@@ -71,6 +75,8 @@ pub struct DataConfig {
     pub hyperliquid: hyperliquid::HyperliquidConfig,
     pub lighter: lighter::LighterConfig,
     pub txflow: txflow::TxFlowConfig,
+    pub gmx: gmx::GmxConfig,
+    pub phoenix: phoenix::PhoenixConfig,
     pub wallet: wallet::WalletConfig,
     /// One more exchange than the build's, for a test.
     #[cfg(test)]
@@ -124,6 +130,10 @@ pub struct DataServices {
     pub lighter: lighter::Lighter,
     /// TxFlow's own API, which the app asks itself.
     pub txflow: txflow::TxFlow,
+    /// GMX's own API, which the app asks itself.
+    pub gmx: gmx::Gmx,
+    /// Phoenix's own API, which the app asks itself.
+    pub phoenix: phoenix::Phoenix,
     /// The accounts widgets watch, whichever exchange each is on.
     pub portfolio: Portfolio,
     /// What instruments are priced at now, whichever exchange each is on.
@@ -176,12 +186,24 @@ impl DataServices {
             txflow::TxFlow::new(&txflow::TxFlowConfig::production(), status)
                 .expect("the production TxFlow configuration is valid")
         });
+        let gmx = gmx::Gmx::new(&config.gmx, status).unwrap_or_else(|error| {
+            log::error!("Lattice: invalid GMX configuration ({error}); using production");
+            gmx::Gmx::new(&gmx::GmxConfig::production(), status)
+                .expect("the production GMX configuration is valid")
+        });
+        let phoenix = phoenix::Phoenix::new(&config.phoenix, status).unwrap_or_else(|error| {
+            log::error!("Lattice: invalid Phoenix configuration ({error}); using production");
+            phoenix::Phoenix::new(&phoenix::PhoenixConfig::production(), status)
+                .expect("the production Phoenix configuration is valid")
+        });
         // The exchanges that report accounts, in the order widgets offer
         // them: a new one is its integration above and its line here.
-        let sources: [Rc<dyn portfolio::AccountSource>; 3] = [
+        let sources: [Rc<dyn portfolio::AccountSource>; 5] = [
             Rc::new(hyperliquid.clone()),
             Rc::new(lighter.clone()),
             Rc::new(txflow.clone()),
+            Rc::new(gmx.clone()),
+            Rc::new(phoenix.clone()),
         ];
         // The exchanges that can be traded on, in the order widgets offer
         // them: a new one is its integration above and its line here.
@@ -215,6 +237,8 @@ impl DataServices {
             hyperliquid,
             lighter,
             txflow,
+            gmx,
+            phoenix,
             portfolio,
             prices,
             sessions,
@@ -233,6 +257,8 @@ impl DataServices {
             shutdown.hyperliquid.shutdown();
             shutdown.lighter.shutdown();
             shutdown.txflow.shutdown();
+            shutdown.gmx.shutdown();
+            shutdown.phoenix.shutdown();
         });
         services
     }
@@ -258,6 +284,8 @@ impl DataServices {
         sources.extend(self.hyperliquid.sources());
         sources.extend(self.lighter.sources());
         sources.extend(self.txflow.sources());
+        sources.extend(self.gmx.sources());
+        sources.extend(self.phoenix.sources());
         sources
     }
 }

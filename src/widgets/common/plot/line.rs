@@ -1,18 +1,40 @@
 //! A line a widget draws over a plot beside the plot's own: a value for
 //! each of the series' bars, where there is one, joined on a canvas over the
-//! plot's area ([`polyline`], [`stroke`]), and what the plot makes room for
-//! so it shows ([`extent`]).
+//! plot's area ([`polyline`], [`stroke`]), in the plot's values or on a scale
+//! of its own, what the plot makes room for so it shows ([`extent`]), and what
+//! several lines are told apart by ([`PALETTE`]).
 
 use std::ops::Range;
 
 use nsh_core::{canvas::LineJoin, prelude::*};
 
-use super::Scene;
-use crate::widgets::common::Pen;
+use super::{Prices, Scene};
+use crate::{
+    theme::{self, Role},
+    widgets::common::Pen,
+};
 
 /// How far off the plot (in plot heights) a value is drawn at most, as
 /// the plot's own prices are: nothing is asked of the canvas beyond it.
 const FAR: f64 = 64.0;
+/// How opaque the quieter half of the palette is.
+const QUIET: f32 = 0.55;
+
+/// The colors of lines that have none of their own: roles of the theme, none
+/// of them a link color's, so a line in one of these is never taken for a
+/// linked one.
+pub(crate) const PALETTE: [Role; 10] = [
+    theme::ACCENT,
+    theme::TEXT,
+    theme::WARNING,
+    theme::TEXT_MUTED,
+    theme::POSITIVE,
+    theme::NEGATIVE,
+    theme::ACCENT.opacity(QUIET),
+    theme::WARNING.opacity(QUIET),
+    theme::POSITIVE.opacity(QUIET),
+    theme::NEGATIVE.opacity(QUIET),
+];
 
 /// A line's newest value among its bars from `from` up to (not with)
 /// `to`.
@@ -38,26 +60,37 @@ pub(crate) fn extent(
         })
 }
 
-/// Where a line goes on the plot showing `scene`: a point over the middle
+/// Where a line on the scale `on` goes on the plot showing `scene` (the
+/// plot's own is [`Scene::prices`]): a point over the middle
 /// of each bucket it has a value in (the newest of the bucket's bars), in
 /// points from the plot's top left, oldest first. Buckets it has no value
 /// in are passed over, so the line runs straight on to its next point.
-pub(crate) fn polyline(scene: &Scene, values: &[Option<f64>]) -> Vec<(f32, f32)> {
+pub(crate) fn polyline(scene: &Scene, on: Prices, values: &[Option<f64>]) -> Vec<(f32, f32)> {
     let height = f64::from(scene.height);
     let (top, bottom) = (-FAR * height, (FAR + 1.0) * height);
     (scene.first_bucket..scene.first_bucket + scene.buckets.len())
         .filter_map(|at| {
             let (x, bar) = scene.bucket_end(at)?;
             let value = value_in(values, at * scene.bucket, bar + 1)?;
-            Some((x as f32, scene.y_of(value).clamp(top, bottom) as f32))
+            Some((
+                x as f32,
+                (on.fraction(value) * height).clamp(top, bottom) as f32,
+            ))
         })
         .collect()
 }
 
-/// Draws the line of `values` with `pen` on the plot showing `scene`, `width`
-/// points wide in `ink`.
-pub(crate) fn stroke(pen: &mut Pen, scene: &Scene, values: &[Option<f64>], ink: Hsla, width: f32) {
-    let points = polyline(scene, values);
+/// Draws the line of `values` with `pen` on the plot showing `scene`, on the
+/// scale `on`, `width` points wide in `ink`.
+pub(crate) fn stroke(
+    pen: &mut Pen,
+    scene: &Scene,
+    on: Prices,
+    values: &[Option<f64>],
+    ink: Hsla,
+    width: f32,
+) {
+    let points = polyline(scene, on, values);
     let Some(((x, y), rest)) = points.split_first() else {
         return;
     };

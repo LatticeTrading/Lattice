@@ -5,9 +5,9 @@
 //! lease only marks the widget dirty there. While the widget shows, it
 //! draws at most once a frame ([`BookFeeds::each_frame`]).
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
 use super::Layer;
 use crate::data::{
@@ -129,6 +129,41 @@ impl BookFeeds {
     /// their layers' keys (what [`notices`](super::notices) reads).
     pub fn traits(&self) -> Signal<Vec<(String, BookTraits)>> {
         self.traits
+    }
+
+    /// Runs `read` with what the books are ([`Self::take`]) once they changed,
+    /// at most once `every` so long, for what is read rather than watched:
+    /// changes that come sooner are read together. Under the current owner,
+    /// as [`Self::each_frame`] is.
+    pub fn at_most_every(
+        self: &Rc<Self>,
+        every: Duration,
+        read: impl Fn(Vec<Option<Rc<OrderBook>>>, Vec<bool>) + 'static,
+    ) {
+        let (feeds, read) = (self.clone(), Rc::new(read));
+        let (wake, last) = (self.wake, Rc::new(Cell::new(f64::NEG_INFINITY)));
+        effect(move || {
+            wake.get();
+            if !feeds.dirty.get() {
+                return;
+            }
+            // The books stay untaken until they are read, so no change
+            // before then starts this over.
+            let (feeds, read, last) = (feeds.clone(), read.clone(), last.clone());
+            spawn(async move {
+                let every = every.as_secs_f64() * 1_000.0;
+                // A clock that went backwards waits no longer than that.
+                let wait = every - (unix_ms() - last.get()).max(0.0);
+                if wait > 0.0 {
+                    timer(Duration::from_millis(wait.ceil() as u64)).await;
+                } else {
+                    next_frame().await;
+                }
+                last.set(unix_ms());
+                let (books, failed) = feeds.take();
+                read(books, failed);
+            });
+        });
     }
 
     /// Runs `draw` a frame after something changed, at most once a frame,

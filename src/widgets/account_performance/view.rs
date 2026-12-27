@@ -185,7 +185,7 @@ fn btc_line(session: &Rc<AccountPerformanceSession>) -> View {
             pen.save();
             pen.clip(0.0, 0.0, f64::from(scene.width), f64::from(scene.height));
             if let Some(line) = &line {
-                plot::stroke(&mut pen, scene, &line.0, ink, BTC_WIDTH);
+                plot::stroke(&mut pen, scene, scene.prices, &line.0, ink, BTC_WIDTH);
             }
             pen.restore();
             Shared::new(pen.0)

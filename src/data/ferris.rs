@@ -60,10 +60,8 @@
 //!   ([`rankings`]): the top of either list in one order, each a shared
 //!   query ([`Ferris::watch_ranked`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
-//!   (TVL), which Ferris proxies and caches: the protocol list and one
-//!   protocol's TVL now, by chain and over time, each a shared query
-//!   ([`Ferris::defillama_protocols_query`],
-//!   [`Ferris::defillama_protocol_query`]).
+//!   (TVL), which Ferris proxies and caches: the protocol list, a shared
+//!   query ([`Ferris::defillama_protocols_query`]).
 //! - Series ([`series`]): published figures over time from many sources in
 //!   one catalog (protocols' revenue, stablecoins, yields): what there is,
 //!   one series' past, and the newest values of several

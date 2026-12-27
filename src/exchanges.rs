@@ -3,6 +3,10 @@
 //! ([`VENUES`](crate::data::ferris::VENUES)), whose order is the order
 //! exchanges are listed in (the market directory, `crate::data::markets`).
 //!
+//! An exchange that only reports accounts is no venue of Ferris's, and is
+//! listed apart ([`ACCOUNTS_ONLY`]): in the table it would be offered among
+//! the markets.
+//!
 //! Logos are inlined at compile time so desktop and web draw the same
 //! thing.
 
@@ -12,9 +16,18 @@ use nsh_core::element::ImageSrc;
 
 use crate::data::ferris::{VENUES, Venue};
 
+/// The exchanges whose accounts Lattice shows and whose markets it does
+/// not: each its id, its name and its logo's markup.
+const ACCOUNTS_ONLY: &[(&str, &str, &str)] =
+    &[("gmx", "GMX", include_str!("../assets/exchanges/gmx.svg"))];
+
 /// An exchange's name for people, or its id when Lattice does not know it.
 pub fn display_name(exchange: &str) -> &str {
-    Venue::listed(exchange).map_or(exchange, |venue| venue.name)
+    let apart = || ACCOUNTS_ONLY.iter().find(|(id, ..)| *id == exchange);
+    Venue::listed(exchange)
+        .map(|venue| venue.name)
+        .or_else(|| apart().map(|(_, name, _)| *name))
+        .unwrap_or(exchange)
 }
 
 /// The logo's markup of `exchange` (any case): its venue's, a family's
@@ -31,6 +44,10 @@ fn markup(exchange: &str) -> Option<&'static str> {
                 .find(|venue| venue.id == id || venue.logo_aliases.contains(&id.as_str()))
         })
         .map(|venue| venue.logo)
+        .or_else(|| {
+            let apart = ACCOUNTS_ONLY.iter().find(|(known, ..)| *known == id);
+            apart.map(|(.., logo)| *logo)
+        })
 }
 
 thread_local! {
@@ -67,5 +84,19 @@ pub fn initials(exchange: &str) -> String {
         "--".to_owned()
     } else {
         initials.to_uppercase()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exchange_of_accounts_alone_has_a_name_and_a_logo_and_no_markets() {
+        assert_eq!(display_name("gmx"), "GMX");
+        assert!(logo("gmx").is_some());
+        assert!(Venue::listed("gmx").is_none());
+        assert_eq!(display_name("nowhere"), "nowhere");
+        assert!(logo("nowhere").is_none());
     }
 }
