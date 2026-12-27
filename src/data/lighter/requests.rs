@@ -60,6 +60,9 @@ pub enum Request {
     /// positions and its assets. An address with none is refused as
     /// [`ACCOUNT_NOT_FOUND`].
     Accounts { l1_address: String },
+    /// One account by its index, with the address that owns it. An index
+    /// with none is refused as [`INDEX_NOT_FOUND`].
+    Account { index: u64 },
     /// What an account had made, taken in and paid out by each sample
     /// between two times (Unix seconds), `resolution` apart, with what it
     /// traded between each two.
@@ -101,6 +104,8 @@ pub const TRADES_LIMIT: u32 = 100;
 
 /// The code Lighter refuses an address that holds no account with.
 pub(super) const ACCOUNT_NOT_FOUND: &str = "21100";
+/// The code Lighter refuses an account index that is no account's with.
+pub(super) const INDEX_NOT_FOUND: &str = "29404";
 /// The code Lighter refuses an API key index that holds no key with.
 pub(super) const API_KEY_NOT_FOUND: &str = "21109";
 /// What asks for every API key of an account, in an index's place.
@@ -114,6 +119,10 @@ impl Request {
         match self {
             Self::Accounts { l1_address } => {
                 format!("{API}/account?by=l1_address&value={l1_address}")
+            }
+            Self::Account { index } => {
+                // Its positions alone: every market is listed otherwise.
+                format!("{API}/account?by=index&value={index}&active_only=true")
             }
             Self::Trades {
                 account_index,
@@ -265,6 +274,10 @@ mod tests {
         assert_eq!(
             accounts.path(),
             "/api/v1/account?by=l1_address&value=0x0123456789abcdef0123456789abcdef01234567"
+        );
+        assert_eq!(
+            Request::Account { index: 787_770 }.path(),
+            "/api/v1/account?by=index&value=787770&active_only=true"
         );
         // No more trades than Lighter returns at once.
         let trades = |limit| Request::Trades {

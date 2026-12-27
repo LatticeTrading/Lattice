@@ -65,6 +65,20 @@ pub trait AccountSource {
         None
     }
 
+    /// The numbers `address`'s accounts go by in the venue's public trades,
+    /// for a venue whose trades name an account by its number
+    /// ([`Party::Account`](crate::data::ferris::Party::Account)): asked once,
+    /// since an account stays its owner's.
+    fn numbers_query(&self, _address: &str) -> Option<QuerySpec<Vec<u64>>> {
+        None
+    }
+
+    /// The address that owns the account `number`, for such a venue; an
+    /// answer of `None` is an account that is no wallet's.
+    fn owner_query(&self, _number: u64) -> Option<QuerySpec<Option<String>>> {
+        None
+    }
+
     /// `address`'s latest trades.
     fn fills_query(&self, _address: &str) -> Option<QuerySpec<Fills>> {
         None

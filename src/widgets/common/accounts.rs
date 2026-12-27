@@ -56,7 +56,7 @@ pub(crate) mod testing;
 
 pub(crate) use self::{
     badge::{account_badge, menu_badge},
-    card::{WalletCard, opens_card},
+    card::{WalletCard, opens_card, wallet_button},
     figures::{NONE, Tone, made, shown},
     form::account_rows,
     frame::{account_frame, bare_account_frame, report_note},

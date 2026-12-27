@@ -14,6 +14,7 @@
 //! - Minimum notional and Alert above: a row each, its name on the left
 //!   and its select on the right, as every widget's panel has them. The
 //!   tape's bar has both too, while the pane is wide enough for them.
+//! - Only wallets I follow: a checkbox, off until it is checked.
 //!
 //! The picker ([`picker`], the tape's own "Add a market" opens it too)
 //! offers the markets whose exchange streams `trades`.
@@ -52,6 +53,8 @@ const LOGO: LogoStyle = LogoStyle {
     initials_size: 7.0,
     boxed: true,
 };
+/// What the panel calls the setting that shows followed wallets alone.
+const FOLLOWED: &str = "Only wallets I follow";
 /// What the panel says of its markets.
 const LINKED_FIRST: &str = "A market sent to the tape's link color takes the first market's \
                             place; the others stay.";
@@ -94,7 +97,8 @@ pub(super) fn panel(tab: TabContext<WhaleTapeSettings>) -> Overlay {
         .border_t_1()
         .border_color(theme::BORDER)
         .child(minimum(tab.clone()))
-        .child(alert(tab.clone()));
+        .child(alert(tab.clone()))
+        .child(followed(tab.clone()));
     let body = view()
         .test_id("whale-tape-settings")
         .flex_col()
@@ -370,6 +374,22 @@ fn alert(tab: TabContext<WhaleTapeSettings>) -> View {
         move |picked| pick_alert(&tab, picked),
         "Alert above",
     ))
+}
+
+/// "Only wallets I follow": whether the tape shows the prints of the
+/// wallets the user named or grouped alone.
+fn followed(tab: TabContext<WhaleTapeSettings>) -> View {
+    let saved = tab.settings;
+    let only = move || saved.with(WhaleTapeSettings::followed_only);
+    ui::label_edge_row(FOLLOWED)
+        .tooltip(ui::hint(|| {
+            "Shows and tells only of trades taken by a wallet you named or put in an address \
+             group, on the exchanges that say who trades: Hyperliquid and Lighter"
+                .to_owned()
+        }))
+        .child(ui::check_box(FOLLOWED, only, move || {
+            tab.save(&saved.get_untracked().with_followed_only(!untracked(only)));
+        }))
 }
 
 /// The minimums a select offers, each under its number.
