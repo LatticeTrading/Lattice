@@ -70,7 +70,7 @@ pub use json::{Figure, canonical_json};
 pub(crate) use lanes::Lanes;
 pub use line::Line;
 pub(crate) use pace::{Turns, backoff};
-pub use query::{Kept, Queries, QuerySpec, QueryState, Watch, WeakQueries};
+pub use query::{Kept, Queries, QuerySpec, QueryState, UNSERVED_RETRY, Watch, WeakQueries};
 pub use shelf::{Keep, Shelf};
 #[cfg(test)]
 pub(crate) use socket::ScriptedSocket;

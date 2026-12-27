@@ -593,6 +593,12 @@ fn what_is_not_known_of_a_cost_never_ranks_as_cheap() {
         ("BOOK", "800", taker(5.0), no_book.clone()),
         ("FEE", "700", Fee::Unknown, [slips(0.0), slips(0.0)]),
         ("SOON", "650", Fee::Loading, [Slip::Loading, Slip::Loading]),
+        (
+            "DEAR",
+            "850",
+            taker(5.0),
+            [Slip::TooDear(201.0), slips(0.1)],
+        ),
         ("UNREAD", "600", taker(5.0), unread.clone()),
         ("KNOWN", "30", taker(5.0), [slips(1.0), slips(2.0)]),
         ("LOSS", "1", taker(5.0), [slips(100.0), slips(2.0)]),
@@ -610,6 +616,7 @@ fn what_is_not_known_of_a_cost_never_ranks_as_cheap() {
         ("UNREAD", text("20.0+", "≤ +597.57%")),
         ("SOON", text("…", "…")),
         ("THIN", text("too thin", "—")),
+        ("DEAR", text("too thin", "—")),
         ("BOOK", text("—", "—")),
         ("FEE", text("—", "—")),
     ];
@@ -1030,7 +1037,7 @@ fn the_picked_pair_says_its_days_and_when_it_breaks_even() {
     ends(
         Some(0.7),
         Slip::TooThin,
-        "no break-even without its whole cost",
+        "no break-even: too thin at this size",
     );
 
     // Days a leg does not know are none of the pair's.
@@ -1100,6 +1107,14 @@ fn a_cost_is_the_sum_of_what_its_tooltip_says() {
     assert!(of(Fee::Unknown, [slips(0.4), slips(1.0)]).starts_with("Fees: not known on Bybit\n"));
     let thin = of(taker(5.0), [slips(0.4), Slip::TooThin]);
     assert!(thin.contains("$10k does not fit Bybit's book"), "{thin}");
+    let dear = of(taker(5.0), [slips(0.4), Slip::TooDear(1_814.08)]);
+    assert!(
+        dear.ends_with(
+            "Slippage: too thin on Bybit: $10k costs 1,814 bps to open and close\n\
+             There is no net at this size"
+        ),
+        "{dear}"
+    );
     let old = Slip::Bps {
         bps: 1.0,
         stale: true,
@@ -1670,6 +1685,180 @@ fn a_book_is_as_old_as_ferris_read_it_however_new_the_reply() {
         ),
         slips(2.0)
     );
+}
+
+#[test]
+fn a_leg_that_loses_over_two_hundred_bps_to_its_book_is_too_thin() {
+    let now = 1_800_000_000_000.0;
+    let market = [Wanted {
+        exchange: "kucoin".to_owned(),
+        market_id: "HANA".to_owned(),
+    }];
+    let target = [crate::data::ferris::RestTarget {
+        exchange: "kucoin".to_owned(),
+        symbol: "HANA/USDT".to_owned(),
+        params: serde_json::Map::new(),
+    }];
+    let slip = |buy: f64, sell: f64| {
+        let mut reply = stub_impact(["kucoin"].into_iter(), now);
+        reply["markets"][0]["buyBps"][2] = json!(buy);
+        reply["markets"][0]["sellBps"][2] = json!(sell);
+        let mut books = Books::default();
+        books.take_in(&market, &impact::read(&reply, &target).unwrap(), now, now);
+        books.slip("kucoin", "HANA", 10_000, true, now)
+    };
+    assert_eq!(slip(150.0, 50.0), slips(200.0));
+    assert_eq!(slip(150.0, 51.0), Slip::TooDear(201.0));
+}
+
+#[test]
+fn an_asset_whose_best_pair_is_too_thin_takes_its_next_ones() {
+    let now = 1_800_000_000_000.0;
+    // `ETH` pays the most on Bybit in USDT, then in USDC, USD and FDUSD.
+    let rates = |exchange: &str| match exchange {
+        "bybit" => vec![
+            ("USDT", "50"),
+            ("USDC", "40"),
+            ("USD", "30"),
+            ("FDUSD", "20"),
+        ],
+        _ => vec![("USDC", "0")],
+    };
+    let snaps: Vec<FeedSnap> = snaps(now - 5_000.0, None)
+        .into_iter()
+        .map(|snap| {
+            let markets: Vec<Value> = rates(&snap.scope.exchange)
+                .into_iter()
+                .map(|(quote, rate)| {
+                    let row = market_row(&snap.scope.exchange, "ETH", quote, "perp");
+                    stub_stats(row, json!(rate), HOUR, "2000", now - 5_000.0)
+                })
+                .collect();
+            let snapshot = serde_json::from_value(json!({
+                "timestamp": now,
+                "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+                "markets": markets,
+            }));
+            FeedSnap::new(snap.scope.clone(), Some(Rc::new(snapshot.unwrap())), None)
+        })
+        .collect();
+    let settings = FundingArbSettings::default().with_selected(Some("ETH"));
+    let board = |books: &Books| board_over(&snaps, now, &settings, &listed, books);
+    let bybit = |quote: &str| format!("bybit:perp:ETH{quote}");
+    // The first `thin` of Bybit's markets have a book nobody would trade in.
+    let books = |thin: &[&str]| {
+        let mut books = Books::default();
+        for quote in ["USDT", "USDC", "USD", "FDUSD"] {
+            let market = [Wanted {
+                exchange: "bybit".to_owned(),
+                market_id: bybit(quote),
+            }];
+            let target = [crate::data::ferris::RestTarget {
+                exchange: "bybit".to_owned(),
+                symbol: quote.to_owned(),
+                params: serde_json::Map::new(),
+            }];
+            let mut reply = stub_impact(["bybit"].into_iter(), now);
+            if thin.contains(&quote) {
+                reply["markets"][0]["buyBps"][2] = json!(900.0);
+            }
+            books.take_in(&market, &impact::read(&reply, &target).unwrap(), now, now);
+        }
+        books
+    };
+    let asked = |wanted: &[Wanted]| -> Vec<String> {
+        let ids = wanted.iter().map(|wanted| wanted.market_id.clone());
+        ids.filter(|id| id.starts_with("bybit")).collect()
+    };
+
+    let (found, wanted) = board(&books(&[]));
+    assert_eq!(found.rows[0].short.market_id, bybit("USDT"));
+    assert!(found.rows[0].passed.is_empty());
+    assert_eq!(asked(&wanted), [bybit("USDT")]);
+
+    // The next one is measured in its place, and the thin book stays wanted.
+    let (found, wanted) = board(&books(&["USDT"]));
+    let row = &found.rows[0];
+    assert_eq!(
+        (row.short.market_id.clone(), row.spread),
+        (bybit("USDC"), 40.0)
+    );
+    assert_eq!(found.selected.as_ref(), Some(row));
+    assert_eq!(asked(&wanted), [bybit("USDC"), bybit("USDT")]);
+    let hint = cost_hint(row, "$10k");
+    assert!(
+        hint.ends_with("Bybit ETH/USDT is too thin at $10k, so this is the next best pair"),
+        "{hint}"
+    );
+
+    // Two more are tried and no third, and then the last is what is shown.
+    let (found, wanted) = board(&books(&["USDT", "USDC"]));
+    assert_eq!(found.rows[0].short.market_id, bybit("USD"));
+    assert_eq!(asked(&wanted).len(), 3);
+    let (found, wanted) = board(&books(&["USDT", "USDC", "USD"]));
+    let row = &found.rows[0];
+    assert_eq!(row.short.market_id, bybit("USD"));
+    assert_eq!((row.cost.total(), row.net), (Total::TooThin, Net::Unknown));
+    assert_eq!((asked(&wanted).len(), found.rows.len()), (3, 1));
+    let hint = cost_hint(row, "$10k");
+    assert!(
+        hint.ends_with(
+            "Nor do the better pairs work: Bybit ETH/USDT and Bybit ETH/USDC are too thin at $10k"
+        ),
+        "{hint}"
+    );
+
+    // An exchange the pair is not on goes by its name.
+    let mut row = row.clone();
+    row.cost.short = slips(1.0);
+    row.passed.truncate(1);
+    row.passed[0].exchange = "kucoin".to_owned();
+    let hint = cost_hint(&row, "$10k");
+    assert!(
+        hint.ends_with("KuCoin is too thin at $10k, so this is the next best pair"),
+        "{hint}"
+    );
+}
+
+#[test]
+fn pairs_taken_in_place_of_thin_ones_have_no_more_books_read() {
+    let now = 1_800_000_000_000.0;
+    // Thirty assets, each three times on both exchanges.
+    let snaps: Vec<FeedSnap> = snaps(now - 5_000.0, None)
+        .into_iter()
+        .map(|snap| {
+            let exchange = &snap.scope.exchange;
+            let rate = |at: usize| if exchange == "bybit" { at + 10 } else { 0 };
+            let markets: Vec<Value> = (0..90)
+                .map(|at| {
+                    let quote = ["USDT", "USDC", "USD"][at % 3];
+                    let row = market_row(exchange, &format!("C{}", at / 3), quote, "perp");
+                    let rate = json!(rate(at).to_string());
+                    stub_stats(row, rate, HOUR, "1", now - 5_000.0)
+                })
+                .collect();
+            let snapshot = serde_json::from_value(json!({
+                "timestamp": now,
+                "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
+                "markets": markets,
+            }));
+            FeedSnap::new(snap.scope.clone(), Some(Rc::new(snapshot.unwrap())), None)
+        })
+        .collect();
+    // Nothing fits in any book.
+    let settings = FundingArbSettings::default().with_size(LegSize::K50);
+    let mut books = Books::default();
+    for _ in 0..4 {
+        let (_, wanted) = board_over(&snaps, now, &settings, &listed, &books);
+        assert!(wanted.len() <= 2 * MEASURED, "{}", wanted.len());
+        let mut once = wanted.clone();
+        once.dedup();
+        assert_eq!(once, wanted);
+        books_of(&mut books, &wanted, now);
+    }
+    let (board, wanted) = board_over(&snaps, now, &settings, &listed, &books);
+    assert_eq!((board.rows.len(), wanted.len()), (30, 2 * MEASURED));
+    assert!(board.rows.iter().any(|row| !row.passed.is_empty()));
 }
 
 /// `exchange`'s reply about one market whose book it did not wait for.

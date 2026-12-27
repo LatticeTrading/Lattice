@@ -11,7 +11,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     calc::{
-        Fee, Leg, Opportunity, Paid, Pair, Quote, Ranked, Slip, Terms, Window, asset_of,
+        Fee, Leg, Opportunity, Paid, Pair, Quote, Ranked, Slip, Terms, Window, asset_of, next_pair,
         opportunities, rank,
     },
     record::{Record, Records, Settles},
@@ -61,6 +61,11 @@ const MIDS_KEPT_MS: f64 = 60_000.0;
 pub(super) const MAX_ROWS: usize = 100;
 /// The pairs whose legs' books are read: the first as they rank.
 pub(super) const MEASURED: usize = 25;
+/// The most books those and the pairs taken in their place are read from.
+const MOST_BOOKS: usize = 2 * MEASURED;
+/// How many pairs are tried in place of an asset's best when a leg is too
+/// thin.
+const TRIES: usize = 2;
 /// The exchange a connected wallet's own rates are read from, and the taker
 /// rates everybody starts at there, in basis points: the wallet's share of
 /// one is its share of every perpetual's, or every spot market's.
@@ -836,10 +841,41 @@ pub(super) fn quotes_of<'a>(
     quotes
 }
 
+/// What `pair`'s legs lose to their books. Those are added to the `wanted`
+/// ones, where the pair is to be read and they do not become too many.
+fn slips_of(
+    pair: &Pair<'_>,
+    terms: &Terms,
+    costs: &Costs<'_>,
+    wanted: Option<&mut Vec<Wanted>>,
+    now: f64,
+) -> [Slip; 2] {
+    let legs = [&pair.long, &pair.short];
+    let asked = wanted.is_some_and(|wanted| {
+        let mut books: Vec<Wanted> = legs
+            .iter()
+            .filter(|leg| !matches!(leg.fee, Fee::Loading | Fee::Unlisted))
+            .map(|leg| Wanted {
+                exchange: leg.exchange.to_owned(),
+                market_id: leg.market_id.to_owned(),
+            })
+            .collect();
+        books.retain(|book| !wanted.contains(book));
+        let fits = wanted.len() + books.len() <= MOST_BOOKS;
+        if fits {
+            wanted.append(&mut books);
+        }
+        fits
+    });
+    legs.map(|leg| costs.slip(leg, terms, asked, now))
+}
+
 /// What the view shows of `snaps` as of `now`: the pairs of `assets` (or of
 /// every asset) that `terms` let through, after what `costs` says they cost,
 /// and the pair of the asset `selected`. With it the markets whose books are
-/// to be read: both legs of the first [`MEASURED`] pairs whose fees are known.
+/// to be read: both legs of the first [`MEASURED`] pairs whose fees are known,
+/// and of those taken in place of one that is too thin, while they are no more
+/// than [`MOST_BOOKS`].
 pub(super) fn board_of(
     snaps: &[FeedSnap],
     now: f64,
@@ -856,20 +892,27 @@ pub(super) fn board_of(
     let rest = found.pairs.split_off(shown);
     let more = rest.len();
     let mut wanted: Vec<Wanted> = Vec::new();
+    let mut slips = Vec::with_capacity(shown);
+    // They come in the order they rank.
     let mut place = 0;
-    let ranked = rank(found.pairs, terms, |pair| {
-        // They come in the order they rank.
+    for pair in &mut found.pairs {
         let asked = pair.after_fees.is_some() && place < MEASURED;
         place += usize::from(pair.after_fees.is_some());
-        [&pair.long, &pair.short].map(|leg| {
-            if asked && !matches!(leg.fee, Fee::Loading | Fee::Unlisted) {
-                wanted.push(Wanted {
-                    exchange: leg.exchange.to_owned(),
-                    market_id: leg.market_id.to_owned(),
-                });
-            }
-            costs.slip(leg, terms, asked, now)
-        })
+        let mut read = slips_of(pair, terms, costs, asked.then_some(&mut wanted), now);
+        // The books of the legs passed over stay wanted: what says that they
+        // are too thin must not run out.
+        for _ in 0..TRIES {
+            let Some(next) = next_pair(pair, &read, &quotes, terms) else {
+                break;
+            };
+            *pair = next;
+            read = slips_of(pair, terms, costs, asked.then_some(&mut wanted), now);
+        }
+        slips.push(read);
+    }
+    let mut slips = slips.into_iter();
+    let ranked = rank(found.pairs, terms, |_| {
+        slips.next().expect("one for each pair, in their order")
     });
     // In an order of their own, so the same pairs ranked anew are the same
     // request.
@@ -879,9 +922,7 @@ pub(super) fn board_of(
         Some(row) => Some(row.keep()),
         None => {
             let rest = rest.into_iter().filter(of_picked).collect();
-            let row = rank(rest, terms, |pair| {
-                [&pair.long, &pair.short].map(|leg| costs.slip(leg, terms, false, now))
-            });
+            let row = rank(rest, terms, |pair| slips_of(pair, terms, costs, None, now));
             row.first().map(Ranked::keep)
         }
     };

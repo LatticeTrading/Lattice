@@ -30,23 +30,26 @@ use crate::{
             impact::{self, Depth, Impact},
         },
         markets::Directory,
-        net::{ApiError, Watch},
+        net::{ApiError, UNSERVED_RETRY, Watch},
     },
     widgets::common::Shared,
 };
 
 /// How often the finder looks for figures that are due.
 const TICK: Duration = Duration::from_secs(5);
-/// How long after a failure it asks again, and after a server said it has no
-/// such route.
+/// How long after a failure it asks again.
 const RETRY: Duration = Duration::from_secs(30);
-const RETRY_UNSERVED: Duration = Duration::from_secs(10 * 60);
 /// How long after a reply that came without a market's book it is asked for
 /// again, and for how long that is taken to be on its way.
 const SOON: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(120);
 /// How old a figure may grow, and the book it is of.
 const KEPT: Duration = Duration::from_secs(5 * 60);
+/// The most basis points a buy and a sell of a leg may lose to its book for
+/// the size to count as fitting in it. Past that the size is sweeping stray
+/// orders far from the price, which nobody would trade against, and no
+/// funding makes up for it before it changes.
+const TOO_DEAR: f64 = 200.0;
 
 /// A market whose slippage is wanted: its exchange and its catalog id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,15 +68,16 @@ pub(super) enum Trouble {
 
 impl Trouble {
     fn of(error: &ApiError) -> Self {
-        match error.status {
-            Some(404 | 405 | 501) => Self::Unserved,
-            _ => Self::Failed(error.message.clone()),
+        if error.is_unserved() {
+            Self::Unserved
+        } else {
+            Self::Failed(error.message.clone())
         }
     }
 
     fn retry(&self) -> Duration {
         match self {
-            Self::Unserved => RETRY_UNSERVED,
+            Self::Unserved => UNSERVED_RETRY,
             Self::Failed(_) => RETRY,
         }
     }
@@ -133,6 +137,7 @@ impl Books {
             return Slip::NoBook("its last order book is too old to go by".into());
         }
         match read.map(|read| (read.impact.round_trip(f64::from(usd)), read.impact.stale)) {
+            Some((Depth::Costs(bps), _)) if bps > TOO_DEAR => Slip::TooDear(bps),
             Some((Depth::Costs(bps), stale)) => Slip::Bps { bps, stale },
             Some((Depth::TooThin, _)) => Slip::TooThin,
             Some((Depth::Unknown(why), _)) => Slip::NoBook(why.into()),
