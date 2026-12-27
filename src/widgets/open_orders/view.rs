@@ -105,7 +105,7 @@ const LOGO: LogoStyle = LogoStyle {
 };
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Market,
     /// Whose order it is, while an account is followed.
@@ -587,12 +587,16 @@ fn table(
     let cancels = computed(move || traders.with(|traders| !traders.is_empty()));
     let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: Some(Rc::new(move |column| match column {
-            Column::Whose => whose.get(),
-            Column::Cancel => cancels.get(),
-            _ => true,
-        })),
+        columns: computed(move || {
+            let all = Column::ALL.into_iter();
+            all.filter(|column| match column {
+                Column::Whose => whose.get(),
+                Column::Cancel => cancels.get(),
+                _ => true,
+            })
+            .collect()
+        }),
+        moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(move || {

@@ -56,7 +56,11 @@ use nsh_core::prelude::*;
 use self::{session::PnlCalendarSession, settings::PnlCalendarSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, common::accounts::account_panel, host::Widget},
+    widgets::{
+        Category, TabContext,
+        common::accounts::{AccountSettings, account_panel},
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The PnL Calendar, as the registry lists it.
@@ -96,4 +100,7 @@ impl Widget for PnlCalendar {
             [],
         ))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<PnlCalendarSettings>> =
+        Some(PnlCalendarSettings::with_account);
 }

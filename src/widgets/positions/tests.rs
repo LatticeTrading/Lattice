@@ -28,7 +28,7 @@ use crate::{
         WidgetKind,
         common::{
             accounts::{
-                AccountSettings, Mark, NONE, Tone,
+                AccountSettings, Mark, NONE, Tone, WalletNames,
                 testing::{
                     CROWD, IDLE, LIMITED, SLOW, SLOW_FOR, TRADER, USER, account, accounts, asked,
                     asked_lighter, asked_txflow, count, lighter_account, on, start, start_manual,
@@ -301,22 +301,22 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
         taker: None,
         liquidated,
     };
-    let who = "Hyperliquid 0x0123…4567";
+    let (who, venue) = ("Desk 1", "Hyperliquid");
     let step = |before: &[Position], after: &[Position]| {
         told(Notify::EveryChange, 0.0, &[before, after]).remove(0)
     };
     let opened = step(&[], &[held("ETH", 1_200.0)]);
-    let said = notice(who, &opened, &[], 0.0).unwrap();
+    let said = notice(who, venue, &opened, &[], 0.0).unwrap();
     assert_eq!(said.title, "Opened long 1,200 ETH");
     assert_eq!(
         said.body.as_deref(),
-        Some("Hyperliquid 0x0123…4567 opened long 1,200 ETH, worth $1.200M.")
+        Some("Desk 1 opened long 1,200 ETH, worth $1.200M, on Hyperliquid.")
     );
     assert_eq!(said.level, Level::Info);
 
     // Closed: by itself, unless one of its trades since was a liquidation.
     let closed = step(&[held("ETH", 420.0)], &[]);
-    let of = |fills: &[Fill]| notice(who, &closed, fills, 500.0).unwrap();
+    let of = |fills: &[Fill]| notice(who, venue, &closed, fills, 500.0).unwrap();
     for fills in [
         vec![],
         vec![fill("ETH", 600.0, false)],
@@ -329,12 +329,12 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
     assert_eq!(liquidated.title, "Liquidated: long 420 ETH");
     assert_eq!(
         liquidated.body.as_deref(),
-        Some("Hyperliquid 0x0123…4567 was liquidated: long 420 ETH, worth $420.0K.")
+        Some("Desk 1 was liquidated: long 420 ETH, worth $420.0K, on Hyperliquid.")
     );
     assert_eq!(liquidated.level, Level::Warning);
     // TxFlow names a position by its pair and a trade by its coin.
     let pair = step(&[held("ETH-USDC", 1.0)], &[]);
-    let said = notice(who, &pair, &[fill("ETH", 600.0, true)], 500.0).unwrap();
+    let said = notice(who, venue, &pair, &[fill("ETH", 600.0, true)], 500.0).unwrap();
     assert_eq!(said.title, "Liquidated: long 1 ETH-USDC");
 
     // The largest, then the rest in short.
@@ -348,17 +348,17 @@ fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
             held("C", 1.0),
         ],
     );
-    let said = notice(who, &several, &[], 0.0).unwrap();
+    let said = notice(who, venue, &several, &[], 0.0).unwrap();
     assert_eq!(said.title, "Added 20 BTC to its long");
     assert_eq!(
         said.body.as_deref(),
         Some(
-            "Hyperliquid 0x0123…4567 added 20 BTC to its long, worth $20.00K. Also reduced its \
+            "Desk 1 added 20 BTC to its long, worth $20.00K, on Hyperliquid. Also reduced its \
              long by 4 SOL ($4.000K); opened long 3 A ($3.000K); opened short 2 B ($2.000K); \
              1 more."
         )
     );
-    assert_eq!(notice(who, &[], &[], 0.0), None);
+    assert_eq!(notice(who, venue, &[], &[], 0.0), None);
 }
 
 fn position(instrument: &str, value: Option<f64>) -> Position {
@@ -1883,6 +1883,13 @@ fn Telling() -> impl IntoElement {
     let mut saved = account(ACCOUNT);
     saved["notify"] = json!("every");
     saved["notifyMin"] = json!(500);
+    let names = WalletNames::provide();
+    let name = view()
+        .flex_none()
+        .role(AccessibilityRole::Button)
+        .label("the wallet is named")
+        .on_press(move || names.rename(ACCOUNT, "Desk 1"))
+        .child(text("the wallet is named"));
     let told = text(move || {
         let history = center.history();
         let last = history.first().and_then(|posted| {
@@ -1891,7 +1898,7 @@ fn Telling() -> impl IntoElement {
         });
         format!("told {}: {}", history.len(), last.unwrap_or_default())
     });
-    view().size_full().flex_col().child(told).child(
+    view().size_full().flex_col().child(told).child(name).child(
         view()
             .flex_1()
             .min_h(px(0.0))
@@ -1928,8 +1935,8 @@ fn a_followed_wallet_is_told_of_once_while_the_page_is_hidden_and_the_users_own_
     exchange.hold("BTC", "0.03", "60000.0", "1830.0", "30.0");
     app.run_for(Duration::from_secs(60)).unwrap();
     app.wait_for(
-        "text:told 1: Added 0.02 BTC to its long | Hyperliquid 0x1479…9325 added 0.02 BTC to \
-         its long, worth $1.220K.",
+        "text:told 1: Added 0.02 BTC to its long | 0x1479…9325 added 0.02 BTC to \
+         its long, worth $1.220K, on Hyperliquid.",
     )
     .unwrap();
     app.run_for(Duration::from_secs(4 * 60)).unwrap();
@@ -1942,7 +1949,9 @@ fn a_followed_wallet_is_told_of_once_while_the_page_is_hidden_and_the_users_own_
     let reports = count(&asked(&network), "clearinghouseState", ACCOUNT);
     assert!((5..=7).contains(&reports), "{reports} in five minutes");
 
-    // It is liquidated: what closed it is read, once.
+    // Named meanwhile, it is told of by that. It is liquidated: what closed
+    // it is read, once.
+    app.press("the wallet is named").unwrap();
     {
         let mut book = exchange.book.lock().unwrap();
         book.position = None;
@@ -1953,8 +1962,8 @@ fn a_followed_wallet_is_told_of_once_while_the_page_is_hidden_and_the_users_own_
     }
     app.run_for(Duration::from_secs(61)).unwrap();
     app.wait_for(
-        "text:told 2: Liquidated: long 0.03 BTC | Hyperliquid 0x1479…9325 was liquidated: long \
-         0.03 BTC, worth $1.830K.",
+        "text:told 2: Liquidated: long 0.03 BTC | Desk 1 was liquidated: long \
+         0.03 BTC, worth $1.830K, on Hyperliquid.",
     )
     .unwrap();
     assert_eq!(count(&asked(&network), "userFillsByTime", ACCOUNT), 1);

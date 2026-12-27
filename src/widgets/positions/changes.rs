@@ -243,12 +243,12 @@ fn capital(line: &str) -> String {
     })
 }
 
-/// What `who` (its exchange and its address in short) did between two
-/// reports, as one notification: the largest of `changes`, which are in that
+/// What the wallet called `who` did on `venue` between two reports, as one notification: the largest of `changes`, which are in that
 /// order, then the rest in short. One closed by a liquidation among `fills`
 /// from `since_ms` on says so. `None` of no changes.
 pub(super) fn notice(
     who: &str,
+    venue: &str,
     changes: &[Change],
     fills: &[Fill],
     since_ms: f64,
@@ -260,7 +260,7 @@ pub(super) fn notice(
     if let Some(worth) = first.worth {
         body.push_str(&format!(", worth {}", format::compact_usd(worth)));
     }
-    body.push('.');
+    body.push_str(&format!(", on {venue}."));
     if !rest.is_empty() {
         let mut also: Vec<String> = rest
             .iter()

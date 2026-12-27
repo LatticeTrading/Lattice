@@ -91,7 +91,11 @@ use nsh_core::prelude::*;
 use self::{session::OpenOrdersSession, settings::OpenOrdersSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, Linking, TabContext, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Open Orders, as the registry lists it.
@@ -133,6 +137,10 @@ impl Widget for OpenOrders {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    /// Beside the connected wallet's own, whose orders it cancels.
+    const WITH_ACCOUNT: Option<WithAccount<OpenOrdersSettings>> =
+        Some(OpenOrdersSettings::with_account);
 
     /// The color its markets are sent to; it takes none.
     const LINKING: Option<Linking<OpenOrdersSettings>> = Some(Linking {

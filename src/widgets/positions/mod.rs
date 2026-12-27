@@ -102,7 +102,11 @@ use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
     notify::Notifications,
-    widgets::{Category, Linking, TabContext, host::Widget},
+    widgets::{
+        Category, Linking, TabContext,
+        common::accounts::{AccountSettings, WalletNames},
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Positions, as the registry lists it.
@@ -129,7 +133,7 @@ impl Widget for Positions {
             services.prices.clone(),
             services.trading.clone(),
             services.markets.finder(),
-            Notifications::try_get(),
+            Notifications::try_get().map(|center| (center, WalletNames::get())),
             settings,
         )
     }
@@ -145,6 +149,9 @@ impl Widget for Positions {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<PositionsSettings>> =
+        Some(PositionsSettings::with_account);
 
     /// The color its markets are sent to; it takes none.
     const LINKING: Option<Linking<PositionsSettings>> = Some(Linking {

@@ -36,14 +36,14 @@ use super::{
 };
 use crate::{
     data::portfolio::Direction,
-    theme,
+    theme, ui,
     widgets::{
         TabContext,
         common::{
             Ground, Shared,
-            accounts::{account_frame, mark_view},
+            accounts::{account_frame, mark_logo, mark_view, opens_card},
             sends,
-            table::fitted::{Above, Columns, Fitted, breadth},
+            table::fitted::{Above, Columns, Fitted, breadth, every},
         },
     },
 };
@@ -70,7 +70,7 @@ const POSITION_COLUMNS: &str = "minmax(max-content,17fr) minmax(max-content,7.5f
                                 minmax(max-content,8fr)";
 
 /// A column of the accounts' table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Standing {
     Account,
     Equity,
@@ -114,7 +114,7 @@ impl Standing {
 }
 
 /// A column of the positions' table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Market,
     Size,
@@ -235,8 +235,8 @@ fn tables(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorSettings>, empt
     let board = session.board;
     let last = Column::ALL.len() - 1;
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: None,
+        columns: every(&Column::ALL),
+        moved: None,
         rows: computed(move || Shared(board.with(|board| board.0.rows.clone()))),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| POSITION_COLUMNS.to_owned()),
@@ -255,7 +255,7 @@ fn tables(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorSettings>, empt
             // A press on the market sends it to the link color.
             let finder = finder.clone();
             sends(cell, Ground::Rows, &tab, move || {
-                row.with(|row| finder.held(&row.account.venue, &row.instrument))
+                row.with(|row| finder.held(&row.account.account.venue, &row.instrument))
             })
         }),
         breadth: |column, row| {
@@ -301,8 +301,8 @@ fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
     let board = session.board;
     let last = Standing::ALL.len() - 1;
     let columns = Columns {
-        columns: &Standing::ALL,
-        shows: None,
+        columns: every(&Standing::ALL),
+        moved: None,
         rows: computed(move || Shared(board.with(|board| board.0.accounts.clone()))),
         key: |row: &AccountRow| row.key.clone(),
         template: Rc::new(|| ACCOUNT_COLUMNS.to_owned()),
@@ -338,18 +338,24 @@ fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
 
 /// `row`'s cell of `column` in the accounts' table.
 fn account_cell(column: Standing, row: ReadSignal<AccountRow>) -> View {
-    let figure = text(move || row.with(|row| column.figure(row)))
+    let mut figure = text(move || row.with(|row| column.figure(row)))
         .number_of_lines(1)
-        .tabular_nums()
-        .select_text();
+        .tabular_nums();
+    if column != Standing::Account {
+        figure = figure.select_text();
+    }
     match column {
         Standing::Account => {
             // A line keeps its account: it is its key.
-            let account = row.with_untracked(|row| row.account.clone());
-            boxed(ROW_HEIGHT, true, false)
+            let mark = row.with_untracked(|row| row.account.clone());
+            let cell = boxed(ROW_HEIGHT, true, false)
                 .gap(px(8.0))
-                .child(mark_view(&account))
-                .child(figure.min_w(px(0.0)).truncate())
+                .child(mark_logo(&mark))
+                .child(figure.min_w(px(0.0)).truncate());
+            // The whole cell is the wallet, and opens its card.
+            let whole = mark.account.address.clone();
+            opens_card(cell, &mark.account, mark.named.clone())
+                .tooltip(ui::hint(move || whole.clone()))
         }
         Standing::Nearest => {
             let color = move || band_color(row.with(|row| row.band));

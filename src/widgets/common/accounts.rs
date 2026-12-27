@@ -31,7 +31,10 @@
 //!   rows, then the widget's own;
 //! - [`groups`]: the lists of addresses the user keeps
 //!   ([`AddressGroups`]), and the manager the rows open to fill them and
-//!   to give a widget one whole.
+//!   to give a widget one whole; and what the user calls single wallets
+//!   ([`WalletNames`]);
+//! - [`card`]: the one card a press on any wallet opens ([`WalletCard`],
+//!   [`opens_card`]).
 //!
 //! A new account widget holds a [`Watched`] in its settings, follows the
 //! reports it shows in its session ([`follow_all`]), shows them together
@@ -39,6 +42,7 @@
 //! listed with a [`Mark`] each) and lays its content in the frame.
 
 mod badge;
+mod card;
 mod figures;
 mod form;
 mod frame;
@@ -52,11 +56,12 @@ pub(crate) mod testing;
 
 pub(crate) use self::{
     badge::{account_badge, counted, described, logos, menu_badge, spelled},
-    figures::{NONE, Tone, shown},
+    card::{WalletCard, opens_card},
+    figures::{NONE, Tone, made, shown},
     form::account_rows,
     frame::{account_frame, bare_account_frame, report_note, said, venue_name},
-    groups::AddressGroups,
-    mark::{Mark, mark_view, venue_of},
+    groups::{AddressGroups, WalletNames},
+    mark::{Mark, mark_logo, mark_view, venue_of},
     panel::account_panel,
     report::{Reports, Standing, follow_all},
     settings::{AccountSettings, Watched},

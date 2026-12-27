@@ -42,7 +42,8 @@ use crate::{
         Keyed, Shared,
         access::{Said, Voice},
         accounts::{
-            AccountSettings, Mark, NONE, Reports, Standing, Tone, follow_all, shown, venue_name,
+            AccountSettings, Mark, Reports, Standing, Tone, WalletNames, follow_all, made, shown,
+            venue_name,
         },
         orders::{placed_line, typed},
     },
@@ -98,15 +99,6 @@ pub(super) struct Row {
 
 impl Row {
     fn of(position: &Position, owner: Option<Rc<Mark>>, key: Rc<str>, part: &Part) -> Self {
-        let pnl = match (position.unrealized_pnl, position.return_on_equity) {
-            (Some(pnl), Some(return_on_equity)) => format!(
-                "{} ({})",
-                format::signed_usd(pnl),
-                format::signed_percent(return_on_equity)
-            ),
-            (Some(pnl), None) => format::signed_usd(pnl),
-            (None, _) => NONE.to_owned(),
-        };
         let close = part.desk.map(|desk| Close {
             venue: desk.venue.to_owned(),
             size: position.size,
@@ -143,7 +135,7 @@ impl Row {
             value: shown(position.value, format::usd),
             entry: shown(position.entry_price, format::price_text),
             mark: shown(position.mark_price, format::price_text),
-            pnl,
+            pnl: made(position),
             tone: position.unrealized_pnl.map(Tone::of),
             liquidation: shown(position.liquidation_price, format::price_text),
             margin: shown(position.margin_used, format::usd),
@@ -509,14 +501,15 @@ struct Seen {
     at_ms: f64,
 }
 
-/// Tells `center` what the accounts `followed` do to their positions, as
+/// Tells the center what the accounts `followed` do to their positions, as
 /// each of their `reports` says it ([`super::changes`]), while the current
 /// owner lives: what `settings` ask for, one notification an account and
-/// report. The first report of each says where it stands, and so does the
+/// report, which calls a wallet as the user does, or by its address in
+/// short. The first report of each says where it stands, and so does the
 /// one held when the settings change.
 fn tell_changes(
     portfolio: &Portfolio,
-    center: Notifications,
+    (center, names): (Notifications, WalletNames),
     followed: Memo<Vec<Account>>,
     reports: [Reports<MarginAccount>; 2],
     settings: Signal<PositionsSettings>,
@@ -559,9 +552,11 @@ fn tell_changes(
                 let changes = seen.tracker.read(&report.positions, notify, least);
                 let since_ms = (seen.at_ms - FILLS_BEFORE_MS).max(0.0);
                 (seen.report, seen.at_ms) = (report, at_ms);
-                let who = Mark::of(&portfolio, &account).named.clone();
+                let name = untracked(|| names.name_of(&account.address));
+                let who = name.unwrap_or_else(|| account.short_address());
+                let venue = venue_name(&portfolio, &account.venue);
                 if !changes.iter().any(|change| change.did == Did::Closed) {
-                    if let Some(notice) = notice(&who, &changes, &[], since_ms) {
+                    if let Some(notice) = notice(&who, &venue, &changes, &[], since_ms) {
                         center.post(notice);
                     }
                     continue;
@@ -574,7 +569,7 @@ fn tell_changes(
                     let fills = portfolio.fills_since(&account, since);
                     let fills = deadline(FILLS_WITHIN, fills).await.flatten();
                     let fills = fills.as_deref().map_or(&[][..], |fills| &fills.0);
-                    if let Some(notice) = notice(&who, &changes, fills, since_ms) {
+                    if let Some(notice) = notice(&who, &venue, &changes, fills, since_ms) {
                         center.post(notice);
                     }
                 });
@@ -635,15 +630,16 @@ pub(crate) struct PositionsSession {
 
 impl PositionsSession {
     /// A session following `settings`, the session's copy of the tab's,
-    /// which tells `center` what the accounts do while those say so (nobody,
-    /// where there is no center: a widget rendered on its own).
+    /// which tells the center of `tells` what the accounts do while those
+    /// say so, by the names it comes with (nobody, where there is no center:
+    /// a widget rendered on its own).
     pub(super) fn new(
         scope: SessionScope,
         portfolio: Portfolio,
         prices: Prices,
         trading: Trading,
         finder: Finder,
-        center: Option<Notifications>,
+        tells: Option<(Notifications, WalletNames)>,
         settings: Signal<PositionsSettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -698,7 +694,7 @@ impl PositionsSession {
         // What anybody else among them does to its positions is told while
         // the settings say so, shown or not. Their reports are then asked
         // for as often as their exchange affords for that many.
-        if let Some(center) = center {
+        if let Some(tells) = tells {
             let portfolio = portfolio.clone();
             let work = move || {
                 let followed = computed(move || {
@@ -736,7 +732,7 @@ impl PositionsSession {
                         );
                     });
                 });
-                tell_changes(&portfolio, center, followed, [reports, builders], settings);
+                tell_changes(&portfolio, tells, followed, [reports, builders], settings);
             };
             scope.run_while(
                 move || settings.with(|settings| settings.notify() != Notify::Off),

@@ -97,7 +97,7 @@ const SEND_WIDTH: f32 = 48.0;
 const CANCEL_WIDTH: f32 = 28.0;
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Market,
     Size,
@@ -324,12 +324,16 @@ fn table(session: &Rc<PositionsSession>, tab: &TabContext<PositionsSettings>, em
     let closable = computed(move || rows.with(|rows| rows.0.iter().any(|row| row.close.is_some())));
     let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: Some(Rc::new(move |column| match column {
-            Column::Exits => exits.get(),
-            Column::Close => closable.get(),
-            _ => true,
-        })),
+        columns: computed(move || {
+            let all = Column::ALL.into_iter();
+            all.filter(|column| match column {
+                Column::Exits => exits.get(),
+                Column::Close => closable.get(),
+                _ => true,
+            })
+            .collect()
+        }),
+        moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(move || template(exits.get(), closable.get())),
