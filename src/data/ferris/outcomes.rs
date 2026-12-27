@@ -96,6 +96,10 @@ pub struct Market {
     pub settles: Settles,
     /// The coin whose price it is about.
     pub asset: Option<String>,
+    /// What Hyperliquid calls the perpetual whose price settles it: `BTC`,
+    /// `xyz:GOLD` where the coin is XAU. An older Ferris does not say, and
+    /// most coins are called what they are.
+    pub perp: Option<String>,
     /// The price it asks about.
     pub level: Option<f64>,
     /// The two it pays between, and the price that implies.
@@ -125,6 +129,7 @@ impl Market {
             },
             settles,
             asset: string(value, "asset"),
+            perp: string(value, "perp").or_else(|| string(value, "asset")),
             level: amount(value, "level").filter(|level| *level > 0.0),
             bounds: amount(value, "low").zip(amount(value, "high")),
             implied_price: amount(value, "impliedPrice"),

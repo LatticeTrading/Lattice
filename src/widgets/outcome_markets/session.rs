@@ -154,7 +154,7 @@ impl Rows for List {
 
 impl List {
     /// The markets of `reply` that `group`, `asset` and the search `typed`
-    /// leave, their distances from `prices`, by coin. A question is found by
+    /// leave, their distances from `prices`, by perpetual. A question is found by
     /// its title and by any of its outcomes, and shows whole.
     pub fn of(
         reply: &Outcomes,
@@ -179,7 +179,7 @@ impl List {
             if !takes(market, group, asset) || !(words.is_empty() || found(market)) {
                 continue;
             }
-            let price = market.asset.as_ref().and_then(|coin| prices.get(coin));
+            let price = market.perp.as_ref().and_then(|perp| prices.get(perp));
             let price = price.copied().filter(|price| *price > 0.0);
             let distance = market.level.zip(price);
             let row = |part| Row {
@@ -497,11 +497,11 @@ impl OutcomesSession {
     /// The market a press on `row` sends: its coin's perpetual on
     /// Hyperliquid, when there is one (tracked).
     pub(super) fn market(&self, row: &Row) -> Option<Found> {
-        self.finder.held(VENUE, row.market.asset.as_deref()?)
+        self.finder.held(VENUE, row.market.perp.as_deref()?)
     }
 }
 
-/// Follows the mark price of each coin a level of `reply` is of into
+/// Follows the mark price of each perpetual a level of `reply` is of into
 /// `prices`, while the widget shows.
 fn follow_prices(
     scope: SessionScope,
@@ -509,16 +509,16 @@ fn follow_prices(
     reply: Memo<Option<Shared<Outcomes>>>,
     prices: Signal<HashMap<String, f64>>,
 ) {
-    let coins = computed(move || {
+    let perps = computed(move || {
         reply.with(|reply| {
             let markets = reply.iter().flat_map(|reply| &reply.0.markets);
-            let mut coins: Vec<String> = markets
+            let mut perps: Vec<String> = markets
                 .filter(|market| market.level.is_some())
-                .filter_map(|market| market.asset.clone())
+                .filter_map(|market| market.perp.clone())
                 .collect();
-            coins.sort_unstable();
-            coins.dedup();
-            coins
+            perps.sort_unstable();
+            perps.dedup();
+            perps
         })
     });
     let source = services.prices.clone();
@@ -528,14 +528,14 @@ fn follow_prices(
         prices.set(HashMap::new());
         let feeds = Keyed::<String, Option<PriceFeed>>::default();
         effect(move || {
-            let coins = coins.get();
+            let perps = perps.get();
             untracked(|| {
                 feeds.follow(
-                    coins.into_iter().map(|coin| (coin.clone(), coin)),
+                    perps.into_iter().map(|perp| (perp.clone(), perp)),
                     |_, _| true,
-                    |coin| {
-                        let named = coin.clone();
-                        source.follow(VENUE, coin, PriceKind::Mark, move |price| {
+                    |perp| {
+                        let named = perp.clone();
+                        source.follow(VENUE, perp, PriceKind::Mark, move |price| {
                             prices.update(|prices| match price {
                                 Some(price) => {
                                     prices.insert(named.clone(), price);

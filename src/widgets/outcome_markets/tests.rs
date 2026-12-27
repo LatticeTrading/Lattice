@@ -282,6 +282,22 @@ fn a_cell_reads_its_figure_and_says_why_there_is_none() {
 }
 
 #[test]
+fn a_distance_is_from_the_perpetual_that_settles_it() {
+    // Gold is XAU, and Hyperliquid's perpetual of it xyz:GOLD.
+    let distance = |perp: Value| {
+        let gold = json!({ "id": "o1", "group": "price", "type": "touch", "title": "Gold",
+                           "asset": "XAU", "perp": perp, "level": 3_600,
+                           "outcomes": [outcome("1", "Yes", [json!(null), json!(null), json!(null), json!(null)])] });
+        let reply = Outcomes::read(&json!({ "markets": [gold] })).unwrap();
+        let prices = HashMap::from([("xyz:GOLD".to_owned(), 3_000.0)]);
+        List::of(&reply, Group::All, None, "", &prices).rows()[0].distance
+    };
+    assert_eq!(distance(json!("xyz:GOLD")), Some(3_600.0 / 3_000.0 - 1.0));
+    // An older server does not say which: there is no price of an XAU.
+    assert_eq!(distance(json!(null)), None);
+}
+
+#[test]
 fn a_price_is_charted_in_percent_and_a_range_as_the_price_it_implies() {
     let outcomes = Outcomes::read(&reply()).unwrap();
     let history = OutcomeHistory::read(&json!({
