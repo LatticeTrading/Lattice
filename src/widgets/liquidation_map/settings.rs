@@ -3,7 +3,7 @@
 //! - `asset`: the coin whose positions are mapped (`BTC` while left out),
 //!   after a builder's exchange when it is of one (`xyz:TSLA`);
 //! - `venues`: the exchanges whose bars show, from the bottom of the stack
-//!   up; every one Ferris counts while left out;
+//!   up; Lighter and Hyperliquid while left out ([`VENUES`]);
 //! - `range`: how far from the price the map reaches either way, in percent
 //!   (`"5"`, `"10"`, `"50"`; 20 while left out);
 //! - `showMine`: `false` leaves out where the connected wallet's own
@@ -31,9 +31,15 @@ use crate::{
 pub(super) const DEFAULT_ASSET: &str = "BTC";
 /// The longest a coin's name is kept, in characters.
 const ASSET_LIMIT: usize = 32;
-/// The exchanges whose accounts Ferris counts, from the bottom of the stack
-/// up until the settings say otherwise.
+/// The exchanges shown until the settings say otherwise, from the bottom of
+/// the stack up.
 pub(in crate::widgets) const VENUES: [&str; 2] = ["lighterxyz", "hyperliquid"];
+/// Every exchange whose accounts Ferris may count: those, and Jupiter, which
+/// is offered where it is counted ([`offered`](super::session::offered)).
+pub(in crate::widgets) const COUNTED: [&str; 3] = [VENUES[0], VENUES[1], "jupiter"];
+/// Those that trade against a pool rather than a book: closing a position
+/// there moves no price of theirs.
+pub(super) const POOLED: [&str; 1] = [COUNTED[2]];
 
 /// How far from the price the map reaches, either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +132,7 @@ impl From<Value> for LiquidationMapSettings {
         let saved = members.get("venues").and_then(Value::as_array);
         let mut venues = Vec::new();
         for venue in saved.into_iter().flatten().filter_map(Value::as_str) {
-            let known = VENUES.into_iter().find(|known| *known == venue);
+            let known = COUNTED.into_iter().find(|known| *known == venue);
             venues.extend(known.filter(|known| !venues.contains(known)));
         }
         let mine = members.get("showMine").and_then(Value::as_bool);
@@ -172,7 +178,7 @@ impl LiquidationMapSettings {
         self
     }
 
-    /// These settings showing `venues` (none: every one).
+    /// These settings showing `venues` (none: [`VENUES`]).
     fn with_venues(mut self, venues: Vec<&'static str>) -> Self {
         self.venues = (!venues.is_empty() && venues != VENUES).then_some(venues);
         self

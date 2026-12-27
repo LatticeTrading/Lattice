@@ -90,9 +90,10 @@ impl Who<'_> {
         }
     }
 
-    /// Whether a press can open its card.
-    pub fn opens(self) -> bool {
-        self.address.is_some() || self.account.is_some()
+    /// Whether a press can open its card, which has nothing to show of an
+    /// exchange whose accounts are not read here.
+    pub fn opens(self, traders: &Traders) -> bool {
+        traders.reads(self.exchange) && (self.address.is_some() || self.account.is_some())
     }
 
     /// Opens `card` on it, asking whose it is first where only its number is
@@ -355,9 +356,18 @@ pub(super) fn leaning(census: &Census, venues: &[&'static str], asset: Option<&s
             None => &venue.markets,
         };
         for market in markets {
-            let covered = [market.coverage.long, market.coverage.short];
-            for (side, covered) in sides.iter_mut().zip(covered) {
-                if let (Some(covered), Some(open)) = (covered, market.open_interest) {
+            let (covers, held) = (&market.coverage, &market.lean.all);
+            let each = [(covers.long, held.long), (covers.short, held.short)];
+            for (side, (covered, held)) in sides.iter_mut().zip(each) {
+                let Some(covered) = covered else { continue };
+                // Against a pool less can be open on one side than on the
+                // other, and the open interest is the larger one's: what is
+                // held says what its own side comes to.
+                let open = match held {
+                    Some(held) if held > 0.0 && covered > 0.0 => Some(held / covered),
+                    _ => market.open_interest,
+                };
+                if let Some(open) = open {
                     side.0 += covered * open;
                     side.1 += open;
                 }

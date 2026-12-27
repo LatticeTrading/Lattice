@@ -3,7 +3,7 @@
 //! ([`VENUES`](crate::data::ferris::VENUES)), whose order is the order
 //! exchanges are listed in (the market directory, `crate::data::markets`).
 //!
-//! An exchange that only reports accounts is no venue of Ferris's, and is
+//! An exchange of which only accounts are read is no venue of Ferris's, and is
 //! listed apart ([`ACCOUNTS_ONLY`]): in the table it would be offered among
 //! the markets.
 //!
@@ -18,8 +18,15 @@ use crate::data::ferris::{VENUES, Venue};
 
 /// The exchanges whose accounts Lattice shows and whose markets it does
 /// not: each its id, its name and its logo's markup.
-const ACCOUNTS_ONLY: &[(&str, &str, &str)] =
-    &[("gmx", "GMX", include_str!("../assets/exchanges/gmx.svg"))];
+const ACCOUNTS_ONLY: &[(&str, &str, &str)] = &[
+    ("gmx", "GMX", include_str!("../assets/exchanges/gmx.svg")),
+    // Its wallets are in Ferris's census.
+    (
+        "jupiter",
+        "Jupiter",
+        include_str!("../assets/exchanges/jupiter.svg"),
+    ),
+];
 
 /// An exchange's name for people, or its id when Lattice does not know it.
 pub fn display_name(exchange: &str) -> &str {
@@ -93,9 +100,11 @@ mod tests {
 
     #[test]
     fn an_exchange_of_accounts_alone_has_a_name_and_a_logo_and_no_markets() {
-        assert_eq!(display_name("gmx"), "GMX");
-        assert!(logo("gmx").is_some());
-        assert!(Venue::listed("gmx").is_none());
+        for (id, name) in [("gmx", "GMX"), ("jupiter", "Jupiter")] {
+            assert_eq!(display_name(id), name);
+            assert!(logo(id).is_some());
+            assert!(Venue::listed(id).is_none());
+        }
         assert_eq!(display_name("nowhere"), "nowhere");
         assert!(logo("nowhere").is_none());
     }

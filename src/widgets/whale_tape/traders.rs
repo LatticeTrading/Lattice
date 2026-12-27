@@ -200,6 +200,12 @@ impl Traders {
         self.names.spelled(address)
     }
 
+    /// Whether the accounts of `venue` are read here, so that a card has
+    /// something to show of one.
+    pub fn reads(&self, venue: &str) -> bool {
+        self.portfolio.source(venue).is_some()
+    }
+
     /// Opens `card` on the wallet of `party`, which traded on `venue`; a
     /// number that is nobody's yet is asked for first. Pressing another
     /// meanwhile lets go of it.

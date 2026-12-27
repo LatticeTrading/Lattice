@@ -73,10 +73,10 @@ impl Widget for LargePositions {
     }
 
     fn panel(
-        _session: &Rc<LargeSession>,
+        session: &Rc<LargeSession>,
         tab: &TabContext<LargePositionsSettings>,
     ) -> Option<Overlay> {
-        Some(panel::panel(tab))
+        Some(panel::panel(session, tab))
     }
 
     const LINKING: Option<Linking<LargePositionsSettings>> = Some(Linking {

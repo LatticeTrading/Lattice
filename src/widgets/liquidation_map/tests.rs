@@ -900,8 +900,12 @@ fn a_cascade_reads_as_a_chain() {
     );
 }
 
-/// [`routes`] of both exchanges, with their catalogs and Lighter's book.
-fn routes_with_books() -> Routes {
+/// [`routes`] with the catalogs of the two exchanges that have books, and
+/// Lighter's.
+fn routes_with_books(
+    census: Value,
+    positions: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
+) -> Routes {
     let supported = json!({
         "state": "supported", "supportedProducts": ["perp"], "marketScope": "marketSpecific",
         "mode": "websocket",
@@ -913,7 +917,7 @@ fn routes_with_books() -> Routes {
         } })
     };
     let capabilities = json!({ "exchanges": [exchange("lighterxyz"), exchange("hyperliquid")] });
-    let mut routes = routes(census_of_both(), of_both);
+    let mut routes = routes(census, positions);
     routes.push((
         format!("GET {FERRIS}/v1/capabilities"),
         StubRoute::Handler(Arc::new(move |_, reply| answer(reply, 200, &capabilities))),
@@ -947,24 +951,28 @@ fn routes_with_books() -> Routes {
     routes
 }
 
+/// The books asked for: whose, and in how many figures.
+fn books(network: &StubNetwork) -> Vec<String> {
+    let requests = network.requests();
+    let books = requests
+        .iter()
+        .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
+        .map(trade_bench::body_of);
+    let mut books: Vec<String> = books
+        .map(|body| format!("{} {}", body["exchange"], body["params"]["nSigFigs"]))
+        .collect();
+    books.sort();
+    books
+}
+
 #[test]
 fn a_press_pins_a_move_and_escape_or_a_second_press_lets_go_of_it() {
-    let (mut app, network) = start(nsh_testing::windowed_root::<Whole>(), routes_with_books());
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Whole>(),
+        routes_with_books(census_of_both(), of_both),
+    );
     app.wait_for(MAPPED).unwrap();
     app.wait_for(ON_HYPERLIQUID).unwrap();
-    // The books asked for: whose, and in how many figures.
-    let books = |network: &StubNetwork| {
-        let requests = network.requests();
-        let books = requests
-            .iter()
-            .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
-            .map(trade_bench::body_of);
-        let mut books: Vec<String> = books
-            .map(|body| format!("{} {}", body["exchange"], body["params"]["nSigFigs"]))
-            .collect();
-        books.sort();
-        books
-    };
     assert!(books(&network).is_empty());
 
     // In the middle of the plot: the step beside the mark, where a long of
@@ -1013,4 +1021,136 @@ fn a_press_pins_a_move_and_escape_or_a_second_press_lets_go_of_it() {
         screen.count("id:liquidation-map-effect-lighterxyz") == Ok(0)
     })
     .unwrap();
+}
+
+/// How the strip says that all of Jupiter is known.
+const ON_JUPITER: &str = "Jupiter: 100% of longs and shorts";
+
+/// The census of the exchanges shown at first, and of Jupiter.
+fn census_of_three() -> Value {
+    let mut census = census_of_both();
+    let venues = census["venues"].as_array_mut().unwrap();
+    venues.push(json!({
+        "exchange": "jupiter", "source": "Jupiter", "fetchedAt": now(), "stale": false,
+        "state": "ready",
+        "markets": [{ "market": "BTC", "base": "BTC", "markPrice": 50_000.0,
+                      "openInterest": 47e6 }],
+    }));
+    census
+}
+
+/// A long of Jupiter's beside the mark, and a short further off.
+fn of_three(exchange: &str, market: &str) -> (u16, Value) {
+    if exchange != "jupiter" {
+        return of_both(exchange, market);
+    }
+    let mut positions = reply(
+        50_000.0,
+        &[
+            held(1, 2.0, Some(49_800.0), "price", now()),
+            held(2, -1.0, Some(52_000.0), "price", now()),
+        ],
+    );
+    positions["coverage"] =
+        json!({ "long": 1.0, "short": 1.0, "mappedLong": 1.0, "mappedShort": 1.0 });
+    (200, positions)
+}
+
+#[test]
+fn jupiter_is_left_out_until_it_is_checked_and_then_kept() {
+    let shown = |saved: Value| LiquidationMapSettings::from(saved);
+    assert_eq!(shown(json!({})).venues(), ["lighterxyz", "hyperliquid"]);
+    let checked = shown(json!({})).toggled("jupiter");
+    let saved = serde_json::to_value(&checked).unwrap();
+    assert_eq!(
+        saved,
+        json!({ "venues": ["lighterxyz", "hyperliquid", "jupiter"] })
+    );
+    assert_eq!(shown(saved).venues(), checked.venues());
+    assert_eq!(
+        serde_json::to_value(checked.toggled("jupiter")).unwrap(),
+        json!({})
+    );
+}
+
+#[test]
+fn jupiter_checked_adds_its_bars_and_a_move_of_its_price_has_no_effect() {
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Whole>(),
+        routes_with_books(census_of_three(), of_three),
+    );
+    app.wait_for(ON_HYPERLIQUID).unwrap();
+    app.wait_for("Longs $399.9K").unwrap();
+    assert!(!app.shows(ON_JUPITER));
+    let asks_jupiter = |network: &StubNetwork| {
+        let asked = positions_asked(network);
+        asked.iter().any(|path| path.contains("jupiter"))
+    };
+    assert!(!asks_jupiter(&network));
+
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-map-venue-jupiter").unwrap();
+    app.press("id:liquidation-map-venue-jupiter").unwrap();
+    app.wait_for(ON_JUPITER).unwrap();
+    app.wait_for("Longs $499.9K").unwrap();
+    assert!(app.shows("Shorts $249.8K") && asks_jupiter(&network));
+    app.press_key("Escape").unwrap();
+    app.wait_for_gone("id:liquidation-map-settings", WAIT)
+        .unwrap();
+
+    let still = Point::new(px(0.0), px(0.0));
+    app.drag("id:liquidation-map-xy", still, DragOptions::default())
+        .unwrap();
+    app.wait_for(
+        "To 49750.0 (-0.5%): $100.0K of longs forced out → closed against its pool, no price \
+         effect",
+    )
+    .unwrap();
+    app.wait_for("To 49750.0 (-0.5%): $50.00K of longs forced out → stops at 49700.0")
+        .unwrap();
+    app.wait(Duration::from_millis(700)).unwrap();
+    assert!(books(&network).iter().all(|book| !book.contains("jupiter")));
+    app.hover("id:liquidation-map-effect-jupiter").unwrap();
+    app.wait_until("why its price stays", WAIT, |screen| {
+        let texts = screen.texts();
+        texts
+            .iter()
+            .any(|text| text.contains("Jupiter has no order book"))
+    })
+    .unwrap();
+}
+
+/// A map with Jupiter checked.
+#[component]
+fn WithJupiter() -> impl IntoElement {
+    let shown = json!({ "venues": ["lighterxyz", "jupiter"] });
+    workspace_of(WidgetKind::LiquidationMap, Some(shown))
+}
+
+#[test]
+fn a_server_that_does_not_count_jupiter_offers_none_and_says_so_where_it_is_checked() {
+    let (mut app, _) = start(
+        nsh_testing::windowed_root::<Whole>(),
+        routes(census_of_both(), of_both),
+    );
+    app.wait_for(ON_HYPERLIQUID).unwrap();
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-map-venue-hyperliquid")
+        .unwrap();
+    assert!(!app.shows("id:liquidation-map-venue-jupiter"));
+
+    let (mut app, _) = start(
+        nsh_testing::windowed_root::<WithJupiter>(),
+        routes(census_of_both(), of_both),
+    );
+    app.wait_for(MAPPED).unwrap();
+    app.wait_until("Jupiter is said not to be counted", WAIT, |screen| {
+        let texts = screen.texts();
+        texts
+            .iter()
+            .any(|text| text.starts_with("Jupiter: ") && text.contains("not"))
+    })
+    .unwrap();
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:liquidation-map-venue-jupiter").unwrap();
 }

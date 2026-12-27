@@ -335,9 +335,10 @@ fn anew(tab: &TabContext<LargePositionsSettings>) -> impl Fn() + 'static {
 fn wallet<R: Followed + 'static>(session: &Rc<LargeSession>, names: WalletNames) -> Extra<R> {
     let (opens, says) = (session.traders.clone(), session.traders.clone());
     let card = WalletCard::try_get();
+    let asks = opens.clone();
     Extra::Press(
         RowPress {
-            offered: Box::new(move |row: &R| card.is_some() && row.who().opens()),
+            offered: Box::new(move |row: &R| card.is_some() && row.who().opens(&asks)),
             press: Box::new(move |row: &R| {
                 if let Some(card) = card {
                     row.who().open(&opens, card);

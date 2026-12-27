@@ -31,6 +31,8 @@ pub(super) enum Book<'a> {
     Waiting,
     /// There is none to have.
     Missing,
+    /// It trades against a pool, which has none.
+    Pool,
     /// Its levels, from the best price outward.
     Levels(&'a [BookLevel]),
 }
@@ -57,6 +59,8 @@ pub(super) enum End {
     Waiting,
     /// There is no book to fill against.
     NoBook,
+    /// Its pool takes them, and its price stays where it is.
+    Pool,
 }
 
 /// What a move to a price sets off on one exchange.
@@ -115,6 +119,10 @@ pub(super) fn run(
             Book::Waiting => {
                 push(size, None);
                 break 'end End::Waiting;
+            }
+            Book::Pool => {
+                push(size, None);
+                break 'end End::Pool;
             }
             Book::Levels(levels) if !levels.is_empty() => levels,
             Book::Missing | Book::Levels(_) => {
@@ -330,6 +338,7 @@ mod tests {
         for (book, end) in [
             (Book::Waiting, End::Waiting),
             (Book::Missing, End::NoBook),
+            (Book::Pool, End::Pool),
             (Book::Levels(&[]), End::NoBook),
         ] {
             let made = run(Direction::Long, &held, 100.0, 95.0, book);

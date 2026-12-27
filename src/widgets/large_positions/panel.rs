@@ -4,14 +4,20 @@
 //! - View: what the table is of, which the widget's own bar picks too;
 //! - Worth at least: the least a position, or a change, is worth;
 //! - Link Color: where a press on a row sends its market;
-//! - Exchanges: whose wallets show; the last one cannot be unchecked;
+//! - Exchanges: whose wallets show; the last one cannot be unchecked. Jupiter
+//!   is among them where Lattice's server counts it;
 //! - Columns: those of the table that shows.
+
+use std::rc::Rc;
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::settings::{
-    Arrangement, ChangeColumn, LEAST, LIST, LargePositionsSettings, List, PositionColumn,
+use super::{
+    session::LargeSession,
+    settings::{
+        Arrangement, ChangeColumn, LEAST, LIST, LargePositionsSettings, List, PositionColumn,
+    },
 };
 use crate::{
     exchanges,
@@ -29,7 +35,7 @@ use crate::{
                 columns::{Arranged, ColumnChoice, column_list},
             },
         },
-        liquidation_map::settings::VENUES,
+        liquidation_map::session::offered,
     },
 };
 
@@ -46,7 +52,10 @@ const LOGO: LogoStyle = LogoStyle {
 };
 
 /// The settings panel of the widget's tab, below the pane's gear.
-pub(super) fn panel(tab: &TabContext<LargePositionsSettings>) -> Overlay {
+pub(super) fn panel(
+    session: &Rc<LargeSession>,
+    tab: &TabContext<LargePositionsSettings>,
+) -> Overlay {
     let saved = tab.settings;
     let list = computed(move || saved.with(LargePositionsSettings::list));
     let columns = {
@@ -77,7 +86,7 @@ pub(super) fn panel(tab: &TabContext<LargePositionsSettings>) -> Overlay {
                 .child(choice_row(tab, &LEAST))
                 .child(link_row(tab.clone())),
         )
-        .child(venues(tab.clone()))
+        .child(venues(session, tab.clone()))
         .child(
             view()
                 .flex_col()
@@ -151,21 +160,33 @@ fn link_row(tab: TabContext<LargePositionsSettings>) -> View {
 }
 
 /// "Exchanges": a checked row each.
-fn venues(tab: TabContext<LargePositionsSettings>) -> View {
-    let saved = tab.settings;
-    let rows = VENUES.map(|venue| {
-        let tab = tab.clone();
-        let shows = move || saved.with(|settings| settings.venues().contains(&venue));
-        let last = move || shows() && saved.with(|settings| settings.venues().len() == 1);
-        ui::icon_check_row(
-            exchange_logo(venue, LOGO),
-            exchanges::display_name(venue),
-            shows,
-            last,
-            move || tab.save(&saved.get_untracked().toggled(venue)),
-        )
-        .test_id(&format!("large-positions-venue-{venue}"))
+fn venues(session: &Rc<LargeSession>, tab: TabContext<LargePositionsSettings>) -> View {
+    let (saved, census) = (tab.settings, session.census);
+    let listed = computed(move || {
+        let offered = census.with(|census| offered(census.as_ref().map(|census| &*census.0)));
+        // One that is shown can be taken out, counted or not.
+        let shown = saved.with(|settings| settings.venues().to_vec());
+        let others = shown.into_iter().filter(|venue| !offered.contains(venue));
+        let others: Vec<_> = others.collect();
+        offered.into_iter().chain(others).collect::<Vec<_>>()
     });
+    let rows = each(
+        move || listed.get(),
+        |venue: &&'static str| *venue,
+        move |venue, _| {
+            let (venue, tab) = (venue.get_untracked(), tab.clone());
+            let shows = move || saved.with(|settings| settings.venues().contains(&venue));
+            let last = move || shows() && saved.with(|settings| settings.venues().len() == 1);
+            ui::icon_check_row(
+                exchange_logo(venue, LOGO),
+                exchanges::display_name(venue),
+                shows,
+                last,
+                move || tab.save(&saved.get_untracked().toggled(venue)),
+            )
+            .test_id(&format!("large-positions-venue-{venue}"))
+        },
+    );
     view()
         .flex_col()
         .pb(px(4.0))
@@ -183,5 +204,5 @@ fn venues(tab: TabContext<LargePositionsSettings>) -> View {
                 .role(AccessibilityRole::Header)
                 .child(text("Exchanges")),
         )
-        .children(rows)
+        .child(rows)
 }

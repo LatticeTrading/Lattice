@@ -452,3 +452,82 @@ fn a_server_without_a_count_is_said_to_have_none() {
     assert!(!app.shows("Loading positions…"));
     assert!(!app.shows("0 positions of $100K or more"));
 }
+
+const SOLANA: &str = "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs";
+
+/// [`routes`], and Jupiter, where one wallet holds SOL both ways.
+fn routes_with_jupiter() -> Routes {
+    let mut census = census();
+    let lean = json!({ "all": held(47e6, 15e6, 2), "inProfit30d": held(0.0, 0.0, 0) });
+    census["venues"].as_array_mut().unwrap().push(json!({
+        "exchange": "jupiter", "source": "Jupiter", "state": "ready", "stale": false,
+        "wallets": 2, "lean": lean,
+        "markets": [{ "market": "SOL", "base": "SOL", "markPrice": 100.0, "openInterest": 47e6,
+                      "coverage": { "long": 1.0, "short": 0.75 }, "lean": lean }],
+    }));
+    let row = |size: f64, price: f64| {
+        let (address, none) = (json!(SOLANA), Value::Null);
+        ("SOL", address, none.clone(), none, size, json!(price))
+    };
+    let held = positions(&[row(30_000.0, 80.0), row(-20_000.0, 130.0)]);
+    let mut routes = routes(true);
+    let answers = |body: Value| {
+        StubRoute::Handler(Arc::new(move |_: HttpRequest, reply: StubReply| {
+            answer(reply, 200, &body);
+        }))
+    };
+    let stubs = [
+        (format!("{FERRIS}/v1/census"), answers(census)),
+        (
+            format!("{FERRIS}/v1/census/jupiter/positions*"),
+            answers(held),
+        ),
+    ];
+    routes.splice(0..0, stubs);
+    routes
+}
+
+#[test]
+fn what_is_covered_of_a_side_is_of_what_is_open_on_that_side() {
+    let mut census = census();
+    // 15 of the 20 short, beside the 47 long that the open interest is.
+    let lean = json!({ "all": held(47e6, 15e6, 2), "inProfit30d": held(0.0, 0.0, 0) });
+    census["venues"].as_array_mut().unwrap().push(json!({
+        "exchange": "jupiter", "state": "ready", "lean": lean,
+        "markets": [{ "market": "BTC", "base": "BTC", "openInterest": 47e6,
+                      "coverage": { "long": 1.0, "short": 0.75 }, "lean": lean }],
+    }));
+    let census = Census::read(&census).unwrap();
+    let lean = leaning(&census, &["hyperliquid", "jupiter"], Some("BTC"));
+    let share = |covered: Option<f64>| (covered.unwrap() * 1_000.0).round();
+    // 107 of 247 long, 55 of 220 short.
+    assert_eq!(lean.covers.map(share), [433.0, 250.0]);
+}
+
+#[test]
+fn jupiter_is_listed_once_it_is_checked() {
+    let (mut app, network) = ferris_bench::start(
+        nsh_testing::windowed_root::<Harness>(),
+        routes_with_jupiter(),
+    );
+    app.wait_for("#281").unwrap();
+    let asks = |network: &nsh_testing::StubNetwork| {
+        let asked = asked(network);
+        asked.iter().any(|route| route.contains("jupiter"))
+    };
+    assert!(!asks(&network));
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:large-positions-venue-jupiter").unwrap();
+    app.press("id:large-positions-venue-jupiter").unwrap();
+    // The one wallet's long and its short are a row each.
+    app.wait_for("id:large-positions-table >> text:$3.000M")
+        .unwrap();
+    app.wait_for("id:large-positions-table >> text:$2.000M")
+        .unwrap();
+    assert!(asks(&network));
+    // No card shows a wallet of an exchange whose accounts are not read.
+    app.press_key("Escape").unwrap();
+    app.wait_for("role:button[Wallet 0x0400…1173]").unwrap();
+    app.wait_for("7vfCXT…voxs").unwrap();
+    assert!(!app.shows("role:button[Wallet 7vfCXT…voxs]"));
+}
