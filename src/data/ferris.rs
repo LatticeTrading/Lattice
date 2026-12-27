@@ -155,6 +155,7 @@ pub mod series;
 pub mod trades;
 pub mod twaps;
 pub mod universe;
+pub mod unusual;
 pub mod us_close;
 mod venues;
 pub mod yields;

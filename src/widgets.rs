@@ -71,6 +71,7 @@ mod top_traders;
 mod trade_history;
 mod trade_panel;
 mod trade_stream;
+mod unusual_activity;
 mod volatility_board;
 mod whale_tape;
 mod yield_curve;
@@ -134,6 +135,7 @@ registry::registry! {
     trade_panel::TradePanel,
     trade_stream::TradeStream,
     volatility_board::VolatilityBoard,
+    unusual_activity::UnusualActivity,
     whale_tape::WhaleTape,
     yield_curve::YieldCurve,
     yields::Yields,

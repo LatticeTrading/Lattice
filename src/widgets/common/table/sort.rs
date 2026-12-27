@@ -62,7 +62,7 @@ impl<C: Column> Sort<C> {
     }
 
     /// By `column`, the other way round when `reversed`.
-    fn of(column: C, reversed: bool) -> Self {
+    pub fn of(column: C, reversed: bool) -> Self {
         Self {
             column: choice::kept(column, C::DEFAULT),
             reversed,
