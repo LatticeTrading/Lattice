@@ -119,9 +119,12 @@ impl Corner {
         Self::Lagging,
     ];
 
-    /// The one a market of this strength and change is in.
+    /// The one a market of this strength and change is in. One that moves
+    /// with the benchmark is as strong as it, though a quotient's last digit
+    /// may be under it.
     pub fn of((strength, change): (f64, f64)) -> Self {
-        match (strength >= 0.0, change >= 0.0) {
+        const EVEN: f64 = 1e-9;
+        match (strength >= -EVEN, change >= -EVEN) {
             (true, true) => Self::Leading,
             (true, false) => Self::Weakening,
             (false, false) => Self::Lagging,

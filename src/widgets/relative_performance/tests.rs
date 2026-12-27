@@ -965,6 +965,8 @@ fn a_market_is_placed_by_its_strength_and_its_change() {
     assert_eq!(Corner::of(of(|at| 1.0 - 0.0001 * at * at)), Corner::Lagging);
     let behind = of(|at| 1.0 - 0.1 * (at / 34.0).min(1.0));
     assert_eq!(Corner::of(behind), Corner::Improving);
+    // Twice the benchmark's price at every bar, but for a quotient's last digit.
+    assert_eq!(Corner::of((-1e-16, -2e-16)), Corner::Leading);
 
     // The figures themselves: the last ratio over the mean of the last 24,
     // and that less the same 6 bars before.

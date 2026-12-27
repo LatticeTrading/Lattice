@@ -550,8 +550,11 @@ fn an_exchange_with_a_problem_comes_first_and_one_that_says_nothing_is_not_well(
     // It is asked for only while that view shows.
     app.press("id:events >> label:View").unwrap();
     app.press("role:option[Upcoming]").unwrap();
-    app.wait_for("id:events-list >> text:US CPI, December")
-        .unwrap();
+    // Not for one of its events: the clock is the real one, and they pass.
+    app.wait_until("another view", WAIT, |screen| {
+        !screen.matches("id:events-exchange-aster").unwrap()
+    })
+    .unwrap();
     let so_far = asked_times(&network, "/v1/exchange-status");
     app.run_for(Duration::from_secs(70)).unwrap();
     assert_eq!(asked_times(&network, "/v1/exchange-status"), so_far);
