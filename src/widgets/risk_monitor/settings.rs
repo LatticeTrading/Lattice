@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::risk::Thresholds;
 use crate::{
     data::ferris::{MarketSelection, MarketType},
-    link::LinkColor,
+    link::{LinkColor, WidgetLink},
     widgets::common::accounts::{AccountSettings, Watched},
 };
 
@@ -85,14 +85,9 @@ pub(crate) struct RiskMonitorSettings {
     /// is several times the size of the rest.
     #[serde(rename = "linkedMarket", skip_serializing_if = "Option::is_none")]
     linked: Option<Box<MarketSelection>>,
-    /// The link color whose picks the widget takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the widget takes.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 fn is_off(on: &bool) -> bool {
@@ -106,15 +101,6 @@ fn save_level<S: Serializer>(level: &Option<u32>, serializer: S) -> Result<S::Ok
         level if level % 100 == 0 => serializer.serialize_u32(level / 100),
         level => serializer.serialize_f64(percent(level)),
     }
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
 }
 
 impl From<Value> for RiskMonitorSettings {
@@ -150,12 +136,7 @@ impl From<Value> for RiskMonitorSettings {
         {
             settings = settings.with_linked_market(market);
         }
-        settings.with_link(match members.get("linkColor") {
-            Some(Value::Null) => None,
-            Some(Value::String(id)) if id.is_empty() => None,
-            Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-            _ => Some(LinkColor::DEFAULT),
-        })
+        settings.with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -245,13 +226,13 @@ impl RiskMonitorSettings {
 
     /// The link color whose picks the widget takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color).
     #[must_use]
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 }

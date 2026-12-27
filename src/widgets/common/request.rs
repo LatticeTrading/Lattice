@@ -2,7 +2,8 @@
 //! outside source's data keep it and say how it stands (DefiLlama's,
 //! Ethos Network's, the Fear & Greed Index, Bitcoin's network):
 //!
-//! - a watch that follows the widget's settings ([`follow`]), the state of
+//! - a watch that follows the widget's settings ([`follow`]), or lasts only
+//!   while they show what it is for ([`follow_while`]), the state of
 //!   the one watched now ([`State`]) and what it last got ([`data_of`]);
 //! - how the request stands ([`Standing`]): what the widget says in its
 //!   middle with nothing to show ([`Standing::said`]) and what its strip
@@ -50,6 +51,28 @@ where
             let next = scope.run(|| watch(&key));
             feed.set(Some(next.state()));
             *held.borrow_mut() = Some(next);
+        });
+    });
+    feed
+}
+
+/// Watches what `watch` does under `scope`'s session only while `shown`:
+/// otherwise there is no watch, so it is neither asked for nor warned of.
+/// Gives the state of the watch while there is one.
+pub(crate) fn follow_while<T: 'static>(
+    scope: SessionScope,
+    shown: Memo<bool>,
+    watch: impl Fn() -> Watch<T> + 'static,
+) -> Signal<State<T>> {
+    let feed: Signal<State<T>> = signal(None);
+    let held: RefCell<Option<Watch<T>>> = RefCell::new(None);
+    effect(move || {
+        let shown = shown.get();
+        untracked(|| {
+            // Under the session, not this run of the effect.
+            let next = shown.then(|| scope.run(&watch));
+            feed.set(next.as_ref().map(Watch::state));
+            *held.borrow_mut() = next;
         });
     });
     feed
@@ -193,9 +216,13 @@ pub(crate) fn warnings(words: &Words, parts: &[(&Standing, &str)]) -> Option<Str
         .filter(|(standing, _)| **standing == Standing::Stale)
         .map(|(_, what)| *what)
         .collect();
-    let together = (!stale.is_empty())
-        .then(|| Standing::Stale.warning(words, &stale.join(" and ")))
-        .flatten();
+    let together = match stale.as_slice() {
+        [] => None,
+        [one] => Standing::Stale.warning(words, one),
+        [first @ .., last] => {
+            Standing::Stale.warning(words, &format!("{} and {last}", first.join(", ")))
+        }
+    };
     let said: Vec<String> = together
         .into_iter()
         .chain(
@@ -303,6 +330,16 @@ mod tests {
             )
             .unwrap(),
             "DefiLlama is not answering: this is the last TVL and list Lattice's backend has."
+        );
+        let three = [
+            (&Standing::Stale, "TVL"),
+            (&Standing::Stale, "list"),
+            (&Standing::Stale, "index"),
+        ];
+        assert!(
+            warnings(&words, &three)
+                .unwrap()
+                .contains("the last TVL, list and index Lattice's")
         );
         assert_eq!(
             warnings(&words, &[(&Standing::Stale, "TVL"), (&behind, "list")]).unwrap(),

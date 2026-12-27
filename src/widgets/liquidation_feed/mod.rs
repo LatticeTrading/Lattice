@@ -83,7 +83,7 @@ use nsh_core::prelude::*;
 use self::{session::Liquidations, settings::LiquidationFeedSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Liquidation Feed, as the registry lists it.
@@ -118,4 +118,11 @@ impl Widget for LiquidationFeed {
     ) -> Option<Overlay> {
         Some(panel::panel(feed, tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<LiquidationFeedSettings>> = Some(Linking {
+        link: LiquidationFeedSettings::link,
+        with_link: LiquidationFeedSettings::with_link,
+        with_market: None,
+    });
 }

@@ -3,12 +3,14 @@
 //! shared one with panes ([`paned_view`]: the tiles, the price and time axes, the
 //! newest price's tag, the status, the crosshair and the pointer's
 //! handling), with what is the chart's own over it: its indicators' lines
-//! ([`indicators::layer`]), its drawings ([`drawings::layer`]), whose
+//! ([`indicators::layer`]), the key levels and the sessions' opens
+//! ([`marks::layer`]), its drawings ([`drawings::layer`]), whose
 //! editor hears the plot's pointer first ([`Editor`]) but for the click
 //! that picks an anchored indicator's bar ([`indicators::Picker`]), the
 //! header (the market charted and its exchange) and the note that a page of
 //! older candles is on its way, or that the bars are made of live trades.
-//! Over the plot's view, where a press is their own, float the badges beside the header ([`badges`]: the one that says
+//! Over the plot's view, where a press is their own, float the badges beside
+//! the header ([`badges`]: the one that says
 //! the interval charted and opens the menu of them, [`timeframe::badge`],
 //! the one that opens the indicators' menu, [`indicators::badge`], the
 //! one that turns fast mode on and off, [`fast::badge`], and the one that
@@ -29,7 +31,7 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings, badges,
     drawings::{self, Editor},
-    fast, indicators,
+    fast, indicators, key_levels, marks,
     session::{ChartSession, Status},
     settings::Interval,
     style, timeframe,
@@ -82,9 +84,10 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .absolute()
         .size_full()
         .child(indicators::layer(session))
+        .child(marks::layer(key_levels::placed(session, saved)))
         .child(drawings::layer(&editor))
         .child(plot::header(move || title.get()).test_id("chart-header"))
-        .child(note(session.loading_older, status, legend));
+        .child(note(session, legend));
     // Where the badges beside the header start: the timeframe's, as wide
     // as the interval it says, then the indicators', then fast mode's,
     // then the style's, as wide as the style it says. A tick chart hides
@@ -186,20 +189,25 @@ fn not_live(status: Signal<Status>) -> View {
 }
 
 /// What the chart says of its bars under the header and the indicators' rows
-/// (`legend` points of them): that a page of history is on its way, or that
-/// they are made of the trades since it began.
-fn note(loading: Signal<bool>, status: Signal<Status>, legend: Memo<f32>) -> Text {
-    let (left, top) = plot::UNDER_HEADER;
-    let said = move || {
+/// (`legend` points of them): that they are made of the trades since it began,
+/// or that a page of history is on its way; else why the key levels the
+/// settings ask for are not there.
+fn note(session: &ChartSession, legend: Memo<f32>) -> Text {
+    let (loading, status) = (session.loading_older, session.status);
+    let missing = session.key_levels.missing;
+    let said = computed(move || {
         if status.get().building() {
             "Building from live trades"
         } else if loading.get() {
             "Loading older candles..."
+        } else if missing.get() {
+            "No daily candles for key levels"
         } else {
             ""
         }
-    };
-    text(said)
+    });
+    let (left, top) = plot::UNDER_HEADER;
+    text(move || said.get().to_owned())
         .test_id("chart-note")
         .absolute()
         .left(px(left))
@@ -207,5 +215,5 @@ fn note(loading: Signal<bool>, status: Signal<Status>, legend: Memo<f32>) -> Tex
         .number_of_lines(1)
         .text_size(px(10.0))
         .text_color(theme::TEXT_FAINT)
-        .style_when(move || said().is_empty(), |s| s.hidden())
+        .style_when(move || said.with(|said| said.is_empty()), |s| s.hidden())
 }

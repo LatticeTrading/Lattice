@@ -43,7 +43,7 @@ pub(crate) use self::watchlist::Watchlist;
 use self::{session::Screener, settings::ScreenerSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Market Screener, as the registry lists it.
@@ -76,6 +76,13 @@ impl Widget for MarketScreener {
     fn panel(screener: &Rc<Screener>, tab: &TabContext<ScreenerSettings>) -> Option<Overlay> {
         Some(panel::panel(screener.clone(), tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<ScreenerSettings>> = Some(Linking {
+        link: ScreenerSettings::link,
+        with_link: ScreenerSettings::with_link,
+        with_market: None,
+    });
 }
 
 /// Shows every exchange again when the saved scope is of a product no

@@ -13,7 +13,7 @@ use super::series::Line;
 
 /// The weighted average of each `length` of `values` in a row: one a value
 /// from the `length`th on, none while they are fewer.
-fn weighted(values: &[f64], length: usize) -> Vec<f64> {
+pub(super) fn weighted(values: &[f64], length: usize) -> Vec<f64> {
     let length = length.max(1);
     let mut weighted = Vec::with_capacity((values.len() + 1).saturating_sub(length));
     // The weights' sum: 1 to `length`.

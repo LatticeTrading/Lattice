@@ -274,6 +274,16 @@ pub fn signed_percent(fraction: f64) -> String {
     }
 }
 
+/// A difference between two shares as points of them, `fraction` of the
+/// whole, signed and rounded as [`signed_percent`] is: `+1.25 pts`.
+pub fn signed_points(fraction: f64) -> String {
+    let percent = signed_percent(fraction);
+    match percent.strip_suffix('%') {
+        Some(figure) => format!("{figure} pts"),
+        None => percent,
+    }
+}
+
 /// How much of something is held: fewer decimals the more there is (two
 /// from a thousand, four from one, six below), without trailing zeros, its
 /// thousands grouped (`2,000`, `14.6255`, `0.0335`).
@@ -664,6 +674,9 @@ mod tests {
         assert_eq!(signed_percent(0.0), "0.00%");
         assert_eq!(signed_percent(0.000_04), "0.00%");
         assert_eq!(signed_percent(f64::NAN), "--");
+        assert_eq!(signed_points(0.0125), "+1.25 pts");
+        assert_eq!(signed_points(-0.000_04), signed_points(0.0));
+        assert_eq!(signed_points(f64::NAN), "--");
     }
 
     #[test]

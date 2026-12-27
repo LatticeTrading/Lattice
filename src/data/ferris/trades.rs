@@ -5,7 +5,7 @@
 //! market starts it: it subscribes to the market's `trades` topic, then
 //! asks `fetchTrades` for the last 200 prints (subscribing first, so no
 //! print is lost while the snapshot is in flight; venues that publish no
-//! trade history, Perpl and Variational today, are never asked). Later
+//! trade history, Variational today, are never asked). Later
 //! leases of the same market share it: one topic, one snapshot, one
 //! buffer. The last lease dropping ends it (the socket unsubscribes after
 //! its grace). The sharing, leases and listeners are the generic

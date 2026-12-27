@@ -40,7 +40,7 @@ use nsh_core::prelude::*;
 use self::{session::Monitor, settings::PriceDeltaSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Price Delta Monitor, as the registry lists it.
@@ -67,4 +67,11 @@ impl Widget for PriceDeltaMonitor {
     fn view(monitor: &Rc<Monitor>, tab: &TabContext<PriceDeltaSettings>) -> View {
         view::monitor_view(monitor, tab)
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<PriceDeltaSettings>> = Some(Linking {
+        link: PriceDeltaSettings::link,
+        with_link: PriceDeltaSettings::with_link,
+        with_market: None,
+    });
 }

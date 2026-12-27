@@ -13,22 +13,30 @@ use crate::data::ferris::Candle;
 /// are fewer. What the Ichimoku Cloud's lines ([`super::ichimoku`]) are
 /// midway between too.
 pub(super) fn extremes(bars: &[Candle], length: usize) -> Vec<(f64, f64)> {
+    reached(bars.len(), length, |at| bars[at].high, |at| bars[at].low)
+}
+
+/// The highest of `high` and the lowest of `low` over each `length` in a
+/// row of `count` values, by their numbers, as [`extremes`] has them.
+pub(super) fn reached(
+    count: usize,
+    length: usize,
+    high: impl Fn(usize) -> f64,
+    low: impl Fn(usize) -> f64,
+) -> Vec<(f64, f64)> {
     let length = length.max(1);
     let first = length - 1;
-    let mut extremes = Vec::with_capacity((bars.len() + 1).saturating_sub(length));
-    // The bars that may yet be the highest and the lowest of the last
+    let mut extremes = Vec::with_capacity((count + 1).saturating_sub(length));
+    // The values that may yet be the highest and the lowest of the last
     // `length`, oldest first: each is higher (lower) than every one after
     // it, so the first is the highest (lowest) of them.
     let mut highs: VecDeque<usize> = VecDeque::new();
     let mut lows: VecDeque<usize> = VecDeque::new();
-    for (at, bar) in bars.iter().enumerate() {
-        while highs
-            .back()
-            .is_some_and(|held| bars[*held].high <= bar.high)
-        {
+    for at in 0..count {
+        while highs.back().is_some_and(|held| high(*held) <= high(at)) {
             highs.pop_back();
         }
-        while lows.back().is_some_and(|held| bars[*held].low >= bar.low) {
+        while lows.back().is_some_and(|held| low(*held) >= low(at)) {
             lows.pop_back();
         }
         highs.push_back(at);
@@ -43,7 +51,7 @@ pub(super) fn extremes(bars: &[Candle], length: usize) -> Vec<(f64, f64)> {
             lows.pop_front();
         }
         // Each holds this bar at least.
-        extremes.push((bars[highs[0]].high, bars[lows[0]].low));
+        extremes.push((high(highs[0]), low(lows[0])));
     }
     extremes
 }

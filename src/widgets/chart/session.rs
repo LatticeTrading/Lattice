@@ -19,7 +19,8 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings,
     fast::FastBars,
-    indicators::{self, Computed},
+    indicators::{self, Computed, Outside, Over},
+    key_levels::KeyLevels,
     settings::Interval,
     style::{Redrawn, Style},
 };
@@ -55,6 +56,7 @@ pub(super) enum Status {
     Building,
     LastRun,
     LastRunOnly,
+    LastRunUnavailable,
     WaitingForTicks,
     Unavailable,
 }
@@ -67,6 +69,9 @@ impl Status {
             Self::LastRun => Some("NOT LIVE · candles from last time, loading new ones..."),
             Self::LastRunOnly => {
                 Some("NOT LIVE · candles from last time, trying to load new ones...")
+            }
+            Self::LastRunUnavailable => {
+                Some("NOT LIVE · candles from last time, this market is unavailable")
             }
             _ => None,
         }
@@ -91,7 +96,7 @@ impl Status {
             Self::CatchingUp => "Loading the candles missed while disconnected...",
             // The view says these in a place of their own ([`Self::not_live`],
             // [`Self::building`]).
-            Self::LastRun | Self::LastRunOnly | Self::Building => "",
+            Self::LastRun | Self::LastRunOnly | Self::LastRunUnavailable | Self::Building => "",
             Self::WaitingForTicks => "Waiting for live ticks...",
             Self::Unavailable => "Live data is unavailable for this market.",
         }
@@ -290,7 +295,11 @@ impl Source {
             };
         }
         if !empty {
-            return if feed.of_last_run() && feed.history_failed() {
+            // Its stream refused and its history failed, as for an exchange
+            // Ferris no longer serves.
+            return if feed.of_last_run() && feed.history_failed() && feed.failed() {
+                Status::LastRunUnavailable
+            } else if feed.of_last_run() && feed.history_failed() {
                 Status::LastRunOnly
             } else if feed.of_last_run() {
                 Status::LastRun
@@ -329,6 +338,8 @@ pub(crate) struct ChartSession {
     /// with the scene, when a bar or an indicator changed since.
     pub(super) indicators: Signal<Shared<Computed>>,
     pub(super) status: Signal<Status>,
+    /// The market's last periods' levels, while the settings mark them.
+    pub(super) key_levels: Rc<KeyLevels>,
     /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
@@ -366,6 +377,7 @@ impl ChartSession {
             })
         };
 
+        let key_levels = KeyLevels::new(ferris.clone(), settings, plot.marker());
         // The feed follows the market and interval the settings chart, and
         // whether its newest candle is made from trades: fast mode is a
         // candle chart's, a tick chart being its market's trades already.
@@ -428,9 +440,11 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
+            let key_levels = key_levels.clone();
             scope.while_visible(move || {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
+                let key_levels = key_levels.clone();
                 let drawn = plot.clone();
                 plot.drive(move || {
                     let plot = &drawn;
@@ -442,13 +456,20 @@ impl ChartSession {
                     let added = now.saturating_sub(appended.replace(now));
                     let style = settings.with_untracked(ChartSettings::style);
                     let mode = source.mode(style);
-                    let ((held, next), computed, said) = source.with_bars(|bars| {
+                    let ((held, next), computed, wants, said) = source.with_bars(|bars| {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
                         let fresh = stale.replace(false).then(|| {
-                            Shared::new(settings.with_untracked(|settings| match source {
-                                Source::Ticks(_) => Computed::of_ticks(settings.indicators(), bars),
-                                _ => Computed::of(settings.indicators(), bars),
+                            let step = source.step();
+                            let over = Over {
+                                bars,
+                                step,
+                                ticks: step.is_none(),
+                                pair: false,
+                                outside: &Outside::default(),
+                            };
+                            Shared::new(settings.with_untracked(|settings| {
+                                Computed::of(settings.indicators(), &over)
                             }))
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
@@ -474,7 +495,8 @@ impl ChartSession {
                         };
                         let scales = indicators::scales(&computed.0, &scene);
                         let frame = (held, plot.paned(scene, scales));
-                        (frame, fresh, source.status(bars.is_empty()))
+                        let wants = computed.0.wants();
+                        (frame, fresh, wants, source.status(bars.is_empty()))
                     });
                     // A chart without indicators stays without, untold.
                     let computed = computed.filter(|computed| {
@@ -483,12 +505,13 @@ impl ChartSession {
                     });
                     if let Some(feed) = source.candles() {
                         // The slots it has no bars for, and some beyond
-                        // them. Told at each frame: those it does not need
+                        // them, or what its indicators need. Told at each frame: those it does not need
                         // any more are not asked for any further.
                         let slots = (next.right - next.left) * ROOM - next.left;
-                        feed.want_older(slots.ceil().max(0.0) as usize);
+                        feed.want_older((slots.ceil().max(0.0) as usize).max(wants));
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
+                    let newest = source.with_bars(|bars| bars.last().map(|bar| bar.time));
                     batch(|| {
                         plot.show(held, next);
                         if let Some(computed) = computed {
@@ -496,6 +519,7 @@ impl ChartSession {
                         }
                         status.try_set(said);
                         loading_older.try_set(older);
+                        key_levels.follow(newest);
                     });
                 });
             });
@@ -505,6 +529,7 @@ impl ChartSession {
             plot,
             indicators,
             status,
+            key_levels,
             loading_older,
             source,
         }

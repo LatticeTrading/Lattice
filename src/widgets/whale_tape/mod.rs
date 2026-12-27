@@ -107,6 +107,6 @@ impl Widget for WhaleTape {
     const LINKING: Option<Linking<WhaleTapeSettings>> = Some(Linking {
         link: WhaleTapeSettings::link,
         with_link: WhaleTapeSettings::with_link,
-        with_market: WhaleTapeSettings::with_linked_market,
+        with_market: Some(WhaleTapeSettings::with_linked_market),
     });
 }

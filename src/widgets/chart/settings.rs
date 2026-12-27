@@ -7,13 +7,15 @@
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
 //! over them: [`Indicator`]), `fastMode` (whether its newest candle is
-//! made from the market's trades: [`super::fast`]) and `style` (how its
-//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]).
+//! made from the market's trades: [`super::fast`]), `style` (how its
+//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]) and
+//! `keyLevels` (whether the last periods' highs and lows and the sessions'
+//! opens are marked: [`super::key_levels`]).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual, `1m`, all three shown, linked to blue, no drawing,
-//! no indicator, fast mode off, plain candles) and read leniently: an unreadable market or a member of
-//! the wrong type reads as its default, a timeframe under one of the old
+//! no indicator, fast mode off, plain candles, no key levels) and read
+//! leniently: an unreadable market or a member of the wrong type reads as its default, a timeframe under one of the old
 //! app's other spellings (`1`, `60`, `1T`) as the one it meant and an
 //! unknown one as `1m`, a link color Lattice does not know as the default
 //! one, a style it does not know as plain candles, and a drawing or an
@@ -25,7 +27,7 @@ use serde_json::Value;
 use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
-    link::LinkColor,
+    link::{LinkColor, WidgetLink},
 };
 
 /// What a chart's points are: every trade (a tick line), or candles of any
@@ -106,15 +108,9 @@ pub(crate) struct ChartSettings {
     /// `Some(false)` hides the hovered bar's prices; `None` shows them.
     #[serde(rename = "showOhlcOnHover", skip_serializing_if = "Option::is_none")]
     show_ohlc: Option<bool>,
-    /// The link color whose picks the chart takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`,
-    /// the old app's "None").
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the chart takes.
+    #[serde(flatten)]
+    link: WidgetLink,
     /// What was drawn on the chart, each on the market it names: the ones
     /// of the market charted show.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -133,15 +129,9 @@ pub(crate) struct ChartSettings {
     /// How its candles are drawn; `None` is as plain candles.
     #[serde(skip_serializing_if = "Option::is_none")]
     style: Option<Style>,
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
+    /// `Some(true)` marks the key levels and the sessions; `None` does not.
+    #[serde(rename = "keyLevels", skip_serializing_if = "Option::is_none")]
+    key_levels: Option<bool>,
 }
 
 impl From<Value> for ChartSettings {
@@ -160,13 +150,7 @@ impl From<Value> for ChartSettings {
             )
             .with_grid(shown("showGrid"))
             .with_ohlc(shown("showOhlcOnHover"))
-            .with_link(match members.get("linkColor") {
-                // The old app's "None".
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
             .with_drawings(Drawing::read_all(members.get("drawings")))
             .with_tools(shown("showDrawingTools"))
             .with_indicators(Indicator::read_all(members.get("indicators")))
@@ -183,6 +167,7 @@ impl From<Value> for ChartSettings {
                     .and_then(Style::from_id)
                     .unwrap_or_default(),
             )
+            .with_key_levels(members.get("keyLevels").and_then(Value::as_bool) == Some(true))
     }
 }
 
@@ -237,12 +222,12 @@ impl ChartSettings {
 
     /// The link color whose picks the chart takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color).
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 
@@ -302,6 +287,16 @@ impl ChartSettings {
 
     pub fn with_style(mut self, style: Style) -> Self {
         self.style = (style != Style::default()).then_some(style);
+        self
+    }
+
+    /// Whether the key levels and the sessions are marked.
+    pub fn key_levels(&self) -> bool {
+        self.key_levels.unwrap_or(false)
+    }
+
+    pub fn with_key_levels(mut self, shown: bool) -> Self {
+        self.key_levels = shown.then_some(true);
         self
     }
 }

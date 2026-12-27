@@ -99,6 +99,6 @@ impl Widget for FundingArb {
     const LINKING: Option<Linking<FundingArbSettings>> = Some(Linking {
         link: FundingArbSettings::link,
         with_link: FundingArbSettings::with_link,
-        with_market: FundingArbSettings::with_linked_market,
+        with_market: Some(FundingArbSettings::with_linked_market),
     });
 }
