@@ -15,9 +15,8 @@ const MIN_TINT: f32 = 0.14;
 const MAX_TINT: f32 = 0.62;
 /// How much more while the pointer is over it.
 const LIFT: f32 = 0.18;
-/// A swatch of the scale.
-const SWATCH_WIDTH: f32 = 12.0;
-const SWATCH_HEIGHT: f32 = 10.0;
+/// A block of the scale, which is as high as the strip.
+const BLOCK: f32 = 16.0;
 /// The figures the scale shows, as parts of a full one.
 const SCALE: [f64; 6] = [-1.0, -0.4, -0.1, 0.1, 0.4, 1.0];
 
@@ -50,15 +49,15 @@ pub(crate) fn fill(part: f64, lifted: bool) -> AdaptiveColor {
     role.opacity(tint + lift).get()
 }
 
-/// The scale as a cell of a strip: its swatches between what its two `ends`
-/// stand for, which `label` says in a sentence.
+/// The scale as a cell of a strip: its blocks, one run as high as the strip,
+/// between what its two `ends` stand for, which `label` says in a sentence.
 pub(crate) fn scale(ends: [String; 2], label: String) -> View {
     let end = |said: String| text(said).flex_none().text_size(px(10.0)).tabular_nums();
     let [low, high] = ends;
-    let swatches = SCALE.map(|part| {
+    let blocks = SCALE.map(|part| {
         view()
-            .w(px(SWATCH_WIDTH))
-            .h(px(SWATCH_HEIGHT))
+            .w(px(BLOCK))
+            .h_full()
             .flex_none()
             .bg(move || fill(part, false))
     });
@@ -75,13 +74,17 @@ pub(crate) fn scale(ends: [String; 2], label: String) -> View {
         .role(AccessibilityRole::Image)
         .label(label)
         .child(end(low))
-        // On what the cells are on, so a swatch is a cell's color.
+        // On what the cells are on, so a block is a cell's color.
         .child(
             view()
+                .h_full()
                 .flex_none()
                 .flex_row()
+                .border_l_1()
+                .border_r_1()
+                .border_color(theme::BORDER)
                 .bg(theme::BACKGROUND)
-                .children(swatches),
+                .children(blocks),
         )
         .child(end(high))
 }

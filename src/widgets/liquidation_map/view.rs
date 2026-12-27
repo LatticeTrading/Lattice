@@ -34,10 +34,12 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
+            LogoStyle, Shared,
             access::warning,
             accounts::WalletNames,
+            brick,
             choice::{Choice as _, choice_select},
+            exchange_logo,
             figures::NONE,
             plot::{AREA_ORIGIN, RIGHT},
             search_picker::Picker,
@@ -68,11 +70,17 @@ const LEFT: f32 = 0.3;
 /// The strip: a line an exchange, or all of them on one where the pane is
 /// wide enough for this much each.
 const STRIP_LINE: f32 = 28.0;
-const STRIP_CELL: f32 = 300.0;
-/// The square that says which bars are an exchange's.
-const SWATCH: f32 = 8.0;
-/// How far down it is beside the first of several lines of text.
-const SWATCH_DOWN: f32 = 4.0;
+const STRIP_CELL: f32 = 350.0;
+/// An exchange's logo in it.
+const LOGO: LogoStyle = LogoStyle {
+    size: 14.0,
+    initials_size: 8.0,
+    color: theme::TEXT,
+    boxed: false,
+};
+/// How far in what is said of an exchange starts, past its logo's padding;
+/// what a pinned move does to it starts there too.
+const INSET: f32 = 10.0;
 /// What is said of the markets builders run on an exchange.
 const UNTRACKED: &str = "Builder markets aren't tracked";
 /// The longest a wallet's name is in the box beside the pointer.
@@ -592,7 +600,6 @@ pub(super) fn map_view(session: &Rc<MapSession>, tab: &TabContext<LiquidationMap
         )
         .child(warning(trouble).test_id(&format!("{ID}-warning")))
         .child(plot(session, tab))
-        .child(effects(session))
         .child(strip(session))
 }
 
@@ -763,24 +770,8 @@ fn plot(session: &Rc<MapSession>, tab: &TabContext<LiquidationMapSettings>) -> V
         .child(head)
 }
 
-/// What the pinned move sets off, a line an exchange, as many lines of text
-/// as it takes; hidden while nothing is pinned. Escape lets go of the pin.
-fn effects(session: &Rc<MapSession>) -> View {
-    let pinned = session.pinned;
-    let exchanges = computed(move || {
-        pinned.with(|pinned| {
-            let effects = pinned.iter().flat_map(|pinned| &pinned.effects);
-            effects.map(|(exchange, _)| *exchange).collect::<Vec<_>>()
-        })
-    });
-    view().w_full().flex_none().flex_col().child(each(
-        move || exchanges.get(),
-        |exchange: &&'static str| *exchange,
-        move |exchange, _| set_off(pinned, exchange.get_untracked()),
-    ))
-}
-
-/// The line of what the pinned move sets off on `exchange`.
+/// What the pinned move sets off on `exchange`, as many lines of text as it
+/// takes, under how much of it is known.
 fn set_off(pinned: Memo<Option<Pinned>>, exchange: &'static str) -> View {
     let of = move |said: &dyn Fn(Pin, &Cascade) -> String| {
         pinned.with(|pinned| {
@@ -793,31 +784,16 @@ fn set_off(pinned: Memo<Option<Pinned>>, exchange: &'static str) -> View {
     view()
         .w_full()
         .flex_none()
-        .flex_row()
-        .items_start()
-        .px(px(10.0))
-        .py(px(5.0))
-        .gap(px(10.0))
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .bg(theme::SURFACE)
-        .text_size(px(11.0))
+        .px(px(INSET))
+        .pb(px(6.0))
         .text_color(theme::TEXT)
         .role(AccessibilityRole::Text)
         .label(move || format!("{}: {}", exchanges::display_name(exchange), says()))
         .test_id(&format!("{ID}-effect-{exchange}"))
         .tooltip(ui::hint(move || of(&|_, made| assumed(exchange, made))))
         .child(
-            view()
-                .size(px(SWATCH))
-                .flex_none()
-                .mt(px(SWATCH_DOWN))
-                .bg(ink(exchange)),
-        )
-        .child(
             text(says)
-                .flex_1()
-                .min_w(px(0.0))
+                .w_full()
                 .tabular_nums()
                 .line_height(LineHeight::Multiple(1.5)),
         )
@@ -827,7 +803,7 @@ fn set_off(pinned: Memo<Option<Pinned>>, exchange: &'static str) -> View {
 /// have the room, else one under the other. Hidden where there is no census
 /// to say anything of.
 fn strip(session: &Rc<MapSession>) -> View {
-    let shown = session.shown;
+    let (shown, pinned) = (session.shown, session.pinned);
     let exchanges = computed(move || {
         shown.with(|shown| {
             let parts = shown.0.parts.iter();
@@ -844,7 +820,7 @@ fn strip(session: &Rc<MapSession>) -> View {
         let beside = beside.get();
         let cells = exchanges.with(|exchanges| {
             let cell = |(at, exchange): (usize, &&'static str)| {
-                let cell = covered(shown, exchange);
+                let cell = of_exchange(shown, pinned, exchange);
                 let cell = if beside {
                     cell.flex_1().min_w(px(0.0))
                 } else {
@@ -884,8 +860,30 @@ fn strip(session: &Rc<MapSession>) -> View {
         .child(cells)
 }
 
-/// The cell of `exchange`: the color of its bars, and how much of its open
-/// interest they are.
+/// The cell of `exchange`: the color of its bars as a brick, and beside it
+/// how much of its open interest they are and, while a move is pinned, what
+/// that sets off there.
+fn of_exchange(
+    shown: Memo<Shared<Shown>>,
+    pinned: Memo<Option<Pinned>>,
+    exchange: &'static str,
+) -> View {
+    let moved = computed(move || {
+        pinned.with(|pinned| pinned.as_ref().is_some_and(|at| at.of(exchange).is_some()))
+    });
+    view().flex_row().child(brick(ink(exchange))).child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_col()
+            .child(covered(shown, exchange))
+            .child(dynamic(move || {
+                moved.get().then(|| set_off(pinned, exchange))
+            })),
+    )
+}
+
+/// How much of the open interest on `exchange` the bars are.
 fn covered(shown: Memo<Shared<Shown>>, exchange: &'static str) -> View {
     let of = move |said: fn(&Part, &Map) -> String| {
         shown.with(|shown| {
@@ -899,8 +897,8 @@ fn covered(shown: Memo<Shared<Shown>>, exchange: &'static str) -> View {
         .h(px(STRIP_LINE))
         .flex_row()
         .items_center()
-        .pl(px(10.0))
-        .child(view().size(px(SWATCH)).flex_none().bg(ink(exchange)))
+        .pl(px(INSET))
+        .child(exchange_logo(exchange, LOGO))
         .child(strip_cell(text(says).tabular_nums()))
         .role(AccessibilityRole::Text)
         .label(says)

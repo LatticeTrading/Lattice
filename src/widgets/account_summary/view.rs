@@ -38,6 +38,7 @@ use crate::{
         common::{
             Shared,
             accounts::{Tone, account_frame, mark_view, report_note},
+            brick,
         },
     },
 };
@@ -57,6 +58,10 @@ const TILE_MIN: f32 = 280.0;
 /// A bar's thickness: a tile's gauge, and the headline's parts.
 const GAUGE: f32 = 4.0;
 const PARTS: f32 = 6.0;
+/// A line of the parts' names under the bar.
+const LEGEND_LINE: f32 = 28.0;
+/// The least a part's cell is wide: its brick, and a worth in the millions.
+const LEGEND_MIN: f32 = 240.0;
 /// The balances' columns, which share the pane's width.
 const COLUMNS: &str =
     "minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)";
@@ -399,9 +404,14 @@ fn headline(overview: Signal<Overview>) -> View {
                 .bg(part_color(part))
         }));
     let legend = view()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(12.0))
+        .grid()
+        .grid_template_columns(format!("repeat(auto-fill, minmax({LEGEND_MIN}px, 1fr))"))
+        .ml(px(-PADDING))
+        // The cells' last lines are the pane's edge and the headline's own.
+        .mr(px(-PADDING - 1.0))
+        .mb(px(-1.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
         .children(Part::ALL.map(|part| legend_item(overview, part, share(part))));
     view()
         .test_id(&format!("{ID}-headline"))
@@ -409,7 +419,8 @@ fn headline(overview: Signal<Overview>) -> View {
         .flex_col()
         .gap(px(10.0))
         .px(px(PADDING))
-        .py(px(12.0))
+        .pt(px(12.0))
+        .overflow_hidden()
         .border_b_1()
         .border_color(theme::BORDER)
         .child(
@@ -425,8 +436,9 @@ fn headline(overview: Signal<Overview>) -> View {
         .child(legend)
 }
 
-/// `part`'s name under the bar, with its worth and share; hidden while it
-/// has none.
+/// `part`'s cell under the bar: its color as a brick, its name, its worth
+/// and its share; hidden while it has none. It draws its lines at its right
+/// and bottom, as the tiles do.
 fn legend_item(
     overview: Signal<Overview>,
     part: Part,
@@ -438,16 +450,15 @@ fn legend_item(
     view()
         .test_id(&format!("{ID}-part-{}", part.id()))
         .flex_row()
+        .h(px(LEGEND_LINE))
+        .pr(px(10.0))
+        .gap(px(6.0))
         .items_center()
-        .gap(px(5.0))
+        .border_r_1()
+        .border_b_1()
+        .border_color(theme::BORDER)
         .style_when(move || share() <= 0.0, |s| s.hidden())
-        .child(
-            view()
-                .size(px(7.0))
-                .flex_none()
-                .rounded_full()
-                .bg(part_color(part)),
-        )
+        .child(brick(part_color(part)).mr(px(4.0)))
         .child(
             text(part.label())
                 .select_text()
