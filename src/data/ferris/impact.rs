@@ -47,6 +47,8 @@ pub struct Impact {
     depths: Result<Vec<(f64, Depth)>, String>,
     /// The exchange did not answer: the book is an older one.
     pub stale: bool,
+    /// When Ferris read the book (Unix milliseconds), when it says.
+    pub fetched_at_ms: Option<f64>,
 }
 
 impl Impact {
@@ -83,6 +85,7 @@ impl Impact {
         Self {
             depths,
             stale: reply::stale(answer),
+            fetched_at_ms: reply::number(answer, "fetchedAt"),
         }
     }
 }
@@ -214,6 +217,8 @@ mod tests {
             panic!("it fits");
         };
         assert!((bps - 0.7).abs() < 1e-9);
+        assert_eq!(btc.fetched_at_ms, Some(1_798_344_600_000.0));
+        assert_eq!(wet.fetched_at_ms, None);
         // Between two sizes it costs what the larger one does.
         assert_eq!(btc.round_trip(30_000.0), btc.round_trip(50_000.0));
         assert_eq!(btc.round_trip(10_000.0), Depth::Costs(0.2));
