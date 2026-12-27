@@ -135,6 +135,15 @@ impl Viewport {
         }
     }
 
+    /// It with at least `share` of the plot empty right of the newest bar,
+    /// for what is ahead of it.
+    pub fn ahead(self, share: f64) -> Self {
+        Self {
+            pan: self.pan.min(-share * self.visible),
+            ..self
+        }
+    }
+
     /// The slots at the plot's left and right edges for a series of `bars`.
     pub fn window(&self, bars: usize) -> (f64, f64) {
         let right = bars as f64 - self.pan;

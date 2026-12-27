@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use super::{interest, margin, pivots, ratio, vwap};
+use super::{cone, interest, margin, pivots, ratio, vwap};
 
 /// A number an indicator is computed with (its length, a multiplier): what
 /// it is called, what it starts as, and the values it takes, every `step`
@@ -282,6 +282,24 @@ impl Input {
         names: &margin::SIDES,
         ..Self::OF
     };
+    /// Where the options a range is implied by are from: one of
+    /// [`cone::SOURCES`], by its number.
+    pub const SOURCE: Self = Self {
+        id: "source",
+        label: "Options",
+        most: (cone::SOURCES.len() - 1) as f64,
+        names: &cone::SOURCES,
+        ..Self::OF
+    };
+    /// How many standard deviations that range goes to.
+    pub const WIDTH: Self = Self {
+        id: "deviations",
+        least: 1.0,
+        most: 2.0,
+        step: 1.0,
+        ..Self::DEVIATIONS
+    };
+
     /// What open interest is counted in, and whether its level or its change
     /// is drawn: one of [`interest::UNITS`] and one of [`interest::SHOWS`].
     pub const UNIT: Self = Self {

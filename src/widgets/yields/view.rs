@@ -94,6 +94,15 @@ pub(super) fn yields_view(session: &Rc<YieldsSession>, tab: &TabContext<YieldsSe
     let asked = dynamic(move || {
         market.with(|market| opens_picker(market_named(market), ID, market, picking))
     });
+    // Where nothing adds up, the titles say that the supply rate orders the
+    // rows.
+    let ordered = {
+        let alone = computed(move || {
+            table.with(|table| table.0.list.as_deref().is_some_and(|list| list.alone))
+        });
+        let settings = computed(move || saved.get().with_rates_alone(alone.get()));
+        tab.clone().reading(settings)
+    };
     let rows = Shown {
         id: ID,
         label: "Rates",
@@ -104,7 +113,7 @@ pub(super) fn yields_view(session: &Rc<YieldsSession>, tab: &TabContext<YieldsSe
         press: None,
     }
     .view(
-        tab,
+        &ordered,
         // Another market or other rates start at the top, as another order
         // does.
         move || {

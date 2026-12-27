@@ -46,7 +46,8 @@
 //!   computes; [`window`], sums over runs of bars that several share; and
 //!   [`history`], which puts a market's past on the bars;
 //! - [`layer`]: the canvas over the plot and its panes the fills, the
-//!   lines and the columns are painted on;
+//!   lines and the columns are painted on, and [`cone`] what is ahead of
+//!   the bars;
 //! - [`legend`]: a row an indicator, under the plot's header or in its
 //!   pane (its name, its values at the bar under the pointer, what it
 //!   says about them, and its controls: hiding it, its settings, removing
@@ -68,7 +69,8 @@
 //! kind left out of them still compiles: [`Kind::fills`],
 //! [`Kind::anchored`], [`Kind::colored`], [`Kind::placement`],
 //! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`], [`Kind::lines`],
-//! [`Indicator::metric`] and [`Indicator::text`]. Nothing checks [`Kind::ALL`] either. The menu, the legend, the settings, the layer and the chart's
+//! [`Kind::single`], [`Kind::about`], [`Indicator::metric`] and
+//! [`Indicator::text`]. Nothing checks [`Kind::ALL`] either. The menu, the legend, the settings, the layer and the chart's
 //! settings take it from there.
 
 mod adx;
@@ -78,6 +80,7 @@ mod bands;
 mod bbw;
 mod cci;
 mod cmf;
+mod cone;
 mod donchian;
 mod ema;
 mod funding;
@@ -127,6 +130,7 @@ use self::layer::tags;
 #[cfg(test)]
 pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
+    cone::{Cone, Expiry, Implied},
     input::Input,
     layer::layer,
     legend::{ROW, control, legend, legend_height, pane_legends, row_view},
@@ -278,6 +282,9 @@ pub(crate) enum Kind {
     Psar,
     /// Pivot points: levels about the last day's, week's or month's middle.
     Pivots,
+    /// The range options imply for the price up to their expiries, ahead of
+    /// the bars.
+    Move,
     /// The funding settled on the market, as a year of it would be.
     Funding,
     /// The contracts open on it, or how many came and went.
@@ -324,7 +331,7 @@ impl Group {
 }
 
 impl Kind {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Sma,
         Self::Ema,
         Self::Wma,
@@ -340,6 +347,7 @@ impl Kind {
         Self::Psar,
         Self::Ichimoku,
         Self::Pivots,
+        Self::Move,
         Self::Rsi,
         Self::Macd,
         Self::Stoch,
@@ -395,6 +403,7 @@ impl Kind {
             Self::Vwma => "vwma",
             Self::Psar => "psar",
             Self::Pivots => "pivots",
+            Self::Move => "move",
             Self::Funding => "funding",
             Self::Interest => "oi",
             Self::Premium => "premium",
@@ -440,6 +449,7 @@ impl Kind {
             Self::Vwma => "VWMA",
             Self::Psar => "SAR",
             Self::Pivots => "Pivots",
+            Self::Move => "Expected Move",
             Self::Funding => "Funding",
             Self::Interest => "OI",
             Self::Premium => "Premium",
@@ -481,6 +491,7 @@ impl Kind {
             Self::Vwma => "Volume Weighted Moving Average",
             Self::Psar => "Parabolic SAR",
             Self::Pivots => "Pivot Points",
+            Self::Move => "Expected Move (Options)",
             Self::Funding => "Funding Rate",
             Self::Interest => "Open Interest",
             Self::Premium => "Premium",
@@ -507,7 +518,8 @@ impl Kind {
             | Self::Supertrend
             | Self::Psar
             | Self::Ichimoku
-            | Self::Pivots => Group::Overlays,
+            | Self::Pivots
+            | Self::Move => Group::Overlays,
             Self::Rsi
             | Self::Macd
             | Self::Stoch
@@ -575,6 +587,7 @@ impl Kind {
             Self::Rv => &[Input::SAMPLE_LENGTH],
             Self::Psar => &[Input::START, Input::STEP, Input::MOST],
             Self::Pivots => &[Input::PERIOD, Input::METHOD],
+            Self::Move => &[Input::SOURCE, Input::WIDTH],
             Self::Interest => &[Input::UNIT, Input::SHOW],
             Self::Ratio => &[Input::OF],
             Self::Margin => &[Input::SIDE],
@@ -594,6 +607,17 @@ impl Kind {
     /// which is saved with it.
     pub fn anchored(self) -> bool {
         matches!(self, Self::Avwap)
+    }
+
+    /// Whether a chart has one at most, which is always over the bars: it is
+    /// of what is ahead of them.
+    pub fn single(self) -> bool {
+        matches!(self, Self::Move)
+    }
+
+    /// What its settings say it is, where its name and its inputs do not.
+    pub fn about(self) -> Option<&'static str> {
+        matches!(self, Self::Move).then_some(cone::ABOUT)
     }
 
     /// Whether one is drawn in a color of its own, which its settings
@@ -718,7 +742,9 @@ impl Indicator {
     }
 
     pub fn with_placement(mut self, placement: Placement) -> Self {
-        self.placement = placement;
+        if !self.kind.single() {
+            self.placement = placement;
+        }
         self
     }
 
@@ -760,6 +786,12 @@ impl Indicator {
             self.anchor = Some(time);
         }
         self
+    }
+
+    /// Which of the places options are from it reads, by its number among
+    /// them, for a kind that reads any.
+    pub fn options_source(&self) -> Option<usize> {
+        (self.kind == Kind::Move).then(|| self.inputs[0] as usize)
     }
 
     /// What it shows the past of, for a kind that shows one: what the
@@ -862,6 +894,10 @@ impl Indicator {
     /// What the legend calls it: its kind and its inputs (`EMA 20`,
     /// `BB 20 2`).
     pub fn title(&self) -> String {
+        if self.kind == Kind::Move {
+            let source = Input::SOURCE.text(self.inputs[0]);
+            return format!("{} \u{b7} {source}", self.kind.label());
+        }
         let inputs = self.kind.inputs().iter().zip(&self.inputs);
         inputs.fold(self.kind.label().to_owned(), |title, (input, value)| {
             format!("{title} {}", input.text(*value))
@@ -938,6 +974,7 @@ impl Indicator {
                 vwap::Period::of(first),
                 pivots::Method::of(self.inputs[1]),
             ),
+            Kind::Move => cone::over(over, whole(1)),
             Kind::Funding => funding::over(over),
             Kind::Interest => interest::over(over, first, self.is_change()),
             Kind::Premium => premium::over(over),
@@ -970,6 +1007,7 @@ impl Indicator {
                 .get("placement")
                 .and_then(Value::as_str)
                 .and_then(Placement::from_id)
+                .filter(|_| !kind.single())
                 .unwrap_or_else(|| kind.placement()),
             share: saved
                 .get("height")

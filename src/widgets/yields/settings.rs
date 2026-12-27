@@ -4,7 +4,8 @@
 //!   perpetual while left out;
 //! - `show`: rates of its `coin` or of `dollars` alone; both while left out;
 //! - `sort` and `reversed`: the table's order ([`Sort`]), by a column's id;
-//!   the highest supply rate first while left out;
+//!   while left out, the highest first of what a rate and the short add up
+//!   to, or of the supply rate where nothing adds up;
 //! - `columns` and `columnOrder`: the columns shown and their places
 //!   ([`ColumnChoice`], [`ColumnOrder`]);
 //! - `linkColor`: the link color whose picks it takes; blue while left out,
@@ -112,7 +113,7 @@ impl Choice for Column {
 impl table::Column for Column {
     type Row = Row;
 
-    const DEFAULT: Self = Self::Supply;
+    const DEFAULT: Self = Self::WithShort;
     const NAME: Self = Self::Name;
 
     fn hint(self) -> &'static str {
@@ -188,6 +189,10 @@ pub(crate) struct YieldsSettings {
     order: ColumnOrder<Column>,
     #[serde(flatten)]
     link: WidgetLink,
+    /// Not saved: no rate shown is one the perpetual's funding adds to, so
+    /// rows nobody ordered are by the supply rate.
+    #[serde(skip)]
+    alone: bool,
 }
 
 impl From<Value> for YieldsSettings {
@@ -221,16 +226,28 @@ impl TableSettings for YieldsSettings {
     const ARRANGING: Option<Arranging<Self, Column>> = Some(Arranging {
         shown: |settings| settings.order.arranged(|column| settings.shows(column)),
         order: |settings| &settings.order,
-        with_order: |settings, order| Self { order, ..settings },
+        with_order: |settings, order| Self {
+            order,
+            alone: false,
+            ..settings
+        },
     });
 
     fn sorting(&self) -> Sort<Column> {
-        self.sorting
+        let sums = !self.alone && self.shows(Column::WithShort);
+        if self.sorting == Sort::default() && !sums {
+            Sort::of(Column::Supply, false)
+        } else {
+            self.sorting
+        }
     }
 
-    fn with_sorting(mut self, sorting: Sort<Column>) -> Self {
-        self.sorting = sorting;
-        self
+    fn with_sorting(self, sorting: Sort<Column>) -> Self {
+        Self {
+            sorting,
+            alone: false,
+            ..self
+        }
     }
 }
 
@@ -254,6 +271,14 @@ impl YieldsSettings {
         self.market = market
             .filter(|market| *market != MarketSelection::bybit_btc_usdt())
             .map(Box::new);
+        self
+    }
+
+    /// These settings where no rate shown adds up with a perpetual's funding
+    /// (`alone`).
+    #[must_use]
+    pub fn with_rates_alone(mut self, alone: bool) -> Self {
+        self.alone = alone;
         self
     }
 

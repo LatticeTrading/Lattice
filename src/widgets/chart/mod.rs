@@ -78,6 +78,11 @@
 //! London and New York ([`sessions`]). Both are plain data the plot's marks
 //! layer paints ([`marks`]), which knows nothing of what they are.
 //!
+//! Events ([`events`]): off until the settings turn them on. Economic releases
+//! and the Fed's dates, and with them what is dated of the coin charted, each
+//! a dashed line down the bar it falls on with a tag at the bottom, which says
+//! what it is with the pointer over it.
+//!
 //! Fast mode ([`fast`]): the badge right of the indicators', which says
 //! `FAST MODE`, turns it on and off. On, a candle chart leases its
 //! market's trade feed beside its candle feed and makes its newest candle
@@ -121,8 +126,10 @@
 mod badges;
 mod compare;
 mod drawings;
+mod events;
 mod fast;
 mod histories;
+mod implied;
 mod indicators;
 mod key_levels;
 mod marks;

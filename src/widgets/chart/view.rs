@@ -31,7 +31,7 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings, badges, compare,
     drawings::{self, Editor},
-    fast, indicators, key_levels, marks,
+    events, fast, indicators, key_levels, marks,
     session::{ChartSession, Standing},
     settings::Interval,
     style, timeframe,
@@ -126,13 +126,16 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         let most = plot::header_room(lefts.get()[0] - badges::GAP);
         saved.with(|settings| settings.charted().title_within(most))
     });
+    let dates = events::placed(session, saved);
     let over = view()
         .absolute()
         .size_full()
         .child(compare::layer(session, saved))
         .child(indicators::layer(session))
         .child(marks::layer(key_levels::placed(session, saved)))
+        .child(marks::dates_layer(dates))
         .child(drawings::layer(&editor))
+        .child(marks::dates_hover(dates, session.plot.pointer))
         .child(plot::header(move || shown.get()).test_id("chart-header"))
         .child(note(session, legend));
     // The plot, and laid over its view (after it, so over its surfaces)
@@ -245,24 +248,24 @@ fn not_live(status: Signal<Standing>) -> View {
 
 /// What the chart says of its bars under the header and the indicators' rows
 /// (`legend` points of them): that they are made of the trades since it began,
-/// or that a page of history is on its way; else why the key levels the
-/// settings ask for are not there.
+/// or that a page of history is on its way; else that the key levels or the
+/// events the settings ask for are not there.
 fn note(session: &ChartSession, legend: Memo<f32>) -> Text {
     let (loading, status) = (session.loading_older, session.status);
-    let missing = session.key_levels.missing;
+    let (missing, events) = (session.key_levels.missing, session.events.missing);
     let said = computed(move || {
         if let Some(building) = status.get().status.building() {
-            building
-        } else if loading.get() {
-            "Loading older candles..."
-        } else if missing.get() {
-            "No daily candles for key levels"
-        } else {
-            ""
+            return building.to_owned();
         }
+        if loading.get() {
+            return "Loading older candles...".to_owned();
+        }
+        let levels = missing.get().then_some("No daily candles for key levels");
+        let missing: Vec<&str> = levels.into_iter().chain(events.get()).collect();
+        missing.join("  \u{b7}  ")
     });
     let (left, top) = plot::UNDER_HEADER;
-    text(move || said.get().to_owned())
+    text(move || said.get())
         .test_id("chart-note")
         .absolute()
         .left(px(left))
@@ -270,5 +273,5 @@ fn note(session: &ChartSession, legend: Memo<f32>) -> Text {
         .number_of_lines(1)
         .text_size(px(10.0))
         .text_color(theme::TEXT_FAINT)
-        .style_when(move || said.with(|said| said.is_empty()), |s| s.hidden())
+        .style_when(move || said.with(String::is_empty), |s| s.hidden())
 }

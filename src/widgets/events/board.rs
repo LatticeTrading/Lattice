@@ -92,7 +92,7 @@ fn seconds(ms: f64) -> i64 {
 
 /// `at` as an event of `precision` shows it: `Dec 27 13:00` on the user's
 /// clock, or `Dec 27`, the date alone, which no clock moves.
-pub(super) fn time_text(at: f64, precision: Precision, prefs: ClockPrefs) -> String {
+pub(crate) fn time_text(at: f64, precision: Precision, prefs: ClockPrefs) -> String {
     match precision {
         Precision::Minute => clock::format_day_time(seconds(at), prefs),
         Precision::Day => clock::format_month_day(seconds(at)),
@@ -261,7 +261,7 @@ pub(super) fn odds_says(event: &Event, now: f64) -> Option<String> {
 }
 
 /// What the line under `event` says of its figures; `None` without any.
-pub(super) fn figures_text(event: &Event, now: f64) -> Option<String> {
+pub(crate) fn figures_text(event: &Event, now: f64) -> Option<String> {
     let out = !is_ahead(event, now);
     let said: Vec<String> = event
         .figures

@@ -93,9 +93,9 @@ fn a_rate_on_the_coin_adds_up_with_what_a_short_receives() {
         sums(&listing),
         [
             sum("Lido", "+13.00%"),
+            sum("Aave V3", "+9.60%"),
             sum("Maple", NONE),
             sum("Aave V3", NONE),
-            sum("Aave V3", "+9.60%"),
         ]
     );
     let staked = &listing.rows[0];
@@ -104,7 +104,7 @@ fn a_rate_on_the_coin_adds_up_with_what_a_short_receives() {
         "5.00% supplied, and +8.00% funding, which a short receives. Before costs, at today's \
          rates"
     );
-    assert!(sum_hint(&listing.rows[1], Some(&paying(8.0))).contains("on dollars"));
+    assert!(sum_hint(&listing.rows[2], Some(&paying(8.0))).contains("on dollars"));
     // Negative funding is a short's cost.
     assert_eq!(
         cell_of(&of(&paying(-7.0)).rows[0], Column::WithShort).0,
@@ -177,7 +177,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
     assert_eq!(
         (defaults.sort(), defaults.descending()),
-        (Column::Supply, true)
+        (Column::WithShort, true)
     );
 
     let changed = defaults
@@ -198,7 +198,18 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!(YieldsSettings::from(saved), changed);
     // Rows are not left in the order of a column that went.
     let hidden = changed.toggled(Column::Borrow).unwrap();
-    assert_eq!(hidden.sort(), Column::Supply);
+    assert_eq!(hidden.sort(), Column::WithShort);
+    // Nothing is in the order of sums where there are none, or none show.
+    assert_eq!(hidden.clone().with_rates_alone(true).sort(), Column::Supply);
+    let hidden = hidden.toggled(Column::WithShort).unwrap();
+    assert_eq!((hidden.sort(), hidden.descending()), (Column::Supply, true));
+    // The supply rate picked is kept, on whichever market.
+    let picked = defaults
+        .clone()
+        .with_rates_alone(true)
+        .sorted_by(Column::Supply);
+    let picked = serde_json::to_value(picked.sorted_by(Column::Supply)).unwrap();
+    assert_eq!(picked, json!({ "sort": "supply" }));
 
     let damaged = json!({ "market": 7, "show": "euros", "sort": "luck", "columns": ["gone"] });
     assert_eq!(YieldsSettings::from(damaged), defaults);
@@ -342,11 +353,15 @@ fn a_market_sent_to_its_color_has_its_funding_beside_the_rates() {
     app.wait_for("Bybit does not say what this market pays a year.")
         .unwrap();
     assert!(app.shows("4.77%") && !app.shows("5.00%"));
+    app.wait_for("Supply APR ▾").unwrap();
 
     app.press("label:send ether").unwrap();
     app.wait_for("+13.00%").unwrap();
     assert!(app.shows("8%") && app.shows("a year · shorts receive it · every 8h"));
     assert!(!app.shows("No rates for BTC"));
+    // The sums order the rows until told otherwise.
+    app.wait_for("With short perp ▾").unwrap();
+    assert!(!app.shows("Supply APR ▾"));
     assert!(
         app.screen()
             .texts()

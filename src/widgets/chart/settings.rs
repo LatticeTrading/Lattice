@@ -9,14 +9,16 @@
 //! open), `indicators` (what the chart computes from its bars and draws
 //! over them: [`Indicator`]), `fastMode` (whether its newest candle is
 //! made from the market's trades: [`super::fast`]), `style` (how its
-//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]) and
+//! candles are drawn, `candles`, `heikin-ashi`, ...: [`Style`]),
 //! `keyLevels` (whether the last periods' highs and lows and the sessions'
-//! opens are marked: [`super::key_levels`]).
+//! opens are marked: [`super::key_levels`]) and `events` (which events are:
+//! [`EventsShown`]).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual, `1m`, all three shown, linked to blue, no drawing,
-//! no indicator, fast mode off, plain candles, no key levels) and read
-//! leniently: an unreadable market or a member of the wrong type reads as its default, a timeframe under one of the old
+//! no indicator, fast mode off, plain candles, no key levels, no
+//! events) and read leniently: an unreadable market or a member of the wrong
+//! type reads as its default, a timeframe under one of the old
 //! app's other spellings (`1`, `60`, `1T`) as the one it meant and an
 //! unknown one as `1m`, a link color Lattice does not know as the default
 //! one, a style it does not know as plain candles, and a drawing or an
@@ -27,6 +29,7 @@ use serde_json::Value;
 
 use super::{
     drawings::{Drawing, market_key},
+    events::EventsShown,
     indicators::Indicator,
     style::Style,
 };
@@ -255,6 +258,14 @@ pub(super) const SECOND_AS: Offer<ChartSettings, SecondAs> = Offer {
     write: ChartSettings::with_second_as,
 };
 
+/// What the settings panel offers of the events marked.
+pub(super) const EVENTS: Offer<ChartSettings, EventsShown> = Offer {
+    name: "Events",
+    choices: EventsShown::ALL,
+    read: ChartSettings::events,
+    write: ChartSettings::with_events,
+};
+
 /// One chart's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct ChartSettings {
@@ -305,11 +316,18 @@ pub(crate) struct ChartSettings {
     /// `Some(true)` marks the key levels and the sessions; `None` does not.
     #[serde(rename = "keyLevels", skip_serializing_if = "Option::is_none")]
     key_levels: Option<bool>,
+    /// Which events are marked; `None` marks none.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    events: Option<EventsShown>,
 }
 
 impl From<Value> for ChartSettings {
     fn from(value: Value) -> Self {
         let second_as = choice::read(&value, "secondAs", SecondAs::default());
+        let events = choice::read(&value, "events", EventsShown::default());
         let Value::Object(members) = value else {
             return Self::default();
         };
@@ -348,6 +366,7 @@ impl From<Value> for ChartSettings {
                     .unwrap_or_default(),
             )
             .with_key_levels(members.get("keyLevels").and_then(Value::as_bool) == Some(true))
+            .with_events(events)
     }
 }
 
@@ -519,6 +538,16 @@ impl ChartSettings {
 
     pub fn with_style(mut self, style: Style) -> Self {
         self.style = (style != Style::default()).then_some(style);
+        self
+    }
+
+    /// Which events are marked.
+    pub fn events(&self) -> EventsShown {
+        self.events.unwrap_or_default()
+    }
+
+    pub fn with_events(mut self, events: EventsShown) -> Self {
+        self.events = choice::kept(events, EventsShown::default());
         self
     }
 

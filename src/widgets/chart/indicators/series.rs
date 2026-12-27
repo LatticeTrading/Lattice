@@ -15,7 +15,7 @@
 
 use std::{ops::Range, rc::Rc};
 
-use super::{Indicator, Placement};
+use super::{Cone, Implied, Indicator, Placement, both};
 use crate::data::ferris::{Candle, Metric, Past};
 
 /// What indicators are computed over: a chart's bars, and what else is
@@ -43,6 +43,12 @@ pub(crate) struct Outside {
     /// The past of each metric an indicator shows
     /// ([`Indicator::metric`](super::Indicator::metric)).
     pub pasts: Vec<(Metric, Past)>,
+    /// What options say of the coin charted; none while no indicator reads
+    /// it.
+    pub implied: Option<Implied>,
+    /// The time now (Unix seconds); none while the newest bar is not the
+    /// market's now.
+    pub now: Option<f64>,
 }
 
 impl Outside {
@@ -59,6 +65,8 @@ pub(crate) struct Output {
     pub lines: Vec<Line>,
     /// Its columns, which are drawn under its lines.
     pub columns: Option<Columns>,
+    /// The range ahead of the bars, for the one kind that has it.
+    pub cone: Option<Cone>,
     /// How far its level moved in each bar, where its row says so: not
     /// drawn.
     pub moves: Option<Line>,
@@ -523,7 +531,8 @@ impl Computed {
     /// computed over, the bars there going from `shown`'s low to its high
     /// as the plot draws them (which is what it fits): what their lines
     /// reach over the bars there and, where the plot shows the empty slots
-    /// past the newest bar, what the lines displaced ahead reach in those,
+    /// past the newest bar, what the lines displaced ahead and a range
+    /// ahead of the bars ([`Cone`]) reach in those,
     /// no further than half the span of what shows over the bars either
     /// side of it. So a cloud ahead of the bars shows where it is near
     /// them, and never takes more than half the plot from them.
@@ -535,9 +544,12 @@ impl Computed {
         shown: (f64, f64),
     ) -> Option<(f64, f64)> {
         let over = self.reach(from, to.min(bars));
-        let ahead = (to > bars)
-            .then(|| self.reach(from.max(bars), to))
-            .flatten();
+        let ahead = (to > bars).then(|| {
+            let cones = self.each().filter_map(|(_, output)| output.cone.as_ref());
+            let cones = cones.filter_map(|cone| cone.reach(from, to));
+            both(self.reach(from.max(bars), to).into_iter().chain(cones))
+        });
+        let ahead = ahead.flatten();
         let Some((lowest, highest)) = ahead else {
             return over;
         };
