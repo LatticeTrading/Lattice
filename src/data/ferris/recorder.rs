@@ -298,15 +298,28 @@ impl Recorded {
 /// one that old is a set of exchanges come back to, or an app that slept,
 /// and what stands for now is on its way while it is being asked for.
 pub fn answer(state: &QueryState<Recorded>, now: f64) -> Result<Option<Rc<Recorded>>, Missing> {
+    lasting(state, now, |recorded| {
+        (recorded.stale, recorded.recorded_at)
+    })
+}
+
+/// [`answer`] of any request the recorder answers once a round, `round` being
+/// whether a reply is stale and when its round was.
+pub(super) fn lasting<T>(
+    state: &QueryState<T>,
+    now: f64,
+    round: impl Fn(&T) -> (bool, Option<f64>),
+) -> Result<Option<Rc<T>>, Missing> {
     let failure = state.error.as_ref().map(Missing::of);
     let Some(recorded) = &state.data else {
         return failure.map_or(Ok(None), Err);
     };
     let old = state.updated_at_ms.is_some_and(|at| now - at > LASTS);
+    let (stale, recorded_at) = round(recorded);
     match failure {
         Some(failure) if old => Err(failure),
         None if old && state.fetching => Ok(None),
-        _ if old || recorded.stale => Err(Missing::Stale(recorded.recorded_at)),
+        _ if old || stale => Err(Missing::Stale(recorded_at)),
         _ => Ok(Some(recorded.clone())),
     }
 }
