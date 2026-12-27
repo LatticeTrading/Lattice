@@ -13,6 +13,13 @@
 //! ([`funding_rates::session`](super::funding_rates)); a perpetual the API
 //! restates no yearly rate for is left out rather than worked out here.
 //!
+//! - The long leg can be the coin itself (`pairs`): bought on the spot market
+//!   where it is cheapest with its fee, or on the short leg's own exchange
+//!   when that is within five basis points, against the perpetual that pays
+//!   its shorts the most. Spot pays no funding, so its rate is a dash, what
+//!   the pair paid is the short leg's alone, and only a perpetual whose
+//!   shorts are paid is offered. `both` shows the better of the two kinds of
+//!   pair for each asset.
 //! - Spread APR is the short leg's rate less the long leg's.
 //! - Cost is opening and closing both legs once, in basis points of one leg:
 //!   four taker fees, each exchange's own for that market as its catalog has
@@ -26,6 +33,11 @@
 //!   while it is on its way), its net is the most the pair can pay (`≤`), and
 //!   it comes after those measured. A size that does not fit, a fee nobody
 //!   says or a book that could not be read is no net, and is last.
+//! - Paid 7D and Paid 30D are what holding the pair really paid over those
+//!   days, before costs, in percent of one leg: the short leg's settled rates
+//!   added up less the long leg's. Today's rates seldom last, so this is what
+//!   a spread is to be held against; the table can be ranked by it. The pair
+//!   of an asset is still the best by today's rates.
 //! - Mark gap is the short exchange's mark price over the long exchange's,
 //!   in basis points of the latter. Assets are grouped by the base their
 //!   statistics name, as it is written: a contract of a thousand of a coin
@@ -47,6 +59,14 @@
 //! - While it shows, each new snapshot makes the pairs again ([`calc`]):
 //!   the hundred best, and the picked asset's whether it is among them or
 //!   not. A hidden widget makes none.
+//! - What the markets paid comes a summary per exchange taken in, while
+//!   something shown needs it
+//!   ([`funding_paid`](super::common::funding_paid)). The picked pair's days
+//!   are added up from both legs' own settled rates ([`record`]).
+//! - With spot it also watches the exchanges' spot scopes, for `lastPrice` and
+//!   `volume24h`. Hyperliquid's have no last price there (its ticker gives the
+//!   middle of the book), so its spot markets are priced by the mid prices
+//!   its own API answers.
 //! - The books are read through Ferris a market at a time as one falls due
 //!   ([`slippage`]), only while the widget shows.
 //! - A leg's market is found in the app's market directory by the catalog
@@ -56,7 +76,7 @@
 //!
 //! Settings ([`FundingArbSettings`]: the fees, the size, the holding period,
 //! the least volume, the largest price gap, the exchanges left out, the
-//! assets shown) are saved in its tab record; the
+//! assets shown, what the pairs are ranked by, the columns' places) are saved in its tab record; the
 //! pane's gear opens them ([`panel`]).
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
@@ -68,6 +88,7 @@
 
 mod calc;
 mod panel;
+mod record;
 mod session;
 mod settings;
 mod slippage;

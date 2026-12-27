@@ -381,9 +381,10 @@ fn subject(name: &str, detail: &str) -> Subject {
 
 impl Hyperliquid {
     /// The mid price of everything, which a market order is priced from
-    /// (asked for when one is placed, no older than [`MID_FRESH`]). What
-    /// widgets show as a market's price is the prices' ([`super::pricing`]).
-    fn mids_query(&self) -> QuerySpec<Mids> {
+    /// (asked for when one is placed, no older than [`MID_FRESH`]), and what
+    /// its spot markets are compared by where many are at once. What widgets
+    /// show as one market's price is the prices' ([`super::pricing`]).
+    pub fn mids_query(&self) -> QuerySpec<Mids> {
         self.info_query(
             Info::AllMids,
             MIDS_KEPT,

@@ -7,6 +7,10 @@
 //! statistics are, and only a pair shown is copied out of them
 //! ([`Ranked::keep`]).
 //!
+//! A pair can also be a coin bought on a spot market against a perpetual
+//! ([`Pairs`]). Spot pays no funding, so only a perpetual whose shorts are
+//! paid is offered: the reverse needs borrowed coins.
+//!
 //! Every rate here is a percentage a year (simple, not compounded), as the
 //! API restates a funding rate whatever interval its venue pays it on, so
 //! an hourly venue and an eight-hourly one compare as they are.
@@ -36,6 +40,68 @@ pub(super) struct Terms {
     pub min_volume_usd: Option<u32>,
     /// How far apart the two mark prices may be, in basis points.
     pub max_gap_bps: u16,
+    /// What the pairs are ranked by.
+    pub rank_by: RankBy,
+    /// What the long leg can be.
+    pub pairs: Pairs,
+}
+
+/// What the long leg of a pair can be; the short one is a perpetual.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Pairs {
+    /// A perpetual on another exchange.
+    #[default]
+    Perp,
+    /// The coin itself, on the same exchange or another.
+    Spot,
+    Both,
+}
+
+impl Pairs {
+    pub fn perps(self) -> bool {
+        self != Self::Spot
+    }
+
+    pub fn spots(self) -> bool {
+        self != Self::Perp
+    }
+}
+
+/// How much dearer the spot market of the short leg's own exchange may be
+/// than the cheapest and still be taken, in basis points: one account then
+/// holds both legs.
+const SAME_VENUE_BPS: f64 = 5.0;
+
+/// How far back what a pair paid is added up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Window {
+    Week,
+    Month,
+}
+
+impl Window {
+    pub const ALL: [Self; 2] = [Self::Week, Self::Month];
+
+    pub const fn days(self) -> u32 {
+        match self {
+            Self::Week => 7,
+            Self::Month => 30,
+        }
+    }
+}
+
+/// What a market or a pair has paid over each of [`Window::ALL`], in percent
+/// of the position, where that is known.
+pub(super) type Paid = [Option<f64>; 2];
+
+/// What pairs are ranked by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RankBy {
+    /// What is left of today's rates after costs.
+    #[default]
+    Net,
+    /// What the pair paid, before costs.
+    Paid(Window),
 }
 
 impl Terms {
@@ -67,16 +133,19 @@ impl Fee {
     }
 }
 
-/// One perpetual's funding at one venue, in its statistics: a side a pair
-/// can be made of.
+/// One perpetual's funding at one venue, or a spot market, in its
+/// statistics: a side a pair can be made of.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Quote<'a> {
     pub exchange: &'a str,
     pub market_id: &'a str,
     pub symbol: &'a str,
     pub base: &'a str,
-    pub annualized: &'a Decimal,
+    /// Its funding a year, as the API sent it; none for a spot market.
+    pub annualized: Option<&'a Decimal>,
+    /// The same as a number, nothing for a spot market.
     pub apr: f64,
+    /// Its mark price; a spot market's own price.
     pub mark: Option<f64>,
     /// How often its venue pays funding, in milliseconds.
     pub interval_ms: Option<f64>,
@@ -86,9 +155,26 @@ pub(super) struct Quote<'a> {
     /// What it traded in the last 24 hours, in dollars, when that is known.
     pub volume: Option<f64>,
     pub fee: Fee,
+    /// The rates it settled added up: above zero, longs paid.
+    pub paid: Paid,
 }
 
 impl Quote<'_> {
+    fn is_spot(&self) -> bool {
+        self.annualized.is_none()
+    }
+
+    /// What a dollar's worth of the coin comes to here, its fee paid, as
+    /// `terms` have the fees; whether the fee is not known, first.
+    fn dearness(&self, terms: &Terms) -> (bool, f64) {
+        let fee = match terms.own_fee_bps {
+            Some(_) => Some(0.0),
+            None => self.fee.bps(),
+        };
+        let price = self.mark.unwrap_or(f64::INFINITY);
+        (fee.is_none(), price * (1.0 + fee.unwrap_or(0.0) / 10_000.0))
+    }
+
     /// Whether a leg can be on it.
     fn tradable(&self, terms: &Terms) -> bool {
         let traded = |least: u32| self.volume.is_some_and(|volume| volume >= f64::from(least));
@@ -100,11 +186,16 @@ impl Quote<'_> {
             exchange: self.exchange.to_owned(),
             market_id: self.market_id.to_owned(),
             symbol: self.symbol.to_owned(),
-            annualized: self.annualized.clone(),
+            annualized: self.annualized.cloned(),
             mark: self.mark,
-            interval: interval_text(self.interval_ms),
+            interval: if self.is_spot() {
+                String::new()
+            } else {
+                interval_text(self.interval_ms)
+            },
             stale: self.stale,
             fee: self.fee,
+            paid: self.paid,
         }
     }
 }
@@ -118,15 +209,24 @@ pub(super) struct Leg {
     pub market_id: String,
     /// The display pair (`BTC/USDT`).
     pub symbol: String,
-    /// Its funding a year in percent, exactly as the API sent it.
-    pub annualized: Decimal,
-    /// Its mark price, when its venue serves one.
+    /// Its funding a year in percent, exactly as the API sent it; none for a
+    /// spot market.
+    pub annualized: Option<Decimal>,
+    /// Its mark price, when its venue serves one; a spot market's own price.
     pub mark: Option<f64>,
-    /// How often its venue pays funding (`8h`).
+    /// How often its venue pays funding (`8h`); nothing for a spot market.
     pub interval: String,
     /// Whether the funding is older than its venue's freshness window.
     pub stale: bool,
     pub fee: Fee,
+    /// The rates it settled added up: above zero, longs paid.
+    pub paid: Paid,
+}
+
+impl Leg {
+    pub fn is_spot(&self) -> bool {
+        self.annualized.is_none()
+    }
 }
 
 /// What opening and closing both legs of a pair costs in fees, in basis
@@ -283,6 +383,8 @@ pub(super) struct Opportunity {
     pub cost: Cost,
     /// The spread less the cost, spread over the holding period.
     pub net: Net,
+    /// What holding the pair paid, in percent of one leg, before costs.
+    pub paid: Paid,
     /// How far the short venue's mark price is above the long venue's, in
     /// basis points of the long venue's; none while either is unknown.
     pub gap_bps: Option<f64>,
@@ -315,7 +417,19 @@ pub(super) struct Pair<'a> {
     pub fees: Fees,
     /// The spread less the fees, a year, while those are known.
     pub after_fees: Option<f64>,
+    pub paid: Paid,
     pub venues: usize,
+}
+
+impl Pair<'_> {
+    /// What it goes by among the others before their books are read.
+    fn standing(&self, rank_by: RankBy) -> (Option<f64>, f64) {
+        let figure = match rank_by {
+            RankBy::Net => self.after_fees,
+            RankBy::Paid(window) => self.paid[window as usize],
+        };
+        (figure, self.spread)
+    }
 }
 
 /// A pair with what it costs, where it ranks.
@@ -337,6 +451,7 @@ impl Ranked<'_> {
             spread: pair.spread,
             cost: self.cost.clone(),
             net: self.net,
+            paid: pair.paid,
             gap_bps: gap_bps(pair.long.mark, pair.short.mark),
             venues: pair.venues,
         }
@@ -360,25 +475,36 @@ pub(super) fn gap_bps(long: Option<f64>, short: Option<f64>) -> Option<f64> {
     (long.is_finite() && short.is_finite() && long > 0.0).then(|| (short - long) / long * 10_000.0)
 }
 
+/// What being long one market and short another paid, where both are known:
+/// what the short was paid less what the long paid.
+fn paid_by(long: Paid, short: Paid) -> Paid {
+    Window::ALL.map(|window| {
+        let at = window as usize;
+        Some(short[at]? - long[at]?)
+    })
+}
+
 /// What a look through the quotes found.
 #[derive(Debug, Default)]
 pub(super) struct Found<'a> {
-    /// The best pair of each asset that has one, the best after fees first,
-    /// then those whose fees are not known, the widest first (ties by asset
-    /// name).
+    /// The best pair of each asset that has one, in the order they rank
+    /// before their books are read: those without the figure they rank by
+    /// last, the widest first (ties by asset name).
     pub pairs: Vec<Pair<'a>>,
-    /// The assets two venues or more list that have no pair, for what
-    /// `terms` leave out.
+    /// The assets a pair could be made of that have none, for what `terms`
+    /// leave out.
     pub left_out: Vec<Cow<'a, str>>,
 }
 
-/// The best pair of every base asset of `quotes` that two venues or more
-/// list, as `terms` have it: of the legs quoted in dollars and traded
+/// The best pair of every base asset of `quotes` that can have one, as
+/// `terms` have it: of two perpetuals ([`best_pair`]) when two venues or more
+/// list one, of spot and a perpetual ([`spot_pair`]), or the better of those.
+/// Of two perpetuals it is, of the legs quoted in dollars and traded
 /// enough, and of the pairs marked close enough to be one asset, the one
 /// with the most left of its spread once the fees are paid. One whose fees
 /// are not known is taken only where no other is there.
 ///
-/// A pair is never both on one venue. A quote whose rate is no number is
+/// Two perpetuals are never both on one venue. A quote whose rate is no number is
 /// left out.
 pub(super) fn opportunities<'a>(quotes: &[Quote<'a>], terms: &Terms) -> Found<'a> {
     let mut groups: HashMap<Cow<'a, str>, Vec<Quote<'a>>> = HashMap::new();
@@ -387,19 +513,31 @@ pub(super) fn opportunities<'a>(quotes: &[Quote<'a>], terms: &Terms) -> Found<'a
     }
     let mut found = Found::default();
     for (asset, quotes) in groups {
-        let mut venues: Vec<&str> = quotes.iter().map(|quote| quote.exchange).collect();
-        venues.sort_unstable();
-        venues.dedup();
-        if venues.len() < 2 {
+        let venues = |quotes: &mut dyn Iterator<Item = &Quote<'a>>| {
+            let mut venues: Vec<&str> = quotes.map(|quote| quote.exchange).collect();
+            venues.sort_unstable();
+            venues.dedup();
+            venues.len()
+        };
+        let (spots, perps): (Vec<Quote<'a>>, Vec<Quote<'a>>) =
+            quotes.iter().partition(|quote| quote.is_spot());
+        let two = terms.pairs.perps() && venues(&mut perps.iter()) >= 2;
+        let held =
+            terms.pairs.spots() && !spots.is_empty() && perps.iter().any(|perp| perp.apr > 0.0);
+        if !two && !held {
             continue;
         }
-        match best_pair(&asset, &quotes, venues.len(), terms) {
+        let listed = venues(&mut quotes.iter());
+        let of_two = two.then(|| best_pair(&asset, &perps, listed, terms));
+        let of_held = held.then(|| spot_pair(&asset, &spots, &perps, listed, terms));
+        let best = [of_two, of_held].into_iter().flatten().flatten();
+        match best.max_by(|a, b| better((a.after_fees, a.spread), (b.after_fees, b.spread))) {
             Some(pair) => found.pairs.push(pair),
             None => found.left_out.push(asset),
         }
     }
     found.pairs.sort_by(|a, b| {
-        better((b.after_fees, b.spread), (a.after_fees, a.spread))
+        better(b.standing(terms.rank_by), a.standing(terms.rank_by))
             .then_with(|| a.asset.cmp(&b.asset))
     });
     found
@@ -425,31 +563,112 @@ fn best_pair<'a>(
             if long.exchange == short.exchange || short.apr < long.apr {
                 continue;
             }
-            let close = gap_bps(long.mark, short.mark)
-                .is_some_and(|gap| gap.abs() <= f64::from(terms.max_gap_bps));
-            if !close {
+            if !close(long, short, terms) {
                 continue;
             }
-            let spread = short.apr - long.apr;
-            let fees = Fees::of(terms, long.fee, short.fee);
-            let after_fees = fees.bps().map(|bps| spread - terms.a_year(bps));
+            let pair = pair_of(asset, long, short, venues, terms);
             let wins = best.as_ref().is_none_or(|best| {
-                better((after_fees, spread), (best.after_fees, best.spread)) == Ordering::Greater
+                better(
+                    (pair.after_fees, pair.spread),
+                    (best.after_fees, best.spread),
+                ) == Ordering::Greater
             });
             if wins {
-                best = Some(Pair {
-                    asset: asset.clone(),
-                    long: **long,
-                    short: **short,
-                    spread,
-                    fees,
-                    after_fees,
-                    venues,
-                });
+                best = Some(pair);
             }
         }
     }
     best
+}
+
+/// Whether two legs are priced close enough to be of one asset.
+fn close(long: &Quote<'_>, short: &Quote<'_>, terms: &Terms) -> bool {
+    gap_bps(long.mark, short.mark).is_some_and(|gap| gap.abs() <= f64::from(terms.max_gap_bps))
+}
+
+fn pair_of<'a>(
+    asset: &Cow<'a, str>,
+    long: &Quote<'a>,
+    short: &Quote<'a>,
+    venues: usize,
+    terms: &Terms,
+) -> Pair<'a> {
+    let spread = short.apr - long.apr;
+    let fees = Fees::of(terms, long.fee, short.fee);
+    Pair {
+        asset: asset.clone(),
+        long: *long,
+        short: *short,
+        spread,
+        fees,
+        after_fees: fees.bps().map(|bps| spread - terms.a_year(bps)),
+        paid: paid_by(long.paid, short.paid),
+        venues,
+    }
+}
+
+/// `asset` bought on one of `spots` against the one of `perps` whose shorts
+/// are paid the most, as far as `terms` let either through; none when they
+/// leave every one out, or no short is paid.
+///
+/// The spot market is the cheapest with its fee, or the perpetual's own
+/// exchange's where that is no dearer than [`SAME_VENUE_BPS`]. Of perpetuals
+/// that pay the same, one on an exchange that wins so is taken first. One
+/// whose fee is not known is taken only where no other is there.
+fn spot_pair<'a>(
+    asset: &Cow<'a, str>,
+    spots: &[Quote<'a>],
+    perps: &[Quote<'a>],
+    venues: usize,
+    terms: &Terms,
+) -> Option<Pair<'a>> {
+    let known = |quote: &Quote<'_>| terms.own_fee_bps.is_some() || quote.fee.bps().is_some();
+    let legs = perps
+        .iter()
+        .filter(|perp| perp.apr > 0.0 && perp.tradable(terms))
+        .filter_map(|short| Some((long_for(short, spots, terms)?, short)));
+    let best = legs.reduce(|best, other| {
+        let of = |(long, short): (&Quote<'a>, &Quote<'a>)| {
+            (
+                known(long) && known(short),
+                short.apr,
+                long.exchange == short.exchange,
+            )
+        };
+        let (held, next) = (of(best), of(other));
+        let wins = next
+            .0
+            .cmp(&held.0)
+            .then_with(|| next.1.total_cmp(&held.1))
+            .then_with(|| next.2.cmp(&held.2));
+        if wins == Ordering::Greater {
+            other
+        } else {
+            best
+        }
+    })?;
+    Some(pair_of(asset, best.0, best.1, venues, terms))
+}
+
+/// The one of `spots` to hold against `short`.
+fn long_for<'q, 'a>(
+    short: &Quote<'a>,
+    spots: &'q [Quote<'a>],
+    terms: &Terms,
+) -> Option<&'q Quote<'a>> {
+    let cheapest = |same: bool| {
+        spots
+            .iter()
+            .filter(|spot| !same || spot.exchange == short.exchange)
+            .filter(|spot| spot.tradable(terms) && close(spot, short, terms))
+            .map(|spot| (spot.dearness(terms), spot))
+            .min_by(|(a, _), (b, _)| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+    };
+    let ((unknown, least), cheap) = cheapest(false)?;
+    let own = cheapest(true).filter(|((own_unknown, price), _)| {
+        *own_unknown == unknown && *price <= least * (1.0 + SAME_VENUE_BPS / 10_000.0)
+    });
+    Some(own.map_or(cheap, |(_, spot)| spot))
 }
 
 /// Which of two pairs is the better by what is left of each, and its spread:
@@ -463,9 +682,18 @@ fn better(a: (Option<f64>, f64), b: (Option<f64>, f64)) -> Ordering {
     left.then_with(|| a.1.total_cmp(&b.1))
 }
 
-/// `pairs`, each with its legs' slippage as `slips` reads it, the best net
-/// first. A pair whose slippage is neither known nor on its way comes after
-/// those: its net is only the most it can pay. One with no net is last.
+/// The last place a pair can rank in by what is known of its cost.
+const UNTRADABLE: u8 = 3;
+
+/// `pairs`, each with its legs' slippage as `slips` reads it, ranked as
+/// `terms` have it.
+///
+/// - By net, the best first. A pair whose slippage is neither known nor on its
+///   way comes after those: its net is only the most it can pay. One with no
+///   net is last.
+/// - By what they paid, the most first. One that cannot be traded at the size,
+///   or whose cost is not known, comes after those; one of which it is not
+///   known what it paid is last.
 pub(super) fn rank<'a>(
     pairs: Vec<Pair<'a>>,
     terms: &Terms,
@@ -475,7 +703,7 @@ pub(super) fn rank<'a>(
         Total::Whole(_) | Total::Slipping(_) => 0,
         Total::Fees(_) => 1,
         Total::Loading => 2,
-        Total::TooThin | Total::Unknown => 3,
+        Total::TooThin | Total::Unknown => UNTRADABLE,
     };
     let mut ranked: Vec<Ranked<'a>> = pairs
         .into_iter()
@@ -491,7 +719,14 @@ pub(super) fn rank<'a>(
         })
         .collect();
     ranked.sort_by(|a, b| {
-        let left = |ranked: &Ranked<'_>| (ranked.net.figure(), ranked.pair.spread);
+        let left = |ranked: &Ranked<'_>| match terms.rank_by {
+            RankBy::Net => (ranked.net.figure(), ranked.pair.spread),
+            paid => ranked.pair.standing(paid),
+        };
+        let place = |ranked: &Ranked<'_>| match terms.rank_by {
+            RankBy::Net => (false, place(ranked)),
+            RankBy::Paid(_) => (left(ranked).0.is_none(), place(ranked) / UNTRADABLE),
+        };
         place(a)
             .cmp(&place(b))
             .then_with(|| better(left(b), left(a)))

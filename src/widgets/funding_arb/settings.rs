@@ -5,13 +5,16 @@
 //! (the least a leg trades a day, in dollars, or `off`), `maxGap` (how far
 //! apart the two mark prices may be, in basis points), `excludedVenues` (the
 //! exchanges left out), `assets` (the base assets shown; none is every
-//! asset), `selectedAsset` (the row picked) and `linkColor` (the link color
-//! the pane header's link button names).
+//! asset), `pairs` (`perp`, `spot` or `both`: what the long leg can be),
+//! `selectedAsset` (the row picked), `rankBy` (`net`, `paid7d` or
+//! `paid30d`), `showPaid7d` and `showPaid30d` (whether those columns show),
+//! `columnOrder` ([`ColumnOrder`]) and `linkColor` (the link color the pane
+//! header's link button names).
 //!
 //! Each is left out of the saved form while it holds its default (each
 //! exchange's own fees, 10,000 dollars a leg over 30 days, a million traded a
-//! day, 500 basis points, every exchange, every asset, no row picked, linked
-//! to the default color), and read leniently: a number outside its range is
+//! day, 500 basis points, two perpetuals, every exchange, every asset, no row picked, ranked
+//! by net, every column where it starts, linked to the default color), and read leniently: a number outside its range is
 //! the nearest in it, a member of the wrong type its default, an entry of a
 //! list that is no name dropped and a repeated one kept once. The assets
 //! are read from a list or from one text of names apart by commas.
@@ -21,11 +24,14 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::calc::{Terms, asset_of};
+use super::calc::{Pairs, RankBy, Terms, Window, asset_of};
 use crate::{
     data::ferris::MarketSelection,
     link::{LinkColor, WidgetLink},
-    widgets::common::choice::{Choice, Offer, kept, read, save},
+    widgets::common::{
+        choice::{Choice, Offer, kept, read, save},
+        table::columns::{Arranging, ColumnOrder},
+    },
 };
 
 /// The round-trip fee a pair can be costed with, in basis points.
@@ -171,7 +177,138 @@ impl Choice for MinVolume {
     }
 }
 
+impl Choice for Pairs {
+    const ALL: &'static [Self] = &[Self::Perp, Self::Spot, Self::Both];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Perp => "perp",
+            Self::Spot => "spot",
+            Self::Both => "both",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Perp => "Perp and perp",
+            Self::Spot => "Spot and perp",
+            Self::Both => "Both",
+        }
+    }
+}
+
+impl Choice for RankBy {
+    const ALL: &'static [Self] = &[
+        Self::Net,
+        Self::Paid(Window::Week),
+        Self::Paid(Window::Month),
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Net => "net",
+            Self::Paid(Window::Week) => "paid7d",
+            Self::Paid(Window::Month) => "paid30d",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Net => Column::Net.label(),
+            Self::Paid(window) => Column::Paid(window).label(),
+        }
+    }
+}
+
+/// A side of a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Side {
+    Long,
+    Short,
+}
+
+/// A column of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Column {
+    Asset,
+    Venue(Side),
+    Rate(Side),
+    Spread,
+    Cost,
+    Net,
+    Paid(Window),
+    Gap,
+}
+
+impl Choice for Column {
+    const ALL: &'static [Self] = &[
+        Self::Asset,
+        Self::Venue(Side::Long),
+        Self::Rate(Side::Long),
+        Self::Venue(Side::Short),
+        Self::Rate(Side::Short),
+        Self::Spread,
+        Self::Cost,
+        Self::Net,
+        Self::Paid(Window::Week),
+        Self::Paid(Window::Month),
+        Self::Gap,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Venue(Side::Long) => "longOn",
+            Self::Rate(Side::Long) => "longApr",
+            Self::Venue(Side::Short) => "shortOn",
+            Self::Rate(Side::Short) => "shortApr",
+            Self::Spread => "spread",
+            Self::Cost => "cost",
+            Self::Net => "net",
+            Self::Paid(Window::Week) => "paid7d",
+            Self::Paid(Window::Month) => "paid30d",
+            Self::Gap => "gap",
+        }
+    }
+
+    /// Its title.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Asset => "Asset",
+            Self::Venue(Side::Long) => "Long on",
+            Self::Rate(Side::Long) => "Long APR",
+            Self::Venue(Side::Short) => "Short on",
+            Self::Rate(Side::Short) => "Short APR",
+            Self::Spread => "Spread APR",
+            Self::Cost => "Cost (bps)",
+            Self::Net => "Net APR",
+            Self::Paid(Window::Week) => "Paid 7D",
+            Self::Paid(Window::Month) => "Paid 30D",
+            Self::Gap => "Mark gap (bps)",
+        }
+    }
+}
+
+/// The table's columns, which their titles move.
+pub(super) const ARRANGING: Arranging<FundingArbSettings, Column> = Arranging {
+    shown: FundingArbSettings::columns,
+    order: |settings| &settings.order,
+    with_order: |settings, order| FundingArbSettings { order, ..settings },
+};
+
 /// What the panel offers of each.
+pub(super) const PAIRS: Offer<FundingArbSettings, Pairs> = Offer {
+    name: "Pairs",
+    choices: Pairs::ALL,
+    read: FundingArbSettings::pairs,
+    write: FundingArbSettings::with_pairs,
+};
+pub(super) const RANK_BY: Offer<FundingArbSettings, RankBy> = Offer {
+    name: "Rank by",
+    choices: RankBy::ALL,
+    read: FundingArbSettings::rank_by,
+    write: FundingArbSettings::with_rank_by,
+};
 pub(super) const FEES: Offer<FundingArbSettings, FeeSource> = Offer {
     name: "Fees",
     choices: FeeSource::ALL,
@@ -224,6 +361,22 @@ pub(crate) struct FundingArbSettings {
     /// The asset whose row is picked, upper case.
     #[serde(rename = "selectedAsset", skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
+    #[serde(serialize_with = "save", skip_serializing_if = "Option::is_none")]
+    pairs: Option<Pairs>,
+    #[serde(
+        rename = "rankBy",
+        serialize_with = "save",
+        skip_serializing_if = "Option::is_none"
+    )]
+    rank_by: Option<RankBy>,
+    /// Whether each column of what pairs paid shows: `None` while it does.
+    #[serde(rename = "showPaid7d", skip_serializing_if = "Option::is_none")]
+    paid_week: Option<bool>,
+    #[serde(rename = "showPaid30d", skip_serializing_if = "Option::is_none")]
+    paid_month: Option<bool>,
+    /// Every column's place.
+    #[serde(flatten)]
+    order: ColumnOrder<Column>,
     /// The link color the widget is linked to.
     #[serde(flatten)]
     link: WidgetLink,
@@ -254,7 +407,9 @@ impl From<Value> for FundingArbSettings {
     fn from(value: Value) -> Self {
         let mut settings = Self::default()
             .with_size(read(&value, "sizeUsd", LegSize::default()))
-            .with_min_volume(read(&value, "minVolume", MinVolume::default()));
+            .with_min_volume(read(&value, "minVolume", MinVolume::default()))
+            .with_pairs(read(&value, "pairs", Pairs::default()))
+            .with_rank_by(read(&value, "rankBy", RankBy::default()));
         let Value::Object(members) = value else {
             return settings;
         };
@@ -274,6 +429,11 @@ impl From<Value> for FundingArbSettings {
             Some(Value::String(typed)) => settings.with_assets_text(typed),
             listed => settings.with_assets(names(listed)),
         };
+        for (window, name) in [(Window::Week, "showPaid7d"), (Window::Month, "showPaid30d")] {
+            let on = members.get(name).and_then(Value::as_bool).unwrap_or(true);
+            settings = settings.with_paid(window, on);
+        }
+        settings.order = ColumnOrder::read(&members);
         let selected = members.get("selectedAsset").and_then(Value::as_str);
         settings
             .with_selected(selected)
@@ -323,7 +483,45 @@ impl FundingArbSettings {
             hold_days: self.hold_days(),
             min_volume_usd: self.min_volume().usd(),
             max_gap_bps: self.max_gap_bps(),
+            rank_by: self.rank_by(),
+            pairs: self.pairs(),
         }
+    }
+
+    /// What the long leg can be.
+    pub(super) fn pairs(&self) -> Pairs {
+        self.pairs.unwrap_or_default()
+    }
+
+    pub(super) fn rank_by(&self) -> RankBy {
+        self.rank_by.unwrap_or_default()
+    }
+
+    /// Whether the column of what pairs paid over `window` shows.
+    pub(super) fn shows_paid(&self, window: Window) -> bool {
+        let saved = match window {
+            Window::Week => self.paid_week,
+            Window::Month => self.paid_month,
+        };
+        saved.unwrap_or(true)
+    }
+
+    /// Whether anything shown is worked out from what the markets paid: a
+    /// column, the ranking, or what is said of the row picked.
+    pub(super) fn wants_paid(&self) -> bool {
+        self.rank_by() != RankBy::Net
+            || self.selected.is_some()
+            || Window::ALL
+                .into_iter()
+                .any(|window| self.shows_paid(window))
+    }
+
+    /// The columns shown, in order.
+    fn columns(&self) -> Vec<Column> {
+        self.order.arranged(|column| match column {
+            Column::Paid(window) => self.shows_paid(window),
+            _ => true,
+        })
     }
 
     /// The exchanges left out, by id.
@@ -393,6 +591,29 @@ impl FundingArbSettings {
     pub fn with_hold_days(mut self, days: u16) -> Self {
         let days = days.clamp(*HOLD_DAYS.start(), *HOLD_DAYS.end());
         self.hold_days = (days != DEFAULT_HOLD_DAYS).then_some(days);
+        self
+    }
+
+    /// These settings with the long legs `pairs` names.
+    pub(super) fn with_pairs(mut self, pairs: Pairs) -> Self {
+        self.pairs = kept(pairs, Pairs::default());
+        self
+    }
+
+    /// These settings with pairs ranked by `rank_by`.
+    pub(super) fn with_rank_by(mut self, rank_by: RankBy) -> Self {
+        self.rank_by = kept(rank_by, RankBy::default());
+        self
+    }
+
+    /// These settings with the column of what pairs paid over `window` shown
+    /// or hidden.
+    pub(super) fn with_paid(mut self, window: Window, on: bool) -> Self {
+        let saved = (!on).then_some(false);
+        match window {
+            Window::Week => self.paid_week = saved,
+            Window::Month => self.paid_month = saved,
+        }
         self
     }
 

@@ -12,7 +12,8 @@
 //! time do ([`plot`]), a plot whose x axis is something else
 //! ([`xy_plot`]), what the ones that show an account do ([`accounts`]), and for the ones that show an outside
 //! source's data: how a request watched through Ferris is followed and
-//! stands ([`request`]), how a figure there is none of reads and how one
+//! stands ([`request`]), what perpetuals have paid in funding
+//! ([`funding_paid`]), how a figure there is none of reads and how one
 //! that says a change is colored ([`figures`]), a grid of figures' cells
 //! ([`stats`]), how two series of returns move together ([`correlation`]),
 //! a sortable table of a list's rows ([`table`]), and what
@@ -45,6 +46,7 @@ mod exchange_logo;
 #[cfg(test)]
 pub(crate) mod ferris_bench;
 pub(crate) mod figures;
+pub(crate) mod funding_paid;
 #[cfg(test)]
 pub(crate) mod gpu_bench;
 pub(crate) mod intervals;

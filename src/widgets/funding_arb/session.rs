@@ -1,8 +1,9 @@
 //! The Funding Arb Finder's session ([`Arb`]): the statistics watches of
 //! the exchanges its settings take in, what its pairs cost (the exchanges'
 //! fees, the connected wallet's own on Hyperliquid, the best pairs' order
-//! books), and the pairs its view shows (the widget's data, described in the
-//! parent module).
+//! books), what they paid (each exchange's summary of settled rates, and the
+//! picked pair's own by day), and the pairs its view shows (the widget's data,
+//! described in the parent module).
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -10,8 +11,10 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     calc::{
-        Fee, Leg, Opportunity, Pair, Quote, Ranked, Slip, Terms, asset_of, opportunities, rank,
+        Fee, Leg, Opportunity, Paid, Pair, Quote, Ranked, Slip, Terms, Window, asset_of,
+        opportunities, rank,
     },
+    record::{Record, Records, Settles},
     settings::FundingArbSettings,
     slippage::{Books, Slippage, Trouble, Wanted},
 };
@@ -25,14 +28,22 @@ use crate::{
             stats_scopes,
             universe::{FeedSnap, is_dollar},
         },
+        hyperliquid::Mids,
         markets::{Directory, Listed, MarketsLease},
         net::{ApiError, QueryState, Watch},
         portfolio,
     },
-    widgets::common::{Keyed, Shared, accounts::follow_all},
+    exchanges, format,
+    widgets::common::{
+        Keyed, Shared,
+        accounts::follow_all,
+        funding_paid::{Summaries, Summary, follow_summaries, lacking, summaries_now, told},
+        request::follow_while,
+    },
 };
 
-/// Funding is a perpetual's: the only product asked for.
+/// Funding is a perpetual's: the only product asked for, unless the long leg
+/// can be spot ([`spot_scopes`]).
 pub(super) const PRODUCTS: [Product; 1] = [Product::Perp];
 /// The fields asked for: what a pair is made by, what its two venues'
 /// prices are compared by, and what each leg trades.
@@ -41,15 +52,21 @@ pub(super) const FIELDS: [StatsFieldName; 3] = [
     StatsFieldName::MarkPrice,
     StatsFieldName::Volume24h,
 ];
+/// What is asked of spot markets: what they cost, and what they trade.
+const SPOT_FIELDS: [StatsFieldName; 2] = [StatsFieldName::LastPrice, StatsFieldName::Volume24h];
+/// How old Hyperliquid's mid prices may grow and still price its spot
+/// markets, in milliseconds.
+const MIDS_KEPT_MS: f64 = 60_000.0;
 /// The pairs the table shows, at most: the best ones.
 pub(super) const MAX_ROWS: usize = 100;
-/// The pairs whose legs' books are read: the best after fees.
+/// The pairs whose legs' books are read: the first as they rank.
 pub(super) const MEASURED: usize = 25;
 /// The exchange a connected wallet's own rates are read from, and the taker
-/// rate everybody starts at there, in basis points: the wallet's share of it
-/// is its share of every perpetual's.
+/// rates everybody starts at there, in basis points: the wallet's share of
+/// one is its share of every perpetual's, or every spot market's.
 const HYPERLIQUID: &str = "hyperliquid";
 const HYPERLIQUID_BASE_BPS: f64 = 4.5;
+const HYPERLIQUID_SPOT_BASE_BPS: f64 = 7.0;
 
 /// Where the widget stands with what it needs before any statistics.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +77,8 @@ pub(super) enum Status {
     Failed(String),
     /// No exchange serves funding statistics of its perpetuals.
     Unsupported,
-    /// Fewer than two of the exchanges that do are taken in: no pair.
+    /// Fewer than two of the exchanges that do are taken in, or none where
+    /// one is enough (spot and a perpetual): no pair.
     TooFew,
     Ready,
 }
@@ -120,6 +138,18 @@ pub(super) fn funding_scopes(capabilities: &Capabilities) -> Vec<MarketStatsScop
     stats_scopes(capabilities, &PRODUCTS, &FIELDS)
         .into_iter()
         .filter(|scope| scope.fields.contains(&StatsFieldName::Funding))
+        .collect()
+}
+
+/// The scopes of `capabilities` a spot leg can come from: those that say
+/// what their markets cost, and Hyperliquid's, whose prices are its own to
+/// ask ([`Mids`]): the statistics do not take its mid prices for last ones.
+pub(super) fn spot_scopes(capabilities: &Capabilities) -> Vec<MarketStatsScope> {
+    stats_scopes(capabilities, &[Product::Spot], &SPOT_FIELDS)
+        .into_iter()
+        .filter(|scope| {
+            scope.exchange == HYPERLIQUID || scope.fields.contains(&StatsFieldName::LastPrice)
+        })
         .collect()
 }
 
@@ -199,6 +229,10 @@ pub(crate) struct Arb {
     pub(super) status: Memo<Status>,
     /// The pairs, updated while the widget is visible.
     pub(super) board: Signal<Shared<Board>>,
+    /// What each exchange taken in has paid.
+    summaries: Summaries,
+    /// What the picked pair paid by day, updated while the widget is visible.
+    pub(super) record: Signal<Record>,
 }
 
 impl Arb {
@@ -217,9 +251,27 @@ impl Arb {
         let feeds = signal(Vec::<Feed>::new());
         let venues = signal(None::<Rc<Venues>>);
         let excluded = computed(move || settings.with(|settings| settings.excluded().to_vec()));
-        follow_venues(scope, ferris.clone(), found, excluded, feeds, venues);
+        let spots = computed(move || settings.with(|settings| settings.pairs().spots()));
+        follow_venues(scope, ferris.clone(), found, excluded, spots, feeds, venues);
+        let priced = computed(move || {
+            spots.get() && excluded.with(|excluded| !excluded.iter().any(|id| id == HYPERLIQUID))
+        });
+        let hyperliquid = services.hyperliquid.clone();
+        let mids = follow_while(scope, priced, move || {
+            hyperliquid.queries().watch(hyperliquid.mids_query())
+        });
         let own_share = follow_own_share(scope, services);
         let slippage = Rc::new(Slippage::new());
+        let paid_shows = computed(move || settings.with(FundingArbSettings::wants_paid));
+        let taken_in = computed(move || {
+            let offered = venues
+                .get()
+                .map_or_else(Vec::new, |venues| venues.offered.clone());
+            let left_out = excluded.get();
+            let taken = offered.into_iter().filter(|id| !left_out.contains(id));
+            taken.collect::<Vec<_>>()
+        });
+        let summaries = follow_summaries(scope, ferris.clone(), paid_shows, taken_in);
 
         let status = computed(move || {
             let pending = found.with(|state| match (&state.data, &state.error) {
@@ -238,13 +290,36 @@ impl Arb {
             });
             match enabled {
                 Some((0, _)) => Status::Unsupported,
-                Some((_, enabled)) if enabled < 2 => Status::TooFew,
+                Some((_, enabled)) if enabled < if spots.get() { 1 } else { 2 } => Status::TooFew,
                 _ => Status::Ready,
             }
         });
 
         let board = signal(Shared::new(Board::default()));
+        let picked = computed(move || {
+            board.with(|board| {
+                let pair = board.0.selected.as_ref()?;
+                Some([&pair.long, &pair.short].map(Settles::of))
+            })
+        });
+        let records = Records::follow(scope, ferris.clone(), found, picked);
+        let record = signal(Record::Loading);
         scope.while_visible(move || {
+            let shown = records.clone();
+            effect(move || {
+                // Those of the pair picked now.
+                picked.with(|_| ());
+                shown.show(true);
+            });
+            let hidden = records.clone();
+            cleanup(move || hidden.show(false));
+            let records = records.clone();
+            effect(move || {
+                let next = records.read();
+                if record.with_untracked(|record| *record != next) {
+                    record.set(next);
+                }
+            });
             let markets = markets.clone();
             let wanted = signal(Vec::<Wanted>::new());
             slippage.follow(scope, ferris.clone(), listing, wanted);
@@ -286,16 +361,26 @@ impl Arb {
                         })
                         .collect()
                 });
+                let past = summaries_now(summaries);
+                let now = unix_ms();
+                let mids = mids.get().and_then(|state| {
+                    state.with(|state| {
+                        let read = state.updated_at_ms?;
+                        state.data.clone().filter(|_| now - read < MIDS_KEPT_MS)
+                    })
+                });
                 let (next, asks) = shaped.with(|(terms, assets, selected)| {
                     listing.with(|listing| {
                         books.with(|books| {
                             let costs = Costs {
                                 listing: &|exchange, id| listing_of(&listing.0, exchange, id),
                                 own_share: own_share.get(),
+                                mid: &|id| mid_of(&listing.0, mids.as_deref()?, id),
                                 books: &books.0,
+                                paid: &|exchange, id| paid_of(&past, exchange, id),
                             };
                             let selected = selected.as_deref();
-                            board_of(&snaps, unix_ms(), terms, assets, selected, &costs)
+                            board_of(&snaps, now, terms, assets, selected, &costs)
                         })
                     })
                 });
@@ -334,7 +419,15 @@ impl Arb {
             venues,
             status,
             board,
+            summaries,
+            record,
         }
+    }
+
+    /// What a cell of what `pair` paid over `window` says on hover (tracked):
+    /// how it came to be, or why there is none.
+    pub(super) fn paid_hint(&self, pair: &Opportunity, window: Window) -> String {
+        paid_hint(pair, window, &summaries_now(self.summaries), unix_ms())
     }
 
     /// The market `leg` names, as the app's market directory lists it
@@ -350,8 +443,67 @@ impl Arb {
     }
 }
 
+impl Leg {
+    /// Its market, as what is asked of one names it.
+    pub(super) fn wanted(&self) -> Wanted {
+        Wanted {
+            exchange: self.exchange.clone(),
+            market_id: self.market_id.clone(),
+        }
+    }
+}
+
+/// What the market `id` of `exchange` paid, by the summaries `past`.
+fn paid_of(past: &[(String, Summary)], exchange: &str, id: &str) -> Paid {
+    let summary = past.iter().find(|(of, _)| of == exchange);
+    let settled = summary.and_then(|(_, summary)| summary.data.as_ref()?.markets.get(id));
+    settled.map_or([None; 2], |settled| [settled.paid[0], settled.paid[1]])
+}
+
+/// [`Arb::paid_hint`] by the summaries `past`, as of `now`.
+pub(super) fn paid_hint(
+    pair: &Opportunity,
+    window: Window,
+    past: &[(String, Summary)],
+    now: f64,
+) -> String {
+    let days = window.days();
+    let legs = [("Short", &pair.short), ("Long", &pair.long)].map(|(side, leg)| {
+        let name = exchanges::display_name(&leg.exchange);
+        let summary = past.iter().find(|(of, _)| *of == leg.exchange);
+        let summary = summary.map(|(_, summary)| summary);
+        if leg.is_spot() {
+            return format!("{side} on {name}: spot, which pays no funding.");
+        }
+        let says = match told(&leg.exchange, &leg.market_id, summary) {
+            Err(why) => why,
+            Ok(told) => match told.settled.paid[window as usize] {
+                Some(paid) => format!("{}.{}", points(paid), told.note),
+                None => format!("{}{}", lacking(told.settled, days, now), told.fetching),
+            },
+        };
+        format!("{side} on {name}: {says}")
+    });
+    let whole = match pair.paid[window as usize] {
+        Some(paid) => format!(
+            "Holding the pair for the last {days} days paid {} of one leg, before costs: the \
+             short's settled rates less the long's.",
+            points(paid)
+        ),
+        None => format!("What the pair paid over {days} days is not known."),
+    };
+    format!("{whole}\n{}", legs.join("\n"))
+}
+
+/// `+1.068%`: settled rates added up, to a tenth of a basis point.
+fn points(percent: f64) -> String {
+    let sign = if percent > 0.0 { "+" } else { "" };
+    format!("{sign}{}%", format::grouped(percent, 3))
+}
+
 /// Keeps one statistics watch per funding scope of the exchanges the
-/// settings take in, and `feeds` listing them: an exchange left out is not
+/// settings take in, and per spot scope of theirs while the long leg can be
+/// `spots`, and `feeds` listing them: an exchange left out is not
 /// polled, a scope no longer needed is let go (the shared query keeps its
 /// value for a while, so taking it in again soon is instant), and a kept
 /// scope keeps its watch and its data. `venues` says which exchanges serve
@@ -362,36 +514,40 @@ fn follow_venues(
     ferris: Ferris,
     discovery: ReadSignal<QueryState<Capabilities>>,
     excluded: Memo<Vec<String>>,
+    spots: Memo<bool>,
     feeds: Signal<Vec<Feed>>,
     venues: Signal<Option<Rc<Venues>>>,
 ) {
     let watches: Watches = Rc::default();
-    let followed: RefCell<Option<(Rc<Capabilities>, Vec<String>)>> = RefCell::new(None);
+    type Followed = (Rc<Capabilities>, Vec<String>, bool);
+    let followed: RefCell<Option<Followed>> = RefCell::new(None);
     effect(move || {
         let Some(capabilities) = discovery.with(|state| state.data.clone()) else {
             return;
         };
-        let left_out = excluded.get();
+        let (left_out, spots) = (excluded.get(), spots.get());
         // The capabilities are refetched every few minutes; the same
         // document and the same exchanges change nothing.
         let same = followed
             .borrow()
             .as_ref()
-            .is_some_and(|(document, excluded)| {
-                Rc::ptr_eq(document, &capabilities) && *excluded == left_out
+            .is_some_and(|(document, excluded, had)| {
+                Rc::ptr_eq(document, &capabilities) && *excluded == left_out && *had == spots
             });
         if same {
             return;
         }
-        *followed.borrow_mut() = Some((capabilities.clone(), left_out.clone()));
+        *followed.borrow_mut() = Some((capabilities.clone(), left_out.clone(), spots));
         untracked(|| {
             let scopes = funding_scopes(&capabilities);
             let listed = Venues::of(&capabilities, &scopes);
             if venues.with_untracked(|held| held.as_deref() != Some(&listed)) {
                 venues.set(Some(Rc::new(listed)));
             }
+            let spot = spots.then(|| spot_scopes(&capabilities));
             let polled = scopes
                 .into_iter()
+                .chain(spot.into_iter().flatten())
                 .filter(|scope| !left_out.contains(&scope.exchange));
             // A kept scope keeps its watch unless its cadence changed (the
             // new watch is made before the old one goes, so the value stays
@@ -423,10 +579,26 @@ fn follow_venues(
     });
 }
 
-/// What the connected wallet's account pays on Hyperliquid of the taker rate
+/// What the connected wallet's account pays on Hyperliquid of the taker rates
 /// everybody starts at (`0.8`: four fifths), while a wallet is connected and
-/// its rates have arrived.
-fn follow_own_share(session: SessionScope, services: &DataServices) -> Memo<Option<f64>> {
+/// its rates have arrived. Each product has a tier of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct OwnShare {
+    pub perp: Option<f64>,
+    pub spot: Option<f64>,
+}
+
+impl OwnShare {
+    /// By the account's own taker rates, as fractions of what is traded.
+    pub fn of(fees: &portfolio::Fees) -> Self {
+        Self {
+            perp: share(fees.taker, HYPERLIQUID_BASE_BPS),
+            spot: share(fees.spot_taker, HYPERLIQUID_SPOT_BASE_BPS),
+        }
+    }
+}
+
+fn follow_own_share(session: SessionScope, services: &DataServices) -> Memo<OwnShare> {
     let wallet = services.wallet.clone();
     let accounts = computed(move || {
         let account = wallet.account().map(|account| portfolio::Account {
@@ -440,20 +612,31 @@ fn follow_own_share(session: SessionScope, services: &DataServices) -> Memo<Opti
         portfolio.watch_fees(account)
     });
     computed(move || {
-        let arrived = fees.arrived()?;
-        let (_, fees) = arrived.first()?;
-        own_share(fees.taker?)
+        let arrived = fees.arrived().unwrap_or_default();
+        arrived
+            .first()
+            .map_or_else(OwnShare::default, |(_, fees)| OwnShare::of(fees))
     })
 }
 
-/// `taker`, a fraction of what is traded, as a share of Hyperliquid's base
-/// rate; none for what is no rate to pay.
-pub(super) fn own_share(taker: f64) -> Option<f64> {
-    let share = taker * 10_000.0 / HYPERLIQUID_BASE_BPS;
+/// `taker`, a fraction of what is traded, as a share of `base_bps`; none for
+/// what is no rate to pay.
+fn share(taker: Option<f64>, base_bps: f64) -> Option<f64> {
+    let share = taker? * 10_000.0 / base_bps;
     (share.is_finite() && share > 0.0).then_some(share)
 }
 
-/// What the catalogs say of a perpetual's fee.
+/// What Hyperliquid's spot market `id` trades at, by its `mids`: they name it
+/// by its number, or the few that have none by their pair.
+fn mid_of(directory: &Directory, mids: &Mids, id: &str) -> Option<f64> {
+    let market = &directory.market(HYPERLIQUID, id)?.selection;
+    let number = market.exchange_market_id.as_deref();
+    number
+        .and_then(|number| mids.of(number))
+        .or_else(|| mids.of(&market.symbol))
+}
+
+/// What the catalogs say of a market's fee.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Listing {
     /// Its exchange's catalog has not arrived.
@@ -485,14 +668,22 @@ fn listing_of(directory: &Directory, exchange: &str, id: &str) -> Listing {
 /// What pairs are costed from, besides the statistics.
 pub(super) struct Costs<'a> {
     pub listing: &'a dyn Fn(&str, &str) -> Listing,
-    /// The connected wallet's share of Hyperliquid's base rate.
-    pub own_share: Option<f64>,
+    /// The connected wallet's share of Hyperliquid's base rates.
+    pub own_share: OwnShare,
+    /// What a spot market of Hyperliquid's trades at, by its catalog id.
+    pub mid: &'a dyn Fn(&str) -> Option<f64>,
     pub books: &'a Books,
+    /// What each market settled added up, by its exchange and its catalog id.
+    pub paid: &'a dyn Fn(&str, &str) -> Paid,
 }
 
 impl Costs<'_> {
-    fn fee(&self, exchange: &str, listing: Listing) -> Fee {
-        match (listing, self.own_share) {
+    fn fee(&self, exchange: &str, market: &StatsMarket) -> Fee {
+        let share = match market.product {
+            Product::Spot => self.own_share.spot,
+            _ => self.own_share.perp,
+        };
+        match ((self.listing)(exchange, &market.market_id), share) {
             (Listing::Loading, _) => Fee::Loading,
             (Listing::Missing, _) => Fee::Unlisted,
             (Listing::Unsaid | Listing::Taker(None), _) => Fee::Unknown,
@@ -522,6 +713,43 @@ impl Costs<'_> {
 /// A decimal the API sent, as a number; none when it is not one.
 fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+/// The spot `market`'s quote as of `now`, from the feed `snap`: what it last
+/// traded at, or on Hyperliquid the middle of its book.
+fn spot_quote<'a>(
+    snap: &'a FeedSnap,
+    market: &'a StatsMarket,
+    now: f64,
+    costs: &Costs<'_>,
+) -> Quote<'a> {
+    let exchange = snap.scope.exchange.as_str();
+    let field = market.fields.last_price.as_ref();
+    let state = snap.effective(field.map(StatsField::meta), now);
+    let last = field
+        .filter(|_| matches!(state, FieldState::Available | FieldState::Stale))
+        .and_then(|field| number(field.value.as_ref()?.amount.as_str()));
+    let mid = || {
+        (exchange == HYPERLIQUID)
+            .then(|| (costs.mid)(&market.market_id))
+            .flatten()
+    };
+    Quote {
+        exchange,
+        market_id: &market.market_id,
+        symbol: &market.symbol,
+        base: &market.base,
+        annualized: None,
+        apr: 0.0,
+        mark: last.or_else(mid).filter(|price| *price > 0.0),
+        interval_ms: None,
+        stale: state == FieldState::Stale,
+        in_dollars: is_dollar(&market.quote),
+        volume: snap.dollar_volume(market, now),
+        fee: costs.fee(exchange, market),
+        // Spot settles nothing: what the pair paid is the short leg's.
+        paid: [Some(0.0); 2],
+    }
 }
 
 /// `market`'s quote as of `now`, from the feed `snap`: its funding a year
@@ -554,22 +782,20 @@ fn quote_of<'a>(
         market_id: &market.market_id,
         symbol: &market.symbol,
         base: &market.base,
-        annualized,
+        annualized: Some(annualized),
         apr,
         mark,
         interval_ms: funding.payment_interval_ms,
         stale: state == FieldState::Stale,
         in_dollars: is_dollar(&market.quote),
         volume: snap.dollar_volume(market, now),
-        fee: costs.fee(
-            &snap.scope.exchange,
-            (costs.listing)(&snap.scope.exchange, &market.market_id),
-        ),
+        fee: costs.fee(&snap.scope.exchange, market),
+        paid: (costs.paid)(&snap.scope.exchange, &market.market_id),
     })
 }
 
-/// Every active perpetual of `snaps` with usable funding as of `now`, each
-/// once (an exchange's last listing of a market wins), of `assets` alone
+/// Every active perpetual of `snaps` with usable funding as of `now`, and
+/// every spot market where those are asked for, each once (an exchange's last listing of a market wins), of `assets` alone
 /// when it names any.
 pub(super) fn quotes_of<'a>(
     snaps: &'a [FeedSnap],
@@ -584,13 +810,17 @@ pub(super) fn quotes_of<'a>(
             continue;
         };
         for market in &snapshot.markets {
-            if !market.active || market.product != Product::Perp {
+            if !market.active || market.product != snap.scope.partition.product {
                 continue;
             }
             if !assets.is_empty() && !assets.iter().any(|a| *a == asset_of(&market.base)) {
                 continue;
             }
-            let Some(quote) = quote_of(snap, market, now, costs) else {
+            let quote = match market.product {
+                Product::Spot => Some(spot_quote(snap, market, now, costs)),
+                _ => quote_of(snap, market, now, costs),
+            };
+            let Some(quote) = quote else {
                 continue;
             };
             let key = (snap.scope.exchange.as_str(), market.market_id.as_str());
@@ -609,7 +839,7 @@ pub(super) fn quotes_of<'a>(
 /// What the view shows of `snaps` as of `now`: the pairs of `assets` (or of
 /// every asset) that `terms` let through, after what `costs` says they cost,
 /// and the pair of the asset `selected`. With it the markets whose books are
-/// to be read: both legs of the best [`MEASURED`] pairs after fees.
+/// to be read: both legs of the first [`MEASURED`] pairs whose fees are known.
 pub(super) fn board_of(
     snaps: &[FeedSnap],
     now: f64,
@@ -628,9 +858,9 @@ pub(super) fn board_of(
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut place = 0;
     let ranked = rank(found.pairs, terms, |pair| {
-        // They come the best after fees first.
+        // They come in the order they rank.
         let asked = pair.after_fees.is_some() && place < MEASURED;
-        place += 1;
+        place += usize::from(pair.after_fees.is_some());
         [&pair.long, &pair.short].map(|leg| {
             if asked && !matches!(leg.fee, Fee::Loading | Fee::Unlisted) {
                 wanted.push(Wanted {
@@ -670,7 +900,10 @@ pub(super) fn board_of(
         selected: picked,
         selected_left_out: selected
             .is_some_and(|asset| found.left_out.iter().any(|left| left == asset)),
-        legs: quotes.len(),
+        legs: quotes
+            .iter()
+            .filter(|quote| quote.annualized.is_some())
+            .count(),
         waiting: answering().any(|snap| snap.snapshot.is_none() && snap.error.is_none()),
         messages,
     };
