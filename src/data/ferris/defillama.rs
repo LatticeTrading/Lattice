@@ -1,6 +1,7 @@
-//! DefiLlama through Ferris: protocols and what is locked in them (TVL).
+//! DefiLlama through Ferris: protocols and chains, and what is locked in
+//! them (TVL).
 //!
-//! Ferris proxies DefiLlama's free API behind two cached `GET` routes and
+//! Ferris proxies DefiLlama's free API behind cached `GET` routes and
 //! projects their replies down to what a client shows; the app never asks
 //! DefiLlama itself.
 //!
@@ -16,7 +17,17 @@
 //!   day in milliseconds, the last one the latest reading. A slug DefiLlama
 //!   does not list is `404 PROTOCOL_NOT_FOUND`.
 //!
-//! Both replies carry `source`, `sourceUrl`, `fetchedAt` and `stale`
+//! - `GET /v1/defillama/chains` ([`Ferris::watch_defillama_chains`]): every
+//!   chain by TVL, largest first, with its DEX volume, its fees and its
+//!   dollar stablecoins; what a chain is missing is `null`. An older Ferris
+//!   answers it `404`.
+//!
+//! A chain has two names at DefiLlama: the one it is listed under and, for
+//! some, an older one its protocols name it by (`BSC` is their `Binance`).
+//! The app calls it by the first, and [`ProtocolFilter::path`] asks by the
+//! second ([`named_by_protocols`]).
+//!
+//! Every reply carries `source`, `sourceUrl`, `fetchedAt` and `stale`
 //! (`true` while Ferris serves its last good copy because DefiLlama did not
 //! answer). DefiLlama asks to be credited: a view of this data names it and
 //! opens [`Credit::source_url`] / [`ProtocolTvl::source_url`].
@@ -54,15 +65,59 @@ const SITE: Site = Site {
 };
 /// The code Ferris answers a slug DefiLlama does not list with (`404`).
 pub const NOT_FOUND: &str = "PROTOCOL_NOT_FOUND";
+/// The most chains Ferris sends, which is more than there are (426 on
+/// 2026-12-27).
+const CHAINS_LIMIT: u32 = 500;
 /// The category DefiLlama files centralized exchanges under.
 const CEX: &str = "CEX";
+
+/// The chains DefiLlama lists under another name (first) than its protocols
+/// name them by (second), as both lists had them on 2026-12-27: each pair's
+/// TVL agrees, by the chain's own figure and by its protocols' together.
+const RENAMED: [(&str, &str); 27] = [
+    ("BSC", "Binance"),
+    ("OP Mainnet", "Optimism"),
+    ("Gnosis", "xDai"),
+    ("PulseChain", "Pulse"),
+    ("Rootstock", "RSK"),
+    ("XPR Network", "Proton"),
+    ("Hydration", "HydraDX"),
+    ("Vaulta", "EOS"),
+    ("XRPL", "Ripple"),
+    ("Elysium", "Elysium Kinetiq"),
+    ("Strato Chain", "Strato"),
+    ("MultiversX", "Elrond"),
+    ("ReyaChain", "Reya Network"),
+    ("Kaia", "Klaytn"),
+    ("Fuel Ignition", "Fuel"),
+    ("WEMIX3.0", "WEMIX"),
+    ("ZIG Chain", "ZIGChain"),
+    ("KUB", "Bitkub"),
+    ("opBNB", "Op_Bnb"),
+    ("KCC", "Kucoin"),
+    ("Terra Classic", "Terra"),
+    ("MAP Protocol", "Map"),
+    ("Oasis Emerald", "Oasis"),
+    ("Oasis Sapphire", "Sapphire"),
+    ("CosmosHub", "Cosmos"),
+    ("Viction", "TomoChain"),
+    ("OKTChain", "OKExChain"),
+];
+
+/// What the protocols on `chain`, as DefiLlama lists it, name it by.
+pub fn named_by_protocols(chain: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(listed, _)| *listed == chain)
+        .map_or(chain, |(_, named)| named)
+}
 
 /// Which protocols a list asks for. Each member left out asks for all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProtocolFilter {
     /// DefiLlama's category, exactly (`Derivatives`, `Liquid Staking`).
     pub category: Option<String>,
-    /// A chain the protocol is on (`Solana`).
+    /// A chain the protocol is on, as DefiLlama lists it (`Solana`, `BSC`).
     pub chain: Option<String>,
     /// The children of this parent slug (`hyperliquid`).
     pub parent: Option<String>,
@@ -98,6 +153,10 @@ impl ProtocolFilter {
         ];
         for (name, member) in members {
             if let Some(value) = asked(member) {
+                let value = match name {
+                    "chain" => named_by_protocols(value),
+                    _ => value,
+                };
                 query.append_pair(name, value);
             }
         }
@@ -210,6 +269,75 @@ impl ProtocolRow {
     pub fn mcap_to_tvl(&self) -> Option<f64> {
         let (mcap, tvl) = (self.mcap?, self.tvl?);
         (tvl > 0.0).then(|| mcap / tvl)
+    }
+}
+
+/// Every chain as Ferris last had them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chains {
+    /// The chains, largest TVL first.
+    pub chains: Vec<Chain>,
+    pub credit: Credit,
+}
+
+impl Chains {
+    /// The chains in `reply`; an error when it holds no list.
+    pub fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("chains")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no chains"))?;
+        Ok(Self {
+            chains: rows.iter().filter_map(Chain::read).collect(),
+            credit: Credit::read(reply, &SITE),
+        })
+    }
+}
+
+/// One chain, its amounts in US dollars. A figure DefiLlama has none of for
+/// it is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chain {
+    pub name: String,
+    /// Its token's symbol, when it has a token.
+    pub symbol: Option<String>,
+    pub tvl: Option<f64>,
+    /// What was traded on its decentralized exchanges.
+    pub dex_volume_24h: Option<f64>,
+    pub dex_volume_30d: Option<f64>,
+    /// What was paid to the apps on it over the last day, and to the chain
+    /// itself for its transactions.
+    pub app_fees_24h: Option<f64>,
+    pub chain_fees_24h: Option<f64>,
+    /// The dollar stablecoins on it.
+    pub stablecoins: Option<f64>,
+    /// How they moved over the last week, in percent.
+    pub stablecoins_change_7d: Option<f64>,
+}
+
+impl Chain {
+    /// The chain in `value`; `None` without its name.
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            name: string(value, "name")?,
+            symbol: string(value, "symbol"),
+            tvl: number(value, "tvl"),
+            dex_volume_24h: number(value, "dexVolume24h"),
+            dex_volume_30d: number(value, "dexVolume30d"),
+            app_fees_24h: number(value, "appFees24h"),
+            chain_fees_24h: number(value, "chainFees24h"),
+            stablecoins: number(value, "stablecoins"),
+            stablecoins_change_7d: number(value, "stablecoinsChange7d"),
+        })
+    }
+
+    /// Whether `text` (lower case) is in its name, in the one its protocols
+    /// name it by, or in its token's symbol.
+    pub fn matches(&self, text: &str) -> bool {
+        let within = |told: &str| told.to_lowercase().contains(text);
+        within(&self.name)
+            || within(named_by_protocols(&self.name))
+            || self.symbol.as_deref().is_some_and(within)
     }
 }
 
@@ -388,6 +516,21 @@ impl Ferris {
         self.queries.watch(self.defillama_protocols_query(filter))
     }
 
+    /// Watches every chain: shared by everything listing them, and asked
+    /// again every [`REFRESH`].
+    pub fn watch_defillama_chains(&self) -> Watch<Chains> {
+        let path = format!("/v1/defillama/chains?limit={CHAINS_LIMIT}");
+        let query = self
+            .get_query(format!("ferris:defillama:{path}"), Ok(path), Chains::read)
+            .refresh_every(REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: "DefiLlama chains".to_owned(),
+                detail: "Every chain by TVL".to_owned(),
+            });
+        self.queries.watch(query)
+    }
+
     /// The TVL of the protocol (or parent) `slug` names: shared by
     /// everything showing it, and asked again every [`REFRESH`] while
     /// watched.
@@ -440,6 +583,20 @@ mod tests {
             filter.detail(),
             "Top 10000 by TVL · Liquid Staking · \"trade[xyz]\""
         );
+        // A chain is asked for by the name its protocols have for it.
+        let on = |chain: &str| {
+            let chain = Some(chain.to_owned());
+            ProtocolFilter {
+                chain,
+                ..ProtocolFilter::default()
+            }
+        };
+        assert_eq!(on("BSC").path(), "/v1/defillama/protocols?chain=Binance");
+        assert_eq!(
+            on("Hyperliquid L1").path(),
+            "/v1/defillama/protocols?chain=Hyperliquid+L1"
+        );
+        assert_eq!(on("BSC").detail(), "By TVL · BSC");
         // A slug is one segment of its path, whatever it holds.
         assert_eq!(encoded("dinero-(pxeth)"), "dinero-%28pxeth%29");
         assert_eq!(encoded("aave-v3"), "aave-v3");
@@ -488,6 +645,41 @@ mod tests {
         assert_eq!(short.total, 1);
         assert_eq!(short.protocols[0].mcap_to_tvl(), Some(0.5));
         assert_eq!(short.credit.source_url, SOURCE_URL);
+    }
+
+    #[test]
+    fn chains_read_what_each_has_and_are_found_by_either_name() {
+        let list = Chains::read(&json!({
+            "source": "defillama", "sourceUrl": "https://defillama.com/chains",
+            "fetchedAt": 1_798_344_000_000_u64, "stale": false, "total": 426,
+            "chains": [
+                { "name": "Solana", "symbol": "SOL", "geckoId": "solana",
+                  "tvl": 4_071_919_009.3, "dexVolume24h": 1_038_249_716.7,
+                  "dexVolume30d": 36_026_109_632.0_f64, "appFees24h": 5_100_000,
+                  "chainFees24h": 310_000, "stablecoins": 12_700_000_000.0_f64,
+                  "stablecoinsChange7d": -0.42 },
+                { "name": "BSC", "symbol": "BNB", "tvl": 1.0, "dexVolume24h": null },
+                { "symbol": "NONE" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(list.chains.len(), 2);
+        assert_eq!(list.credit.source_url, "https://defillama.com/chains");
+        let solana = &list.chains[0];
+        assert_eq!(
+            (
+                solana.dex_volume_24h,
+                solana.app_fees_24h,
+                solana.chain_fees_24h
+            ),
+            (Some(1_038_249_716.7), Some(5_100_000.0), Some(310_000.0))
+        );
+        assert_eq!(solana.stablecoins_change_7d, Some(-0.42));
+        let bsc = &list.chains[1];
+        assert_eq!((bsc.dex_volume_24h, bsc.stablecoins), (None, None));
+        assert!(bsc.matches("bsc") && bsc.matches("binance") && bsc.matches("bnb"));
+        assert!(!bsc.matches("sol"));
+        assert!(Chains::read(&json!({ "total": 0 })).is_err());
     }
 
     #[test]

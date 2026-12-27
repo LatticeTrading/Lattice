@@ -93,6 +93,12 @@ where
     feed
 }
 
+/// Whether `error` says that the server does not have what was asked for at
+/// all: it is older than that, or its source is switched off there.
+pub(crate) fn unserved(error: &ApiError) -> bool {
+    error.status == Some(404) || error.code == "SOURCE_OFF"
+}
+
 /// What `state` last got, whatever came after (tracked).
 pub(crate) fn data_of<T: 'static>(state: State<T>) -> Option<Rc<T>> {
     state.and_then(|state| state.with(|state| state.data.clone()))

@@ -2,10 +2,14 @@
 //! them (their total value locked), in a table: each one's rank, name and
 //! token, TVL, how it moved over an hour, a day and a week, its category,
 //! its chains, and its token's market capitalization alone and over its
-//! TVL.
+//! TVL. Its other list is the chains: what is locked on each, what its
+//! decentralized exchanges traded, what its apps and the chain itself took
+//! in fees, and its dollar stablecoins. A press on a chain lists its
+//! protocols.
 //!
-//! Over the table are a search field, which asks DefiLlama's whole list
-//! (not only the rows shown), and the category listed; a title orders the
+//! Over the table are the list's select, a search field, which asks DefiLlama's whole list
+//! (not only the rows shown; the chains' narrows the rows that came), the
+//! chain the protocols are narrowed to, and the category listed; a title orders the
 //! rows by its column, and again the other way round. Under it, a strip:
 //! how many protocols show of how many match and when the data is from,
 //! and the credit DefiLlama asks for, which opens its site. A centralized
@@ -16,15 +20,20 @@
 //!
 //! - It watches Ferris's protocol list
 //!   ([`Ferris::watch_defillama_protocols`](crate::data::ferris::Ferris::watch_defillama_protocols)),
-//!   the first 500 by TVL of its category, one request every widget
+//!   the first 500 by TVL of its category and its chain, one request every widget
 //!   listing the same shares, asked again every ten minutes. Ferris proxies
 //!   and caches DefiLlama: the app never asks DefiLlama itself.
+//! - Or the chains
+//!   ([`Ferris::watch_defillama_chains`](crate::data::ferris::Ferris::watch_defillama_chains)):
+//!   only the list that shows is watched. A server without them is said to
+//!   be so.
 //! - A search is one request per text, asked once typing has stopped; what
 //!   it found stays until the next answer.
 //! - While it shows, a new list or another order makes its table again. A
 //!   hidden widget keeps its watch and does none of it.
 //!
-//! Settings ([`DefiProtocolsSettings`]: the category and the order) are
+//! Settings ([`DefiProtocolsSettings`]: the list, the chain, the category
+//! and each list's order) are
 //! saved in its tab record; its controls are its own bar and titles, so it
 //! has no settings panel.
 
@@ -50,7 +59,8 @@ pub(crate) struct DefiProtocols;
 impl Widget for DefiProtocols {
     const ID: &'static str = "defi-protocols";
     const TITLE: &'static str = "DeFi Protocols";
-    const DESCRIPTION: &'static str = "Rank DeFi protocols by total value locked, from DefiLlama.";
+    const DESCRIPTION: &'static str =
+        "Rank DeFi protocols and chains by total value locked, from DefiLlama.";
     const CATEGORY: Category = Category::Market;
 
     type Settings = DefiProtocolsSettings;

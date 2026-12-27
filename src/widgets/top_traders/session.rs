@@ -15,14 +15,13 @@ use crate::{
             Ferris,
             rankings::{Head, Ranked, Ranking, Trader, Traders, Vault, Vaults},
         },
-        net::ApiError,
     },
     format,
     widgets::common::{
         Shared,
         accounts::{Called, WalletNames},
         figures::Sign,
-        request::{self, Standing, Words},
+        request::{self, Standing, Words, unserved},
         table::{self, Rows, Table, TableSettings, Tone, none},
     },
 };
@@ -150,12 +149,6 @@ pub(super) fn vault_cell(
             None => none(),
         },
     }
-}
-
-/// Whether `error` says that the server has no such lists: it is older than
-/// them, or their source is switched off there.
-fn unserved(error: &ApiError) -> bool {
-    error.status == Some(404) || error.code == "SOURCE_OFF"
 }
 
 /// One list as its table shows it.
