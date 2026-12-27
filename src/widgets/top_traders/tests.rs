@@ -78,6 +78,15 @@ fn names_ages_and_counts_read_as_they_are() {
         (of(2, 2), of(1, 1)),
         ("2 traders".into(), "1 trader".into())
     );
+    let left_out = Head {
+        total: 47_671,
+        holders_left_out: 1_204,
+        ..Head::default()
+    };
+    assert_eq!(
+        summary(500, &left_out, ["trader", "traders"], ClockPrefs::default()),
+        "500 of 47,671 traders · 1,204 holders left out"
+    );
 }
 
 fn trader(address: &str, name: Value, pnl: Value, roi: f64) -> Value {

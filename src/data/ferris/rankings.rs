@@ -116,6 +116,10 @@ impl Ranking {
 pub struct Head {
     /// How many rows match, of which these are the first.
     pub total: usize,
+    /// How many wallets Ferris left out because their profit did not come
+    /// from trading: it is more than all they traded in the period, so it
+    /// is coins they hold.
+    pub holders_left_out: usize,
     pub period: Option<Period>,
     pub credit: Credit,
 }
@@ -132,13 +136,11 @@ fn listed<R>(
         .and_then(Value::as_array)
         .ok_or_else(|| ApiError::invalid_response(format!("the reply lists no {name}")))?;
     let rows: Vec<R> = rows.iter().filter_map(row).collect();
-    let total = reply.get("total").and_then(Value::as_u64);
+    let count = |name| usize::try_from(reply.get(name)?.as_u64()?).ok();
     let period = reply.get("period").and_then(Value::as_str);
     let head = Head {
-        total: total
-            .and_then(|total| usize::try_from(total).ok())
-            .unwrap_or(rows.len())
-            .max(rows.len()),
+        total: count("total").unwrap_or(rows.len()).max(rows.len()),
+        holders_left_out: count("holdersLeftOut").unwrap_or_default(),
         period: period.and_then(|id| Period::ALL.into_iter().find(|p| period_id(*p) == id)),
         credit: Credit::read(reply, &SITE),
     };
@@ -397,7 +399,7 @@ mod tests {
         // The contract's examples, with rows that are no such.
         let traders = Traders::read(&json!({
             "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/leaderboard",
-            "fetchedAt": 1_798_337_000_000_u64, "stale": true, "period": "month", "total": 48_854,
+            "fetchedAt": 1_798_337_000_000_u64, "stale": true, "period": "month", "total": 48_854, "holdersLeftOut": 1_204,
             "traders": [
                 { "address": "0x87F9cd15f5050a9283b8896300f7c8cf69ece2cf", "name": null,
                   "accountValue": 99_100_000.0, "pnl": 1_250_000.5, "roi": 0.0127,
@@ -419,6 +421,7 @@ mod tests {
         assert_eq!((second.pnl, second.roi, second.volume), (None, None, None));
         let head = &traders.head;
         assert_eq!((head.total, head.period), (48_854, Some(Period::Month)));
+        assert_eq!(head.holders_left_out, 1_204);
         assert!(head.credit.stale);
         assert_eq!(
             head.credit.source_url,

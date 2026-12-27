@@ -49,8 +49,9 @@ const LIST_WIDTH: f32 = 110.0;
 const PERIOD_WIDTH: f32 = 104.0;
 
 /// What the strip under the table says of a list of `shown` rows: how many
-/// there are of how many match, and when Ferris got them, on the clock
-/// `prefs` set. `of` is one row's name and several's.
+/// there are of how many match, how many were left out because they hold
+/// rather than trade, and when Ferris got them, on the clock `prefs` set.
+/// `of` is one row's name and several's.
 pub(super) fn summary(shown: usize, head: &Head, of: [&str; 2], prefs: ClockPrefs) -> String {
     let count = |count: usize| format::grouped(count as f64, 0);
     let [one, several] = of;
@@ -61,9 +62,15 @@ pub(super) fn summary(shown: usize, head: &Head, of: [&str; 2], prefs: ClockPref
         }
         (shown, _) => format!("{} {several}", count(shown)),
     };
-    if let Some(at) = request::as_of(&head.credit, prefs) {
+    let holders = match head.holders_left_out {
+        0 => None,
+        1 => Some("1 holder left out".to_owned()),
+        several => Some(format!("{} holders left out", count(several))),
+    };
+    let as_of = request::as_of(&head.credit, prefs);
+    for said in [holders, as_of].into_iter().flatten() {
         summary.push_str(" · ");
-        summary.push_str(&at);
+        summary.push_str(&said);
     }
     summary
 }
