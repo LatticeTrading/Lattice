@@ -469,7 +469,7 @@ fn several_accounts_make_one_overview() {
         .iter()
         .map(|holding| {
             (
-                holding.owner.as_ref().unwrap().named.as_str(),
+                holding.owner.as_ref().unwrap().unnamed(),
                 holding.asset.as_str(),
                 holding.value.as_str(),
             )

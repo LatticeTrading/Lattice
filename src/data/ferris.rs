@@ -56,6 +56,9 @@
 //! - New York's close ([`us_close`]): the mark price of each of an
 //!   exchange's markets when the stock exchanges there last closed
 //!   ([`Ferris::us_close_query`]).
+//! - Hyperliquid's wallets and vaults ranked by what they earn
+//!   ([`rankings`]): the top of either list in one order, each a shared
+//!   query ([`Ferris::watch_ranked`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list and one
 //!   protocol's TVL now, by chain and over time, each a shared query
@@ -115,6 +118,7 @@ pub mod market_totals;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
+pub mod rankings;
 pub mod recorder;
 mod reply;
 pub mod sectors;

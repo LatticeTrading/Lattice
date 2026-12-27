@@ -26,7 +26,9 @@ use crate::{
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
-        accounts::{AccountSettings, Mark, Reports, Standing, follow_all, said, shown},
+        accounts::{
+            AccountSettings, Mark, Reports, Standing, WalletNames, follow_all, said, shown,
+        },
     },
 };
 
@@ -43,7 +45,7 @@ pub(super) struct Row {
     /// followed.
     pub mark: Option<Rc<Mark>>,
     /// Whether it is the connected wallet's, and whose it is in words:
-    /// [`OWN`], or the address in short.
+    /// [`OWN`], or what its wallet is called.
     pub own: bool,
     pub whose: String,
     /// Whether it can be cancelled here: trading lists it as the connected
@@ -98,7 +100,7 @@ impl Row {
             whose: if part.own {
                 OWN.to_owned()
             } else {
-                part.account.short_address()
+                part.whose.clone()
             },
             cancels: part.cancels,
             account: part.account.clone(),
@@ -179,6 +181,8 @@ pub(super) fn named(order: &OpenOrder, market: &str) -> String {
 
 /// One account's open orders, as [`rows_of`] takes them.
 pub(super) struct Part<'a> {
+    /// What the account's wallet is called.
+    pub whose: String,
     /// Whose they are, where trading lists several exchanges or an account
     /// is followed.
     pub mark: Option<Rc<Mark>>,
@@ -561,6 +565,7 @@ impl OpenOrdersSession {
         };
 
         let rows = signal(Shared::new(Vec::<Row>::new()));
+        let called = WalletNames::get();
         let several = venues.len() > 1;
         {
             let portfolio = portfolio.clone();
@@ -583,6 +588,7 @@ impl OpenOrdersSession {
                         let of_it = held.iter().filter(|(of, _)| of == account);
                         Part {
                             mark: Mark::when(marked, &portfolio, account),
+                            whose: called.called(&account.address).text,
                             account,
                             own,
                             cancels,

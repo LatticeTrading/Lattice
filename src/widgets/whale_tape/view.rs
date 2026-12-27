@@ -808,21 +808,14 @@ fn trader_cell(print: &Print, layout: Layout, traders: &Rc<Traders>) -> View {
             }))
             .child(text(NONE));
     };
-    // The color of a name the user gave is that of what is read.
-    let named = {
+    let color = {
         let traders = traders.clone();
-        move || {
-            if traders.name(taker).is_some() {
-                theme::TEXT.get()
-            } else {
-                theme::TEXT_MUTED.get()
-            }
-        }
+        move || traders.called(taker).color()
     };
     let whole = {
         let traders = traders.clone();
         move || match (traders.address(taker), taker) {
-            (Some(address), _) => address,
+            (Some(address), _) => traders.spelled(&address),
             (None, Party::Account(number)) => {
                 format!("{exchange} account {number}: press to see whose it is")
             }
@@ -831,7 +824,7 @@ fn trader_cell(print: &Print, layout: Layout, traders: &Rc<Traders>) -> View {
     };
     let called = {
         let traders = traders.clone();
-        move || traders.called(taker)
+        move || traders.called(taker).text
     };
     let (label, traders, venue) = (
         called.clone(),
@@ -849,7 +842,7 @@ fn trader_cell(print: &Print, layout: Layout, traders: &Rc<Traders>) -> View {
             .min_w(px(0.0))
             .truncate()
             .tabular_nums()
-            .text_color(named),
+            .text_color(color),
     )
 }
 

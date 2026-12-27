@@ -612,11 +612,13 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     let parts = |priced: bool| {
         [
             Part {
+                whose: first.unnamed().to_owned(),
                 mark: first.clone(),
                 margin: &hyperliquid,
                 prices: priced.then_some(&heard),
             },
             Part {
+                whose: second.unnamed().to_owned(),
                 mark: second.clone(),
                 margin: &lighter,
                 prices: None,
@@ -632,7 +634,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
         .iter()
         .map(|row| {
             (
-                row.account.named.as_str(),
+                row.whose.as_str(),
                 row.instrument.as_str(),
                 row.away.as_str(),
                 row.band,
@@ -686,7 +688,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     let [one, other] = &board.accounts[..] else {
         panic!("a line per account");
     };
-    assert_eq!(one.account.named, hl);
+    assert_eq!(one.whose, hl);
     assert_eq!(
         [
             &one.equity,
@@ -707,7 +709,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     assert_eq!(one.band, Some(Band::Danger));
     // What an exchange does not say is a dash: here all but the margin its
     // positions say they hold, and how near they are.
-    assert_eq!(other.account.named, lt);
+    assert_eq!(other.whose, lt);
     assert_eq!(
         [
             &other.equity,
@@ -777,7 +779,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     let first_rows: Vec<(&str, &str, bool)> = focused
         .rows
         .iter()
-        .map(|row| (row.account.named.as_str(), row.away.as_str(), row.linked))
+        .map(|row| (row.whose.as_str(), row.away.as_str(), row.linked))
         .collect();
     assert_eq!(
         first_rows,
@@ -800,6 +802,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     };
     let nothing_open = board_of(
         &[Part {
+            whose: first.unnamed().to_owned(),
             mark: first.clone(),
             margin: &idle,
             prices: None,
@@ -821,6 +824,7 @@ fn the_board_lists_the_position_nearest_its_liquidation_first() {
     let silent = MarginAccount::default();
     let unreported = board_of(
         &[Part {
+            whose: second.unnamed().to_owned(),
             mark: second.clone(),
             margin: &silent,
             prices: None,
@@ -877,6 +881,7 @@ fn a_crossing_is_told_in_words_by_its_band() {
     };
     let board = board_of(
         &[Part {
+            whose: mark_of("hyperliquid").unnamed().to_owned(),
             mark: mark_of("hyperliquid"),
             margin: &part,
             prices: None,

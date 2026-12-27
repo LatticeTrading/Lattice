@@ -49,9 +49,9 @@ use std::{rc::Rc, time::Duration};
 pub use account::{Account, AddressError, evm_address, short_address};
 pub(in crate::data) use history::{joined, since};
 pub use model::{
-    Balance, Balances, Direction, Fees, Fill, Fills, Leverage, MarginAccount, MarginMode,
-    MarketNames, Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide,
-    VaultShare, Vaults, Window,
+    Balance, Balances, Direction, Fees, Fill, Fills, Leverage, Link, LinkKind, Links,
+    MarginAccount, MarginMode, MarketNames, Performance, Period, Point, Position, Prices, Scope,
+    Staking, TradeSide, VaultShare, Vaults, Window,
 };
 pub use source::{ALERT_REFRESH, AccountSource};
 
@@ -231,6 +231,12 @@ impl Portfolio {
     /// trades ([`AccountSource::numbers_query`]).
     pub fn watch_numbers(&self, account: &Account) -> Result<Watch<Vec<u64>>, Unavailable> {
         self.watch(account, |source, address| source.numbers_query(address))
+    }
+
+    /// Watches the accounts linked to `account`
+    /// ([`AccountSource::links_query`]).
+    pub fn watch_links(&self, account: &Account) -> Result<Watch<Links>, Unavailable> {
+        self.watch(account, |source, address| source.links_query(address))
     }
 
     /// Whose the account `number` of `venue` is, asked at once: what a press

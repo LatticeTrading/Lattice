@@ -182,19 +182,26 @@ pub(super) struct ExtraAgents(Vec<ExtraAgent>);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ExtraAgent {
-    address: String,
+pub(super) struct ExtraAgent {
+    /// What the account calls it.
+    pub(super) name: Option<String>,
+    pub(super) address: String,
     /// When it stops being one, in Unix milliseconds.
-    valid_until: Option<f64>,
+    pub(super) valid_until: Option<f64>,
 }
 
 impl ExtraAgents {
+    /// Those that have not run out at `now_ms`.
+    pub(super) fn valid(&self, now_ms: f64) -> impl Iterator<Item = &ExtraAgent> {
+        self.0
+            .iter()
+            .filter(move |listed| listed.valid_until.is_none_or(|until| until > now_ms))
+    }
+
     /// Whether `agent` is among them and has not run out at `now_ms`.
     pub(super) fn holds(&self, agent: Address, now_ms: f64) -> bool {
-        self.0.iter().any(|listed| {
-            listed.address.parse() == Ok(agent)
-                && listed.valid_until.is_none_or(|until| until > now_ms)
-        })
+        self.valid(now_ms)
+            .any(|listed| listed.address.parse() == Ok(agent))
     }
 }
 

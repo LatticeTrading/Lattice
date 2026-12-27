@@ -49,6 +49,8 @@
 //!   ([`builders`]): its positions there, and its open orders over all of
 //!   them at once, which is how the orders of an account that is only
 //!   watched are read.
+//! - Which accounts belong together, each an address of its own here: a
+//!   master, its sub-accounts and its agents ([`links`]).
 //! - What trading reads besides: what is traded and at what price
 //!   ([`meta`]), an account's open orders ([`orders`]), and how it is set
 //!   to trade an asset ([`leverage`]).
@@ -68,6 +70,7 @@ mod flow;
 mod history;
 mod info;
 mod leverage;
+mod links;
 mod live;
 mod meta;
 mod orders;

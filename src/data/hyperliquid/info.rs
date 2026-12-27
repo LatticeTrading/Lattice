@@ -92,6 +92,11 @@ pub enum Info {
     /// The agents a user has approved by name, each with when it runs
     /// out.
     ExtraAgents { user: String },
+    /// The sub-accounts a user has, each with its perpetuals account.
+    SubAccounts { user: String },
+    /// What an address is: a user, a sub-account or an agent (with whose),
+    /// or a vault.
+    UserRole { user: String },
     /// How a user is set to trade a perpetual, whether it holds any or
     /// not: its leverage and margin mode there, and how much it could
     /// trade of it now.
@@ -118,7 +123,9 @@ impl Info {
             | Self::PerpDexs
             | Self::FrontendOpenOrders { .. }
             | Self::ExtraAgents { .. }
+            | Self::SubAccounts { .. }
             | Self::ActiveAssetData { .. } => 20,
+            Self::UserRole { .. } => 60,
         }
     }
 

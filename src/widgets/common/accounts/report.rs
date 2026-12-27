@@ -27,6 +27,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use nsh_core::prelude::*;
 
+use super::WalletNames;
 use crate::{
     data::{
         SessionScope,
@@ -192,13 +193,9 @@ impl<T> Reports<T> {
     }
 }
 
-/// What a note calls `account`: its exchange and its address in short.
-fn named(account: &Account) -> String {
-    format!(
-        "{} {}",
-        exchanges::display_name(&account.venue),
-        account.short_address()
-    )
+/// What a note calls an account whose wallet is called `wallet`.
+fn named(account: &Account, wallet: &str) -> String {
+    format!("{} {wallet}", exchanges::display_name(&account.venue))
 }
 
 /// Why an account standing as `standing` has no report to show, in a note
@@ -216,8 +213,13 @@ fn missing(standing: &Standing) -> Option<String> {
     })
 }
 
-/// Where accounts standing as `parts` say stand as one.
-pub(super) fn together(parts: &[(&Account, &Standing)]) -> Standing {
+/// Where accounts standing as `parts` say stand as one; `called` says what
+/// the wallet at an address is called.
+pub(super) fn together(
+    parts: &[(&Account, &Standing)],
+    called: impl Fn(&str) -> String,
+) -> Standing {
+    let named = |account: &Account| named(account, &called(&account.address));
     if let [(_, only)] = parts {
         return (*only).clone();
     }
@@ -340,13 +342,14 @@ pub(crate) fn follow_all<T: 'static>(
                 .collect::<Vec<_>>()
         })
     });
+    let names = WalletNames::get();
     let standing = computed(move || {
         parts.with(|parts| {
             let parts: Vec<(&Account, &Standing)> = parts
                 .iter()
                 .map(|part| (&part.account, &part.standing))
                 .collect();
-            together(&parts)
+            together(&parts, |address| names.called(address).text)
         })
     });
     Reports { standing, parts }
@@ -355,6 +358,11 @@ pub(crate) fn follow_all<T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::portfolio::short_address;
+
+    fn together(parts: &[(&Account, &Standing)]) -> Standing {
+        super::together(parts, short_address)
+    }
 
     #[test]
     fn several_accounts_stand_as_one() {
