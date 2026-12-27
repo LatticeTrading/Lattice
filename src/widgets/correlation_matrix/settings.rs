@@ -1,10 +1,11 @@
 //! The Correlation Matrix's settings, saved in its tab's record: `markets`
 //! (the markets compared, in the order the matrix lists them), `timeframe`
-//! (the candle interval, Ferris's name for it: `1h`) and `bars` (how many
-//! bars back the returns are taken from).
+//! (the candle interval, Ferris's name for it: `1h`), `bars` (how many
+//! bars back the returns are taken from) and `linkColor` (the link color
+//! its markets are sent to).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
-//! BTC, ETH and SOL perpetuals; hourly candles; 200 bars) and read
+//! BTC, ETH and SOL perpetuals; hourly candles; 200 bars; blue) and read
 //! leniently:
 //!
 //! - `markets` that is not a list is the default markets; an entry that
@@ -20,7 +21,10 @@ use std::ops::RangeInclusive;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use crate::data::ferris::{MarketKey, MarketSelection, Timeframe};
+use crate::{
+    data::ferris::{MarketKey, MarketSelection, Timeframe},
+    link::{LinkColor, WidgetLink},
+};
 
 /// The most markets a matrix compares.
 ///
@@ -100,6 +104,9 @@ pub(crate) struct CorrelationSettings {
     /// `None` is the default lookback.
     #[serde(skip_serializing_if = "Option::is_none")]
     bars: Option<u16>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 /// A timeframe as settings save it: Ferris's name for it.
@@ -108,7 +115,7 @@ fn timeframe_name<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match timeframe {
-        Some(timeframe) => serializer.serialize_str(timeframe.as_str()),
+        Some(timeframe) => serializer.collect_str(timeframe),
         None => serializer.serialize_none(),
     }
 }
@@ -130,6 +137,7 @@ impl From<Value> for CorrelationSettings {
             .get("timeframe")
             .and_then(Value::as_str)
             .and_then(Timeframe::parse)
+            .filter(|timeframe| Timeframe::ALL.contains(timeframe))
             .unwrap_or(DEFAULT_TIMEFRAME);
         let bars = members
             .get("bars")
@@ -139,6 +147,7 @@ impl From<Value> for CorrelationSettings {
             .with_markets(markets)
             .with_timeframe(timeframe)
             .with_bars(bars)
+            .with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -217,6 +226,17 @@ impl CorrelationSettings {
     pub fn with_bars(mut self, bars: u16) -> Self {
         let bars = bars.clamp(*BARS.start(), *BARS.end());
         self.bars = (bars != DEFAULT_BARS).then_some(bars);
+        self
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
         self
     }
 }

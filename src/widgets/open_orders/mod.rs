@@ -44,6 +44,11 @@
 //! asked for again) are saved in its tab record; the pane's gear opens
 //! them.
 //!
+//! Linking: a press on a row's market sends it to the link color, found
+//! among the markets the app's directory lists by what its exchange calls it
+//! ([`Finder`](crate::data::markets::Finder)); one it cannot tell for sure is
+//! no button.
+//!
 //! It knows no exchange: what it shows and sends is trading's
 //! ([`crate::data::trading`]), and the rows that connect a wallet and
 //! enable an exchange are every trading widget's
@@ -69,7 +74,7 @@ use nsh_core::prelude::*;
 use self::{session::OpenOrdersSession, settings::OpenOrdersSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Open Orders, as the registry lists it.
@@ -96,6 +101,7 @@ impl Widget for OpenOrders {
             services.portfolio.clone(),
             services.trading.clone(),
             services.wallet.clone(),
+            services.markets.finder(),
         )
     }
 
@@ -110,4 +116,11 @@ impl Widget for OpenOrders {
     ) -> Option<Overlay> {
         Some(panel::panel(tab))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<OpenOrdersSettings>> = Some(Linking {
+        link: OpenOrdersSettings::link,
+        with_link: OpenOrdersSettings::with_link,
+        with_market: None,
+    });
 }

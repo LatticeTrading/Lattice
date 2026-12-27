@@ -4,15 +4,17 @@
 //! - Interval: what a bar spans;
 //! - Price: trust's or distrust's;
 //! - Style: a line, the area under it filled, or candles;
+//! - Below Plot: the market's trades, its holders, or nothing;
 //! - Show Grid: the square checkbox.
 //!
 //! The pane's gear opens it for the active tab; every change is saved in
 //! the tab record at once. The badges over the plot pick the interval and
-//! the side too, and the person's badge the market.
+//! the side too, the person's badge the market, and the tabs under the plot
+//! which list shows.
 
 use nsh_core::prelude::*;
 
-use super::settings::{EthosMarketSettings, INTERVAL, SIDE, STYLE};
+use super::settings::{BELOW, EthosMarketSettings, INTERVAL, SIDE, STYLE};
 use crate::{
     ui::{self, Side},
     widgets::{TabContext, common::choice::choice_row},
@@ -43,6 +45,7 @@ pub(super) fn panel(tab: &TabContext<EthosMarketSettings>) -> Overlay {
         .child(choice_row(tab, &INTERVAL))
         .child(choice_row(tab, &SIDE))
         .child(choice_row(tab, &STYLE))
+        .child(choice_row(tab, &BELOW))
         .child(ui::label_edge_row("Show Grid").child(grid));
     let close = {
         let tab = tab.clone();

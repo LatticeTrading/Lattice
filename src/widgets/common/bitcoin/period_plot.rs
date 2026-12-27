@@ -1,5 +1,5 @@
 //! The plot of one measure of Bitcoin's network over a period, which the
-//! Bitcoin Mempool and the Bitcoin Hashrate both are: a period and a
+//! Bitcoin Mempool and the Bitcoin Mining both are: a period and a
 //! measure, each picked by a badge over the plot and a row of the settings
 //! panel; under the badges the latest figure and how far it moved over the
 //! period; under the plot the strip, with when the data is from and
@@ -7,15 +7,17 @@
 //!
 //! A widget states what is its own:
 //!
-//! - its measures ([`PeriodMeasure`]): what Ferris has of a period and how
-//!   it is watched, what each measure plots of it, how a figure of it is
-//!   written, and what the plot says with nothing to draw;
+//! - its measures ([`PeriodMeasure`]): what Ferris has of a period, which
+//!   request each measure is read from and how it is watched, what each
+//!   plots of it, how a figure of it is written, and what the plot says
+//!   with nothing to draw;
 //! - its settings ([`PeriodSettings`]), which hold the period, the measure
 //!   and the grid ([`Picked`]) beside what else the widget saves, and say
 //!   which periods it offers and what it plots until told otherwise.
 //!
 //! The rest is here: the session ([`PeriodPlot`]: the watch, which follows
-//! the period, how it stands, and the plot of the measure), the plot's
+//! the period and the measure's request, how it stands, and the plot of the
+//! measure), the plot's
 //! block of the view ([`block`]), the strip ([`strip`]) and the settings
 //! panel ([`panel`], with a row for a switch of the widget's own:
 //! [`switch_row`]).
@@ -57,25 +59,39 @@ const PANEL_WIDTH: Points = px(340.0);
 
 /// One of the measures a widget plots of what Ferris has of a period.
 pub(crate) trait PeriodMeasure: Choice {
-    /// What Ferris has of a period: the one reply every measure is read
-    /// from.
+    /// What Ferris has of a period: the reply a measure is read from.
     type History: 'static;
+    /// What names the request a measure is read from. Measures of one
+    /// request share its reply, and only the plotted one's is asked for;
+    /// `()` where every measure is in one reply.
+    type Request: Copy + PartialEq + 'static;
 
-    /// What the plot says in its middle while it has no point: asked for,
-    /// not answered; not answered at all; and answered with none.
-    const SAYS: [&'static str; 3];
     /// Whether how far it moved is colored, green up and red down: more of
     /// it is a gain.
     const GAINS: bool;
 
-    /// Watches the history of `period`: one request, shared with every
-    /// widget plotting the same period.
-    fn watch(ferris: &Ferris, period: Period) -> Watch<Self::History>;
+    /// The request it is read from.
+    fn request(self) -> Self::Request;
+
+    /// What the plot says in its middle while it has no point: asked for,
+    /// not answered; not answered at all; and answered with none.
+    fn says(self) -> [&'static str; 3];
+
+    /// Whether it is a share, in percent: how far one moved is said in
+    /// points, not in percent of it.
+    fn is_share(self) -> bool {
+        false
+    }
+
+    /// Watches what `request` gives of `period`: one request, shared with
+    /// every widget plotting the same of it.
+    fn watch(ferris: &Ferris, request: Self::Request, period: Period) -> Watch<Self::History>;
 
     /// Where `history` is from, and whether it is Ferris's last copy.
     fn credit(history: &Self::History) -> &Credit;
 
-    /// What it plots of `history`, oldest first.
+    /// What it plots of `history`, oldest first; nothing of another
+    /// request's.
     fn bars(self, history: &Self::History) -> Vec<Candle>;
 
     /// A figure of it, with its unit.
@@ -211,7 +227,7 @@ pub(crate) trait PeriodSettings: KindSettings {
 pub(crate) struct Readout {
     /// The latest figure plotted, with its unit (`39.65 MvB`).
     pub value: String,
-    /// How far it moved over the period (`-20.38%`).
+    /// How far it moved over the period (`-20.38%`, a share `-0.38 pts`).
     pub change: String,
     /// What colors [`Self::change`], by what shows of it; nothing for a
     /// measure more of which is no gain.
@@ -222,14 +238,23 @@ pub(crate) struct Readout {
 
 impl Readout {
     /// The readout of `bars`, the series plotted of `measure`; dashes with
-    /// nothing plotted, and no change from a period that began at nothing.
+    /// nothing plotted, and no change from a period that began at nothing,
+    /// unless it is of a share.
     pub fn of<M: PeriodMeasure>(measure: M, bars: &[Candle]) -> Self {
-        let moved = plot::moved(bars);
+        let (moved, write): (_, fn(f64) -> String) = if measure.is_share() {
+            let points = match bars {
+                [first, .., last] => Some((last.close - first.close) / 100.0),
+                _ => None,
+            };
+            (points, format::signed_points)
+        } else {
+            (plot::moved(bars), format::signed_percent)
+        };
         Self {
             value: bars
                 .last()
                 .map_or_else(|| NONE.to_owned(), |bar| measure.written(bar.close)),
-            change: moved.map_or_else(|| NONE.to_owned(), format::signed_percent),
+            change: moved.map_or_else(|| NONE.to_owned(), write),
             sign: moved
                 .filter(|_| M::GAINS)
                 .map_or(Sign::Flat, Sign::of_percent),
@@ -252,25 +277,26 @@ pub(crate) struct PeriodPlot<M: PeriodMeasure> {
 
 impl<M: PeriodMeasure> PeriodPlot<M> {
     /// A plot following `settings`, the session's copy of the tab's. The
-    /// watch follows the period: another one is watched before the last
-    /// one is let go. Every measure is read from the one reply, and the
-    /// series is made again for a new reply, another period or another
-    /// measure.
+    /// watch follows the period and the request the measure is read from:
+    /// another one is watched before the last one is let go, and a measure
+    /// of the same request asks nothing. The series is made again for a
+    /// new reply, another period or another measure.
     pub fn new<S>(scope: SessionScope, ferris: Ferris, settings: Signal<S>) -> Self
     where
         S: PeriodSettings<Measure = M>,
     {
         let period = computed(move || settings.with(S::period));
         let measure = computed(move || settings.with(S::measure));
-        let feed = request::follow(scope, period, move |period: &Period| {
-            M::watch(&ferris, *period)
+        let asked = computed(move || (measure.get().request(), period.get()));
+        let feed = request::follow(scope, asked, move |(request, period)| {
+            M::watch(&ferris, *request, *period)
         });
         // The reply itself, not its request's state: asking for it again
         // changes nothing that is plotted.
         let history = computed(move || request::data_of(feed.get()).map(Shared));
         let standing =
             computed(move || Standing::read(feed.get(), |history| M::credit(history).stale));
-        let [loading, ..] = M::SAYS;
+        let [loading, ..] = measure.get_untracked().says();
         let initial = Readout::of(S::DEFAULT_MEASURE, &[]);
         let plotted = SeriesPlot::new(scope, Mode::Line, initial, loading, move || {
             let measure = measure.get();
@@ -285,7 +311,7 @@ impl<M: PeriodMeasure> PeriodPlot<M> {
                 baseline: None,
                 room: None,
                 readout: Readout::of(measure, &bars),
-                status: standing.with(|standing| standing.said(!bars.is_empty(), M::SAYS)),
+                status: standing.with(|standing| standing.said(!bars.is_empty(), measure.says())),
                 bars: Rc::new(bars),
             })
         });

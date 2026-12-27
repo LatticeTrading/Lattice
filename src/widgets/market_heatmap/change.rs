@@ -94,7 +94,7 @@ pub(super) fn hours_query(
     let target = json!({
         "exchange": exchange,
         "symbol": symbol,
-        "timeframe": BARS.as_str(),
+        "timeframe": BARS.to_string(),
         "params": params,
     });
     let key = format!("ferris:fetchOHLCV:last-day:{}", canonical_json(&target));

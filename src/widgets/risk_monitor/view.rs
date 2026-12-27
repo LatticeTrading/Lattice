@@ -40,8 +40,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
+            Ground, Shared,
             accounts::{account_frame, mark_logo, mark_view, opens_card},
+            sends,
             table::fitted::{Above, Columns, Fitted, breadth},
         },
     },
@@ -186,7 +187,7 @@ pub(super) fn risk_view(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorS
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open positions"));
 
-    let area = tables(session, empty);
+    let area = tables(session, tab, empty);
 
     account_frame(
         tab,
@@ -228,7 +229,8 @@ fn title(name: &'static str, first: bool, last: bool) -> View {
 
 /// The two tables, which scroll as one: the accounts' over the positions',
 /// then `empty` with no position, and what could not be shown.
-fn tables(session: &Rc<RiskSession>, empty: View) -> View {
+fn tables(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorSettings>, empty: View) -> View {
+    let (finder, tab) = (session.finder.clone(), tab.clone());
     let (ruler, accounts) = accounts_table(session);
     let board = session.board;
     let last = Column::ALL.len() - 1;
@@ -245,7 +247,17 @@ fn tables(session: &Rc<RiskSession>, empty: View) -> View {
                 column == Column::ALL[last],
             )
         }),
-        cell: Rc::new(cell),
+        cell: Rc::new(move |column, row| {
+            let cell = cell(column, row);
+            if column != Column::Market {
+                return cell;
+            }
+            // A press on the market sends it to the link color.
+            let finder = finder.clone();
+            sends(cell, Ground::Rows, &tab, move || {
+                row.with(|row| finder.held(&row.account.account.venue, &row.instrument))
+            })
+        }),
         breadth: |column, row| {
             let figure = breadth(&column.figure(row), FIGURE_SIZE);
             Some(match column {

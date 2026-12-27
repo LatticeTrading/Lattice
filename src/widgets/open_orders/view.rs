@@ -46,10 +46,10 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle,
+            Ground, LogoStyle,
             access::{Said, stacked, strip, venue_rows, wallet_rows},
             accounts::mark_view,
-            exchange_logo,
+            exchange_logo, sends,
             table::fitted::{Columns, Fitted, breadth},
             tag_text,
         },
@@ -177,7 +177,7 @@ pub(super) fn orders_view(
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open orders"));
 
-    let area = table(session, empty);
+    let area = table(session, tab, empty);
 
     let width = signal(0.0_f32);
     let narrow = computed(move || width.get() <= NARROW);
@@ -446,9 +446,13 @@ fn said_strip(said: Signal<Option<Said>>) -> View {
 }
 
 /// The table: the titles, then a row per order; `empty` with none.
-fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
+fn table(
+    session: &Rc<OpenOrdersSession>,
+    tab: &TabContext<OpenOrdersSettings>,
+    empty: View,
+) -> View {
     let rows = session.rows;
-    let session = session.clone();
+    let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
         columns: &Column::ALL,
         shows: None,
@@ -458,6 +462,7 @@ fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
         title: Rc::new(title),
         cell: Rc::new(move |column, row| match column {
             Column::Cancel => cancel_cell(&session, row),
+            Column::Market => market_cell(&session, &tab, row),
             _ => cell(column, row),
         }),
         breadth: |column, row| match column {
@@ -562,6 +567,18 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
         }
         _ => boxed(ROW_HEIGHT, column).child(figure().select_text()),
     }
+}
+
+/// `row`'s cell of its market: a press sends it to the link color.
+fn market_cell(
+    session: &OpenOrdersSession,
+    tab: &TabContext<OpenOrdersSettings>,
+    row: ReadSignal<Row>,
+) -> View {
+    let finder = session.finder.clone();
+    sends(cell(Column::Market, row), Ground::Rows, tab, move || {
+        row.with(|row| finder.traded(&row.account.venue, &row.instrument))
+    })
 }
 
 /// `row`'s cell of the last column: × which cancels its order, and takes

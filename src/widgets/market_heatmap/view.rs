@@ -34,7 +34,7 @@ use crate::{
         common::{
             Shared,
             access::{Voice, strip},
-            tag_text,
+            aimed, tag_text,
         },
     },
 };
@@ -152,7 +152,7 @@ pub(super) fn heatmap_view(session: &Rc<Heatmap>, tab: &TabContext<HeatmapSettin
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .child(readout(saved, board, read, narrow))
         .child(notices(session, saved))
-        .child(tiles(map, room, focus))
+        .child(tiles(map, room, focus, tab))
 }
 
 /// The strip over the map: what the map is of and its color scale, or
@@ -483,7 +483,9 @@ fn tiles(
     map: Memo<Shared<Vec<Placed>>>,
     room: Signal<(f32, f32)>,
     focus: Signal<Option<usize>>,
+    tab: &TabContext<HeatmapSettings>,
 ) -> View {
+    let tab = tab.clone();
     let count = computed(move || map.with(|map| map.0.len()));
     view()
         .flex_1()
@@ -503,12 +505,20 @@ fn tiles(
         .child(each(
             move || (0..count.get()).collect::<Vec<_>>(),
             |at: &usize| *at,
-            move |at, _| tile(at.get_untracked(), map, focus),
+            move |at, _| tile(at.get_untracked(), map, focus, &tab),
         ))
 }
 
-/// The tile at place `at` of the map: whichever market is there now.
-fn tile(at: usize, map: Memo<Shared<Vec<Placed>>>, focus: Signal<Option<usize>>) -> View {
+/// The tile at place `at` of the map: whichever market is there now. A press
+/// reads it out, and sends the market it went down on to the link color, once
+/// the directory lists it.
+fn tile(
+    at: usize,
+    map: Memo<Shared<Vec<Placed>>>,
+    focus: Signal<Option<usize>>,
+    tab: &TabContext<HeatmapSettings>,
+) -> View {
+    let tab = tab.clone();
     let placed = computed(move || map.with(|map| map.0.get(at).cloned()));
     let edge = move |read: fn(&Placed) -> f32| {
         move || px(placed.with(|placed| placed.as_ref().map_or(0.0, read)))
@@ -527,7 +537,7 @@ fn tile(at: usize, map: Memo<Shared<Vec<Placed>>>, focus: Signal<Option<usize>>)
                 .is_none_or(|placed| placed.width < 1.0 || placed.height < 1.0)
         })
     };
-    view()
+    let tile = view()
         .absolute()
         .left(edge(|placed| placed.left))
         .top(edge(|placed| placed.top))
@@ -568,7 +578,6 @@ fn tile(at: usize, map: Memo<Shared<Vec<Placed>>>, focus: Signal<Option<usize>>)
         .test_id(&format!("market-heatmap-tile-{at}"))
         .active(|s| s.bg(theme::BORDER))
         .on_mouse_enter(move |_: &MouseEvent| focus.set(Some(at)))
-        .on_press(move || focus.set(Some(at)))
         .child(
             text(written(|cell| cell.name.to_string()))
                 .number_of_lines(1)
@@ -593,5 +602,21 @@ fn tile(at: usize, map: Memo<Shared<Vec<Placed>>>, focus: Signal<Option<usize>>)
                 .border_color(theme::ACCENT)
                 .pointer_events(PointerEvents::None)
                 .style_when(move || focus.get() != Some(at), |s| s.hidden()),
-        )
+        );
+    aimed(
+        tile,
+        move || {
+            placed.with(|placed| {
+                placed
+                    .as_ref()
+                    .and_then(|placed| placed.cell.market.clone())
+            })
+        },
+        move |market| {
+            focus.set(Some(at));
+            if let Some(market) = market {
+                tab.link_market(&market);
+            }
+        },
+    )
 }

@@ -29,26 +29,39 @@ struct Held {
 /// are fewer. Keltner Channels ([`super::keltner`]) are that far from
 /// their basis too.
 pub(super) fn ranges(bars: &[Candle], length: usize) -> Vec<f64> {
+    smoothed((0..bars.len()).map(|at| true_range(bars, at)), length)
+}
+
+/// The true range of bar `at` of `bars` (oldest first).
+pub(super) fn true_range(bars: &[Candle], at: usize) -> f64 {
+    let bar = &bars[at];
+    let closed = at.checked_sub(1).map(|before| bars[before].close);
+    let reach = closed.map_or(0.0, |closed| {
+        (bar.high - closed).abs().max((bar.low - closed).abs())
+    });
+    (bar.high - bar.low).max(reach)
+}
+
+/// Wilder's average of `values` over `length`: the plain mean of the first
+/// `length`, then a `length`th of the way to each; one a value from the
+/// `length`th on, none while they are fewer. The directional index
+/// ([`super::adx`]) smooths what it is made of so.
+pub(super) fn smoothed(values: impl ExactSizeIterator<Item = f64>, length: usize) -> Vec<f64> {
     let length = length.max(1);
-    let mut ranges = Vec::with_capacity((bars.len() + 1).saturating_sub(length));
-    // The average true range so far.
-    let mut range = 0.0_f64;
-    for (at, bar) in bars.iter().enumerate() {
-        let closed = at.checked_sub(1).map(|before| bars[before].close);
-        let reach = closed.map_or(0.0, |closed| {
-            (bar.high - closed).abs().max((bar.low - closed).abs())
-        });
-        let true_range = (bar.high - bar.low).max(reach);
-        range += if at < length {
-            true_range / length as f64
+    let mut smoothed = Vec::with_capacity((values.len() + 1).saturating_sub(length));
+    // The average so far.
+    let mut average = 0.0_f64;
+    for (at, value) in values.enumerate() {
+        average += if at < length {
+            value / length as f64
         } else {
-            (true_range - range) / length as f64
+            (value - average) / length as f64
         };
         if at + 1 >= length {
-            ranges.push(range);
+            smoothed.push(average);
         }
     }
-    ranges
+    smoothed
 }
 
 /// Its line over `bars` (oldest first).

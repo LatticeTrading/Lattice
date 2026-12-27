@@ -19,6 +19,8 @@
 //! up to date, so what it streams follows them while no view shows it.
 //! The pane's gear opens its settings panel ([`panel`]), whose markets
 //! come from the market picker.
+//!
+//! Linking: a print pressed sends its market to the link color.
 
 mod panel;
 mod session;
@@ -32,7 +34,7 @@ use nsh_core::prelude::*;
 use self::{session::Stream, settings::TradeStreamSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Trade Stream, as the registry lists it.
@@ -57,10 +59,17 @@ impl Widget for TradeStream {
 
     /// Its rows, for the markets its tab's settings watch.
     fn view(stream: &Rc<Stream>, tab: &TabContext<TradeStreamSettings>) -> View {
-        view::stream_view(stream, tab.settings)
+        view::stream_view(stream, tab)
     }
 
     fn panel(_stream: &Rc<Stream>, tab: &TabContext<TradeStreamSettings>) -> Option<Overlay> {
         Some(panel::panel(tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<TradeStreamSettings>> = Some(Linking {
+        link: TradeStreamSettings::link,
+        with_link: TradeStreamSettings::with_link,
+        with_market: None,
+    });
 }

@@ -34,8 +34,8 @@
 //! settings panel ([`panel`]), and the matrix itself adds and changes
 //! markets too ([`view`]).
 //!
-//! It cannot be linked: a link color sends one market, and it shows
-//! several.
+//! Linking: it has a link color to send its markets to, and takes none: a
+//! link color sends one market, and it shows several.
 
 mod controls;
 mod correlation;
@@ -53,7 +53,7 @@ use nsh_core::prelude::*;
 use self::{session::CorrelationSession, settings::CorrelationSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Correlation Matrix, as the registry lists it.
@@ -88,4 +88,11 @@ impl Widget for CorrelationMatrix {
     ) -> Option<Overlay> {
         Some(panel::panel(session, tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<CorrelationSettings>> = Some(Linking {
+        link: CorrelationSettings::link,
+        with_link: CorrelationSettings::with_link,
+        with_market: None,
+    });
 }

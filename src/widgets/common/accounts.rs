@@ -61,7 +61,7 @@ pub(crate) use self::{
     form::account_rows,
     frame::{account_frame, bare_account_frame, report_note},
     groups::{AddressGroups, WalletNames},
-    mark::{Mark, mark_logo, mark_view},
+    mark::{Mark, mark_logo, mark_view, venue_of},
     panel::account_panel,
     report::{Reports, Standing, follow_all},
     settings::{AccountSettings, Watched},

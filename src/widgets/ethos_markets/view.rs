@@ -88,6 +88,7 @@ pub(super) fn markets_view(
         table: session.table,
         standing,
         says: ["", "", "No markets match."],
+        press: None,
     }
     .view(
         tab,

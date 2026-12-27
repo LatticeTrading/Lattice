@@ -16,6 +16,7 @@ use nsh_core::prelude::*;
 use crate::{
     data::{
         Portfolio, SessionScope, Trading, Wallet,
+        markets::Finder,
         net::TaskSet,
         portfolio::{Account, Unavailable},
         trading::{Access, CancelRequest, Following, OpenOrder, OpenOrders, Side},
@@ -274,6 +275,8 @@ pub(super) fn cleared(
 pub(crate) struct OpenOrdersSession {
     /// What cancels an order: trading for the connected wallet's account.
     pub(super) trading: Trading,
+    /// Finds the market of a row, to send it to the link color.
+    pub(super) finder: Finder,
     /// The wallet whose account's orders these are, which the widget
     /// connects while there is none.
     pub(super) wallet: Wallet,
@@ -307,6 +310,7 @@ impl OpenOrdersSession {
         portfolio: Portfolio,
         trading: Trading,
         wallet: Wallet,
+        finder: Finder,
     ) -> Self {
         let venues: Rc<[(&'static str, &'static str)]> = trading
             .venues()
@@ -394,6 +398,7 @@ impl OpenOrdersSession {
 
         Self {
             trading,
+            finder,
             wallet,
             venues,
             traders,

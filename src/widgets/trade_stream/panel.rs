@@ -12,7 +12,7 @@
 //!   watched is not added twice ([`TradeStreamSettings::with_markets`]).
 //!   The picker offers markets whose exchange streams `trades` for their
 //!   product; REST history is an optional head start, so it is not
-//!   required (Perpl has none).
+//!   required.
 //! - Max Trades: the old compact number field, 60pt wide and right
 //!   aligned. A number is kept on Enter or on leaving the field, clamped
 //!   to 10-200; anything else goes back. Up and Down step it by 10 while it

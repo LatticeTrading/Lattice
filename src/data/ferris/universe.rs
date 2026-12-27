@@ -132,8 +132,8 @@ pub struct DayStats {
     /// (`0.05`: five percent up).
     pub change: DayStat,
     /// The change is the mark price against the day's opening price, for a
-    /// venue that publishes the open and no percentage (Hyperliquid,
-    /// Perpl); else it is the venue's own percentage.
+    /// venue that publishes the open and no percentage (Hyperliquid);
+    /// else it is the venue's own percentage.
     pub from_open: bool,
     /// The highest and the lowest price traded in the 24 hours.
     pub high: DayStat,

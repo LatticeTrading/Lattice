@@ -45,7 +45,9 @@
 //! saved in its tab record; the session keeps a copy the host brings up to
 //! date. The table edits the markets ([`view`]); the pane's gear opens the
 //! rest ([`panel`]). A market sent to the widget's link color is shown
-//! first, in place of the one sent before.
+//! first, in place of the one sent before. A press on a
+//! row's figures sends its market to the color; the market's own cell opens
+//! the picker.
 
 mod panel;
 mod session;
@@ -97,6 +99,6 @@ impl Widget for OpenInterest {
     const LINKING: Option<Linking<OpenInterestSettings>> = Some(Linking {
         link: OpenInterestSettings::link,
         with_link: OpenInterestSettings::with_link,
-        with_market: OpenInterestSettings::with_linked_market,
+        with_market: Some(OpenInterestSettings::with_linked_market),
     });
 }

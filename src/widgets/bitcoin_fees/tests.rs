@@ -5,11 +5,12 @@ use nsh_testing::WAIT;
 use serde_json::json;
 
 use super::{
-    session::{Board, LOADING, NO_BLOCKS, Tier, Waiting, blocks_deep, sats},
+    session::{Board, LOADING, NO_BLOCKS, NO_MINED, Tier, Waiting, age, blocks_deep, sats},
     settings::BitcoinFeesSettings,
 };
 use crate::{
-    data::ferris::bitcoin::{Fees, Mempool},
+    data::ferris::bitcoin::{Fees, Mempool, MinedBlocks},
+    shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
         common::{
@@ -22,24 +23,30 @@ use crate::{
 
 #[test]
 fn settings_save_only_what_differs_and_read_leniently() {
-    // The default saves nothing: the projected blocks show.
+    // The default saves nothing: the projected and the mined blocks show.
     let defaults = BitcoinFeesSettings::default();
     assert_eq!(serde_json::to_value(&defaults).unwrap(), json!({}));
-    assert!(defaults.blocks());
+    assert!(defaults.blocks() && defaults.mined());
     assert_eq!(
         BitcoinFeesSettings::from(json!({ "showBlocks": true })),
         defaults
     );
 
+    // A record from before the mined blocks shows them.
     let saved = json!({ "showBlocks": false });
     let settings = BitcoinFeesSettings::from(saved.clone());
-    assert!(!settings.blocks());
+    assert!(!settings.blocks() && settings.mined());
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
     // Back at its default it is not saved.
     assert_eq!(
         serde_json::to_value(settings.with_blocks(true)).unwrap(),
         json!({})
     );
+
+    let saved = json!({ "showMined": false });
+    let settings = BitcoinFeesSettings::from(saved.clone());
+    assert!(settings.blocks() && !settings.mined());
+    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
 
     // What is of the wrong type, or is no record at all, is the default.
     assert_eq!(
@@ -81,7 +88,7 @@ fn amounts_read_in_their_units() {
 #[test]
 fn the_board_reads_rates_with_their_fractions_and_what_is_ahead_of_them() {
     let (fees, mempool) = (fees(), mempool());
-    let board = Board::of(Some(&fees), Some(&mempool));
+    let board = Board::of(Some(&fees), Some(&mempool), None);
 
     // A rate under one satoshi a virtual byte keeps its fraction.
     let rates: Vec<&str> = board.rates.iter().map(|rate| rate.text.as_str()).collect();
@@ -180,7 +187,7 @@ fn the_board_reads_rates_with_their_fractions_and_what_is_ahead_of_them() {
 #[test]
 fn the_board_reads_dashes_for_what_is_missing() {
     // Nothing came yet.
-    let nothing = Board::of(None, None);
+    let nothing = Board::of(None, None, None);
     assert!(nothing.rates.iter().all(|rate| rate.text == NONE));
     assert!(nothing.waiting.iter().all(|figure| figure.text == NONE));
     assert!(nothing.blocks.is_empty());
@@ -189,7 +196,7 @@ fn the_board_reads_dashes_for_what_is_missing() {
 
     // The rates without the queue: no word of what is ahead.
     let fees = fees();
-    let board = Board::of(Some(&fees), None);
+    let board = Board::of(Some(&fees), None, None);
     assert_eq!(
         board.rate(Tier::Hour).unwrap().hint,
         "The rate to confirm within about an hour."
@@ -206,7 +213,7 @@ fn the_board_reads_dashes_for_what_is_missing() {
         "projectedBlocks": [{ "blockVsize": 997_877.75, "medianFee": null, "feeRange": "wide" }],
     }))
     .unwrap();
-    let board = Board::of(Some(&damaged), None);
+    let board = Board::of(Some(&damaged), None, None);
     let rates: Vec<&str> = board.rates.iter().map(|rate| rate.text.as_str()).collect();
     assert_eq!(rates, [NONE, NONE, "0.235", NONE, NONE]);
     let row = &board.blocks[0];
@@ -217,18 +224,73 @@ fn the_board_reads_dashes_for_what_is_missing() {
     assert_eq!((row.fees.as_str(), row.size.as_str()), (NONE, "997.9 kvB"));
 }
 
+#[test]
+fn a_mined_block_reads_its_pool_its_rate_and_its_age() {
+    let mined = MinedBlocks::read(&testing::answered("blocks", "").unwrap()).unwrap();
+    let board = Board::of(None, None, Some(&mined));
+    let rows: Vec<[&str; 5]> = board
+        .mined
+        .iter()
+        .map(|row| {
+            [
+                &*row.height,
+                &*row.pool,
+                &*row.median,
+                &*row.fees,
+                &*row.transactions,
+            ]
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["981,799", "ViaBTC", "1", "0.0135 BTC", "1,614"],
+            // No pool known, and no rate at an empty middle.
+            ["981,798", NONE, "0.173", "316,990 sats", "7,278"],
+            ["981,794", "ViaBTC", NONE, "537,864 sats", "633"],
+        ]
+    );
+    assert_eq!(board.mined[0].age(1_798_351_318 + 754), "12m");
+    assert_eq!(
+        board.mined[0].hint(ClockPrefs::default()),
+        "Mined Dec 27 06:01, for 3.139 BTC with the subsidy."
+    );
+
+    // A block that says nothing but its height.
+    let bare = MinedBlocks::read(&json!({ "blocks": [{ "height": 7 }] })).unwrap();
+    let row = &Board::of(None, None, Some(&bare)).mined[0];
+    assert_eq!(
+        [&*row.pool, &*row.median, &*row.fees, &*row.transactions],
+        [NONE; 4]
+    );
+    assert_eq!(row.age(0), NONE);
+    assert_eq!(row.hint(ClockPrefs::default()), "Mined.");
+
+    for (seconds, read) in [
+        // A miner's clock ahead of ours.
+        (-90, "<1m"),
+        (59, "<1m"),
+        (60, "1m"),
+        (3_599, "59m"),
+        (3_600, "1h 0m"),
+        (97_200, "1d 3h"),
+    ] {
+        assert_eq!(age(seconds), read, "{seconds}");
+    }
+}
+
 /// One showing the fee market.
 #[component]
 fn Watching() -> impl IntoElement {
     workspace_of(WidgetKind::BitcoinFees, None)
 }
 
-/// One saved without its projected blocks.
+/// One saved without its projected and its mined blocks.
 #[component]
 fn Brief() -> impl IntoElement {
     workspace_of(
         WidgetKind::BitcoinFees,
-        Some(json!({ "showBlocks": false })),
+        Some(json!({ "showBlocks": false, "showMined": false })),
     )
 }
 
@@ -313,6 +375,26 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
     }
     assert!(bottom(node("bitcoin-fees-block-2")) <= bottom(sideways));
 
+    // The blocks mined last, under them.
+    app.wait_for("id:bitcoin-fees-mined-block-0 >> text:981,799")
+        .unwrap();
+    for shown in ["ViaBTC", "0.0135 BTC", "1,614"] {
+        assert!(reads(&app, "bitcoin-fees-mined-block-0", shown), "{shown}");
+    }
+    assert!(reads(&app, "bitcoin-fees-mined-block-1", NONE));
+    let nodes = app.screen().layout_nodes();
+    let edges = |id: &str| {
+        let node = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap();
+        (node.bounds.origin.y.0, bottom(node))
+    };
+    assert_eq!(
+        edges("bitcoin-fees-blocks").1,
+        edges("bitcoin-fees-mined-blocks").0
+    );
+
     // When the rates are from, and whose they are.
     assert!(reads(
         &app,
@@ -320,13 +402,20 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
         "Fee rates in sat/vB · as of Dec 20 09:32"
     ));
     assert!(reads(&app, "bitcoin-fees-credit", "mempool.space"));
-    assert!(!app.shows(LOADING) && !app.shows(NO_BLOCKS));
+    assert!(!app.shows(LOADING) && !app.shows(NO_BLOCKS) && !app.shows(NO_MINED));
     assert!(!app.shows("Could not load") && !app.shows("mempool.space is not answering"));
 
     // One request each.
     let mut requests = asked(&network);
     requests.sort();
-    assert_eq!(requests, ["/v1/bitcoin/fees", "/v1/bitcoin/mempool"]);
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/blocks",
+            "/v1/bitcoin/fees",
+            "/v1/bitcoin/mempool"
+        ]
+    );
 
     // The credit opens mempool.space.
     app.press("label:Open mempool.space").unwrap();
@@ -338,8 +427,8 @@ fn the_widget_shows_the_rates_the_backlog_and_the_projected_blocks() {
 }
 
 #[test]
-fn the_projected_blocks_are_hidden_and_shown_from_the_settings_panel() {
-    let (mut app, _network) = start(
+fn the_blocks_are_hidden_and_shown_from_the_settings_panel() {
+    let (mut app, network) = start(
         nsh_testing::windowed_root::<Brief>(),
         testing::routes(Mood::Well),
     );
@@ -357,6 +446,19 @@ fn the_projected_blocks_are_hidden_and_shown_from_the_settings_panel() {
     app.press("id:bitcoin-fees-settings >> label:Projected Blocks")
         .unwrap();
     app.wait_for_gone("id:bitcoin-fees-blocks", WAIT).unwrap();
+
+    // The mined ones are asked for once they show.
+    assert!(
+        !app.screen()
+            .matches("id:bitcoin-fees-mined-blocks")
+            .unwrap()
+    );
+    assert_eq!(asked_times(&network, "/v1/bitcoin/blocks"), 0);
+    app.press("id:bitcoin-fees-settings >> label:Mined Blocks")
+        .unwrap();
+    app.wait_for("id:bitcoin-fees-mined-block-0 >> text:981,799")
+        .unwrap();
+    assert_eq!(asked_times(&network, "/v1/bitcoin/blocks"), 1);
     app.press("label:Close Bitcoin Fees settings").unwrap();
     app.wait_for_gone("id:bitcoin-fees-settings", WAIT).unwrap();
 }
@@ -370,7 +472,7 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
     );
     app.wait_for("id:bitcoin-fees-rate-hour-value >> text:0.235")
         .unwrap();
-    app.wait_for("id:bitcoin-fees-warning >> text:mempool.space is not answering: showing the last fee rates and mempool Lattice's backend has.")
+    app.wait_for("id:bitcoin-fees-warning >> text:mempool.space is not answering: showing the last fee rates, mempool and mined blocks Lattice's backend has.")
         .unwrap();
     assert!(reads(&app, "bitcoin-fees-waiting-count-value", "102,949"));
     assert!(reads(&app, "bitcoin-fees-block-0", "~10m"));

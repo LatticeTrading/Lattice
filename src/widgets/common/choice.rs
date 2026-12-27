@@ -177,7 +177,7 @@ pub(crate) fn choice_select<S: KindSettings, C: Choice>(
 
 /// The badge over a plot that says which of `offer`'s choices the settings
 /// of `tab` hold and opens the menu of them ([`choice_menu`]), as the
-/// Chart's timeframe badge does. `open` says whether the menu is open: a
+/// Chart's style badge does. `open` says whether the menu is open: a
 /// new signal, unless the widget closes the menu for a reason of its own.
 /// Its test id is `id`.
 pub(crate) fn choice_badge<S: KindSettings, C: Choice>(

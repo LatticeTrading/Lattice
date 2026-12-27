@@ -21,7 +21,7 @@
 //! traded.
 
 use super::{
-    series::{Line, Note},
+    series::{Note, Output},
     volume::NO_VOLUME,
     vwap,
 };
@@ -76,8 +76,8 @@ fn start(bars: &[Candle], anchor: f64) -> Option<Start> {
 /// Its line over `bars` (oldest first) from `anchor`, none where it has
 /// nowhere to start, and what it says about it: the time it starts from,
 /// or why it has none; nothing without a bar.
-pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> (Vec<Line>, Option<Note>) {
-    let says = |why| (Vec::new(), Some(Note::Says(why)));
+pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> Output {
+    let says = |why| Note::Says(why).into();
     let Some(anchor) = anchor else {
         return says(NO_ANCHOR);
     };
@@ -85,7 +85,7 @@ pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> (Vec<Line>, Option<N
         Some(Start::At(bar)) => bar,
         Some(Start::Before) => return says(BEFORE),
         Some(Start::After) => return says(AFTER),
-        None => return (Vec::new(), None),
+        None => return Output::default(),
     };
     let since = &bars[bar..];
     let traded = |volume: &f64| volume.is_finite() && *volume > 0.0;
@@ -100,5 +100,9 @@ pub(super) fn over(bars: &[Candle], anchor: Option<f64>) -> (Vec<Line>, Option<N
         Note::From(since[0].time)
     };
     let line = vwap::averaged(since, |_| 0).shifted(bar as isize);
-    (vec![line], Some(note))
+    Output {
+        lines: vec![line],
+        note: Some(note),
+        ..Output::default()
+    }
 }

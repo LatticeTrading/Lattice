@@ -19,6 +19,16 @@
 //!   in milliseconds and no volume. Ethos keeps the newest 1,001 bars of
 //!   an interval at most, so a finer interval reaches less far back. A
 //!   market Ethos does not have answers with no bars, not an error.
+//! - `GET /v1/ethos/markets/{id}/trades?limit=&cursor=`
+//!   ([`Ferris::ethos_trades_query`]): what was bought and sold in a
+//!   market, newest first, a [`Page`] at a time. `nextCursor` is the last
+//!   trade's number: a page's trades are the same ever after.
+//! - `GET /v1/ethos/markets/{id}/holders?limit=&cursor=`
+//!   ([`Ferris::ethos_holders_query`]): who holds shares of either side,
+//!   the most shares first whichever the side, a [`Page`] at a time.
+//!   `nextCursor` is how many come before the next page. The shares a
+//!   market holds itself (100 of each side on 2026-12-27) are in the
+//!   sides' supplies and not in this list.
 //! - `GET /v1/ethos/users/{userkey}` ([`Ferris::ethos_user_query`]): one
 //!   person. A userkey is `profileId:21086`, `address:0x…`, `x:handle` or
 //!   `service:x.com:295218901`; one nobody has is `404 NOT_FOUND`
@@ -36,10 +46,11 @@
 //! or the person's ([`Person::profile_url`]) where it is about one.
 //!
 //! Ethos's anonymous rate limit is strict and shared by everyone using a
-//! Ferris, which keeps markets for 30 seconds, hourly and longer bars for a
-//! minute, people for five and score histories for ten. A watched request
-//! is asked again no sooner than that ([`MARKETS_REFRESH`],
-//! [`CANDLES_REFRESH`], [`PEOPLE_REFRESH`]).
+//! Ferris, which keeps trades for 15 seconds, markets and holders for 30,
+//! hourly and longer bars for a minute, people for five and score histories
+//! for ten. A watched request is asked again no sooner than that
+//! ([`MARKETS_REFRESH`], [`CANDLES_REFRESH`], [`TRADES_REFRESH`],
+//! [`HOLDERS_REFRESH`], [`PEOPLE_REFRESH`]).
 //!
 //! Ferris's query readers refuse a parameter they do not know, so a
 //! request names only the ones above. Replies are read leniently, member
@@ -60,6 +71,13 @@ use crate::data::net::{ApiError, QuerySpec, Subject, Watch};
 pub const MARKETS_REFRESH: Duration = Duration::from_secs(60);
 /// How often a watched market's bars are asked again.
 pub const CANDLES_REFRESH: Duration = Duration::from_secs(60);
+/// How often a market's latest trades and its holders are asked again while
+/// watched.
+pub const TRADES_REFRESH: Duration = Duration::from_secs(30);
+pub const HOLDERS_REFRESH: Duration = Duration::from_secs(60);
+/// How often a page of older trades is asked again. They do not change, so
+/// it is seldom; one that failed is asked again every [`TRADES_REFRESH`].
+const OLDER_REFRESH: Duration = Duration::from_secs(60 * 60);
 /// How often a watched person and their score's history are asked again,
 /// and how long a search's answer is served without asking.
 pub const PEOPLE_REFRESH: Duration = Duration::from_secs(10 * 60);
@@ -78,6 +96,8 @@ const SITE: Site = Site {
 pub const NOT_FOUND: &str = "NOT_FOUND";
 /// The most markets Ferris sends in one reply, which is what is asked for.
 const MARKETS_LIMIT: u32 = 1000;
+/// How many trades or holders a page holds.
+const PAGE_LIMIT: u32 = 50;
 /// The most people a search asks for (Ferris sends 50 at most).
 const PEOPLE_LIMIT: u32 = 20;
 /// The fewest characters Ferris searches people for.
@@ -197,6 +217,10 @@ pub struct Market {
     pub volume_total: Option<f64>,
     /// What it holds for those who bought into it.
     pub backing: Option<f64>,
+    /// How many shares of each side there are, the market's own among
+    /// them.
+    pub trust_supply: Option<f64>,
+    pub distrust_supply: Option<f64>,
 }
 
 impl Market {
@@ -211,6 +235,8 @@ impl Market {
             volume_24h: number(value, "volume24h"),
             volume_total: number(value, "volumeTotal"),
             backing: number(value, "backing"),
+            trust_supply: number(value, "trustSupply"),
+            distrust_supply: number(value, "distrustSupply"),
         })
     }
 
@@ -225,6 +251,22 @@ impl Market {
     /// Its person's score.
     pub fn score(&self) -> Option<f64> {
         self.subject.as_ref()?.score
+    }
+
+    /// What a share of `side` costs.
+    pub fn price(&self, side: Side) -> Option<f64> {
+        match side {
+            Side::Trust => self.trust_price,
+            Side::Distrust => self.distrust_price,
+        }
+    }
+
+    /// How many shares of `side` there are.
+    pub fn supply(&self, side: Side) -> Option<f64> {
+        match side {
+            Side::Trust => self.trust_supply,
+            Side::Distrust => self.distrust_supply,
+        }
     }
 }
 
@@ -303,8 +345,8 @@ impl Interval {
     }
 }
 
-/// Which of a market's two prices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which of a market's two sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
     Trust,
     Distrust,
@@ -326,6 +368,116 @@ impl Side {
             Self::Trust => "Trust",
             Self::Distrust => "Distrust",
         }
+    }
+
+    /// The side `value` names as its `side`.
+    fn read(value: &Value) -> Option<Self> {
+        let named = value.get("side")?.as_str()?;
+        Self::ALL.into_iter().find(|side| side.id() == named)
+    }
+}
+
+/// A page of a market's trades or holders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page<R> {
+    /// In the reply's order.
+    pub rows: Vec<R>,
+    /// What asks for the page after it; `None` on the last.
+    pub next: Option<u64>,
+    /// Ferris is serving its last good copy: Ethos did not answer.
+    pub stale: bool,
+}
+
+impl<R> Page<R> {
+    /// The page in `reply`, whose list `name` holds what `row` reads; an
+    /// error when it holds none.
+    fn read(
+        reply: &Value,
+        name: &str,
+        row: impl Fn(&Value) -> Option<R>,
+    ) -> Result<Self, ApiError> {
+        let rows = reply
+            .get(name)
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response(format!("the reply lists no {name}")))?;
+        Ok(Self {
+            rows: rows.iter().filter_map(row).collect(),
+            next: reply.get("nextCursor").and_then(Value::as_u64),
+            stale: stale(reply),
+        })
+    }
+}
+
+/// Shares of one side of a market bought or sold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trade {
+    /// Its number, higher the later it was.
+    pub id: u64,
+    /// In Unix milliseconds.
+    pub time_ms: Option<f64>,
+    /// Who traded, as Ethos knows them; `None` for a wallet of nobody it
+    /// does.
+    pub trader: Option<Person>,
+    pub address: Option<String>,
+    /// Whether the shares were bought; sold otherwise.
+    pub bought: Option<bool>,
+    pub side: Option<Side>,
+    /// What was paid for the shares, or got for them, in WHUF.
+    pub amount: Option<f64>,
+    /// What each of them went for.
+    pub price: Option<f64>,
+}
+
+impl Trade {
+    /// The trade in `value`; `None` without its number.
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: value.get("id")?.as_u64()?,
+            time_ms: number(value, "timestamp"),
+            trader: value.get("trader").and_then(Person::read),
+            address: string(value, "traderAddress"),
+            bought: match value.get("type").and_then(Value::as_str) {
+                Some("buy") => Some(true),
+                Some("sell") => Some(false),
+                _ => None,
+            },
+            side: Side::read(value),
+            amount: number(value, "amount"),
+            price: number(value, "price"),
+        })
+    }
+
+    /// The page of trades in `reply`.
+    pub fn page(reply: &Value) -> Result<Page<Self>, ApiError> {
+        Page::read(reply, "trades", Self::read)
+    }
+}
+
+/// Who holds shares of one side of a market.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Holder {
+    /// Their wallet, which holds one side or both, each a holder.
+    pub address: String,
+    /// Who they are, as Ethos knows them.
+    pub person: Option<Person>,
+    pub side: Option<Side>,
+    pub shares: Option<f64>,
+}
+
+impl Holder {
+    /// The holder in `value`; `None` without their wallet.
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            address: string(value, "traderAddress")?,
+            person: value.get("trader").and_then(Person::read),
+            side: Side::read(value),
+            shares: number(value, "shares"),
+        })
+    }
+
+    /// The page of holders in `reply`.
+    pub fn page(reply: &Value) -> Result<Page<Self>, ApiError> {
+        Page::read(reply, "holders", Self::read)
     }
 }
 
@@ -520,6 +672,16 @@ fn candles_path(market: u64, interval: Interval, side: Side) -> String {
     )
 }
 
+/// The path of a page of `list` (`trades`, `holders`) of the market numbered
+/// `market`: the first, or the one `cursor` ([`Page::next`]) names.
+fn page_path(market: u64, list: &str, cursor: Option<u64>) -> String {
+    let path = format!("/v1/ethos/markets/{market}/{list}?limit={PAGE_LIMIT}");
+    match cursor {
+        Some(cursor) => format!("{path}&cursor={cursor}"),
+        None => path,
+    }
+}
+
 /// The path of `rest` (from `/`, or nothing) under the person `userkey`
 /// names; an error for no userkey.
 fn user_path(userkey: &str, rest: &str) -> Result<String, ApiError> {
@@ -585,6 +747,54 @@ impl Ferris {
     ) -> Watch<MarketCandles> {
         self.queries
             .watch(self.ethos_candles_query(market, interval, side))
+    }
+
+    /// A page of the trades in the market numbered `market`: the latest,
+    /// asked again every [`TRADES_REFRESH`] while watched, or the older ones
+    /// `cursor` names.
+    pub fn ethos_trades_query(&self, market: u64, cursor: Option<u64>) -> QuerySpec<Page<Trade>> {
+        let path = page_path(market, "trades", cursor);
+        self.get_query(format!("ferris:ethos:{path}"), Ok(path), Trade::page)
+            .refresh_every(match cursor {
+                None => TRADES_REFRESH,
+                Some(_) => OLDER_REFRESH,
+            })
+            .retry_within(TRADES_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos market {market}"),
+                detail: match cursor {
+                    None => "Trades".to_owned(),
+                    Some(_) => "Older trades".to_owned(),
+                },
+            })
+    }
+
+    /// Watches a page of the trades in the market numbered `market`.
+    pub fn watch_ethos_trades(&self, market: u64, cursor: Option<u64>) -> Watch<Page<Trade>> {
+        self.queries.watch(self.ethos_trades_query(market, cursor))
+    }
+
+    /// A page of the holders of the market numbered `market`: the largest,
+    /// or the ones after `cursor` of them. Asked again every
+    /// [`HOLDERS_REFRESH`] while watched.
+    pub fn ethos_holders_query(&self, market: u64, cursor: Option<u64>) -> QuerySpec<Page<Holder>> {
+        let path = page_path(market, "holders", cursor);
+        self.get_query(format!("ferris:ethos:{path}"), Ok(path), Holder::page)
+            .refresh_every(HOLDERS_REFRESH)
+            .subject(Subject {
+                exchange: String::new(),
+                name: format!("Ethos market {market}"),
+                detail: match cursor {
+                    None => "Holders".to_owned(),
+                    Some(cursor) => format!("Holders after {cursor}"),
+                },
+            })
+    }
+
+    /// Watches a page of the holders of the market numbered `market`.
+    pub fn watch_ethos_holders(&self, market: u64, cursor: Option<u64>) -> Watch<Page<Holder>> {
+        self.queries.watch(self.ethos_holders_query(market, cursor))
     }
 
     /// The person `userkey` names: shared by everything showing them, and
@@ -741,6 +951,9 @@ mod tests {
         assert_eq!(first.name(), "Brandon S");
         assert_eq!(first.score(), Some(1406.0));
         assert_eq!(first.change_24h, Some(-14.836170159889262));
+        assert_eq!(first.supply(Side::Trust), Some(114.61337069326234));
+        assert_eq!(first.supply(Side::Distrust), Some(158.58937039358887));
+        assert_eq!(first.price(Side::Distrust), Some(0.5855008419850026));
         let person = first.subject.as_ref().unwrap();
         assert_eq!(person.userkey.as_deref(), Some("profileId:21086"));
         assert_eq!(person.handle().as_deref(), Some("@TrenchmadeB"));
@@ -838,6 +1051,76 @@ mod tests {
         let none = MarketCandles::read(&json!({ "marketId": 99999, "candles": [] })).unwrap();
         assert!(none.candles.is_empty());
         assert!(MarketCandles::read(&json!({ "marketId": 20 })).is_err());
+    }
+
+    #[test]
+    fn trades_and_holders_read_a_page_at_a_time() {
+        assert_eq!(
+            page_path(14, "trades", None),
+            "/v1/ethos/markets/14/trades?limit=50"
+        );
+        assert_eq!(
+            page_path(14, "holders", Some(50)),
+            "/v1/ethos/markets/14/holders?limit=50&cursor=50"
+        );
+
+        // As the live routes sent them on 2026-12-27.
+        let trades = Trade::page(&json!({
+            "source": "ethos", "sourceUrl": "https://app.ethos.network/markets",
+            "fetchedAt": 1_798_354_191_741_u64, "stale": false, "unit": "WHUF",
+            "nextCursor": 1403,
+            "trades": [
+                { "id": 1404, "timestamp": 1_798_304_047_000_u64, "type": "sell",
+                  "side": "distrust", "amount": 0.382303112918352, "shares": 2.89,
+                  "price": 0.1322848141585993,
+                  "traderAddress": "0x57C164D48816ac32b34167f2C9B3E2C296475669",
+                  "trader": { "userkey": "profileId:16483", "displayName": "lambe",
+                      "username": "lambezii", "score": 1419.0, "level": "known",
+                      "profileUrl": "https://app.ethos.network/profile/x/lambezii" } },
+                { "id": 1403, "timestamp": null, "type": "gift", "side": null,
+                  "amount": "3", "price": null, "trader": null },
+                { "type": "buy" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!((trades.rows.len(), trades.next), (2, Some(1403)));
+        let first = &trades.rows[0];
+        assert_eq!(
+            (first.id, first.time_ms, first.bought, first.side),
+            (
+                1404,
+                Some(1_798_304_047_000.0),
+                Some(false),
+                Some(Side::Distrust)
+            )
+        );
+        assert_eq!(
+            (first.amount, first.price),
+            (Some(0.382303112918352), Some(0.1322848141585993))
+        );
+        assert_eq!(first.trader.as_ref().unwrap().name, "lambe");
+        // What a trade does not say is not made up.
+        let bare = &trades.rows[1];
+        assert_eq!(
+            (bare.time_ms, bare.bought, bare.side, bare.amount),
+            (None, None, None, None)
+        );
+
+        let holders = Holder::page(&json!({
+            "stale": true, "nextCursor": null,
+            "holders": [
+                { "traderAddress": "0xC333C761F32422684aa70Bf382a8EC2030743e95",
+                  "trader": null, "side": "trust", "shares": 433.2069303534222,
+                  "firstTradeAt": 1_792_095_263_000_u64 },
+                { "side": "trust", "shares": 1.0 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!((holders.rows.len(), holders.next), (1, None));
+        assert!(holders.stale);
+        assert_eq!(holders.rows[0].side, Some(Side::Trust));
+        assert_eq!(holders.rows[0].shares, Some(433.2069303534222));
+        assert!(Trade::page(&json!({ "holders": [] })).is_err());
     }
 
     #[test]

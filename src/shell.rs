@@ -15,7 +15,10 @@ use crate::{
     storage, theme,
     updates::Updates,
     widgets::{
-        common::accounts::{AddressGroups, WalletCard, WalletNames},
+        common::{
+            accounts::{AddressGroups, WalletCard, WalletNames},
+            intervals::CustomIntervals,
+        },
         picker::Picker,
     },
 };
@@ -43,6 +46,8 @@ pub fn shell() -> impl IntoElement {
     // wallet opens.
     WalletNames::provide();
     let card = WalletCard::provide();
+    // The user's own bar lengths, which every chart lists.
+    CustomIntervals::provide();
     // The bar's button, Settings and the prompt below all show it.
     let updates = Updates::provide();
     updates.start();

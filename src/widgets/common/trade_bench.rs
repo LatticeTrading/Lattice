@@ -764,17 +764,9 @@ pub(crate) fn workspace_with_paper(kind: WidgetKind, saved: Option<Value>) -> im
     workspace_over(kind, saved, true)
 }
 
-fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> impl IntoElement {
-    let extra = with_paper.then(|| {
-        let make: Rc<MakesExchange> = Rc::new(|status| {
-            let paper = Paper::new(status);
-            (Rc::new(paper.clone()), Rc::new(paper))
-        });
-        make
-    });
-    let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
-    assert_eq!(format!("{:#x}", wallets.address()), ACCOUNT);
-    let services = DataServices::provide_with(DataConfig {
+/// Where the app finds the test's exchange, and the wallets of `wallets`.
+pub(crate) fn config(wallets: &StandIn) -> DataConfig {
+    DataConfig {
         ferris: FerrisConfig {
             http_base: "https://ferris.test".to_owned(),
             ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -788,8 +780,23 @@ fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> i
         wallet: WalletConfig {
             connector: Some(Rc::new(wallets.clone())),
         },
-        extra: ExtraExchange(extra),
         ..DataConfig::default()
+    }
+}
+
+fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> impl IntoElement {
+    let extra = with_paper.then(|| {
+        let make: Rc<MakesExchange> = Rc::new(|status| {
+            let paper = Paper::new(status);
+            (Rc::new(paper.clone()), Rc::new(paper))
+        });
+        make
+    });
+    let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
+    assert_eq!(format!("{:#x}", wallets.address()), ACCOUNT);
+    let services = DataServices::provide_with(DataConfig {
+        extra: ExtraExchange(extra),
+        ..config(&wallets)
     });
     // What the account widgets read of the shell.
     provide_context(BarClock::restore());
@@ -901,6 +908,25 @@ pub(crate) fn start_live(root: Root) -> Bench {
     )
 }
 
+/// What answers the requests made of `exchange`.
+pub(crate) fn routes(exchange: &Exchange) -> Vec<(String, StubRoute)> {
+    let (info, acts) = (exchange.clone(), exchange.clone());
+    vec![
+        (
+            format!("POST {HYPERLIQUID}/info"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
+                stub_info(&info, &request, reply);
+            })),
+        ),
+        (
+            format!("POST {HYPERLIQUID}/exchange"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
+                stub_exchange(&acts, &request, reply);
+            })),
+        ),
+    ]
+}
+
 /// The app rooted at root in a window width wide, over exchange and
 /// storage that holds saved, on clock.
 pub(crate) fn start_on(
@@ -910,26 +936,9 @@ pub(crate) fn start_on(
     mut saved: BTreeMap<String, String>,
     clock: Clock,
 ) -> Bench {
-    let (info, acts) = (exchange.clone(), exchange.clone());
     // Delayed replies pass on the app's clock, so a test that moves it
     // moves them.
-    let network = Arc::new(
-        StubNetwork::new([
-            (
-                format!("POST {HYPERLIQUID}/info"),
-                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
-                    stub_info(&info, &request, reply);
-                })),
-            ),
-            (
-                format!("POST {HYPERLIQUID}/exchange"),
-                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
-                    stub_exchange(&acts, &request, reply);
-                })),
-            ),
-        ])
-        .with_clock(clock.clone()),
-    );
+    let network = Arc::new(StubNetwork::new(routes(exchange)).with_clock(clock.clone()));
     saved.insert(RENDEZVOUS.to_owned(), exchange.id.clone());
     let storage = MemoryStorage::new(saved);
     let mut config = EngineConfig::new(root);

@@ -68,6 +68,11 @@
 //! tab record; the session keeps a copy the host brings up to date. The
 //! pane's gear opens its settings panel ([`panel`]), whose markets come
 //! from the market picker.
+//!
+//! Linking: a liquidation pressed sends its market to the link color, and so
+//! does a market's line of the totals; an exchange watched whole is no one
+//! market. One of an exchange's stream is looked up in the app's market
+//! directory ([`Event::sent`](session::Event::sent)).
 
 mod panel;
 mod session;
@@ -83,7 +88,7 @@ use nsh_core::prelude::*;
 use self::{session::Liquidations, settings::LiquidationFeedSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Liquidation Feed, as the registry lists it.
@@ -104,7 +109,12 @@ impl Widget for LiquidationFeed {
         services: &DataServices,
         settings: Signal<LiquidationFeedSettings>,
     ) -> Liquidations {
-        Liquidations::new(scope, services.ferris.clone(), settings)
+        Liquidations::new(
+            scope,
+            services.ferris.clone(),
+            services.markets.finder(),
+            settings,
+        )
     }
 
     /// Its totals and its liquidations, for what its tab's settings watch.
@@ -118,4 +128,11 @@ impl Widget for LiquidationFeed {
     ) -> Option<Overlay> {
         Some(panel::panel(feed, tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<LiquidationFeedSettings>> = Some(Linking {
+        link: LiquidationFeedSettings::link,
+        with_link: LiquidationFeedSettings::with_link,
+        with_market: None,
+    });
 }

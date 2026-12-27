@@ -1,6 +1,7 @@
 //! The screener's settings, saved in its tab's record (the old app's
 //! `scope`, `visibleProducts`, `columns`, `columnOrder` and `columnWidths`
-//! tab settings, under the same names).
+//! tab settings, under the same names), and `linkColor`, the link color its
+//! markets are sent to.
 //!
 //! Every member is optional and left out of the saved form while it holds
 //! its default, so a tab nobody configured saves exactly as before settings
@@ -15,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::columns::{Column, DEFAULT_METRICS, METRICS, ORDER};
-use crate::data::ferris::Product;
+use crate::{
+    data::ferris::Product,
+    link::{LinkColor, WidgetLink},
+};
 
 /// The products the screener can show, with their names in the settings.
 /// Spot and options have their own metrics and get screeners of their own.
@@ -50,6 +54,9 @@ pub(crate) struct ScreenerSettings {
     /// no longer grows to fill its pane.
     #[serde(rename = "columnWidths", skip_serializing_if = "BTreeMap::is_empty")]
     widths: BTreeMap<Column, u16>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for ScreenerSettings {
@@ -58,6 +65,7 @@ impl From<Value> for ScreenerSettings {
         let Value::Object(members) = value else {
             return settings;
         };
+        settings.link = WidgetLink::read(&members);
         if let Some(Value::String(scope)) = members.get("scope")
             && scope != "all"
             && !scope.is_empty()
@@ -255,6 +263,17 @@ impl ScreenerSettings {
                 .collect(),
             ..self.clone()
         }
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub(super) fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub(super) fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
+        self
     }
 }
 

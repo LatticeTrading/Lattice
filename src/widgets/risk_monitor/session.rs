@@ -24,6 +24,7 @@ use crate::{
     data::{
         Portfolio, Prices, SessionScope,
         ferris::MarketSelection,
+        markets::{Finder, holds},
         portfolio::{Direction, MarginAccount, Position},
         prices::PriceKind,
     },
@@ -149,24 +150,6 @@ pub(super) struct Part<'a> {
     /// heard of since the report was made: a position in one shows as it
     /// stands there.
     pub prices: Option<&'a HashMap<String, f64>>,
-}
-
-/// Whether a position in `instrument` on `venue` is in `market`: the same
-/// exchange, and the instrument named as the exchange names the market's
-/// (its coin, as Hyperliquid and Lighter name a perpetual; its pair, as
-/// TxFlow does; or the exchange's own symbol).
-pub(super) fn holds(market: &MarketSelection, venue: &str, instrument: &str) -> bool {
-    if !market.exchange.eq_ignore_ascii_case(venue) {
-        return false;
-    }
-    let named = |name: &str| !name.is_empty() && name.eq_ignore_ascii_case(instrument);
-    let coin = match &market.dex {
-        Some(dex) => format!("{dex}:{}", market.base),
-        None => market.base.clone(),
-    };
-    named(&coin)
-        || named(&market.exchange_symbol)
-        || named(&format!("{}-{}", market.base, market.quote))
 }
 
 /// What the widget shows of the accounts `parts` report: a line per
@@ -309,6 +292,8 @@ pub(super) fn notice(row: &Row, band: Band, limits: Thresholds) -> Notice {
 pub(crate) struct RiskSession {
     /// The exchanges that report accounts, which its account's rows list.
     pub(super) portfolio: Portfolio,
+    /// Finds the market of a row, to send it to the link color.
+    pub(super) finder: Finder,
     /// The margin report of each account the settings name, and where they
     /// stand as one.
     pub(super) reports: Reports<MarginAccount>,
@@ -327,6 +312,7 @@ impl RiskSession {
         portfolio: Portfolio,
         prices: Prices,
         center: Option<Notifications>,
+        finder: Finder,
         settings: Signal<RiskMonitorSettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -458,6 +444,7 @@ impl RiskSession {
 
         Self {
             portfolio,
+            finder,
             reports,
             board,
         }

@@ -31,7 +31,7 @@ use serde_json::Value;
 use super::performance;
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Timeframe},
-    link::LinkColor,
+    link::{LinkColor, WidgetLink},
 };
 
 /// The fewest markets compared: one alone has nothing to be compared with.
@@ -171,14 +171,9 @@ pub(crate) struct RelativePerformanceSettings {
     /// `Some(false)` hides the grid; `None` shows it.
     #[serde(rename = "showGrid", skip_serializing_if = "Option::is_none")]
     show_grid: Option<bool>,
-    /// The link color whose picks the widget takes: `None` is the default
-    /// one ([`LinkColor::DEFAULT`]), `Some(None)` no color (saved as `""`).
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "save_link"
-    )]
-    link: Option<Option<LinkColor>>,
+    /// The link color whose picks the widget takes.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 /// The markets' link colors as they are saved: each one's id, `""` for a
@@ -192,15 +187,6 @@ fn save_tags<S: Serializer>(
             .flatten()
             .map(|tag| tag.map_or("", LinkColor::id)),
     )
-}
-
-/// A link that is not the default one, as it is saved: its color's id, or
-/// `""` for none.
-fn save_link<S: Serializer>(
-    link: &Option<Option<LinkColor>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(link.flatten().map_or("", LinkColor::id))
 }
 
 /// A saved count: a finite number, held to what a `u16` holds.
@@ -250,12 +236,7 @@ impl From<Value> for RelativePerformanceSettings {
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
             )
-            .with_link(match members.get("linkColor") {
-                Some(Value::Null) => None,
-                Some(Value::String(id)) if id.is_empty() => None,
-                Some(Value::String(id)) => LinkColor::from_id(id).or(Some(LinkColor::DEFAULT)),
-                _ => Some(LinkColor::DEFAULT),
-            })
+            .with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -479,13 +460,13 @@ impl RelativePerformanceSettings {
 
     /// The link color whose picks the widget takes, if any.
     pub fn link(&self) -> Option<LinkColor> {
-        self.link.unwrap_or(Some(LinkColor::DEFAULT))
+        self.link.color
     }
 
     /// These settings linked to `color` (`None`: to no color). The
     /// markets keep the colors they have.
     pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
-        self.link = (color != Some(LinkColor::DEFAULT)).then_some(color);
+        self.link.color = color;
         self
     }
 

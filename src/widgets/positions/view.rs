@@ -53,9 +53,11 @@ use crate::{
     widgets::{
         TabContext,
         common::{
+            Ground,
             access::{Said, strip},
-            accounts::{Tone, account_frame, mark_view},
+            accounts::{Tone, account_frame, mark_view, venue_of},
             orders::order_line,
+            sends,
             table::fitted::{Columns, Fitted, breadth},
         },
     },
@@ -188,7 +190,7 @@ pub(super) fn positions_view(
         .style_when(move || !none_open.get(), |s| s.hidden())
         .child(text("No open positions"));
 
-    let area = table(session, empty);
+    let area = table(session, tab, empty);
     let content = view()
         .flex_1()
         .min_h(px(0.0))
@@ -285,11 +287,11 @@ fn totals_bar(totals: Signal<Totals>) -> View {
 }
 
 /// The table: the titles, then a row per position; `empty` with none.
-fn table(session: &Rc<PositionsSession>, empty: View) -> View {
+fn table(session: &Rc<PositionsSession>, tab: &TabContext<PositionsSettings>, empty: View) -> View {
     let (rows, pricing) = (session.rows, session.pricing);
     // The last column is there while there is a row to close.
     let closable = computed(move || rows.with(|rows| rows.0.iter().any(|row| row.close.is_some())));
-    let session = session.clone();
+    let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
         columns: &Column::ALL,
         shows: Some(Rc::new(move |column| !column.own() || closable.get())),
@@ -299,6 +301,7 @@ fn table(session: &Rc<PositionsSession>, empty: View) -> View {
         title: Rc::new(move |column| title(column, pricing)),
         cell: Rc::new(move |column, row| match column {
             Column::Close => close_cell(&session, row),
+            Column::Market => market_cell(&session, &tab, row),
             _ => cell(column, row),
         }),
         breadth: |column, row| {
@@ -427,6 +430,18 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
         }
         _ => boxed(ROW_HEIGHT, column).child(figure().select_text()),
     }
+}
+
+/// `row`'s cell of its market: a press sends it to the link color.
+fn market_cell(
+    session: &PositionsSession,
+    tab: &TabContext<PositionsSettings>,
+    row: ReadSignal<Row>,
+) -> View {
+    let (finder, saved) = (session.finder.clone(), tab.settings);
+    sends(cell(Column::Market, row), Ground::Rows, tab, move || {
+        row.with(|row| finder.held(&venue_of(row.owner.as_ref(), saved)?, &row.instrument))
+    })
 }
 
 /// `row`'s cell of the closing column, there while a row of the table can be

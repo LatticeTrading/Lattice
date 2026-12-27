@@ -58,8 +58,10 @@
 //!   proxies and caches, each a shared query ([`Ferris::watch_bitcoin_fees`],
 //!   [`Ferris::watch_bitcoin_mempool`],
 //!   [`Ferris::watch_bitcoin_mempool_history`],
-//!   [`Ferris::watch_bitcoin_hashrate`], [`Ferris::watch_bitcoin_epoch`],
-//!   [`Ferris::watch_bitcoin_pools`]).
+//!   [`Ferris::watch_bitcoin_blocks`], [`Ferris::watch_bitcoin_mining`],
+//!   [`Ferris::watch_bitcoin_rewards`], [`Ferris::watch_bitcoin_overview`],
+//!   [`Ferris::watch_bitcoin_epoch`], [`Ferris::watch_bitcoin_pools`],
+//!   [`Ferris::watch_bitcoin_dominance`]).
 //!
 //! Ferris descends from a CCXT-compatible client, so its vocabulary
 //! (`fetchMarkets`, unified market/ticker/trade/book/candle shapes) is
@@ -91,7 +93,7 @@ use nsh_core::{time::unix_ms, websocket::WebSocketTransport};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use candles::{Candle, CandleFeed, Timeframe};
+pub use candles::{Candle, CandleFeed, Timeframe, Unit};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
     Features, LiquidationSource, Product, Requirement, UpdateMode,
