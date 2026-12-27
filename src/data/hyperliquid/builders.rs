@@ -7,8 +7,9 @@
 //!   exchanges [`Info::PerpDexs`] lists, which is asked every hour. They are
 //!   one report, apart from that of Hyperliquid's own exchange, which an
 //!   account's stream overwrites ([`super::live`]). It says the positions
-//!   alone: each exchange has a margin account of its own, and what they add
-//!   up to is no account's.
+//!   alone, asked again every ten minutes: ten exchanges are 20 of the
+//!   weight an account, so fifty accounts are 100 a minute. Each exchange has a margin account of its own, and what they add up to is
+//!   no account's.
 //! - **Its open orders** ([`Hyperliquid::all_orders_query`]) are one request
 //!   for every exchange and spot together ([`ALL_DEXS`], weight 20), which
 //!   Hyperliquid does not document. Should it come to refuse it, each
@@ -33,7 +34,7 @@ use serde::Deserialize;
 
 use super::{
     Hyperliquid, Info,
-    accounts::{REFRESH, VENUE, subject},
+    accounts::{VENUE, subject},
     info::ALL_DEXS,
     orders::FrontendOpenOrders,
     perps::ClearinghouseState,
@@ -49,6 +50,8 @@ use crate::data::{
 pub(super) const ORDERS_WEIGHT: u32 = 200;
 /// How often an account's open orders are asked for again.
 const ORDERS_REFRESH: Duration = Duration::from_secs(2 * 60);
+/// How often an account's positions on others' exchanges are.
+const POSITIONS_REFRESH: Duration = Duration::from_secs(10 * 60);
 /// How often the exchanges are asked for again.
 const EXCHANGES_REFRESH: Duration = Duration::from_secs(60 * 60);
 
@@ -120,6 +123,7 @@ impl Hyperliquid {
             subject,
             |reply: PerpDexs| reply.names(),
         )
+        .keep_for(EXCHANGES_REFRESH)
     }
 
     /// `user`'s open positions on the exchanges others run, and nothing else
@@ -140,14 +144,23 @@ impl Hyperliquid {
                     let (api, pace) = (&api, &pace);
                     async move { api.info::<ClearinghouseState>(&request, pace).await }
                 });
-                let accounts = every(states).await?.into_iter().map(MarginAccount::from);
+                let accounts: Vec<MarginAccount> =
+                    every(states).await?.into_iter().map(Into::into).collect();
                 Ok(MarginAccount {
-                    positions: accounts.flat_map(|account| account.positions).collect(),
+                    // As old as the oldest of them.
+                    time_ms: accounts
+                        .iter()
+                        .filter_map(|account| account.time_ms)
+                        .min_by(f64::total_cmp),
+                    positions: accounts
+                        .into_iter()
+                        .flat_map(|account| account.positions)
+                        .collect(),
                     ..MarginAccount::default()
                 })
             }
         })
-        .refresh_every(REFRESH)
+        .refresh_every(POSITIONS_REFRESH)
         .subject(subject(user, "Builder market positions"))
     }
 

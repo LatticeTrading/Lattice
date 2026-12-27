@@ -23,6 +23,9 @@ const HYPERLIQUID: &str = "https://hyperliquid.test";
 /// The storage key a test says under how many accounts are watched.
 const ACCOUNTS: &str = "lattice.test.accounts";
 
+/// How many accounts are watched as if somebody were alerted about them.
+const ALERTED: usize = 50;
+
 /// What was asked, with how many seconds in.
 type Asked = Arc<Mutex<Vec<(f64, Value)>>>;
 
@@ -44,6 +47,9 @@ fn Desk() -> impl IntoElement {
         ..DataConfig::default()
     });
     let accounts: usize = Storage::get_item(ACCOUNTS).unwrap().parse().unwrap();
+    // The most there may be: their positions too, as often as somebody who is
+    // alerted about them asks.
+    let alerted = accounts == ALERTED;
     let lines = (0..accounts).map(|number| {
         let account = Account {
             venue: "hyperliquid".to_owned(),
@@ -52,6 +58,13 @@ fn Desk() -> impl IntoElement {
         let portfolio = &services.portfolio;
         let orders = portfolio.watch_open_orders(&account).unwrap();
         let orders = orders.release_on_cleanup();
+        if alerted {
+            let every = portfolio.alert_every("hyperliquid", accounts);
+            let own = portfolio.watch_margin_every(&account, every).unwrap();
+            own.release_on_cleanup();
+            let beyond = portfolio.watch_builder_margin(&account).unwrap();
+            beyond.release_on_cleanup();
+        }
         // Many accounts are about their orders alone.
         let margins = (accounts == 1).then(|| {
             [
@@ -207,6 +220,36 @@ fn many_accounts_orders_are_asked_again_six_seconds_an_account() {
             "{times:?}"
         );
     }
+}
+
+#[test]
+fn fifty_accounts_alerted_about_leave_a_third_of_the_polls_to_the_rest() {
+    let (mut app, asked) = start(ALERTED, false);
+    app.run_for(Duration::from_secs(30 * 60)).unwrap();
+    let asked = asked.lock().unwrap();
+    // Once everything has been asked for the first time.
+    let steady = |at: f64| at >= 10.0 * 60.0;
+    let weight = |body: &Value| match body["type"].as_str() {
+        Some("clearinghouseState") => 2,
+        _ => 20,
+    };
+    let spent: u32 = asked
+        .iter()
+        .filter(|(at, _)| steady(*at))
+        .map(|(_, body)| weight(body))
+        .sum();
+    // The orders 200, the positions 100 and those on others' two exchanges
+    // 20 (ten of them would be 100): 400 of the 600 polls may spend.
+    assert!((290..=340).contains(&(spent / 20)), "{spent} in 20 minutes");
+    // Each account's positions once a minute.
+    let user = format!("0x{:040x}", 7);
+    let own = asked.iter().filter(|(at, body)| {
+        steady(*at)
+            && body["user"] == user
+            && body["type"] == "clearinghouseState"
+            && body["dex"].is_null()
+    });
+    assert!((18..=21).contains(&own.count()));
 }
 
 #[test]

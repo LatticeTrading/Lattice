@@ -13,6 +13,11 @@
 //! - what it closed is its side's realized profit and loss
 //!   (`bid_account_pnl`, `ask_account_pnl`), which Lighter writes only for
 //!   a trade that reduced a position;
+//! - it was liquidated by a trade of `type` `liquidation`, or `deleverage`
+//!   (its position taken over whole), as the side that took it: Lighter
+//!   sends the order that liquidates for the account, and whoever made the
+//!   trade only stood in the book, or is the pool that takes over (checked
+//!   live 2026-12-27, a hundred of the one and sixty of the other);
 //! - Lighter does not say what the trade did to the position in words.
 //!
 //! A trade is told apart by its id with its account's index: an address's
@@ -45,6 +50,8 @@ pub(super) struct TradesReply {
 #[serde(default)]
 struct Trade {
     trade_id: u64,
+    #[serde(rename = "type")]
+    kind: String,
     market_id: i64,
     market_symbol: String,
     #[serde(deserialize_with = "figure")]
@@ -108,6 +115,7 @@ impl Trade {
                 TradeSide::Sell => self.ask_account_pnl,
             },
             taker: Some(!made),
+            liquidated: !made && matches!(&*self.kind, "liquidation" | "deleverage"),
         })
     }
 }
@@ -218,6 +226,30 @@ mod tests {
         let none: TradesReply =
             serde_json::from_value(json!({ "code": 200, "trades": null })).unwrap();
         assert!(none.fills(1).is_empty());
+    }
+
+    #[test]
+    fn a_liquidation_is_of_the_side_that_took_it() {
+        let reply = |kind: &str| -> TradesReply {
+            serde_json::from_value(json!({ "trades": [{
+                "trade_id": 43_081_010_220_u64, "type": kind, "market_id": 24,
+                "market_symbol": "HYPE", "size": "0.06", "price": "68.8520",
+                "usd_amount": "4.131120", "ask_account_id": 281_474_976_615_960_u64,
+                "bid_account_id": 762_472, "is_maker_ask": false,
+                "timestamp": 1_798_351_299_255_u64, "taker_fee": 10_000,
+                "taker_position_size_before": "0.06"
+            }] }))
+            .unwrap()
+        };
+        for (kind, taken) in [
+            ("liquidation", true),
+            ("deleverage", true),
+            ("trade", false),
+        ] {
+            let liquidated = |account| reply(kind).fills(account)[0].liquidated;
+            assert_eq!(liquidated(281_474_976_615_960), taken, "{kind}");
+            assert!(!liquidated(762_472), "{kind}");
+        }
     }
 
     #[test]

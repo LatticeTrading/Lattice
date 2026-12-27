@@ -47,8 +47,8 @@ use super::{
 use crate::data::{
     net::{ApiError, Pace, Queries, QuerySpec, Subject, TaskHandle, Urgency, WeakQueries},
     portfolio::{
-        AccountSource, AddressError, Balances, Fills, MarginAccount, Performance, Prices,
-        evm_address, short_address,
+        ALERT_REFRESH, AccountSource, AddressError, Balances, Fills, MarginAccount, Performance,
+        Prices, evm_address, short_address,
     },
 };
 
@@ -362,6 +362,20 @@ impl AccountSource for Lighter {
             "Perpetuals account",
             |_, accounts, _| async move { Ok(accounts.margin()) },
         ))
+    }
+
+    /// Six seconds an account: ten of the thirty requests a minute polls may
+    /// make.
+    fn alert_every(&self, accounts: usize) -> Duration {
+        const EACH: Duration = Duration::from_secs(6);
+        ALERT_REFRESH.max(EACH * u32::try_from(accounts).unwrap_or(u32::MAX))
+    }
+
+    /// The latest hundred of each account of the address, which is all that
+    /// may be asked for.
+    fn fills_since_query(&self, address: &str, _since_ms: u64) -> Option<QuerySpec<Fills>> {
+        self.fills_query(address)
+            .map(|query| query.fresh_for(Duration::ZERO).urgency(Urgency::Poll))
     }
 
     fn balances_query(&self, address: &str) -> Option<QuerySpec<Balances>> {

@@ -61,8 +61,18 @@
 //!   being closed and the size typed for it live in the session, so another
 //!   tab or page leaves them as they were.
 //!
-//! Settings ([`PositionsSettings`]: the accounts, and the price the
-//! positions are valued at) are saved in its tab record; the session keeps a copy the host brings up to date. The pane's
+//! - While the settings say so ([`Notify`](settings::Notify)) it tells what
+//!   the accounts did to their positions between two reports, through the
+//!   app's notifications ([`changes`]): each wallet but the connected one,
+//!   one notification a report, shown or not. Their margin reports are then
+//!   asked for about every minute, as their exchange affords
+//!   ([`Portfolio::alert_every`](crate::data::Portfolio::alert_every)), and
+//!   polled, not streamed: Hyperliquid streams ten accounts at most to one
+//!   address. After a close the trades since the report before are read, for
+//!   whether it was a liquidation.
+//!
+//! Settings ([`PositionsSettings`]: the accounts, the price the positions
+//! are valued at, and what is told of them) are saved in its tab record; the session keeps a copy the host brings up to date. The pane's
 //! gear opens them, and so does the accounts' strip; with no account the
 //! widget asks for one itself ([`view`]).
 //!
@@ -71,6 +81,7 @@
 //! ([`crate::data::trading`]), and what every account widget shares is in
 //! [`crate::widgets::common::accounts`].
 
+mod changes;
 mod panel;
 pub(in crate::widgets) mod session;
 mod settings;
@@ -85,6 +96,7 @@ use nsh_core::prelude::*;
 use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
+    notify::Notifications,
     widgets::{Category, TabContext, host::Widget},
 };
 
@@ -111,6 +123,7 @@ impl Widget for Positions {
             services.portfolio.clone(),
             services.prices.clone(),
             services.trading.clone(),
+            Notifications::try_get(),
             settings,
         )
     }

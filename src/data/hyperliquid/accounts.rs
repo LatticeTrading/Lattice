@@ -35,8 +35,8 @@ use super::{
 use crate::data::{
     net::{Queries, QuerySpec, Subject, Urgency},
     portfolio::{
-        AccountSource, AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices,
-        Staking, Vaults, evm_address, short_address,
+        ALERT_REFRESH, AccountSource, AddressError, Balances, Fees, Fills, MarginAccount,
+        Performance, Prices, Staking, Vaults, evm_address, short_address,
     },
     trading::OpenOrders,
 };
@@ -48,7 +48,7 @@ pub(super) const VENUE: &str = "hyperliquid";
 /// How often every report is asked for again while it is watched: the
 /// account's perpetuals, balances, history, staking, vaults and fees, and
 /// the tokens' prices.
-pub(super) const REFRESH: Duration = Duration::from_secs(5 * 60);
+const REFRESH: Duration = Duration::from_secs(5 * 60);
 
 /// `input` as a Hyperliquid address: `0x` and forty hexadecimal digits, in
 /// lower case.
@@ -99,6 +99,19 @@ impl AccountSource for Hyperliquid {
             subject(address, "Perpetuals account"),
             |state: ClearinghouseState| state.into(),
         ))
+    }
+
+    /// A position of an account costs 2: fifty accounts are asked about every
+    /// minute for 100 of the 600 polls may spend, and more no more often than
+    /// that comes to.
+    fn alert_every(&self, accounts: usize) -> Duration {
+        const EACH: Duration = Duration::from_millis(1_200);
+        ALERT_REFRESH.max(EACH * u32::try_from(accounts).unwrap_or(u32::MAX))
+    }
+
+    fn fills_since_query(&self, address: &str, since_ms: u64) -> Option<QuerySpec<Fills>> {
+        let query = self.fills_since(address, since_ms);
+        Some(query.subject(subject(address, "Trades since")))
     }
 
     fn builder_margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>> {

@@ -69,6 +69,7 @@ fn fill(id: &str, time_ms: f64, closed: Option<f64>, fee: Option<(f64, &str)>) -
         fee_asset: fee.map(|(_, asset)| asset.to_owned()),
         closed_pnl: closed,
         taker: None,
+        liquidated: false,
     }
 }
 

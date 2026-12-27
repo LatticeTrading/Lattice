@@ -548,6 +548,11 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
             let user = body["user"].as_str().unwrap_or_default();
             Value::Array(open_orders(&book, user, body["dex"] == "ALL_DEXS"))
         }
+        "userFillsByTime" => {
+            let from = body["startTime"].as_u64().unwrap();
+            let since = |fill: &&Value| fill["time"].as_u64().unwrap() >= from;
+            book.fills.iter().filter(since).cloned().collect()
+        }
         "extraAgents" if book.unlisted => {
             response.error = Some("the connection was lost".to_owned());
             reply.send(response);

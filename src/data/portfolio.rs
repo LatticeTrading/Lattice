@@ -44,7 +44,7 @@ mod history;
 mod model;
 mod source;
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 pub use account::{Account, AddressError, evm_address, short_address};
 pub(in crate::data) use history::{joined, since};
@@ -53,7 +53,7 @@ pub use model::{
     Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide, VaultShare, Vaults,
     Window,
 };
-pub use source::AccountSource;
+pub use source::{ALERT_REFRESH, AccountSource};
 
 use super::{
     net::{QuerySpec, Watch},
@@ -104,6 +104,33 @@ impl Portfolio {
     /// positions. Every watcher of one account shares one request.
     pub fn watch_margin(&self, account: &Account) -> Result<Watch<MarginAccount>, Unavailable> {
         self.watch(account, |source, address| source.margin_query(address))
+    }
+
+    /// How often the margin of each of `accounts` accounts of `venue` is
+    /// asked for while somebody is alerted about them.
+    pub fn alert_every(&self, venue: &str, accounts: usize) -> Duration {
+        self.source(venue)
+            .map_or(ALERT_REFRESH, |source| source.alert_every(accounts))
+    }
+
+    /// [`Self::watch_margin`], asked for again every `interval` or sooner.
+    pub fn watch_margin_every(
+        &self,
+        account: &Account,
+        interval: Duration,
+    ) -> Result<Watch<MarginAccount>, Unavailable> {
+        self.watch(account, |source, address| {
+            Some(source.margin_query(address)?.refresh_every(interval))
+        })
+    }
+
+    /// `account`'s trades from `since_ms` (Unix milliseconds) on, asked for
+    /// now ([`AccountSource::fills_since_query`]); `None` where its venue
+    /// does not say them, or could not.
+    pub async fn fills_since(&self, account: &Account, since_ms: u64) -> Option<Rc<Fills>> {
+        let source = self.source(&account.venue)?;
+        let spec = source.fills_since_query(&account.address, since_ms)?;
+        source.queries().get(spec).await.ok()
     }
 
     /// Watches `account`'s open positions on the exchanges others run on its

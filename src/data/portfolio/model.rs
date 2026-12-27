@@ -405,6 +405,9 @@ pub struct Fill {
     pub closed_pnl: Option<f64>,
     /// Whether it took liquidity (rather than adding it).
     pub taker: Option<bool>,
+    /// Whether the venue made it to liquidate the account. Whoever traded
+    /// against one was not liquidated by it.
+    pub liquidated: bool,
 }
 
 impl Fill {

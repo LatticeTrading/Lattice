@@ -9,19 +9,21 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
+    changes::{Change, Did, Tracker, notice},
     session::{self, Close, Desk, OrdersOf, Part, Totals, closing_order, exits_on},
-    settings::PositionsSettings,
+    settings::{Notify, PositionsSettings},
 };
 use crate::{
     data::{
         Portfolio,
-        portfolio::{Account, Direction, Leverage, MarginMode, Position},
+        portfolio::{Account, Direction, Fill, Leverage, MarginMode, Position, TradeSide},
         prices::PriceKind,
         trading::{
             Exits, Instrument, Instruments, MARKET_SLIPPAGE, OpenOrder, OpenOrders, OrderKind,
             OrderRequest, Side,
         },
     },
+    notify::{Level, Notifications},
     widgets::{
         WidgetKind,
         common::{
@@ -96,6 +98,267 @@ fn settings_save_the_account_alone_and_read_leniently() {
         let read = PositionsSettings::from(json!({ "price": damaged }));
         assert_eq!(read, defaults, "{damaged}");
     }
+}
+
+#[test]
+fn what_is_told_saves_what_differs_and_reads_leniently() {
+    let defaults = PositionsSettings::default();
+    assert_eq!(
+        (defaults.notify(), defaults.least()),
+        (Notify::Off, 100_000)
+    );
+    let told = defaults
+        .clone()
+        .with_notify(Notify::OpenAndClose)
+        .with_least(250_000);
+    let saved = json!({ "notify": "openClose", "notifyMin": 250_000 });
+    assert_eq!(serde_json::to_value(&told).unwrap(), saved);
+    assert_eq!(PositionsSettings::from(saved), told);
+    let every = PositionsSettings::from(json!({ "notify": "every", "notifyMin": 0 }));
+    assert_eq!((every.notify(), every.least()), (Notify::EveryChange, 0));
+    assert_eq!(told.with_notify(Notify::Off).with_least(100_000), defaults);
+    for damaged in [
+        json!({ "notify": true, "notifyMin": "1" }),
+        json!({ "notify": "all", "notifyMin": -5 }),
+        json!({ "notify": null, "notifyMin": null }),
+    ] {
+        assert_eq!(
+            PositionsSettings::from(damaged.clone()),
+            defaults,
+            "{damaged}"
+        );
+    }
+}
+
+/// `size` of `instrument` at 1,000 each, below zero short.
+fn held(instrument: &str, size: f64) -> Position {
+    Position {
+        direction: if size < 0.0 {
+            Direction::Short
+        } else {
+            Direction::Long
+        },
+        size: size.abs(),
+        mark_price: Some(1_000.0),
+        ..position(instrument, None)
+    }
+}
+
+/// What a wallet that stood at `reports`' first did by each after it, with
+/// changes worth `least` or more told.
+fn told(notify: Notify, least: f64, reports: &[&[Position]]) -> Vec<Vec<Change>> {
+    let mut tracker = Tracker::default();
+    let mut told = reports
+        .iter()
+        .map(|report| tracker.read(report, notify, least));
+    assert_eq!(
+        told.next(),
+        Some(Vec::new()),
+        "the first is where it stands"
+    );
+    told.collect()
+}
+
+/// What `changes` are, in the order told.
+fn brief(changes: &[Change]) -> Vec<(Did, &str, Direction, f64)> {
+    changes
+        .iter()
+        .map(|change| {
+            (
+                change.did,
+                change.instrument.as_str(),
+                change.direction,
+                change.size,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_position_opened_added_to_reduced_closed_and_flipped_is_told_from_the_second_report() {
+    use Direction::{Long, Short};
+    let every = |reports: &[&[Position]]| told(Notify::EveryChange, 1_000.0, reports);
+    let eth = |size| [held("ETH", size)];
+    let steps = every(&[
+        &[],
+        &eth(100.0),
+        &eth(150.0),
+        &eth(150.0),
+        &eth(90.0),
+        &eth(-30.0),
+        &[],
+    ]);
+    let read: Vec<_> = steps.iter().map(|step| brief(step)).collect();
+    assert_eq!(
+        read,
+        [
+            vec![(Did::Opened, "ETH", Long, 100.0)],
+            vec![(Did::Added, "ETH", Long, 50.0)],
+            vec![],
+            vec![(Did::Reduced, "ETH", Long, 60.0)],
+            vec![(Did::Flipped, "ETH", Short, 30.0)],
+            vec![(Did::Closed, "ETH", Short, 30.0)],
+        ]
+    );
+    assert_eq!(steps[1][0].worth, Some(50_000.0));
+
+    // Without the additions and reductions, and what closes is all of it.
+    let steps = told(
+        Notify::OpenAndClose,
+        1_000.0,
+        &[&eth(100.0), &eth(150.0), &eth(20.0), &[], &eth(5.0)],
+    );
+    let read: Vec<_> = steps.iter().map(|step| brief(step)).collect();
+    assert_eq!(
+        read,
+        [
+            vec![],
+            vec![],
+            vec![(Did::Closed, "ETH", Long, 20.0)],
+            vec![(Did::Opened, "ETH", Long, 5.0)],
+        ]
+    );
+
+    // Several at once: the largest first. Two of an address's accounts that
+    // hold one market the same way are one position.
+    let steps = every(&[
+        &[held("BTC", 50.0), held("BTC", 50.0)],
+        &[held("BTC", 60.0), held("ETH", 300.0), held("SOL", 2.0)],
+    ]);
+    assert_eq!(
+        brief(&steps[0]),
+        [
+            (Did::Opened, "ETH", Long, 300.0),
+            (Did::Reduced, "BTC", Long, 40.0),
+            (Did::Opened, "SOL", Long, 2.0),
+        ]
+    );
+    // A long and a short of one market, on two accounts: no turning round.
+    let steps = every(&[
+        &[held("BTC", 50.0), held("BTC", -20.0)],
+        &[held("BTC", -20.0)],
+    ]);
+    assert_eq!(brief(&steps[0]), [(Did::Closed, "BTC", Long, 50.0)]);
+}
+
+#[test]
+fn small_changes_are_left_out_until_they_add_up() {
+    use Direction::Long;
+    let eth = |size| [held("ETH", size)];
+    let briefs = |least, reports: &[&[Position]]| -> Vec<Vec<(Did, f64)>> {
+        told(Notify::EveryChange, least, reports)
+            .iter()
+            .map(|step| brief(step).iter().map(|told| (told.0, told.3)).collect())
+            .collect()
+    };
+    // Under a tenth, twice; the second time they are more.
+    assert_eq!(
+        briefs(0.0, &[&eth(100.0), &eth(106.0), &eth(112.0), &eth(112.0)]),
+        [vec![], vec![(Did::Added, 12.0)], vec![]]
+    );
+    // Large enough a share, worth too little until it has added up.
+    assert_eq!(
+        briefs(50_000.0, &[&eth(100.0), &eth(130.0), &eth(160.0)]),
+        [vec![], vec![(Did::Added, 60.0)]]
+    );
+    // One built up slowly is told as opened once it is worth it, and one
+    // that never was is not told closed.
+    let steps = told(
+        Notify::OpenAndClose,
+        100_000.0,
+        &[&[], &eth(40.0), &eth(80.0), &eth(120.0), &eth(200.0)],
+    );
+    let read: Vec<_> = steps.iter().map(|step| brief(step)).collect();
+    assert_eq!(
+        read,
+        [
+            vec![],
+            vec![],
+            vec![(Did::Opened, "ETH", Long, 120.0)],
+            vec![]
+        ]
+    );
+    assert_eq!(briefs(100_000.0, &[&[], &eth(40.0), &[]]), [vec![], vec![]]);
+    // What an exchange gives no price for is told, not taken for nothing.
+    let unpriced = [position("NEW", None)];
+    let steps = told(Notify::OpenAndClose, 100_000.0, &[&[], &unpriced]);
+    assert_eq!((steps[0].len(), steps[0][0].worth), (1, None));
+}
+
+#[test]
+fn a_notification_says_who_did_what_and_whether_it_was_liquidated() {
+    let fill = |instrument: &str, time_ms: f64, liquidated: bool| Fill {
+        id: "1".to_owned(),
+        time_ms,
+        instrument: instrument.to_owned(),
+        side: TradeSide::Sell,
+        action: None,
+        price: 1_000.0,
+        size: 1.0,
+        fee: None,
+        fee_asset: None,
+        closed_pnl: None,
+        taker: None,
+        liquidated,
+    };
+    let who = "Hyperliquid 0x0123…4567";
+    let step = |before: &[Position], after: &[Position]| {
+        told(Notify::EveryChange, 0.0, &[before, after]).remove(0)
+    };
+    let opened = step(&[], &[held("ETH", 1_200.0)]);
+    let said = notice(who, &opened, &[], 0.0).unwrap();
+    assert_eq!(said.title, "Opened long 1,200 ETH");
+    assert_eq!(
+        said.body.as_deref(),
+        Some("Hyperliquid 0x0123…4567 opened long 1,200 ETH, worth $1.200M.")
+    );
+    assert_eq!(said.level, Level::Info);
+
+    // Closed: by itself, unless one of its trades since was a liquidation.
+    let closed = step(&[held("ETH", 420.0)], &[]);
+    let of = |fills: &[Fill]| notice(who, &closed, fills, 500.0).unwrap();
+    for fills in [
+        vec![],
+        vec![fill("ETH", 600.0, false)],
+        vec![fill("ETH", 400.0, true)],
+        vec![fill("ETHFI", 600.0, true), fill("BTC", 600.0, true)],
+    ] {
+        assert_eq!(of(&fills).title, "Closed its long of 420 ETH");
+    }
+    let liquidated = of(&[fill("ETH", 600.0, true)]);
+    assert_eq!(liquidated.title, "Liquidated: long 420 ETH");
+    assert_eq!(
+        liquidated.body.as_deref(),
+        Some("Hyperliquid 0x0123…4567 was liquidated: long 420 ETH, worth $420.0K.")
+    );
+    assert_eq!(liquidated.level, Level::Warning);
+    // TxFlow names a position by its pair and a trade by its coin.
+    let pair = step(&[held("ETH-USDC", 1.0)], &[]);
+    let said = notice(who, &pair, &[fill("ETH", 600.0, true)], 500.0).unwrap();
+    assert_eq!(said.title, "Liquidated: long 1 ETH-USDC");
+
+    // The largest, then the rest in short.
+    let several = step(
+        &[held("BTC", 10.0), held("SOL", 8.0)],
+        &[
+            held("BTC", 30.0),
+            held("SOL", 4.0),
+            held("A", 3.0),
+            held("B", -2.0),
+            held("C", 1.0),
+        ],
+    );
+    let said = notice(who, &several, &[], 0.0).unwrap();
+    assert_eq!(said.title, "Added 20 BTC to its long");
+    assert_eq!(
+        said.body.as_deref(),
+        Some(
+            "Hyperliquid 0x0123…4567 added 20 BTC to its long, worth $20.00K. Also reduced its \
+             long by 4 SOL ($4.000K); opened long 3 A ($3.000K); opened short 2 B ($2.000K); \
+             1 more."
+        )
+    );
+    assert_eq!(notice(who, &[], &[], 0.0), None);
 }
 
 fn position(instrument: &str, value: Option<f64>) -> Position {
@@ -1611,4 +1874,102 @@ fn a_followed_wallets_exits_and_builder_markets_show_and_nothing_closes_them() {
     }
     assert!(app.shows("xyz:SILVER") && app.shows(&format!("{NONE} / 28.500")));
     assert!(acted(&network).is_empty());
+}
+
+/// A workspace of one Positions widget that tells every change worth $500,
+/// watching the account the stand-in wallet has, under the app's
+/// notification center as the shell provides it, and what that was told.
+#[component]
+fn Telling() -> impl IntoElement {
+    let center = Notifications::provide();
+    let mut saved = account(ACCOUNT);
+    saved["notify"] = json!("every");
+    saved["notifyMin"] = json!(500);
+    let told = text(move || {
+        let history = center.history();
+        let last = history.first().and_then(|posted| {
+            let notice = &posted.notice;
+            Some(format!("{} | {}", notice.title, notice.body.as_ref()?))
+        });
+        format!("told {}: {}", history.len(), last.unwrap_or_default())
+    });
+    view().size_full().flex_col().child(told).child(
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(trade_bench::workspace(WidgetKind::Positions, Some(saved))),
+    )
+}
+
+#[test]
+fn a_followed_wallet_is_told_of_once_while_the_page_is_hidden_and_the_users_own_never() {
+    let exchange = Exchange::new();
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    let Bench {
+        mut app,
+        network,
+        exchange,
+        ..
+    } = start_on(
+        nsh_testing::windowed_root::<Telling>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::manual(std::time::SystemTime::now()),
+    );
+    app.wait_for("$610.00").unwrap();
+    app.wait_for("text:told 0: ").unwrap();
+    app.set_environment("the page is hidden", |env| {
+        env.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    app.run_for(Duration::from_secs(5)).unwrap();
+
+    // It adds to its long: read within a minute, told once, and not again
+    // by the reports after it.
+    exchange.hold("BTC", "0.03", "60000.0", "1830.0", "30.0");
+    app.run_for(Duration::from_secs(60)).unwrap();
+    app.wait_for(
+        "text:told 1: Added 0.02 BTC to its long | Hyperliquid 0x1479…9325 added 0.02 BTC to \
+         its long, worth $1.220K.",
+    )
+    .unwrap();
+    app.run_for(Duration::from_secs(4 * 60)).unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.starts_with("told 1: "))
+    );
+    let reports = count(&asked(&network), "clearinghouseState", ACCOUNT);
+    assert!((5..=7).contains(&reports), "{reports} in five minutes");
+
+    // It is liquidated: what closed it is read, once.
+    {
+        let mut book = exchange.book.lock().unwrap();
+        book.position = None;
+        let mut fill = trade_bench::fill_of("BTC", "A", "55000.0", &json!("0.03"), 9);
+        fill["time"] = json!(4_102_444_800_000_u64);
+        fill["liquidation"] = json!({ "liquidatedUser": ACCOUNT, "method": "market" });
+        book.fills.push(fill);
+    }
+    app.run_for(Duration::from_secs(61)).unwrap();
+    app.wait_for(
+        "text:told 2: Liquidated: long 0.03 BTC | Hyperliquid 0x1479…9325 was liquidated: long \
+         0.03 BTC, worth $1.830K.",
+    )
+    .unwrap();
+    assert_eq!(count(&asked(&network), "userFillsByTime", ACCOUNT), 1);
+
+    // The user's own from here on: the shell tells its trades.
+    app.press("the wallet connects").unwrap();
+    app.run_for(Duration::from_secs(5)).unwrap();
+    exchange.hold("BTC", "0.05", "60000.0", "3050.0", "10.0");
+    app.run_for(Duration::from_secs(5 * 60)).unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.starts_with("told 2: "))
+    );
 }

@@ -1,5 +1,7 @@
 //! What an exchange's integration implements to report its accounts.
 
+use std::time::Duration;
+
 use super::{
     AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices, Staking, Vaults,
 };
@@ -7,6 +9,10 @@ use crate::data::{
     net::{Queries, QuerySpec},
     trading::OpenOrders,
 };
+
+/// How often the margin of an account somebody is alerted about is asked
+/// for, unless its venue cannot afford that ([`AccountSource::alert_every`]).
+pub const ALERT_REFRESH: Duration = Duration::from_secs(60);
 
 /// One venue's accounts: how its addresses read, and the shared request
 /// behind each report.
@@ -40,6 +46,12 @@ pub trait AccountSource {
 
     /// `address`'s margin trading: its standing and its open positions.
     fn margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>>;
+
+    /// How often [`Self::margin_query`]'s report is asked for of each of
+    /// `accounts` accounts that somebody is alerted about.
+    fn alert_every(&self, _accounts: usize) -> Duration {
+        ALERT_REFRESH
+    }
 
     /// `address`'s open positions on the exchanges others run on the venue
     /// (Hyperliquid's builders). A report of its own beside
@@ -89,6 +101,13 @@ pub trait AccountSource {
 
     /// What `address` pays to trade.
     fn fees_query(&self, _address: &str) -> Option<QuerySpec<Fees>> {
+        None
+    }
+
+    /// `address`'s trades from `since_ms` (Unix milliseconds) on, older ones
+    /// among them where the venue can only be asked for the latest: for what
+    /// just happened, once.
+    fn fills_since_query(&self, _address: &str, _since_ms: u64) -> Option<QuerySpec<Fills>> {
         None
     }
 
