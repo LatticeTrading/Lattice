@@ -26,8 +26,8 @@ pub const REFRESH: Duration = Duration::from_secs(5 * 60);
 /// One exchange's figures.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Compared {
-    /// What its perpetuals traded in 24 hours, and their open interest, in
-    /// US dollars, each contract counted once.
+    /// What its perpetuals traded in 24 hours, as it publishes it, and their
+    /// open interest, each contract counted once, both in US dollars.
     pub volume_24h: Option<f64>,
     pub open_interest: Option<f64>,
     /// How many of its markets give no open interest.

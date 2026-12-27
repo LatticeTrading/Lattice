@@ -10,7 +10,8 @@
 //! that searches them; a title orders the rows by its column, and again the
 //! other way round, and dragged it moves its column. Under the table, a
 //! strip: what everything recorded adds up to, and of how many exchanges,
-//! since it is never the whole market. Each contract is counted once.
+//! since it is never the whole market. Open interest counts each contract
+//! once; the volumes are those the exchanges publish.
 //!
 //! Data (the widget's session, [`TotalsSession`] in [`session`]):
 //!

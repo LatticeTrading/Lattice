@@ -58,13 +58,13 @@ pub(super) fn summary(totals: &Totals, prefs: ClockPrefs) -> String {
     let mut said = Vec::new();
     if let Some(exchanges) = whole.exchanges {
         let exchanges = format::grouped(exchanges, 0);
-        said.push(format!("{exchanges} exchanges, one side counted"));
+        said.push(format!("{exchanges} exchanges"));
     }
     if let Some(usd) = whole.open_interest {
         let moved = whole.open_interest_24h.map_or_else(String::new, |by| {
             format!(" ({} in 24h)", format::signed_percent(by / 100.0))
         });
-        said.push(format!("OI {}{moved}", format::compact_usd(usd)));
+        said.push(format!("one-sided OI {}{moved}", format::compact_usd(usd)));
     }
     if let Some(usd) = whole.volume_24h {
         said.push(format!("24h volume {}", format::compact_usd(usd)));

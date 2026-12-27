@@ -208,7 +208,7 @@ fn the_strips_say_the_totals_and_name_the_silent_exchanges() {
     let utc = ClockPrefs::default();
     assert_eq!(
         view::summary(&read(&exchanges()), utc),
-        "13 exchanges, one side counted · OI $31.20B (+1.90% in 24h) · 24h volume $88.40B · \
+        "13 exchanges · one-sided OI $31.20B (+1.90% in 24h) · 24h volume $88.40B · \
          as of Dec 27 03:07"
     );
     assert_eq!(view::summary(&Totals::default(), utc), "");

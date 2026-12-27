@@ -195,7 +195,9 @@ impl table::Column for Column {
             Self::OpenInterest24h => {
                 "How its open interest moved in 24 hours, in dollars, so with the price."
             }
-            Self::Volume => "What was traded in 24 hours, in US dollars.",
+            Self::Volume => {
+                "What was traded in 24 hours, in US dollars, as the exchange publishes it."
+            }
             Self::VolumeShare => "Its share of the volume of everything recorded.",
             Self::Funding => "Its perpetuals' funding a year, weighted by open interest.",
             Self::Markets => "How many markets it adds up.",
