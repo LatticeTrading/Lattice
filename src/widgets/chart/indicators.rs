@@ -122,6 +122,7 @@ pub(crate) use self::{
     menu::{BADGE_WIDTH, badge},
     pick::{Pick, Picker},
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
+    vwap::{DAY, Period},
 };
 use super::ChartSettings;
 use crate::{
@@ -701,22 +702,6 @@ impl Indicator {
         }
     }
 
-    /// What its row says of its values at one bar: `lines`' and `column`,
-    /// each after its name where it has one, a dash for none.
-    fn values(&self, output: &Output, bar: usize, column: Option<f64>) -> String {
-        const NO_VALUE: &str = "--";
-        let text = self.text();
-        let lines = output.lines.iter();
-        let lines = lines.map(|line| (line.name(), line.at(bar)));
-        let columns = output.columns.iter();
-        let columns = columns.map(|columns| (columns.name(), column));
-        let said = lines.chain(columns).map(|(name, value)| {
-            let value = value.map_or_else(|| NO_VALUE.to_owned(), text);
-            name.map_or_else(|| value.clone(), |name| format!("{name} {value}"))
-        });
-        said.collect::<Vec<_>>().join("  ")
-    }
-
     /// What the legend calls it: its kind and its inputs (`EMA 20`,
     /// `BB 20 2`).
     pub fn title(&self) -> String {
@@ -1011,13 +996,43 @@ fn grounds<'a>(
     })
 }
 
-/// What an indicator's row says of its values.
+/// What an indicator's row says of its values: a text for each run of them
+/// in one color, and that color.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Said {
-    pub text: String,
-    /// Whether the bar the values are of rose (a trend's side of the
-    /// bars, a column's color); none for values in the indicator's color.
-    pub rising: Option<bool>,
+pub(crate) struct Said(pub Vec<(String, Hue)>);
+
+/// The color of a value in an indicator's row: its line's or its column's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hue {
+    Of(LinkColor),
+    /// The rising bars' color, or the falling ones'.
+    Rises(bool),
+}
+
+/// What is between two values of a row.
+const BETWEEN: &str = "  ";
+
+impl Said {
+    /// It with `value` after the others, as `text` writes it, a dash for
+    /// none, behind its `name` where it has one.
+    fn and(
+        mut self,
+        name: Option<&str>,
+        value: Option<f64>,
+        text: fn(f64) -> String,
+        hue: Hue,
+    ) -> Self {
+        let value = value.map_or_else(|| "--".to_owned(), text);
+        let value = name.map_or_else(|| value.clone(), |name| format!("{name} {value}"));
+        match self.0.last_mut() {
+            Some((said, last)) if *last == hue => {
+                said.push_str(BETWEEN);
+                said.push_str(&value);
+            }
+            _ => self.0.push((value, hue)),
+        }
+        self
+    }
 }
 
 /// What the row of `indicator` (the settings' number `at`) says on
@@ -1041,20 +1056,29 @@ pub(crate) fn said(
     // Bars that are not the market now have a value under the pointer alone.
     let newest = scene.last.and(computed.bars().checked_sub(1));
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
-    let column = (output.columns.as_ref())
-        .and_then(|columns| columns.of(bars_in(scene, bar / scene.bucket)));
-    // A trend's side of the bars, or how a bar of what traded went.
-    let rising = match (output.lines.first(), &output.columns) {
-        (Some(line), _) => line.rising_at(bar),
-        (None, Some(columns)) => scene
-            .bucket_holding(bar)
-            .map(|bucket| columns.rises(column.unwrap_or(0.0), bucket)),
-        (None, None) => None,
+    let text = indicator.text();
+    let own = |steps| Hue::Of(after(indicator.color(), steps));
+    let said = output.lines.iter().fold(Said::default(), |said, line| {
+        // A trend's side of the bars, or its own color.
+        let side = line.rising_at(bar).map(Hue::Rises);
+        let hue = side.unwrap_or_else(|| own(line.color_after()));
+        said.and(line.name(), line.at(bar), text, hue)
+    });
+    let Some(columns) = &output.columns else {
+        return Some(said);
     };
-    Some(Said {
-        text: indicator.values(output, bar, column),
-        rising,
-    })
+    let value = columns.of(bars_in(scene, bar / scene.bucket));
+    let bucket = scene.bucket_holding(bar);
+    let rises = bucket.and_then(|bucket| columns.rises(value, bucket));
+    let hue = rises.map_or_else(|| own(0), Hue::Rises);
+    Some(said.and(columns.name(), value, text, hue))
+}
+
+/// The color `steps` after `color` in the order new indicators take them
+/// ([`COLORS`]), round to the first after the last.
+fn after(color: LinkColor, steps: usize) -> LinkColor {
+    let at = COLORS.iter().position(|known| *known == color);
+    COLORS[(at.unwrap_or(0) + steps) % COLORS.len()]
 }
 
 /// `value` with `places` decimals, and no sign on what rounds to nothing.

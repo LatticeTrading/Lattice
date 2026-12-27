@@ -20,6 +20,7 @@ use super::{
     ChartSettings,
     fast::FastBars,
     indicators::{self, Computed, Outside, Over},
+    key_levels::KeyLevels,
     settings::Interval,
     style::{Redrawn, Style},
 };
@@ -314,6 +315,8 @@ pub(crate) struct ChartSession {
     /// with the scene, when a bar or an indicator changed since.
     pub(super) indicators: Signal<Shared<Computed>>,
     pub(super) status: Signal<Status>,
+    /// The market's last periods' levels, while the settings mark them.
+    pub(super) key_levels: Rc<KeyLevels>,
     /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
@@ -351,6 +354,7 @@ impl ChartSession {
             })
         };
 
+        let key_levels = KeyLevels::new(ferris.clone(), settings, plot.marker());
         // The feed follows the market and interval the settings chart, and
         // whether its newest candle is made from trades: fast mode is a
         // candle chart's, a tick chart being its market's trades already.
@@ -413,9 +417,11 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
+            let key_levels = key_levels.clone();
             scope.while_visible(move || {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
+                let key_levels = key_levels.clone();
                 let drawn = plot.clone();
                 plot.drive(move || {
                     let plot = &drawn;
@@ -482,6 +488,7 @@ impl ChartSession {
                         feed.want_older((slots.ceil().max(0.0) as usize).max(wants));
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
+                    let newest = source.with_bars(|bars| bars.last().map(|bar| bar.time));
                     batch(|| {
                         plot.show(held, next);
                         if let Some(computed) = computed {
@@ -489,6 +496,7 @@ impl ChartSession {
                         }
                         status.try_set(said);
                         loading_older.try_set(older);
+                        key_levels.follow(newest);
                     });
                 });
             });
@@ -498,6 +506,7 @@ impl ChartSession {
             plot,
             indicators,
             status,
+            key_levels,
             loading_older,
             source,
         }

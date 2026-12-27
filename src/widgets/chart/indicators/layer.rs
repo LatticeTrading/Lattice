@@ -36,7 +36,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{COLORS, Columns, Computed, Fill, Line, Placement, bars_in, grounds};
+use super::{Columns, Computed, Fill, Line, Placement, after, bars_in, grounds};
 use crate::{
     link::LinkColor,
     theme,
@@ -109,13 +109,6 @@ impl Ink {
         let colors = if quiet { &self.quiet } else { &self.plain };
         colors[link.index()]
     }
-}
-
-/// The color `steps` after `color` in the order new indicators take them
-/// ([`COLORS`]), round to the first after the last.
-fn after(color: LinkColor, steps: usize) -> LinkColor {
-    let at = COLORS.iter().position(|known| *known == color);
-    COLORS[(at.unwrap_or(0) + steps) % COLORS.len()]
 }
 
 /// The buckets a line may be drawn at on `piece` of `scene`'s bars, where
@@ -401,7 +394,7 @@ fn pillars(
         // No shorter than a point, so what traded little still shows.
         let tall = (nothing - y).abs().clamp(1.0, f64::from(ground.height));
         let top = if value > 0.0 { nothing - tall } else { nothing };
-        pen.fill(if columns.rises(value, bucket) {
+        pen.fill(if columns.rises(Some(value), bucket) == Some(true) {
             ink.rose
         } else {
             ink.fell

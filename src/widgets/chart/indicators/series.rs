@@ -132,13 +132,13 @@ impl Columns {
         }
     }
 
-    /// Whether the column `value` of `bucket` is in the rising bars' color
-    /// or the falling ones'.
-    pub fn rises(&self, value: f64, bucket: &Candle) -> bool {
+    /// Whether the column of `bucket`, which has `value`, is in the rising
+    /// bars' color or the falling ones'; none for no value with no side.
+    pub fn rises(&self, value: Option<f64>, bucket: &Candle) -> Option<bool> {
         if self.by_bar {
-            bucket.close >= bucket.open
+            Some(bucket.close >= bucket.open)
         } else {
-            value >= 0.0
+            value.map(|value| value >= 0.0)
         }
     }
 

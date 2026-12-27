@@ -3,7 +3,8 @@
 //! shared one with panes ([`paned_view`]: the tiles, the price and time axes, the
 //! newest price's tag, the status, the crosshair and the pointer's
 //! handling), with what is the chart's own over it: its indicators' lines
-//! ([`indicators::layer`]), its drawings ([`drawings::layer`]), whose
+//! ([`indicators::layer`]), the key levels and the sessions' opens
+//! ([`marks::layer`]), its drawings ([`drawings::layer`]), whose
 //! editor hears the plot's pointer first ([`Editor`]) but for the click
 //! that picks an anchored indicator's bar ([`indicators::Picker`]), the
 //! header (the
@@ -30,7 +31,7 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings, badges,
     drawings::{self, Editor},
-    fast, indicators,
+    fast, indicators, key_levels, marks,
     session::{ChartSession, Status},
     settings::Interval,
     style, timeframe,
@@ -78,9 +79,10 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .absolute()
         .size_full()
         .child(indicators::layer(session))
+        .child(marks::layer(key_levels::placed(session, saved)))
         .child(drawings::layer(&editor))
         .child(plot::header(move || title.get()).test_id("chart-header"))
-        .child(loading_older(session.loading_older, legend));
+        .child(loading_older(session, legend));
     // Where the badges beside the header start: the timeframe's, as wide
     // as the interval it says, then the indicators', then fast mode's,
     // then the style's, as wide as the style it says. A tick chart hides
@@ -182,15 +184,22 @@ fn not_live(status: Signal<Status>) -> View {
 }
 
 /// "Loading older candles..." under the header and the indicators' rows
-/// (`legend` points of them), while a page of history is on its way.
-fn loading_older(loading: Signal<bool>, legend: Memo<f32>) -> Text {
+/// (`legend` points of them), while a page of history is on its way; else
+/// why the key levels the settings ask for are not there.
+fn loading_older(session: &ChartSession, legend: Memo<f32>) -> Text {
+    let (loading, missing) = (session.loading_older, session.key_levels.missing);
+    let said = computed(move || match (loading.get(), missing.get()) {
+        (true, _) => "Loading older candles...",
+        (false, true) => "No daily candles for key levels",
+        (false, false) => "",
+    });
     let (left, top) = plot::UNDER_HEADER;
-    text("Loading older candles...")
+    text(move || said.get().to_owned())
         .absolute()
         .left(px(left))
         .top(move || px(top + legend.get()))
         .number_of_lines(1)
         .text_size(px(10.0))
         .text_color(theme::TEXT_FAINT)
-        .style_when(move || !loading.get(), |s| s.hidden())
+        .style_when(move || said.with(|said| said.is_empty()), |s| s.hidden())
 }

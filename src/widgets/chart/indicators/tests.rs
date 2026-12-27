@@ -6,8 +6,8 @@ use nsh_core::prelude::*;
 use serde_json::json;
 
 use super::{
-    Computed, Group, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, layer,
-    paint, said, scales, tags,
+    Computed, Group, Hue, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, Said,
+    layer, paint, said, scales, tags,
 };
 use crate::{
     data::ferris::Candle,
@@ -100,6 +100,22 @@ fn hourly(bars: &[Candle]) -> Over<'_> {
     Over {
         step: Some(HOUR),
         ..minutes(bars)
+    }
+}
+
+impl Said {
+    /// All it says.
+    pub(crate) fn text(&self) -> String {
+        let texts: Vec<&str> = self.0.iter().map(|(text, _)| text.as_str()).collect();
+        texts.join("  ")
+    }
+
+    /// The side its first value is on, where it is in a bar's color.
+    pub(crate) fn rising(&self) -> Option<bool> {
+        match self.0.first()?.1 {
+            Hue::Rises(rising) => Some(rising),
+            Hue::Of(_) => None,
+        }
     }
 }
 
@@ -930,10 +946,32 @@ fn columns_stand_on_nothing_either_way() {
     assert_eq!(layer::levels(&scene, &computed), [nothing.round() + 0.5]);
     // Its row names what is not the kind's own line, at the newest bar.
     let row = said(&computed, 0, &macd, &scene, None).unwrap();
-    assert_eq!(row.text, "0.213  Signal 0.140  Hist 0.0730");
-    assert_eq!(row.rising, None);
+    // Each value is in its line's color, or its column's.
+    let hues = [
+        ("0.213", Hue::Of(LinkColor::Yellow)),
+        ("Signal 0.140", Hue::Of(LinkColor::Blue)),
+        ("Hist 0.0730", Hue::Rises(true)),
+    ];
+    assert_eq!(row.0, hues.map(|(text, hue)| (text.to_owned(), hue)));
     let row = said(&computed, 0, &macd, &scene, Some(45.0)).unwrap();
-    assert_eq!(row.text, "-0.986  Signal --  Hist --");
+    assert_eq!(row.text(), "-0.986  Signal --  Hist --");
+    let adx = made(Kind::Adx, &[3.0]);
+    let computed = charted(std::slice::from_ref(&adx), &bars);
+    let row = said(&computed, 0, &adx, &shown(&bars, &computed), None).unwrap();
+    let hues: Vec<Hue> = row.0.iter().map(|(_, hue)| *hue).collect();
+    assert_eq!(
+        hues,
+        [
+            Hue::Of(LinkColor::Yellow),
+            Hue::Rises(true),
+            Hue::Rises(false)
+        ]
+    );
+    // Lines of one color are one text, as they were.
+    let bands = made(Kind::Bands, &[4.0]);
+    let computed = charted(std::slice::from_ref(&bands), &bars);
+    let row = said(&computed, 0, &bands, &shown(&bars, &computed), None).unwrap();
+    assert_eq!(row.0.len(), 1);
 }
 
 #[test]
