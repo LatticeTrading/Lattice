@@ -44,7 +44,7 @@ pub(crate) use self::{
     feeds::BookFeeds,
     levels::{Side, pack, round},
     panel::{depth_row, grouping_row, market_row},
-    reach::{Coarser, within},
+    reach::{Coarser, past_a_move, within},
     settings::{
         BookLayout, BookSettings, Books, DEPTH_PRESETS, Grouping, Layer, MAX_DEPTH, MIN_DEPTH, Pair,
     },

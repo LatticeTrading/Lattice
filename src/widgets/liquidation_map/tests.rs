@@ -844,6 +844,7 @@ fn a_cascade_reads_as_a_chain() {
             rounds: rounds.iter().map(round).collect(),
             end,
             taken: 0,
+            estimated: false,
         };
         view::chain(Pin { direction, moved }, &made)
     };
@@ -874,6 +875,28 @@ fn a_cascade_reads_as_a_chain() {
     assert_eq!(
         read(-0.001, 49_950.0, &[], End::Stops),
         "To 49950.0 (-0.1%): no followed longs forced out"
+    );
+    // Where it gets to within a group of prices is not said as if it were
+    // exact.
+    let round = |value, reached| Round {
+        value,
+        reached: Some(reached),
+    };
+    let made = Cascade {
+        pin: 45_000.0,
+        rounds: vec![round(18e6, 44_210.0), round(2e6, 44_100.0)],
+        end: End::Stops,
+        taken: 0,
+        estimated: true,
+    };
+    let pin = Pin {
+        direction: Direction::Long,
+        moved: -0.1,
+    };
+    assert_eq!(
+        view::chain(pin, &made),
+        "To 45000.0 (-10%): $18.00M of longs forced out → selling reaches about 44210.0 → \
+         $2.000M more → stops at about 44100.0"
     );
 }
 
@@ -929,12 +952,20 @@ fn a_press_pins_a_move_and_escape_or_a_second_press_lets_go_of_it() {
     let (mut app, network) = start(nsh_testing::windowed_root::<Whole>(), routes_with_books());
     app.wait_for(MAPPED).unwrap();
     app.wait_for(ON_HYPERLIQUID).unwrap();
+    // The books asked for: whose, and in how many figures.
     let books = |network: &StubNetwork| {
-        let mut asked = asked(network);
-        asked.retain(|asked| asked == "/v1/fetchOrderBook");
-        asked.len()
+        let requests = network.requests();
+        let books = requests
+            .iter()
+            .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
+            .map(trade_bench::body_of);
+        let mut books: Vec<String> = books
+            .map(|body| format!("{} {}", body["exchange"], body["params"]["nSigFigs"]))
+            .collect();
+        books.sort();
+        books
     };
-    assert_eq!(books(&network), 0);
+    assert!(books(&network).is_empty());
 
     // In the middle of the plot: the step beside the mark, where a long of
     // Lighter's is due. It is sold below the bid the price has fallen past.
@@ -949,7 +980,17 @@ fn a_press_pins_a_move_and_escape_or_a_second_press_lets_go_of_it() {
     assert!(app.shows("To 49650.5 (-0.5%): no followed longs forced out"));
     // How much is known is still said.
     assert!(app.shows(MAPPED));
-    assert_eq!(books(&network), 2);
+    // Hyperliquid's few levels go on in three figures, whose 20 groups reach
+    // twice as far as the move.
+    app.wait(Duration::from_millis(700)).unwrap();
+    assert_eq!(
+        books(&network),
+        [
+            r#""hyperliquid" 3"#,
+            r#""hyperliquid" null"#,
+            r#""lighterxyz" null"#,
+        ]
+    );
 
     app.press_key("Escape").unwrap();
     app.wait_for_gone(LIGHTER, WAIT).unwrap();

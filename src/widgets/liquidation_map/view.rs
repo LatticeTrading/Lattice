@@ -220,6 +220,8 @@ pub(super) fn figure(map: &Map, pinned: Option<&Pinned>) -> Figure {
 /// out → selling reaches 48150.0 → $2.000M more → stops at 48140.0`.
 pub(super) fn chain(pin: Pin, made: &Cascade) -> String {
     let price = format::price_text;
+    // Within a group of prices it is an estimate.
+    let about = if made.estimated { "about " } else { "" };
     let (whom, does) = match pin.direction {
         Direction::Long => ("longs", "selling"),
         Direction::Short => ("shorts", "buying"),
@@ -237,7 +239,7 @@ pub(super) fn chain(pin: Pin, made: &Cascade) -> String {
     )];
     if !more.is_empty() {
         if let Some(reached) = first.reached {
-            said.push(format!("{does} reaches {}", price(reached)));
+            said.push(format!("{does} reaches {about}{}", price(reached)));
         }
         let value = more.iter().map(|round| round.value).sum();
         let rounds = match more.len() {
@@ -248,7 +250,7 @@ pub(super) fn chain(pin: Pin, made: &Cascade) -> String {
     }
     let last = made.rounds.last().and_then(|round| round.reached);
     said.push(match made.end {
-        End::Stops => format!("stops at {}", price(last.unwrap_or(made.pin))),
+        End::Stops => format!("stops at {about}{}", price(last.unwrap_or(made.pin))),
         End::BookEnds(at) => format!("book ends at {}; further effect unknown", price(at)),
         End::ShortOfPin(at) => format!("book ends at {}", price(at)),
         End::Waiting => "reading the order book…".to_owned(),
@@ -265,6 +267,13 @@ fn assumed(exchange: &str, made: &Cascade) -> String {
          arrive and each position is closed whole, so the price effect may be lower."
             .to_owned(),
     ];
+    if made.estimated {
+        said.push(
+            "Past the exchange's finest levels the book comes grouped by price: where the price \
+             gets to within a group is an estimate."
+                .to_owned(),
+        );
+    }
     if matches!(made.end, End::BookEnds(_) | End::ShortOfPin(_)) {
         said.push(
             "The book has no more levels to read: nothing is said of what lies past its end."

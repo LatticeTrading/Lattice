@@ -113,6 +113,20 @@ pub(crate) fn within(shares: Vec<f64>) -> Wants {
     })
 }
 
+/// What follows a move of the price by `share` of it needs: the finest
+/// grouping that reaches twice as far, else two figures.
+pub(crate) fn past_a_move(share: f64) -> Wants {
+    Rc::new(move |fine| {
+        let share = share.abs() * 2.0;
+        if fine.reaches(share) {
+            return Vec::new();
+        }
+        let covers = |figures: Figures, mid| figures.step(mid) * LEVELS >= mid * share;
+        let figures = fine.choose(Figures::ALL, covers);
+        vec![figures.unwrap_or(Figures::Two)]
+    })
+}
+
 /// The grouped books a widget follows beside the fine ones it draws.
 pub(crate) struct Coarser {
     ferris: Ferris,
@@ -265,5 +279,16 @@ mod tests {
         assert_eq!(of(99_900.0, &[]), []);
         assert_eq!(of(99_900.0, &[Four]), [Four]);
         assert_eq!(of(100_100.0, &[Four]), []);
+    }
+
+    #[test]
+    fn a_move_takes_the_finest_book_that_reaches_twice_as_far() {
+        let of = |share: f64| wanted(&past_a_move(share), 49_300.0, 20.0, &[]);
+        assert_eq!(of(-0.001), [Four]);
+        assert_eq!(of(-0.015), [Three]);
+        assert_eq!(of(0.05), [Two]);
+        // Two figures are the coarsest there is, however far it goes.
+        assert_eq!(of(0.5), [Two]);
+        assert_eq!(of(0.0001), []);
     }
 }
