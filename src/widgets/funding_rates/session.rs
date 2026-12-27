@@ -660,7 +660,7 @@ fn row(watched: &Watched, snaps: &[FeedSnap], besides: &Besides, now: f64) -> Ro
     let summary = summaries.find(|(exchange, _)| *exchange == watched.market.exchange);
     let field = statistics(snaps, &watched.market).and_then(|(snap, stats)| {
         let field = stats.fields.funding.as_ref()?;
-        Some((snap.effective(Some(field.meta()), now), field))
+        Some((snap.effective(stats, StatsFieldName::Funding, now), field))
     });
     let value = field.and_then(|(_, field)| field.value.as_ref());
     let equivalents = field

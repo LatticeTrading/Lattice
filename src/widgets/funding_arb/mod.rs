@@ -1,8 +1,9 @@
 //! The Funding Arb Finder: every base asset whose perpetual two exchanges
-//! or more list, with the exchange it is cheapest to be long on (the lowest
-//! funding), the one it pays most to be short on (the highest), what the
-//! pair earns a year, what is left of that after costs, and how far apart
-//! the two exchanges mark the asset (Lattice's own; the old app had none).
+//! or more list, with the exchange to be long on and the one to be short on
+//! that leave the most of the difference in funding once both exchanges'
+//! fees are paid, what the pair earns a year, what it costs, what is left,
+//! and how far apart the two exchanges mark the asset (Lattice's own; the old
+//! app had none).
 //!
 //! What it compares: exchanges pay funding on different intervals
 //! (Hyperliquid every hour, most others every eight), so a pair is made
@@ -13,18 +14,32 @@
 //! restates no yearly rate for is left out rather than worked out here.
 //!
 //! - Spread APR is the short leg's rate less the long leg's.
-//! - Net APR is the spread less the fee: opening and closing both legs
-//!   once (`feeBps`), spread over how long the pair is held (`holdDays`).
+//! - Cost is opening and closing both legs once, in basis points of one leg:
+//!   four taker fees, each exchange's own for that market as its catalog has
+//!   it (on Hyperliquid the connected wallet's, or for all of them the user's
+//!   own total, `feeBps`), and the slippage of a buy and a sell of the size
+//!   held (`sizeUsd`) in each leg's order book.
+//! - Net APR is the spread less the cost, spread over how long the pair is
+//!   held (`holdDays`).
+//! - What is not known never reads as cheap. The books of the best 25 pairs
+//!   after fees are read; a cost without its slippage says so (`+`, or `…`
+//!   while it is on its way), its net is the most the pair can pay (`≤`), and
+//!   it comes after those measured. A size that does not fit, a fee nobody
+//!   says or a book that could not be read is no net, and is last.
 //! - Mark gap is the short exchange's mark price over the long exchange's,
 //!   in basis points of the latter. Assets are grouped by the base their
 //!   statistics name, as it is written: a contract of a thousand of a coin
 //!   (`1000PEPE`) is not paired with one of the coin.
+//! - Left out, and counted under the table: legs not quoted in dollars or
+//!   that trade less than `minVolume` a day (one whose volume nobody says
+//!   too), and pairs whose mark prices are further apart than `maxGap` or
+//!   not both known, which are often two coins of one name.
 //!
 //! Data (the widget's session, [`Arb`] in [`session`]):
 //!
 //! - It watches the capabilities and, for each exchange its settings take
-//!   in, that exchange's perpetual statistics scopes, asking for `funding`
-//!   and `markPrice` ([`Ferris::market_stats_query`](crate::data::ferris::Ferris::market_stats_query)):
+//!   in, that exchange's perpetual statistics scopes, asking for `funding`,
+//!   `markPrice` and `volume24h` ([`Ferris::market_stats_query`](crate::data::ferris::Ferris::market_stats_query)):
 //!   one shared request per scope, however many widgets watch it. An
 //!   exchange that serves no funding for all its perpetuals at once is
 //!   never a leg, and the settings say which those are. A hidden widget
@@ -32,13 +47,16 @@
 //! - While it shows, each new snapshot makes the pairs again ([`calc`]):
 //!   the hundred best, and the picked asset's whether it is among them or
 //!   not. A hidden widget makes none.
+//! - The books are read through Ferris a market at a time as one falls due
+//!   ([`slippage`]), only while the widget shows.
 //! - A leg's market is found in the app's market directory by the catalog
 //!   id its statistics carry. A picked pair's leg that the directory does
 //!   not list yet has its exchange's catalogs asked again
 //!   ([`Markets::seek`](crate::data::Markets::seek)).
 //!
-//! Settings ([`FundingArbSettings`]: the fee, the holding period, the
-//! exchanges left out, the assets shown) are saved in its tab record; the
+//! Settings ([`FundingArbSettings`]: the fees, the size, the holding period,
+//! the least volume, the largest price gap, the exchanges left out, the
+//! assets shown) are saved in its tab record; the
 //! pane's gear opens them ([`panel`]).
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
@@ -52,6 +70,7 @@ mod calc;
 mod panel;
 mod session;
 mod settings;
+mod slippage;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -73,7 +92,7 @@ impl Widget for FundingArb {
     const ID: &'static str = "funding-arb";
     const TITLE: &'static str = "Funding Arb Finder";
     const DESCRIPTION: &'static str =
-        "Find the widest funding spreads between exchanges, net of fees.";
+        "Find the best funding spreads between exchanges, net of fees and slippage.";
     const CATEGORY: Category = Category::Market;
 
     type Settings = FundingArbSettings;
@@ -84,7 +103,7 @@ impl Widget for FundingArb {
         services: &DataServices,
         settings: Signal<FundingArbSettings>,
     ) -> Arb {
-        Arb::new(scope, services.ferris.clone(), &services.markets, settings)
+        Arb::new(scope, services, settings)
     }
 
     /// Its table, of the exchanges and assets its tab's settings say.

@@ -8,7 +8,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     correlation::{self, Return},
-    settings::{CorrelationSettings, Refused},
+    settings::{CorrelationSettings, Figure, Refused},
 };
 use crate::{
     data::{
@@ -38,15 +38,24 @@ pub(super) struct Matrix {
     standing: Vec<Standing>,
     /// A row of figures per market, row by row.
     cells: Vec<Comovement>,
+    /// What they are figures of.
+    pub figure: Figure,
 }
 
 impl Matrix {
-    /// The matrix of `series`, a market's returns each, in `keys`' order.
-    pub fn of(keys: Vec<MarketKey>, standing: Vec<Standing>, series: &[Vec<Return>]) -> Self {
+    /// The matrix of `figure` of `series`, a market's returns each, in
+    /// `keys`' order.
+    pub fn of(
+        keys: Vec<MarketKey>,
+        standing: Vec<Standing>,
+        series: &[Vec<Return>],
+        figure: Figure,
+    ) -> Self {
         Self {
             keys,
             standing,
-            cells: correlation::matrix(series),
+            cells: correlation::matrix(series, figure),
+            figure,
         }
     }
 
@@ -75,10 +84,10 @@ impl Matrix {
 /// The candle leases, one per market at the timeframe compared.
 type Feeds = Keyed<(MarketKey, Timeframe), CandleFeed>;
 
-/// The matrix of what `feeds` hold now: every market's returns over the
+/// The matrix of `figure` of what `feeds` hold now: every market's returns over the
 /// `bars` bars up to the newest one any of them has closed by `now` (Unix
 /// seconds), so every pair is compared over the same stretch of time.
-fn matrix_of(feeds: &Feeds, timeframe: Timeframe, bars: u16, now: f64) -> Matrix {
+fn matrix_of(feeds: &Feeds, timeframe: Timeframe, bars: u16, figure: Figure, now: f64) -> Matrix {
     let step = timeframe.seconds() as i64;
     feeds.with(|held| {
         let newest = held
@@ -110,7 +119,7 @@ fn matrix_of(feeds: &Feeds, timeframe: Timeframe, bars: u16, now: f64) -> Matrix
             })
             .collect();
         let keys = held.iter().map(|((key, _), _)| key.clone()).collect();
-        Matrix::of(keys, standing, &series)
+        Matrix::of(keys, standing, &series, figure)
     })
 }
 
@@ -174,12 +183,14 @@ impl CorrelationSession {
                 mark();
             });
         }
-        // Another lookback is another matrix of the same bars.
+        // Another lookback or figure is another matrix of the same bars.
         let bars = computed(move || settings.with(CorrelationSettings::bars));
+        let figure = computed(move || settings.with(CorrelationSettings::figure));
         {
             let mark = mark.clone();
             effect(move || {
                 bars.get();
+                figure.get();
                 mark();
             });
         }
@@ -204,6 +215,7 @@ impl CorrelationSession {
                         &feeds,
                         timeframe.get_untracked(),
                         bars.get_untracked(),
+                        figure.get_untracked(),
                         unix_ms() / 1_000.0,
                     );
                     // The forming bar is left out, so most changes of a

@@ -46,13 +46,12 @@ use super::{
 };
 use crate::{
     data::ferris::MarketSelection,
-    exchanges, theme, ui,
+    theme, ui,
     widgets::{
         TabContext,
         common::{
-            LogoStyle,
             access::{Voice, strip},
-            exchange_logo, market_name,
+            market_named, opens_picker,
             stats::{CELL_HEIGHT, heading, stat_grid},
             tag_segment, tag_text,
         },
@@ -100,14 +99,6 @@ const TRACK: f32 = 4.0;
 const MARKER: f32 = 2.0;
 const MARKER_HEIGHT: f32 = 12.0;
 const TRACK_MIN: f32 = 24.0;
-/// How the bar draws its exchange's logo.
-const LOGO: LogoStyle = LogoStyle {
-    size: 14.0,
-    color: theme::TEXT,
-    initials_size: 7.0,
-    boxed: true,
-};
-
 /// How the blocks are laid out in a body of some size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Shape {
@@ -276,56 +267,6 @@ fn full(
         .child(area)
 }
 
-/// What names the market in its bar: its exchange's logo, its pair, its
-/// exchange, and the mark of what opens a list.
-fn named(market: &MarketSelection) -> View {
-    view()
-        .h_full()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .gap(px(7.0))
-        .px(px(8.0))
-        .child(exchange_logo(&market.exchange, LOGO))
-        .child(
-            text(market.symbol.clone())
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(
-            text(exchanges::display_name(&market.exchange).to_owned())
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(11.0))
-                .text_color(theme::TEXT_MUTED),
-        )
-        .child(text("▾").flex_none().text_color(theme::TEXT_FAINT))
-}
-
-/// `cell` as what opens the market picker: its whole block takes the press
-/// and lights up.
-fn opens_picker(cell: View, market: &MarketSelection, picking: Signal<bool>) -> View {
-    let name = market_name(market);
-    let hint = name.clone();
-    cell.role(AccessibilityRole::Button)
-        .label(format!("Change market: {name}"))
-        .accessibility_state(move || AccessibilityState {
-            expanded: Some(picking.get()),
-            has_popup: true,
-            ..Default::default()
-        })
-        .test_id(&format!("{ID}-market"))
-        .tooltip(ui::hint(move || hint.clone()))
-        .hover(|s| s.bg(theme::PANEL))
-        .active(|s| s.bg(theme::BORDER))
-        .on_press(move || picking.set(true))
-}
-
 /// The market's bar: what names it, then its type and its settlement or
 /// expiry as cells at its far edge. The whole bar opens the market picker.
 fn bar(market: &MarketSelection, picking: Signal<bool>) -> View {
@@ -337,7 +278,7 @@ fn bar(market: &MarketSelection, picking: Signal<bool>) -> View {
         .bg(theme::SURFACE)
         .border_b_1()
         .border_color(theme::BORDER)
-        .child(named(market))
+        .child(market_named(market))
         .child(tag_segment(
             market.kind.label().to_owned(),
             theme::TEXT_FAINT,
@@ -346,7 +287,7 @@ fn bar(market: &MarketSelection, picking: Signal<bool>) -> View {
         Some(detail) => bar.child(tag_segment(detail, theme::WARNING)),
         None => bar,
     };
-    opens_picker(bar, market, picking)
+    opens_picker(bar, ID, market, picking)
 }
 
 /// A strip under the bar saying what is loading or wrong; nothing while
@@ -628,7 +569,9 @@ fn cell(stats: Signal<Stats>, figure: Figure) -> View {
 /// picker, then its price over its change.
 fn ticker(market: Memo<MarketSelection>, quote: Signal<Quote>, picking: Signal<bool>) -> View {
     let who = dynamic(move || {
-        market.with(|market| opens_picker(named(market).bg(theme::SURFACE), market, picking))
+        market.with(|market| {
+            opens_picker(market_named(market).bg(theme::SURFACE), ID, market, picking)
+        })
     });
     let figures = view()
         .test_id(&format!("{ID}-headline"))

@@ -4,7 +4,10 @@
 //!
 //! - What an exchange serves is in its capabilities' `marketStats`
 //!   ([`ExchangeCapabilities::market_stats`]): the fields each product
-//!   supports, the poll cadence and how long a value stays fresh.
+//!   supports, the poll cadence and how long a value stays fresh, which a
+//!   field Ferris reads market by market does for longer
+//!   ([`StatsCapability::stale_after`]: Binance's and Aster's open
+//!   interest).
 //! - A *partition* is one complete request profile of an exchange (Bybit's
 //!   linear perpetuals, its inverse futures, ...): the backend will list
 //!   them in `marketStats.partitions`; until it does, they come from the
@@ -110,8 +113,12 @@ pub struct StatsCapability {
     pub partitions: Option<Vec<Partition>>,
     /// How often the backend refreshes the statistics.
     pub poll_interval: Duration,
-    /// How long after its receipt a value counts as stale, in milliseconds.
+    /// How long after its receipt a value counts as stale, in milliseconds,
+    /// but for the fields with a time of their own: see
+    /// [`Self::stale_after`].
     pub stale_after_ms: f64,
+    /// The time of each field that has its own, by field name.
+    pub field_stale_after_ms: HashMap<String, f64>,
     /// Field support by product name, then field name.
     fields: HashMap<String, HashMap<String, FieldSupport>>,
 }
@@ -146,6 +153,8 @@ struct RawCapability {
     fields: HashMap<String, HashMap<String, FieldSupport>>,
     poll_interval_ms: u64,
     stale_after_ms: u64,
+    #[serde(default)]
+    field_stale_after_ms: HashMap<String, f64>,
 }
 
 impl ExchangeCapabilities {
@@ -187,6 +196,7 @@ impl ExchangeCapabilities {
             partitions: raw.partitions,
             poll_interval: Duration::from_millis(raw.poll_interval_ms),
             stale_after_ms: raw.stale_after_ms as f64,
+            field_stale_after_ms: raw.field_stale_after_ms,
             fields: raw.fields,
         })
     }
@@ -198,30 +208,23 @@ impl StatsCapability {
         self.fields.get(product.as_str())?.get(field.as_str())
     }
 
-    /// The fields of `wanted` that `exchange` serves for every market of a
-    /// `product` scope at once.
-    pub fn bulk_fields(
-        &self,
-        exchange: &str,
-        product: Product,
-        wanted: &[StatsFieldName],
-    ) -> Vec<StatsFieldName> {
-        wanted
-            .iter()
-            .copied()
-            .filter(|&field| {
-                self.field(product, field)
-                    .is_some_and(|support| support.state == CapabilityState::Supported)
-                    && !bulk_unsupported(exchange, field)
-            })
-            .collect()
+    /// Whether `product`'s `field` is supported.
+    pub fn serves(&self, product: Product, field: StatsFieldName) -> bool {
+        self.field(product, field)
+            .is_some_and(|support| support.state == CapabilityState::Supported)
     }
-}
 
-/// Whether `exchange` advertises `field` but serves it only for selected
-/// markets ([`Venue::stats_bulk_unsupported`]: Binance's open interest).
-pub fn bulk_unsupported(exchange: &str, field: StatsFieldName) -> bool {
-    Venue::of(exchange).stats_bulk_unsupported.contains(&field)
+    /// How long after its receipt `product`'s `field` counts as stale, in
+    /// milliseconds: the field's own time where it has one. That is of what
+    /// Ferris reads market by market, which options are not, so theirs keep
+    /// the general one.
+    pub fn stale_after(&self, product: Product, field: StatsFieldName) -> f64 {
+        self.field_stale_after_ms
+            .get(field.as_str())
+            .filter(|_| product != Product::Option)
+            .copied()
+            .unwrap_or(self.stale_after_ms)
+    }
 }
 
 // Partitions.
@@ -303,7 +306,7 @@ pub struct MarketStatsScope {
     pub partition: Partition,
     /// The exchange's statistics contract.
     pub capability: Rc<StatsCapability>,
-    /// The fields requested: those wanted that the scope serves in bulk.
+    /// The fields requested: those wanted that the scope serves.
     pub fields: Vec<StatsFieldName>,
     /// The request's parameters.
     pub params: Map<String, Value>,
@@ -338,7 +341,11 @@ pub fn stats_scopes(
             {
                 continue;
             }
-            let fields = capability.bulk_fields(&exchange, partition.product, fields);
+            let fields: Vec<StatsFieldName> = fields
+                .iter()
+                .copied()
+                .filter(|&field| capability.serves(partition.product, field))
+                .collect();
             if fields.is_empty() {
                 continue;
             }
@@ -543,12 +550,33 @@ impl StatsFields {
     }
 }
 
+/// The reason Ferris gives for a field it reads market by market and has not
+/// read of this one yet: it starts with the most traded and is through
+/// within minutes of its own start.
+const NOT_READ_YET: &str = "not-read-yet";
+
 /// What every field says besides its value.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldMeta<'a> {
     pub state: FieldState,
     pub received_timestamp: Option<f64>,
-    pub reason: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
+impl<'a> FieldMeta<'a> {
+    /// Whether Ferris has yet to read it, so that it only has to be waited
+    /// for.
+    pub fn not_read_yet(&self) -> bool {
+        self.reason == Some(NOT_READ_YET)
+    }
+
+    /// Why there is no value, for people, when the API says.
+    pub fn why(&self) -> Option<&'a str> {
+        if self.not_read_yet() {
+            return Some("not read yet; it comes in the first minutes, the largest markets first");
+        }
+        self.reason.map(str::trim).filter(|why| !why.is_empty())
+    }
 }
 
 /// One field of a market.

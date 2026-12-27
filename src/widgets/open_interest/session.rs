@@ -18,7 +18,7 @@ use crate::{
         ferris::{
             Candle, CandleFeed, Capabilities, Ferris, MarketKey, MarketSelection, MarketStatsScope,
             MarketType, Product, StatsFieldName, StatsSnapshot, Timeframe,
-            market_stats::{FieldState, OpenInterest, StatsField, StatsMarket, bulk_unsupported},
+            market_stats::{FieldState, OpenInterest, StatsMarket},
             recorder::{self, Missing, Recorded, RecordedMarket},
             stats_scopes,
             universe::FeedSnap,
@@ -235,6 +235,8 @@ pub(super) struct Trouble {
     pub short: &'static str,
     /// The whole of it.
     pub why: String,
+    /// It only has to be waited for: nothing to warn of.
+    pub passing: bool,
 }
 
 /// A market's open interest, as its statistics give it.
@@ -391,9 +393,8 @@ fn interest_of(
 
 /// What the statistics `polled` say of `market` as of `now` (Unix
 /// milliseconds), and why when they hold no open interest for it: the
-/// exchange serves it one market at a time
-/// ([`bulk_unsupported`]: Binance), or not at all; its statistics failed,
-/// do not list the market, or mark the figure unavailable.
+/// exchange does not publish it; its statistics failed, do not list the
+/// market, or mark the figure unavailable, or not read yet.
 pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Reading {
     let exchange = exchanges::display_name(&market.exchange);
     let product = market.kind.product();
@@ -403,17 +404,12 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
     let absent = |short: &'static str, why: String| Reading {
         interest: None,
         price,
-        trouble: Some(Trouble { short, why }),
+        trouble: Some(Trouble {
+            short,
+            why,
+            passing: false,
+        }),
     };
-    if bulk_unsupported(&market.exchange, StatsFieldName::OpenInterest) {
-        return absent(
-            "one at a time",
-            format!(
-                "{exchange} reports open interest one market at a time, not for all of them at \
-                 once, so it cannot be tracked here: its rows show the price alone."
-            ),
-        );
-    }
     if !polled.looked_for(&market.exchange) {
         // Its exchange's scopes are not known yet.
         return Reading::default();
@@ -450,7 +446,7 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
         };
     };
     let listed = stats.fields.open_interest.as_ref();
-    let fresh = snap.effective(listed.map(StatsField::meta), now) == FieldState::Available;
+    let fresh = snap.effective(stats, field, now) == FieldState::Available;
     let interest = listed.and_then(|field| interest_of(stats, field.usable()?, price, fresh));
     match interest {
         Some(interest) => Reading {
@@ -458,8 +454,21 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
             price,
             trouble: None,
         },
+        // Said of the exchange, so several such rows say it once.
+        None if listed.is_some_and(|field| field.meta().not_read_yet()) => Reading {
+            interest: None,
+            price,
+            trouble: Some(Trouble {
+                short: NONE,
+                why: format!(
+                    "Not read yet: {exchange}'s open interest comes in the first minutes, the \
+                     largest markets first."
+                ),
+                passing: true,
+            }),
+        },
         None => {
-            let reason = listed.and_then(|field| field.reason.as_deref());
+            let reason = listed.and_then(|field| field.meta().why());
             absent(
                 "unavailable",
                 match reason {
@@ -654,7 +663,7 @@ pub(super) enum Status {
     Loading,
     /// They could not be read, and why.
     Failed(String),
-    /// No exchange serves open interest statistics for all its markets.
+    /// No exchange serves open interest statistics.
     Unsupported,
     Ready,
 }
@@ -769,7 +778,7 @@ impl Tracker {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
         let polling = signal(Polling::default());
-        // Whether any exchange serves open interest for all its markets;
+        // Whether any exchange serves open interest;
         // `None` until the capabilities are known.
         let offered = signal(None::<bool>);
         let watched = computed(move || settings.with(ordered));
@@ -892,8 +901,8 @@ impl Tracker {
 /// Rates follows its funding scopes: an exchange with no watched market is
 /// not polled, a scope no longer needed is let go (the shared query keeps
 /// its value for a while, so watching it again soon is instant), and a kept
-/// scope keeps its watch and its data. An exchange that serves open
-/// interest one market at a time keeps its scopes for their prices
+/// scope keeps its watch and its data. An exchange that publishes no open
+/// interest keeps its scopes for their prices
 /// ([`stats_scopes`] leaves the field out of what they ask for). `offered`
 /// says whether the capabilities offer open interest in any scope at all.
 /// Runs under the session, so the watches live as long as it does.

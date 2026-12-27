@@ -27,7 +27,7 @@ use std::{cell::RefCell, cmp::Ordering, collections::HashMap, rc::Rc};
 
 use super::{
     MarketStatsScope, Product, SettlementVolume, StatsSnapshot, Venue,
-    market_stats::{FieldMeta, FieldState, StatsFieldName, StatsMarket},
+    market_stats::{FieldState, StatsFieldName, StatsMarket},
 };
 use crate::{data::net::ApiError, format};
 
@@ -67,20 +67,42 @@ impl FeedSnap {
         self.snapshot.is_none() && self.error.as_ref().is_some_and(|e| e.code == "BAD_SYMBOL")
     }
 
-    /// A field's state as shown: the API's own when it is not available;
-    /// stale when the latest refresh failed or it is older than the
-    /// exchange's freshness window; else available.
-    pub fn effective(&self, meta: Option<FieldMeta<'_>>, now_ms: f64) -> FieldState {
-        let Some(meta) = meta else {
+    /// What `market`, one of its snapshot quoted in an asset taken for a
+    /// dollar ([`is_dollar`]), traded in the last 24 hours, in dollars; none
+    /// while the venue does not say, or says it in another asset.
+    pub fn dollar_volume(&self, market: &StatsMarket, now_ms: f64) -> Option<f64> {
+        if !is_dollar(&market.quote) || !has_quote_asset_volume(market) {
+            return None;
+        }
+        let (state, amount) = quote_volume(self, market, now_ms);
+        amount.filter(|_| matches!(state, FieldState::Available | FieldState::Stale))
+    }
+
+    /// The state of `market`'s `field` as shown (`market` is one of this
+    /// feed's snapshot): the API's own when it is not available; stale when
+    /// the latest refresh failed or it is older than the exchange's
+    /// freshness window for it ([`StatsCapability::stale_after`]); else
+    /// available.
+    ///
+    /// [`StatsCapability::stale_after`]: super::market_stats::StatsCapability::stale_after
+    pub fn effective(
+        &self,
+        market: &StatsMarket,
+        field: StatsFieldName,
+        now_ms: f64,
+    ) -> FieldState {
+        let Some(meta) = market.fields.meta(field) else {
             return FieldState::Unavailable;
         };
         if meta.state != FieldState::Available {
             return meta.state;
         }
         let refresh_failed = self.snapshot.is_some() && self.error.is_some();
+        let scope = &self.scope;
+        let lasts = scope.capability.stale_after(scope.partition.product, field);
         let old = meta
             .received_timestamp
-            .is_some_and(|at| now_ms - at >= self.scope.capability.stale_after_ms);
+            .is_some_and(|at| now_ms - at >= lasts);
         if refresh_failed || old {
             FieldState::Stale
         } else {
@@ -177,7 +199,7 @@ impl FeedSnap {
     ///
     /// Everything is [`DayStat::Missing`] when the scope does not ask for
     /// the field (its exchange does not advertise it for the product: an
-    /// older backend, Variational, Phoenix, TxFlow, Binance's options) or
+    /// older backend, Variational, TxFlow, Binance's options) or
     /// the venue marks it unsupported for this market. Each member the
     /// venue fills is known while the field is available, and
     /// [`DayStat::Absent`] with why while it is stale; one it leaves null
@@ -198,8 +220,8 @@ impl FeedSnap {
             ));
         };
         let meta = field.meta();
-        let said = meta.reason.map(str::trim).filter(|why| !why.is_empty());
-        let stale: Option<Rc<str>> = match self.effective(Some(meta), now_ms) {
+        let state = self.effective(market, StatsFieldName::PriceChange24h, now_ms);
+        let stale: Option<Rc<str>> = match state {
             FieldState::Available => None,
             FieldState::Unsupported | FieldState::NotApplicable => return DayStats::MISSING,
             FieldState::Stale => Some(
@@ -210,7 +232,9 @@ impl FeedSnap {
                 .into(),
             ),
             _ => {
-                let why = said.map_or_else(String::new, |why| format!(" ({why})"));
+                let why = meta
+                    .why()
+                    .map_or_else(String::new, |why| format!(" ({why})"));
                 return DayStats::absent(format!(
                     "{venue} has no 24h price change for this market right now{why}."
                 ));
@@ -255,7 +279,7 @@ impl FeedSnap {
             Some(field) if self.scope.fields.contains(&StatsFieldName::MarkPrice) => field,
             _ => return DayStat::Missing,
         };
-        match self.effective(Some(field.meta()), now_ms) {
+        match self.effective(market, StatsFieldName::MarkPrice, now_ms) {
             FieldState::Available => field
                 .value
                 .as_ref()
@@ -394,6 +418,17 @@ impl Part {
         // The volumes are read whether they were asked for or not.
         let volume = StatsFieldName::Volume24h;
         let unasked = (!scope.fields.contains(&volume)).then_some(volume);
+        // Each field read, and how long its values last.
+        let fields: Vec<(StatsFieldName, f64)> = scope
+            .fields
+            .iter()
+            .copied()
+            .chain(unasked)
+            .map(|field| {
+                let lasts = scope.capability.stale_after(scope.partition.product, field);
+                (field, lasts)
+            })
+            .collect();
         // A market listed twice keeps its first place and its last
         // statistics.
         let mut seen: HashMap<&str, usize> = HashMap::with_capacity(snapshot.markets.len());
@@ -403,7 +438,7 @@ impl Part {
             }
             // After a failed refresh everything is stale already.
             if !part.failed {
-                for field in scope.fields.iter().copied().chain(unasked) {
+                for &(field, lasts) in &fields {
                     let Some(meta) = market.fields.meta(field) else {
                         continue;
                     };
@@ -411,7 +446,7 @@ impl Part {
                     else {
                         continue;
                     };
-                    let due = at + scope.capability.stale_after_ms;
+                    let due = at + lasts;
                     if due <= now_ms {
                         part.since = part.since.max(due);
                         continue;
@@ -453,7 +488,7 @@ impl Part {
                 value: Some(amount),
                 status,
             };
-            if is_anchor(&market.quote) {
+            if is_dollar(&market.quote) {
                 continue;
             }
             match part
@@ -474,7 +509,9 @@ impl Part {
         let same_scope = Rc::ptr_eq(&self.scope, &feed.scope)
             || (self.scope.partition.product == feed.scope.partition.product
                 && self.scope.fields == feed.scope.fields
-                && self.scope.capability.stale_after_ms == feed.scope.capability.stale_after_ms);
+                && self.scope.capability.stale_after_ms == feed.scope.capability.stale_after_ms
+                && self.scope.capability.field_stale_after_ms
+                    == feed.scope.capability.field_stale_after_ms);
         same_scope
             && self.failed == feed.error.is_some()
             && self.since <= now_ms
@@ -677,7 +714,7 @@ impl Universe {
     /// The effective state of a row's field.
     pub fn effective(&self, row: &Row, field: StatsFieldName) -> FieldState {
         self.feed(row)
-            .effective(self.market(row).fields.meta(field), self.evaluated_at)
+            .effective(self.market(row), field, self.evaluated_at)
     }
 }
 
@@ -729,7 +766,8 @@ fn same_asset(asset: &str, normal: &str) -> bool {
     asset.trim().eq_ignore_ascii_case(normal)
 }
 
-fn is_anchor(asset: &str) -> bool {
+/// Whether `asset` is taken for a dollar ([`USD_ANCHORS`]).
+pub fn is_dollar(asset: &str) -> bool {
     USD_ANCHORS.iter().any(|anchor| same_asset(asset, anchor))
 }
 
@@ -817,7 +855,7 @@ fn has_quote_asset_volume(market: &StatsMarket) -> bool {
 /// The 24h quote volume of `market`, of `feed`, when it is a finite,
 /// non-negative number, and its effective state as of `now_ms`.
 fn quote_volume(feed: &FeedSnap, market: &StatsMarket, now_ms: f64) -> (FieldState, Option<f64>) {
-    let state = feed.effective(market.fields.meta(StatsFieldName::Volume24h), now_ms);
+    let state = feed.effective(market, StatsFieldName::Volume24h, now_ms);
     let amount = market
         .fields
         .volume24h
@@ -834,7 +872,7 @@ impl Universe {
     /// quoted in an anchor; else, through BTC's or ETH's own such rate, that
     /// of its best market quoted in either.
     fn usd_rates(&self, assets: &[&str]) -> Vec<Option<UsdRate>> {
-        if assets.iter().all(|asset| is_anchor(asset)) {
+        if assets.iter().all(|asset| is_dollar(asset)) {
             return vec![Some(UsdRate::ANCHOR); assets.len()];
         }
         // The best anchored market of each asset, the references' too, and
@@ -847,7 +885,7 @@ impl Universe {
             if !sought.iter().any(|asset| same_asset(&market.base, asset)) {
                 continue;
             }
-            let anchored = is_anchor(&market.quote);
+            let anchored = is_dollar(&market.quote);
             let reference = REFERENCES
                 .iter()
                 .position(|asset| same_asset(&market.quote, asset));
@@ -875,7 +913,7 @@ impl Universe {
             .iter()
             .enumerate()
             .map(|(place, asset)| {
-                if is_anchor(asset) {
+                if is_dollar(asset) {
                     return Some(UsdRate::ANCHOR);
                 }
                 if let Some(edge) = direct[place] {
@@ -973,9 +1011,8 @@ impl Universe {
         }
         // An unusable price falls through to the next field.
         PRICE_PREFERENCE.into_iter().find_map(|field| {
-            let held = market.fields.price(field)?;
-            let price = held.value.as_ref()?;
-            let state = feed.effective(Some(held.meta()), self.evaluated_at);
+            let price = market.fields.price(field)?.value.as_ref()?;
+            let state = feed.effective(market, field, self.evaluated_at);
             if !matches!(state, FieldState::Available | FieldState::Stale)
                 || price.base_asset != market.base
                 || price.quote_asset != market.quote

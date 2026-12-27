@@ -457,6 +457,14 @@ fn stub_exchange(id: &str) -> Value {
     })
 }
 
+/// An exchange whose open interest Ferris reads market by market, so that it
+/// lasts longer than its prices do.
+fn stub_swept_exchange(id: &str) -> Value {
+    let mut exchange = stub_exchange(id);
+    exchange["marketStats"]["fieldStaleAfterMs"] = json!({ "openInterest": 660_000 });
+    exchange
+}
+
 /// An exchange whose statistics have prices and no open interest.
 fn stub_priced_exchange(id: &str) -> Value {
     let mut exchange = stub_exchange(id);
@@ -472,7 +480,7 @@ fn stub_priced_exchange(id: &str) -> Value {
 fn capabilities() -> Value {
     json!({ "exchanges": [
         stub_exchange("bybit"),
-        stub_exchange("binance"),
+        stub_swept_exchange("binance"),
         stub_priced_exchange("kucoin"),
     ] })
 }
@@ -496,10 +504,11 @@ fn stub_stats(row: Value, mark: &str, interest: Value, received: f64) -> Value {
 }
 
 /// The stubbed statistics of one of `exchange`'s scopes, by its request's
-/// `params`: four linear perpetuals, and nothing else.
+/// `params`: four linear perpetuals, and nothing else. Binance's BTC has its
+/// open interest from five minutes before, and its ETH none read yet.
 fn stub_snapshot(exchange: &str, params: &Value, received: f64) -> Value {
     let inverse = params["category"] == "inverse";
-    let markets = match params["type"].as_str() {
+    let mut markets = match params["type"].as_str() {
         Some("perp") if !inverse => vec![
             // Both denominations, as reported.
             stub_stats(
@@ -532,6 +541,13 @@ fn stub_snapshot(exchange: &str, params: &Value, received: f64) -> Value {
         ],
         _ => Vec::new(),
     };
+    if let ("binance", [btc, eth, ..]) = (exchange, markets.as_mut_slice()) {
+        btc["fields"]["openInterest"]["receivedTimestamp"] = json!(received - 5.0 * MINUTE);
+        eth["fields"]["openInterest"] = json!({
+            "state": "unavailable", "value": null, "reason": "not-read-yet",
+            "receivedTimestamp": null,
+        });
+    }
     json!({
         "timestamp": received,
         "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
@@ -635,9 +651,16 @@ fn a_reading_gives_the_open_interest_or_says_why_there_is_none() {
     let old = reading(&perp("bybit", "BTC"), &polled, AT + 120_000.0);
     assert!(old.interest.is_some_and(|interest| !interest.fresh));
 
+    // Binance's lasts longer than its prices: five minutes old it is fresh,
+    // and past its own time it is not.
+    let slow = read(&perp("binance", "BTC"));
+    assert!(slow.interest.is_some_and(|interest| interest.fresh));
+    let old = reading(&perp("binance", "BTC"), &polled, AT + 6.0 * MINUTE);
+    assert!(old.interest.is_some_and(|interest| !interest.fresh));
+
     // No open interest, and why: the field is missing, the market is not
-    // listed, the exchange serves it one market at a time (its price still
-    // reads), or not at all.
+    // listed, its open interest is not read yet (its price still reads), or
+    // the exchange publishes none.
     let why = |market: &MarketSelection| {
         let reading = read(market);
         assert_eq!(reading.interest, None, "{}", market.symbol);
@@ -658,13 +681,16 @@ fn a_reading_gives_the_open_interest_or_says_why_there_is_none() {
             "Bybit's statistics do not list XRP/USDT.".to_owned()
         )
     );
-    let (short, said) = why(&perp("binance", "BTC"));
-    assert_eq!(short, "one at a time");
-    assert!(
-        said.starts_with("Binance reports open interest one market at a time"),
-        "{said}"
+    assert_eq!(
+        why(&perp("binance", "ETH")),
+        (
+            "—",
+            "Not read yet: Binance's open interest comes in the first minutes, the largest \
+             markets first."
+                .to_owned()
+        )
     );
-    assert_eq!(read(&perp("binance", "BTC")).price, Some(60_000.0));
+    assert_eq!(read(&perp("binance", "ETH")).price, Some(3_000.0));
     assert_eq!(
         why(&perp("kucoin", "BTC")),
         (
@@ -809,10 +835,20 @@ fn a_row_shows_the_open_interest_its_changes_and_its_tag() {
     let old = row_of(&btc, &polled, &recorded, Bars::Missing, AT + 120_000.0);
     assert!(old.stale && old.coins == "50.00K BTC");
 
+    // Binance's is not stale at five minutes old.
+    let binance = row_of(
+        &perp("binance", "BTC"),
+        &polled,
+        &recorded,
+        Bars::Missing,
+        now,
+    );
+    assert!(!binance.stale && binance.coins == "50.00K BTC");
+
     // A row without open interest says why, and still shows its price and
     // what was recorded.
     let binance = row_of(
-        &perp("binance", "BTC"),
+        &perp("binance", "ETH"),
         &polled,
         &recorded,
         Bars::Known(&risen),
@@ -820,14 +856,13 @@ fn a_row_shows_the_open_interest_its_changes_and_its_tag() {
     );
     assert_eq!((binance.coins.as_str(), binance.worth.as_str()), ("—", "—"));
     assert_eq!(binance.price[0].text(), "+1.00%");
-    assert_eq!(
-        binance.trouble.map(|trouble| trouble.short),
-        Some("one at a time")
-    );
+    assert_eq!(texts(&binance.interest), ["-4.00%", "—"]);
+    assert!(binance.trouble.is_some_and(|trouble| trouble.passing));
 }
 
-/// A workspace of one Open Interest Tracker watching Bybit's and Binance's
-/// BTC/USDT perpetuals, with its data services as the shell provides them.
+/// A workspace of one Open Interest Tracker watching Bybit's BTC/USDT and
+/// Binance's ETH/USDT perpetuals, with its data services as the shell
+/// provides them.
 #[component]
 fn Harness() -> impl IntoElement {
     let services = DataServices::provide_with(FerrisConfig {
@@ -843,7 +878,7 @@ fn Harness() -> impl IntoElement {
         .into_iter()
         .next()
         .expect("the widget just added");
-    let markets = [perp("bybit", "BTC"), perp("binance", "BTC")];
+    let markets = [perp("bybit", "BTC"), perp("binance", "ETH")];
     let settings = WidgetSettings::read(WidgetKind::OpenInterest, json!({ "markets": markets }));
     assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
     let workspace = signal(workspace);
@@ -961,11 +996,11 @@ fn the_changes_are_there_as_soon_as_the_table_opens() {
     ] {
         assert!(app.shows(title), "{title}");
     }
-    let said = |screen: &nsh_testing::Screen, start: &str| {
-        screen.texts().iter().any(|text| text.starts_with(start))
-    };
-    // Binance's too.
-    assert_eq!(app.screen().count("text:-10.00%").unwrap(), 2);
+    // Binance's too, though its ETH is not read yet: its row shows a dash
+    // for that, and a strip says that it comes.
+    let awaited = "Not read yet: Binance's open interest comes in the first minutes, the largest \
+                   markets first.";
+    assert!(app.shows("-4.00%") && app.shows(awaited));
     let recorded = |network: &StubNetwork| -> Vec<String> {
         let asked = ferris_bench::asked(network).into_iter();
         asked
@@ -973,13 +1008,6 @@ fn the_changes_are_there_as_soon_as_the_table_opens() {
             .collect()
     };
     assert_eq!(recorded(&network), ["?exchange=binance,bybit"]);
-    // Binance serves open interest one market at a time: its row says so
-    // where the figure would be, and a strip says it whole.
-    assert!(app.shows("one at a time"));
-    assert!(said(
-        app.screen(),
-        "Binance reports open interest one market at a time"
-    ));
     // Each exchange is asked for what it serves for all its markets.
     let fields_of = |exchange: &str| -> Vec<Value> {
         network
@@ -1004,7 +1032,7 @@ fn the_changes_are_there_as_soon_as_the_table_opens() {
     assert!(
         binance
             .iter()
-            .all(|fields| *fields == json!(["markPrice", "lastPrice"])),
+            .all(|fields| *fields == json!(["openInterest", "markPrice", "lastPrice"])),
         "{binance:?}"
     );
 
@@ -1024,16 +1052,17 @@ fn the_changes_are_there_as_soon_as_the_table_opens() {
         .unwrap();
 
     // × removes a market, and what was said of it goes with it.
-    app.press("label:Remove market: Binance BTC/USDT").unwrap();
-    app.wait_for_gone("one at a time", WAIT).unwrap();
+    app.press("label:Remove market: Binance ETH/USDT").unwrap();
+    app.wait_for_gone(awaited, WAIT).unwrap();
     assert!(app.shows("50.00K BTC") && app.shows("-10.00%"));
 
     // "Add market" offers the perpetuals of the exchanges that report open
-    // interest for all their markets; one already watched is refused.
+    // interest, Binance's too; one already watched is refused.
     app.press("id:open-interest-add-market").unwrap();
     app.wait_for("id:market-picker").unwrap();
     app.wait_for("Bybit ETH/USDT PERP USDT-M").unwrap();
-    assert_eq!(app.screen().count("role:option").unwrap(), 2);
+    app.wait_for("Binance ETH/USDT PERP USDT-M").unwrap();
+    assert_eq!(app.screen().count("role:option").unwrap(), 4);
     app.press("Bybit BTC/USDT PERP USDT-M").unwrap();
     app.wait_for_gone("id:market-picker", WAIT).unwrap();
     assert!(app.shows("Market already added."));
@@ -1125,8 +1154,8 @@ fn what_is_known_stays_while_another_set_of_exchanges_is_asked_for() {
             },
         );
     app.wait_for("-10.00%").unwrap();
-    app.press("label:Remove market: Binance BTC/USDT").unwrap();
-    app.wait_for_gone("one at a time", WAIT).unwrap();
+    app.press("label:Remove market: Binance ETH/USDT").unwrap();
+    app.wait_for_gone("-4.00%", WAIT).unwrap();
     app.settle();
     assert_eq!(held.lock().unwrap().len(), 1);
     assert!(app.shows("-10.00%") && app.shows("Longs opening"));

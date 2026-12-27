@@ -29,6 +29,7 @@ mod bitcoin_mempool;
 mod bitcoin_mining_pools;
 mod book_imbalance;
 mod chart;
+mod correlation_finder;
 mod correlation_matrix;
 mod defi_protocols;
 mod depth_chart;
@@ -72,6 +73,7 @@ registry::registry! {
     bitcoin_mining_pools::BitcoinMiningPools,
     book_imbalance::BookImbalance,
     chart::Chart,
+    correlation_finder::CorrelationFinder,
     correlation_matrix::CorrelationMatrix,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,

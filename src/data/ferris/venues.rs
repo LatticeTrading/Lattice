@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use super::{
-    MarketType, Product, StatsFieldName,
+    MarketType, Product,
     market::{self, Derived, Requested},
 };
 
@@ -109,9 +109,6 @@ pub struct Venue {
     pub stats_profiles: &'static [StatsProfile],
     /// The statistics params sent for a scope that has none.
     pub stats_default_params: &'static [(&'static str, &'static str)],
-    /// Fields it advertises but serves only for selected markets, never in
-    /// bulk.
-    pub stats_bulk_unsupported: &'static [StatsFieldName],
     /// A typed statistics scope (`{"type":..}`) is large whatever it asks
     /// for.
     pub stats_typed_scopes_large: bool,
@@ -188,7 +185,6 @@ const DEFAULT: Venue = Venue {
     repair_symbol: None,
     stats_profiles: &[],
     stats_default_params: &[],
-    stats_bulk_unsupported: &[],
     stats_typed_scopes_large: false,
     stats_large_timeout: secs(20),
     settlement_volume: SettlementVolume::Never,
@@ -278,9 +274,6 @@ pub static VENUES: &[Venue] = &[
         linear_inverse: true,
         futures_need_day: true,
         stats_profiles: LINEAR_INVERSE,
-        // A bulk request for open interest is a `VALIDATION_ERROR`
-        // ("requires selected marketIds").
-        stats_bulk_unsupported: &[StatsFieldName::OpenInterest],
         ..DEFAULT
     },
     Venue {

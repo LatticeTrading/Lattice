@@ -414,16 +414,16 @@ fn statistics<'a>(
         .next_back()
 }
 
-/// A field's value while it can be shown as of `now` (available, or
-/// stale), and whether it is stale.
+/// The value of `stats`' `field`, named `name`, while it can be shown as of
+/// `now` (available, or stale), and whether it is stale.
 fn shown<'a, T>(
-    snap: &FeedSnap,
+    (snap, stats): (&FeedSnap, &StatsMarket),
+    name: StatsFieldName,
     field: Option<&'a StatsField<T>>,
     now: f64,
 ) -> Option<(&'a T, bool)> {
-    let field = field?;
-    let value = field.value.as_ref()?;
-    match snap.effective(Some(field.meta()), now) {
+    let value = field?.value.as_ref()?;
+    match snap.effective(stats, name, now) {
         FieldState::Available => Some((value, false)),
         FieldState::Stale => Some((value, true)),
         _ => None,
@@ -437,8 +437,8 @@ fn price_of(
     field: StatsFieldName,
     now: f64,
 ) -> Option<(f64, bool)> {
-    let (snap, stats) = found?;
-    let (price, stale) = shown(snap, stats.fields.price(field), now)?;
+    let found = found?;
+    let (price, stale) = shown(found, field, found.1.fields.price(field), now)?;
     let amount = price.amount.as_str().trim().parse::<f64>().ok()?;
     (amount.is_finite() && amount > 0.0).then_some((amount, stale))
 }
@@ -450,8 +450,8 @@ fn funding_of<'a>(
     field: StatsFieldName,
     now: f64,
 ) -> Option<(&'a FundingValue, bool)> {
-    let (snap, stats) = found?;
-    shown(snap, stats.fields.funding(field), now)
+    let found = found?;
+    shown(found, field, found.1.fields.funding(field), now)
 }
 
 /// The rows of `watched`, in its order, from what `snaps` hold as of `now`.

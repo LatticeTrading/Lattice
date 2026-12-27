@@ -233,8 +233,13 @@ fn stub_exchange(id: &str) -> Value {
     })
 }
 
+/// Bybit, Binance, and KuCoin without open interest.
 fn capabilities() -> Value {
-    json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("binance")] })
+    let mut kucoin = stub_exchange("kucoin");
+    for product in ["perp", "future"] {
+        kucoin["marketStats"]["fields"][product]["openInterest"]["state"] = json!("unsupported");
+    }
+    json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("binance"), kucoin] })
 }
 
 /// A market's statistics: its last price, and its volume and open interest
@@ -269,10 +274,11 @@ fn stub_stats(
 
 /// The stubbed statistics of one of `exchange`'s scopes, by its request's
 /// `params`: four linear perpetuals and one linear future, and nothing
-/// inverse.
+/// inverse. Where Bybit's SOL has no open interest, Binance's is not read
+/// yet; KuCoin's have none.
 fn stub_snapshot(exchange: &str, params: &Value, received: f64) -> Value {
     let inverse = params["category"] == "inverse";
-    let markets = match params["type"].as_str() {
+    let mut markets = match params["type"].as_str() {
         Some("perp") if !inverse => vec![
             // The value of what is open, as the venue reports it.
             stub_stats(
@@ -316,6 +322,16 @@ fn stub_snapshot(exchange: &str, params: &Value, received: f64) -> Value {
         )],
         _ => Vec::new(),
     };
+    for market in &mut markets {
+        let base = market["base"].clone();
+        let fields = market["fields"].as_object_mut().expect("its fields");
+        if exchange == "kucoin" {
+            fields.remove("openInterest");
+        } else if exchange == "binance" && base == "SOL" {
+            let unread = json!({ "state": "unavailable", "value": null, "reason": "not-read-yet" });
+            fields.insert("openInterest".to_owned(), unread);
+        }
+    }
     json!({
         "timestamp": received,
         "coverage": { "returnedMarkets": markets.len(), "enumerationComplete": true },
@@ -372,16 +388,26 @@ fn a_board_ranks_the_markets_that_have_the_measure_and_counts_the_rest() {
     let weights: Vec<f64> = board.cells.iter().map(|cell| cell.weight).collect();
     assert_eq!(weights, [2e9, 1.5e9, 1e8]);
     assert_eq!((board.left_out, board.unserved), (1, false));
+    assert_eq!(board.awaited, 0);
     assert_eq!(board.cells[2].figure(Measure::Volume), "—");
 
-    // Binance serves no open interest for all its markets at once: the map
-    // is sized by volume and says it is, and shows no open interest.
+    // Binance's is read market by market: the one not read yet is left out
+    // and counted as on its way, while it is what the map is sized by.
     let binance = universe("binance", Product::Perp);
     let board = Board::project(&binance, Measure::OpenInterest, 10, &listed, &was);
+    assert_eq!(names(&board), ["BTC", "ETH", "DOGE"]);
+    assert_eq!((board.left_out, board.awaited), (1, 1));
+    let asked = Board::project(&binance, Measure::Volume, 10, &listed, &was);
+    assert_eq!(asked.awaited, 0);
+
+    // An exchange that publishes none is sized by volume and says it is,
+    // and shows no open interest.
+    let kucoin = universe("kucoin", Product::Perp);
+    let board = Board::project(&kucoin, Measure::OpenInterest, 10, &listed, &was);
     assert_eq!((board.sized_by, board.unserved), (Measure::Volume, true));
     assert_eq!(names(&board), ["BTC", "ETH", "SOL"]);
     assert!(board.cells.iter().all(|cell| cell.interest.is_none()));
-    let asked = Board::project(&binance, Measure::Volume, 10, &listed, &was);
+    let asked = Board::project(&kucoin, Measure::Volume, 10, &listed, &was);
     assert!(!asked.unserved);
 
     // A future settled in its quote asset is sized by its quote volume.
@@ -772,16 +798,26 @@ fn the_map_shows_an_exchanges_markets_and_reads_out_the_tile_pointed_at() {
         .unwrap();
     assert!(!app.shows("SOL"));
 
-    // Binance serves no open interest for all its markets at once: its map
-    // is sized by volume, and says so.
+    // Binance's too, but for the market not read yet, which is on its way.
     app.press("id:market-heatmap-settings >> label:Exchange")
         .unwrap();
     app.press("role:option[Binance]").unwrap();
-    app.wait_for("Binance · Perpetuals · 3 of 4 by 24h volume (1 without)")
+    app.wait_for("Binance · Perpetuals · 3 of 4 by open interest (1 without)")
         .unwrap();
     assert!(app.shows(
-        "Binance reports open interest one market at a time, not for all of them at once: the \
-         tiles are sized by 24h volume."
+        "The open interest of 1 of 4 markets is not read yet: it comes in the first minutes, the \
+         largest markets first."
+    ));
+
+    // KuCoin publishes none: its map is sized by volume, and says so.
+    app.press("id:market-heatmap-settings >> label:Exchange")
+        .unwrap();
+    app.press("role:option[KuCoin]").unwrap();
+    app.wait_for("KuCoin · Perpetuals · 3 of 4 by 24h volume (1 without)")
+        .unwrap();
+    assert!(app.shows(
+        "KuCoin does not publish open interest for its perpetuals: the tiles are sized by 24h \
+         volume."
     ));
     assert!(app.shows("SOL") && !app.shows("DOGE"));
 

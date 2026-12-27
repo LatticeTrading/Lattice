@@ -15,12 +15,10 @@ use serde::{Serialize, Serializer};
 use crate::{
     data::ferris::{
         CapabilityState, Product,
-        market_stats::{
-            FieldState, Price, StatsField, StatsFieldName, StatsFields, bulk_unsupported,
-        },
+        market_stats::{FieldState, StatsField, StatsFieldName, StatsFields},
         universe::{Derived, Family, Row, Universe},
     },
-    exchanges, format,
+    format,
     widgets::common::{choice::Choice, table::columns::Arranged},
 };
 
@@ -347,9 +345,9 @@ struct Metric<'a> {
     amount: Option<Amount<'a>>,
     unit: Cow<'a, str>,
     basis: &'static str,
-    /// The price an open interest figure was converted with, whose
-    /// freshness the cell then shares.
-    conversion: Option<&'a StatsField<Price>>,
+    /// The price it was converted with, whose freshness the cell then
+    /// shares.
+    conversion: Option<StatsFieldName>,
     /// What its tooltip says it is.
     detail: Detail,
 }
@@ -459,9 +457,6 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
             }
         }
         Kind::OpenInterest(denomination) => {
-            if bulk_unsupported(&feed.scope.exchange, StatsFieldName::OpenInterest) {
-                return Metric::EMPTY;
-            }
             let Some(interest) = fields.open_interest.as_ref().and_then(StatsField::usable) else {
                 return Metric::EMPTY;
             };
@@ -537,7 +532,7 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
                     };
                     if derived.is_finite() {
                         quantity = Some(derived);
-                        conversion = Some(field);
+                        conversion = Some(name);
                         detail = Detail::Converted(denomination, name);
                         break;
                     }
@@ -567,7 +562,7 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
                 return Metric::EMPTY;
             };
             // The venue's own percentage, as sent. Where it publishes the
-            // day's opening price instead (Hyperliquid), this
+            // day's opening price instead (Hyperliquid, Phoenix), this
             // market's mark price against that open, whose freshness the
             // cell then shares.
             let mark = fields
@@ -587,7 +582,7 @@ fn metric<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> Metric<'a
                 amount: percent.map(Amount::Number),
                 unit: Cow::Borrowed("%"),
                 basis: "price-change-24h",
-                conversion: mark,
+                conversion: mark.map(|_| StatsFieldName::MarkPrice),
                 detail: if mark.is_some() {
                     Detail::ChangeFromOpen
                 } else {
@@ -639,9 +634,6 @@ fn evaluate<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> (FieldS
             Derived::Stale => FieldState::Stale,
             Derived::Unavailable => FieldState::Unavailable,
         },
-        (_, Some(field)) if bulk_unsupported(&feed.scope.exchange, field) => {
-            FieldState::Unsupported
-        }
         (_, Some(field)) => {
             let support = feed.scope.capability.field(product, field).map(|s| s.state);
             match support {
@@ -657,7 +649,7 @@ fn evaluate<'a>(universe: &'a Universe, row: &'a Row, column: Column) -> (FieldS
     // A converted figure is as fresh as the price it was converted with.
     let state = match (state, value.conversion) {
         (FieldState::Available, Some(price))
-            if feed.effective(Some(price.meta()), universe.evaluated_at) == FieldState::Stale =>
+            if universe.effective(row, price) == FieldState::Stale =>
         {
             FieldState::Stale
         }
@@ -760,7 +752,7 @@ struct Envelope<'a> {
 impl<'a> Envelope<'a> {
     fn of<T>(field: &'a StatsField<T>) -> Self {
         Self {
-            reason: field.reason.as_deref(),
+            reason: field.meta().why(),
             source: field.source.as_deref(),
             exchange_timestamp: field.exchange_timestamp,
             received_timestamp: field.received_timestamp,
@@ -797,28 +789,13 @@ pub(super) fn tooltip(universe: &Universe, row: &Row, column: Column) -> String 
     let product = feed.scope.partition.product;
     let (state, value) = evaluate(universe, row, column);
     let amount = shown(state, &value);
-    // A field the venue serves only for selected markets says so, by name
-    // ("Binance open interest is not available in bulk statistics.").
-    let bulk = column
-        .field()
-        .filter(|&field| bulk_unsupported(&feed.scope.exchange, field))
-        .map(|field| {
-            format!(
-                "{} {} is not available in bulk statistics.",
-                exchanges::display_name(&feed.scope.exchange),
-                field.label()
-            )
-        });
     let envelope = column
         .field()
-        .filter(|_| bulk.is_none())
         .and_then(|field| Envelope::find(&market.fields, field));
-    let support = bulk.as_deref().or_else(|| {
-        column
-            .field()
-            .and_then(|field| feed.scope.capability.field(product, field))
-            .and_then(|support| support.reason.as_deref())
-    });
+    let support = column
+        .field()
+        .and_then(|field| feed.scope.capability.field(product, field))
+        .and_then(|support| support.reason.as_deref());
     let mut lines: Vec<String> = Vec::new();
     let label = match (state, amount.is_some()) {
         (FieldState::Stale, _) => "Stale",
@@ -1064,7 +1041,7 @@ mod tests {
     use super::*;
     use crate::data::ferris::universe::{
         FeedSnap,
-        testing::{RECEIVED, STALE_AFTER, perp, priced, scope, snapshot, with},
+        testing::{RECEIVED, STALE_AFTER, perp, priced, scope, snapshot, swept, with},
     };
 
     /// [`sort_rows`] by its definition: each comparison reads both rows.
@@ -1173,6 +1150,39 @@ mod tests {
             market["fields"]["markPrice"]["state"] = "unavailable".into();
         }
         market
+    }
+
+    #[test]
+    fn open_interest_read_market_by_market_shows_until_its_own_time_is_up_or_says_it_comes() {
+        let now = RECEIVED + 300_000.0;
+        let btc = priced(perp("binance", "BTC", "USDT"), "markPrice", "50000", now);
+        let btc = with(
+            btc,
+            "openInterest",
+            json!({ "openInterestAmount": 90_000.0, "openInterestValue": null }),
+            RECEIVED,
+        );
+        let mut small = perp("binance", "SMALL", "USDT");
+        small["fields"]["openInterest"] = json!({
+            "state": "unavailable", "value": null, "reason": "not-read-yet",
+        });
+        let feed = FeedSnap::new(
+            swept("binance:linear-perp"),
+            Some(snapshot(vec![btc, small])),
+            None,
+        );
+        let universe = Universe::build(vec![feed], now);
+        let [btc, small] = [&universe.rows[0], &universe.rows[1]];
+        for (column, text) in [(Column::OiBase, "90k"), (Column::OiQuote, "4.5B")] {
+            let cell = number_cell(&universe, btc, column);
+            assert_eq!((cell.text.as_str(), cell.stale), (text, false));
+            let cell = number_cell(&universe, small, column);
+            assert_eq!((cell.text.as_str(), cell.stale), ("-", false));
+            assert!(
+                tooltip(&universe, small, column)
+                    .starts_with("Unavailable\nnot read yet; it comes in the first minutes"),
+            );
+        }
     }
 
     #[test]

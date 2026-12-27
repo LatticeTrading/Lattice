@@ -15,10 +15,10 @@
 //! ([`recorder`](crate::data::ferris::recorder)), so the changes are there
 //! as soon as the widget opens. The app measures none itself: where the
 //! recorder is off, has stopped, does not have a market or has not run for
-//! a window yet, the change is a dash that says so. An exchange that serves open interest one market at a time (Binance) cannot
-//! be read through the statistics every widget shares, and Ferris offers
-//! no one-market request for it: its rows say so, and show the price
-//! alone.
+//! a window yet, the change is a dash that says so. Binance's and Aster's
+//! open interest Ferris reads market by market, most of them every five
+//! minutes: until its first reading a market's row shows a dash and says
+//! that it is on its way.
 //!
 //! Data (the widget's session, [`Tracker`] in [`session`]):
 //!

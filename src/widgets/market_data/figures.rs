@@ -25,7 +25,7 @@
 use crate::{
     data::ferris::{
         Candle, MarketSelection, MarketType, Product, SettlementVolume, StatsFieldName, Venue,
-        market_stats::{FieldState, Funding, StatsMarket, bulk_unsupported},
+        market_stats::{FieldState, Funding, StatsMarket},
         universe::{DayStat, DayStats, FeedSnap},
     },
     exchanges, format,
@@ -692,9 +692,9 @@ pub(super) fn stats_of(
         .fields
         .last_price
         .as_ref()
-        .filter(|field| {
+        .filter(|_| {
             matches!(
-                snap.effective(Some(field.meta()), now),
+                snap.effective(stats, StatsFieldName::LastPrice, now),
                 FieldState::Available | FieldState::Stale
             )
         })
@@ -717,21 +717,16 @@ fn stat(figure: Figure, snap: &FeedSnap, stats: &StatsMarket, exchange: &str, no
     let field = figure.field();
     let label = field.label();
     if !snap.scope.fields.contains(&field) {
-        return Stat::absent(if bulk_unsupported(&snap.scope.exchange, field) {
-            format!("{exchange} does not publish {label} for all its markets at once.")
-        } else {
-            format!("{exchange} does not publish {label}.")
-        });
+        return Stat::absent(format!("{exchange} does not publish {label}."));
     }
     let Some(meta) = stats.fields.meta(field) else {
         return Stat::absent(format!(
             "{exchange}'s statistics have no {label} for this market."
         ));
     };
-    let state = snap.effective(Some(meta), now);
+    let state = snap.effective(stats, field, now);
     if !matches!(state, FieldState::Available | FieldState::Stale) {
-        let said = meta.reason.map(str::trim).filter(|why| !why.is_empty());
-        return Stat::absent(match (said, state) {
+        return Stat::absent(match (meta.why(), state) {
             (Some(why), _) => format!("No {label} from {exchange}: {why}"),
             (None, FieldState::NotApplicable) => {
                 format!("This market has no {label}.")

@@ -48,6 +48,7 @@ pub(crate) mod figures;
 #[cfg(test)]
 pub(crate) mod gpu_bench;
 pub(crate) mod intervals;
+mod market_bar;
 mod market_chooser;
 mod market_picker;
 mod market_tags;
@@ -69,6 +70,7 @@ mod wheel;
 pub(crate) use self::{
     clicks::{CLICK_SLOP, Clicks},
     exchange_logo::{LogoStyle, bound_exchange_logo, exchange_logo},
+    market_bar::{market_named, opens_picker},
     market_chooser::{empty_market_chooser, market_chooser, market_name},
     market_picker::MarketPicker,
     market_tags::{market_tags, tag_segment, tag_text},
@@ -76,7 +78,7 @@ pub(crate) use self::{
     pen::{FONT, Pen, SMALL_FONT, width_of},
     pointer_frames::PointerFrames,
     pressing::{Ground, aimed, pressable, sends},
-    source_credit::{credit_strip, source_credit, strip_cell},
+    source_credit::{credit_strip, foot_strip, source_credit, strip_cell},
     wheel::{wheel_factor, wheel_steps},
 };
 pub(crate) use crate::data::{Keyed, Shared};

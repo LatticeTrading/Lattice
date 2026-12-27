@@ -414,10 +414,20 @@ fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
                 if board.unserved {
                     said.push((
                         format!(
-                            "{exchange} reports open interest one market at a time, not for \
-                             all of them at once: the tiles are sized by 24h volume."
+                            "{exchange} does not publish open interest for its {product}: the \
+                             tiles are sized by 24h volume."
                         ),
                         Voice::Waiting,
+                    ));
+                }
+                if board.awaited > 0 {
+                    said.push((
+                        format!(
+                            "The open interest of {} of {} markets is not read yet: it comes in \
+                             the first minutes, the largest markets first.",
+                            board.awaited, board.listed
+                        ),
+                        Voice::Plain,
                     ));
                 }
                 let hours = board.cells.iter().filter(|cell| cell.hours).count();
@@ -456,8 +466,9 @@ fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
                             .to_lowercase()
                         )
                     };
-                    // An error already says why there is nothing.
-                    if board.messages.is_empty() || board.waiting {
+                    // An error, or what is not read yet, already says why
+                    // there is nothing.
+                    if board.waiting || (board.messages.is_empty() && board.awaited == 0) {
                         said.push((nothing, Voice::Plain));
                     }
                 }
