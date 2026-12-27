@@ -11,7 +11,7 @@ use crate::{
     data::{
         Markets, SessionScope,
         ferris::{
-            Ferris, MarketSelection,
+            Ferris, Filed, MarketSelection,
             coin::coin_of,
             ethos::{NOT_MAPPED, Role, TokenAccount, TokenAccounts},
         },
@@ -109,7 +109,7 @@ pub(super) struct Coin {
 /// What `market` is of.
 fn named(market: &MarketSelection) -> String {
     let native = market.exchange_market_id.as_deref();
-    coin_of(&market.exchange, native, &market.base).coin
+    coin_of(&market.exchange, native, &market.base, Filed::Unsaid).coin
 }
 
 impl Coin {

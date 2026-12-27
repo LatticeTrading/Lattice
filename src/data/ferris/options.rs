@@ -32,7 +32,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{
-    Ferris,
+    Ferris, coin,
     reply::{Credit, Site, encoded, number, stale, string},
 };
 use crate::data::net::{ApiError, QuerySpec, Subject};
@@ -174,9 +174,9 @@ impl OptionsList {
         let listed = self.venues.iter().find(|listed| listed.venue == venue)?;
         let all = listed.underlyings.as_ref()?;
         // `SOL` is Deribit's `SOL_USDC`, and `BTC_USDC` another venue's `BTC`.
-        let coin = wanted.split('_').next().unwrap_or(wanted);
+        let wanted_coin = wanted.split('_').next().unwrap_or(wanted);
         let found = all.iter().find(|one| one.id.eq_ignore_ascii_case(wanted));
-        let found = found.or_else(|| all.iter().find(|one| one.coin.eq_ignore_ascii_case(coin)))?;
+        let found = found.or_else(|| all.iter().find(|one| coin::same(&one.coin, wanted_coin)))?;
         Some((venue, found))
     }
 }

@@ -23,6 +23,7 @@ use super::{
     settings::{COLUMNS, Columns, HeatSettings},
 };
 use crate::{
+    data::ferris::coin::Key,
     data::markets::Found,
     exchanges, format, theme,
     ui::{self, RowScroll},
@@ -105,7 +106,7 @@ struct Reading {
 /// What the bar says of the row's `column`, or of the row.
 fn reading(board: &Board, (row, column): Place) -> Option<Reading> {
     let row = board.rows.get(row)?;
-    let coin = row.coin.clone();
+    let coin: Rc<str> = Key::read(&row.coin).spoken().into();
     let Some(column) = column else {
         let volume = match row.volume {
             Some(volume) => format!("24h volume {}", format::compact_usd(volume)),
@@ -526,6 +527,14 @@ fn row(cells: &Cells, at: Position) -> View {
 /// trades most.
 fn name(cells: &Cells, row: Memo<Option<Row>>, at: Position) -> View {
     let (session, focus) = (cells.session.clone(), cells.focus);
+    let part = move |part: for<'a> fn(Key<'a>) -> &'a str| {
+        move || {
+            row.with(|row| {
+                let coin = row.as_ref().map(|row| part(Key::read(&row.coin)));
+                coin.unwrap_or_default().to_owned()
+            })
+        }
+    };
     let cell = view()
         .w(px(LABEL_WIDTH))
         .h_full()
@@ -545,16 +554,20 @@ fn name(cells: &Cells, row: Memo<Option<Row>>, at: Position) -> View {
         })
         .on_mouse_enter(move |_: &MouseEvent| focus.set(Some((at.index(), None))))
         .child(
-            text(move || {
-                row.with(|row| {
-                    row.as_ref()
-                        .map_or_else(String::new, |row| row.coin.to_string())
-                })
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .truncate()
-            .font_weight(FontWeight::MEDIUM),
+            text(part(|key| key.ticker))
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .truncate()
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(
+            text(part(|key| key.apart.unwrap_or_default()))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .pl(px(4.0))
+                .text_size(px(9.0))
+                .text_color(theme::TEXT_FAINT),
         );
     sends(cell, Ground::Bar, &cells.tab, move || -> Option<Found> {
         let market = row.with(|row| row.as_ref().map(|row| row.market.clone()))?;

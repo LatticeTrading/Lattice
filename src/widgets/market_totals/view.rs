@@ -131,7 +131,9 @@ pub(super) fn totals_view(
         },
         |listed, column| session::cell_of(listed.row, column),
         move |column, at| match column {
-            Column::Name => Extra::Lead(logo(table, at)),
+            Column::Name => Extra::Around(logo(table, at), |line| {
+                line.apart.as_deref().map(Into::into)
+            }),
             _ => Extra::Says(Box::new(move |line| session::says_of(line, column))),
         },
     );

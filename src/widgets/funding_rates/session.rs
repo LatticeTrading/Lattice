@@ -13,6 +13,7 @@ use crate::{
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
             StatsSnapshot,
+            coin::Key,
             funding_history::WINDOWS,
             market_stats::{Decimal, FieldState, Funding as FundingValue, StatsMarket},
             market_totals::{MOST, Totals},
@@ -384,12 +385,12 @@ fn coin_of(market: &MarketSelection, totals: &[(Vec<String>, Asked)]) -> Figure 
     let Some(apr) = coin.funding_apr else {
         return Figure::none(format!(
             "No exchange has both a funding rate and an open interest of {}.",
-            coin.key
+            Key::read(&coin.key).spoken()
         ));
     };
     let mut says = format!(
         "{}'s funding a year across all exchanges, weighted by open interest:",
-        coin.key
+        Key::read(&coin.key).spoken()
     );
     for member in &coin.members {
         says.push_str(&format!(

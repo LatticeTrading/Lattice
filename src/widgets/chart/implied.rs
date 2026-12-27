@@ -19,7 +19,7 @@ use crate::{
     data::{
         SessionScope,
         ferris::{
-            Ferris,
+            Ferris, Filed,
             coin::coin_of,
             options::{OptionExpiry, OptionsVenue},
             universe::is_dollar,
@@ -63,7 +63,7 @@ impl Wanted {
             return Self::NotDollars;
         }
         let native = market.exchange_market_id.as_deref();
-        let named = coin_of(&market.exchange, native, &market.base);
+        let named = coin_of(&market.exchange, native, &market.base, Filed::Unsaid);
         let venue = OptionsVenue::ALL.get(at).copied().unwrap_or_default();
         Self::Chain(OptionsPick::of(venue, &named.coin), named.units)
     }
