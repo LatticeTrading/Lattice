@@ -83,6 +83,8 @@ pub fn hint(content: impl Fn() -> String + 'static) -> View {
         .bg(theme::PANEL)
         .border_1()
         .border_color(theme::BORDER)
+        // Whatever it hangs from (a figure is set to the right).
+        .text_left()
         .text_size(px(10.0))
         .text_color(theme::TEXT)
         .child(text(content))

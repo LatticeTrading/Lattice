@@ -25,7 +25,7 @@ use crate::{
         DataServices,
         ferris::{
             Capabilities, FerrisConfig, MarketSelection, Product, StatsFieldName, StatsSnapshot,
-            funding_history::FundingSummary, market_totals::CoinTotals, stats_scopes,
+            funding_history::FundingSummary, market_totals::Totals, stats_scopes,
             universe::FeedSnap,
         },
         net::{ApiError, QueryState},
@@ -897,7 +897,7 @@ fn a_coins_funding_is_that_of_every_market_of_it() {
         .iter()
         .filter_map(|market| market.market_id.clone())
         .collect();
-    let read = |state: QueryState<CoinTotals>| {
+    let read = |state: QueryState<Totals>| {
         let besides = Besides {
             coins: vec![(ids.clone(), state)],
             ..Besides::default()
@@ -908,7 +908,7 @@ fn a_coins_funding_is_that_of_every_market_of_it() {
     };
     let mut state = QueryState::default();
     assert!(read(state.clone())[0].says.contains("loading"));
-    state.data = Some(Rc::new(CoinTotals::read(&stub_totals()).unwrap()));
+    state.data = Some(Rc::new(Totals::read(&stub_totals()).unwrap()));
     let [bybit, sol, xrp, hyperliquid] = &read(state)[..] else {
         panic!("a row per market");
     };
