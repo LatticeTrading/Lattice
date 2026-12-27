@@ -32,7 +32,7 @@ use nsh_base::SelectItem;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    AccountSettings,
+    AccountSettings, WalletNames,
     card::opens_card,
     frame::venue_name,
     groups::{AddressGroups, Use, group_manager},
@@ -276,8 +276,8 @@ pub(crate) fn account_rows<S: AccountSettings>(tab: &TabContext<S>, portfolio: &
 }
 
 /// The line of `account`, the `at`th of those `tab`'s widget shows: its
-/// exchange's logo and name, its address in short (its tooltip has the
-/// whole of it), which open the wallet's card, and × which takes it out of
+/// exchange's logo and name, what its wallet is called (its tooltip has the
+/// whole address), which open the wallet's card, and × which takes it out of
 /// them.
 fn listed<S: AccountSettings>(
     tab: &TabContext<S>,
@@ -287,7 +287,17 @@ fn listed<S: AccountSettings>(
 ) -> View {
     let (saved, tab) = (tab.settings, tab.clone());
     let exchange = venue_name(portfolio, &account.venue);
-    let (short, whole) = (account.short_address(), account.address.clone());
+    let names = WalletNames::get();
+    let called = {
+        let address = account.address.clone();
+        move || names.called(&address)
+    };
+    let whole = {
+        let exchange = exchange.clone();
+        let called = called.clone();
+        move || format!("{exchange} {}", called().text)
+    };
+    let address = account.address.clone();
     let logo = exchange_logo(&account.venue, LOGO);
     let wallet = view()
         .h_full()
@@ -305,19 +315,22 @@ fn listed<S: AccountSettings>(
                 .text_color(theme::TEXT),
         )
         .child(
-            text(short.clone())
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .tabular_nums()
-                .text_color(theme::TEXT_MUTED),
+            text({
+                let called = called.clone();
+                move || called().text
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .truncate()
+            .tabular_nums()
+            .text_color(move || called().color()),
         );
-    let wallet = opens_card(wallet, &account, format!("{exchange} {short}"))
+    let wallet = opens_card(wallet, &account, whole.clone())
         .test_id(&format!("{}-wallet-{at}", S::TEST_ID))
-        .tooltip(ui::hint(move || whole.clone()));
+        .tooltip(ui::hint(move || names.spelled(&address)));
     let remove = ui::button("×", ui::Tone::Quiet)
         .flex_none()
-        .label(format!("Remove {exchange} {short}"))
+        .label(move || format!("Remove {}", whole()))
         .test_id(&format!("{}-remove-{at}", S::TEST_ID))
         .on_press(move || {
             let settings = saved.get_untracked();

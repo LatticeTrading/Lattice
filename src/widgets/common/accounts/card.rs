@@ -14,6 +14,9 @@
 //! - what its account is worth, and its open positions, the one worth the
 //!   most first ([`Portfolio::watch_margin`], the request every widget that
 //!   watches the account shares; it is held while the card shows it);
+//! - `Linked`, on an exchange where an owner's accounts are addresses of
+//!   their own ([`links`]): the wallet's master, its sub-accounts and the
+//!   agents it approved, each of which a press moves the card to;
 //! - `Add to group`, a checklist of the address groups with the name of one
 //!   to make under it, and `Open in…`, a menu of the widgets that show an
 //!   account
@@ -50,6 +53,7 @@ use crate::{
     },
 };
 
+mod links;
 #[cfg(test)]
 mod tests;
 
@@ -139,17 +143,17 @@ impl WalletCard {
 
 /// `block`, which shows the wallet of `account` and is called `named` for
 /// assistive tech, as a button that opens the wallet's card.
-pub(crate) fn opens_card(block: View, account: &Account, named: String) -> View {
+pub(crate) fn opens_card(
+    block: View,
+    account: &Account,
+    named: impl Fn() -> String + 'static,
+) -> View {
     let account = account.clone();
-    wallet_button(
-        block,
-        move || named.clone(),
-        move |card| card.open(account.clone()),
-    )
+    wallet_button(block, named, move |card| card.open(account.clone()))
 }
 
-/// [`opens_card`] for a wallet that may not be known until it is asked for,
-/// or whose name changes: `press` hears a press, with the card to open.
+/// [`opens_card`] for a wallet that may not be known until it is asked
+/// for: `press` hears a press, with the card to open.
 pub(crate) fn wallet_button(
     block: View,
     named: impl Fn() -> String + 'static,
@@ -208,6 +212,8 @@ fn body(
                 .tabular_nums()
                 .font_weight(FontWeight::MEDIUM),
         );
+    let links = links::linked(card, portfolio, account);
+    let around = AROUND_LIST + if links.is_some() { links::HEIGHT } else { 0.0 };
     let venue = {
         let exchange = exchange.clone();
         computed(move || exchange.clone())
@@ -221,7 +227,8 @@ fn body(
         .child(address_row(account, exchange))
         .child(note(venue, standing, "positions"))
         .child(value)
-        .child(positions(lines))
+        .child(positions(lines, around))
+        .children(links)
         .child(actions(card, workspace, account))
 }
 
@@ -231,13 +238,24 @@ fn name_field(account: &Account) -> impl IntoElement {
     let names = WalletNames::get();
     let address = account.address.clone();
     let named = untracked(|| names.name_of(&address));
+    // What it calls itself is what to call it while it has no other name.
+    let asks = {
+        let address = address.clone();
+        move || {
+            let called = names.public_name(&address);
+            called.map_or_else(
+                || "Name this wallet".to_owned(),
+                |public| format!("Name this wallet ({} on Hyperliquid)", public.name),
+            )
+        }
+    };
     let draft = signal(named.unwrap_or_default());
     ui::text_field(draft)
         .w_full()
         .flex_none()
         .border_b_1()
         .border_color(theme::BORDER)
-        .placeholder("Name this wallet")
+        .placeholder(asks)
         .label("Wallet name")
         .test_id("wallet-card-name")
         .max_length(NAME_LENGTH as u32)
@@ -340,20 +358,23 @@ fn lines_of(report: &MarginAccount) -> Vec<Line> {
         .collect()
 }
 
+/// What a list of the card's, or a column of one, is titled.
+fn title(name: &'static str) -> Text {
+    text(name)
+        .number_of_lines(1)
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .letter_spacing(px(0.8))
+        .uppercase()
+        .text_color(theme::TEXT_FAINT)
+}
+
 /// The list of open positions under its titles; that there are none, once a
-/// report says so (`lines` is `None` before one has arrived).
-fn positions(lines: Memo<Option<Vec<Line>>>) -> View {
+/// report says so (`lines` is `None` before one has arrived). `around` is how
+/// high the rest of the card is.
+fn positions(lines: Memo<Option<Vec<Line>>>, around: f32) -> View {
     // A window too narrow for the card keeps the market and its profit.
     let narrow = computed(|| window().width.0 < PANEL_WIDTH + 16.0);
-    let title = |name: &'static str| {
-        text(name)
-            .number_of_lines(1)
-            .text_size(px(10.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .letter_spacing(px(0.8))
-            .uppercase()
-            .text_color(theme::TEXT_FAINT)
-    };
     let titles = row(
         TITLE_HEIGHT,
         narrow,
@@ -420,7 +441,7 @@ fn positions(lines: Memo<Option<Vec<Line>>>) -> View {
         scroll()
             .w_full()
             .flex_none()
-            .h(move || px((window().height.0 - AROUND_LIST).clamp(LINE_HEIGHT, LIST_HEIGHT)))
+            .h(move || px((window().height.0 - around).clamp(LINE_HEIGHT, LIST_HEIGHT)))
             .child(view().w_full().flex_col().child(list)),
     )
 }
@@ -549,11 +570,11 @@ fn actions(card: WalletCard, workspace: Signal<StoredWorkspace>, account: &Accou
             .on_press(move || open.update(|open| *open = !*open))
     };
     let groups = {
-        let account = account.clone();
+        let accounts: Rc<[Account]> = Rc::new([account.clone()]);
         dynamic(move || {
             grouping
                 .get()
-                .then(|| menu(&group_anchor, Align::Start, grouping, group_list(&account)))
+                .then(|| menu(&group_anchor, Align::Start, grouping, group_list(&accounts)))
         })
     };
     let widgets = {
@@ -610,10 +631,10 @@ fn menu(anchor: &ElementRef, align: Align, open: Signal<bool>, content: View) ->
         )
 }
 
-/// What `Add to group` opens: the address groups, those that watch
-/// `account` checked (a press adds it or takes it out), over the name of
-/// one to make with it in.
-fn group_list(account: &Account) -> View {
+/// What `Add to group` opens: the address groups, those that watch every one
+/// of `accounts` checked (a press adds them or takes them out), over the name
+/// of one to make with them in.
+fn group_list(accounts: &Rc<[Account]>) -> View {
     let groups = AddressGroups::get();
     let names = computed(move || {
         groups.with(|groups| {
@@ -626,18 +647,25 @@ fn group_list(account: &Account) -> View {
     });
     let none = computed(move || names.with(Vec::is_empty));
     let list = {
-        let account = account.clone();
+        let accounts = accounts.clone();
         dynamic(move || {
             let rows = names.get().into_iter().enumerate().map(|(at, name)| {
-                let (row, account) = (Rc::new((name.clone(), account.clone())), account.clone());
-                let holds = computed(move || groups.with(|groups| groups.holds(&row.0, &row.1)));
+                let (row, accounts) = ((name.clone(), accounts.clone()), accounts.clone());
+                let holds = computed(move || {
+                    let (name, accounts) = &row;
+                    groups.with(|groups| accounts.iter().all(|one| groups.holds(name, one)))
+                });
                 ui::check_row(
                     name.clone(),
                     move || holds.get(),
                     || false,
                     move || {
                         let on = !holds.get_untracked();
-                        groups.update(|groups| groups.hold(&name, &account, on));
+                        groups.update(|groups| {
+                            for account in accounts.iter() {
+                                groups.hold(&name, account, on);
+                            }
+                        });
                     },
                 )
                 .test_id(&format!("wallet-card-group-{at}"))
@@ -654,14 +682,16 @@ fn group_list(account: &Account) -> View {
 
     let draft = signal(String::new());
     let make: Rc<dyn Fn()> = {
-        let account = account.clone();
+        let accounts = accounts.clone();
         Rc::new(move || {
             let typed = draft.get_untracked();
             let mut made = false;
             groups.update(|groups| {
                 // One of that name is used instead of made again.
                 if let Some(name) = groups.add(&typed) {
-                    groups.hold(&name, &account, true);
+                    for account in accounts.iter() {
+                        groups.hold(&name, account, true);
+                    }
                     made = true;
                 }
             });

@@ -11,8 +11,8 @@ use crate::{
     widgets::common::accounts::{
         NONE,
         testing::{
-            IDLE, LIMITED, TRADER, USER, accounts, asked, count, on, start, start_storing,
-            workspace_of,
+            IDLE, LIMITED, MASTER, MASTER_AGENT, MASTER_SUB, TRADER, USER, accounts, asked, count,
+            on, start, start_storing, workspace_of,
         },
     },
 };
@@ -265,4 +265,92 @@ fn positions_are_listed_by_worth_with_a_dash_for_what_is_not_reported() {
         ("", NONE, NONE)
     );
     assert_eq!(unknown.tone, None);
+}
+
+/// A Positions of one wallet, which has sub-accounts and an agent.
+#[component]
+fn Master() -> impl IntoElement {
+    let one = accounts(&[on("hyperliquid", MASTER)]);
+    workspace_of(WidgetKind::Positions, Some(one))
+}
+
+#[test]
+fn naming_a_wallet_changes_an_open_positions_at_once() {
+    let (mut app, _storage) = start_storing(nsh_testing::windowed_root::<Master>(), []);
+    // Until the user names it, it is called what it calls itself.
+    app.wait_for("id:positions-account >> text:Maker").unwrap();
+    open_listed(&mut app, 0);
+    app.type_text(NAME, "Desk whale").unwrap();
+    app.wait_for("id:positions-account >> text:Desk whale")
+        .unwrap();
+    app.wait_for("label:Change account: Hyperliquid Desk whale")
+        .unwrap();
+    // Its line in the settings, which opened the card, is it too.
+    app.wait_for("id:positions-wallet-0 >> text:Desk whale")
+        .unwrap();
+    app.clear(NAME).unwrap();
+    app.wait_for("id:positions-account >> text:Maker").unwrap();
+}
+
+#[test]
+fn the_card_lists_the_linked_accounts_and_moves_to_them() {
+    let (mut app, storage) = start_storing(nsh_testing::windowed_root::<Master>(), []);
+    open_listed(&mut app, 0);
+    app.wait_for("id:wallet-card-links").unwrap();
+    let line = |at: usize, reads: &str| format!("id:wallet-card-link-{at} >> text:{reads}");
+    for (at, reads) in [
+        (0, "Sub-account"),
+        (0, "test"),
+        (0, "$0.00"),
+        (1, "sub1"),
+        (1, "$16,562.94"),
+        (2, "Agent"),
+        (2, "spot1"),
+    ] {
+        assert!(app.screen().matches(&line(at, reads)).unwrap(), "{reads}");
+    }
+
+    // All that hold something are followed together, the agent not.
+    app.press("id:wallet-card-group-all").unwrap();
+    app.type_text("id:wallet-card-group-name", "Maker").unwrap();
+    app.press("id:wallet-card-group-add").unwrap();
+    app.wait_until("the group", WAIT, |_| {
+        storage.entries().contains_key(GROUPS)
+    })
+    .unwrap();
+    let kept = storage.entries()[GROUPS].clone();
+    assert!(kept.contains(MASTER) && kept.contains(MASTER_SUB), "{kept}");
+    assert!(!kept.contains(MASTER_AGENT), "{kept}");
+    app.press_key("Escape").unwrap();
+
+    // Either way, a press moves the card along the link.
+    for (at, address) in [(1, MASTER_SUB), (2, MASTER_AGENT)] {
+        app.press(&format!("id:wallet-card-link-{at}")).unwrap();
+        app.wait_for(&format!("{CARD} >> text:{address}")).unwrap();
+        app.wait_for(&line(0, "Master")).unwrap();
+        app.press("id:wallet-card-link-0").unwrap();
+        app.wait_for(&format!("{CARD} >> text:{MASTER}")).unwrap();
+        app.wait_for(&line(1, "sub1")).unwrap();
+    }
+}
+
+#[test]
+fn links_are_asked_for_by_the_open_card_where_there_are_any() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Two>());
+    app.wait_for("id:positions").unwrap();
+    open_listed(&mut app, 0);
+    app.wait_for("No linked accounts").unwrap();
+    for kind in ["subAccounts", "extraAgents", "userRole"] {
+        assert_eq!(count(&asked(&network), kind, USER), 1, "{kind}");
+    }
+    // An address on Lighter is all of its owner's accounts.
+    app.press("id:positions-settings >> id:positions-wallet-1")
+        .unwrap();
+    app.wait_until("the other wallet", WAIT, |screen| screen.shows(TRADER))
+        .unwrap();
+    assert!(
+        !app.screen()
+            .matches(&format!("{CARD} >> text:Linked"))
+            .unwrap()
+    );
 }

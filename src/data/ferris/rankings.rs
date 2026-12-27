@@ -5,7 +5,9 @@
 //! - `GET /v1/hyperliquid/traders` ([`Traders`]): wallets with what they are
 //!   worth, and what they made and traded over a [`Period`];
 //! - `GET /v1/hyperliquid/vaults` ([`Vaults`]): open vaults with what is in
-//!   them, their yearly return and what they made over the period.
+//!   them, their yearly return and what they made over the period;
+//! - `GET /v1/hyperliquid/names` ([`PublicNames`]): what the wallets of the
+//!   leaderboard that chose a name, and the open vaults, are called.
 //!
 //! Ferris orders the whole list and sends the first [`LIMIT`] rows of it, so
 //! another order is another request ([`Ranking`]): the rows held are the
@@ -16,7 +18,7 @@
 //! read leniently: a row without an address is left out, a figure of the
 //! wrong type is no figure, and only a reply without its list fails.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use serde_json::Value;
 
@@ -32,6 +34,9 @@ use crate::data::{
 /// How often a watched list is asked again, and how soon after a failure.
 pub const REFRESH: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(60);
+/// The same of the names, which hardly change.
+const NAMES_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
+const NAMES_RETRY: Duration = Duration::from_secs(10 * 60);
 /// The most rows asked for: what Ferris sends unless told otherwise.
 pub const LIMIT: u32 = 500;
 /// The exchange every wallet of the lists trades on, by its id.
@@ -249,7 +254,64 @@ impl Ranked for Vaults {
     }
 }
 
+/// The name somebody gave an address in public.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicName {
+    pub name: String,
+    /// It is a vault's, from its leader; else a wallet's own choice.
+    pub vault: bool,
+}
+
+/// The names Hyperliquid's wallets and vaults go by in public, by address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicNames(HashMap<String, PublicName>);
+
+impl PublicNames {
+    /// The name `address` goes by, if it has one.
+    pub fn get(&self, address: &str) -> Option<&PublicName> {
+        self.0.get(address)
+    }
+
+    /// The names in `reply`: rows of an address, its name and its kind.
+    fn read(reply: &Value) -> Result<Self, ApiError> {
+        let rows = reply
+            .get("names")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::invalid_response("the reply lists no names"))?;
+        let named = rows.iter().filter_map(|row| {
+            let address = evm_address(row.get(0)?.as_str()?)?;
+            let name = row.get(1)?.as_str()?.trim();
+            let vault = row.get(2).and_then(Value::as_str) == Some("vault");
+            (!name.is_empty()).then(|| {
+                let name = name.to_owned();
+                (address, PublicName { name, vault })
+            })
+        });
+        Ok(Self(named.collect()))
+    }
+}
+
 impl Ferris {
+    /// Watches the names wallets and vaults go by in public: one request for
+    /// the app, asked again every six hours.
+    pub fn watch_public_names(&self) -> Watch<PublicNames> {
+        const PATH: &str = "/v1/hyperliquid/names";
+        let query = self
+            .get_query(
+                format!("ferris:{PATH}"),
+                Ok(PATH.to_owned()),
+                PublicNames::read,
+            )
+            .refresh_every(NAMES_REFRESH)
+            .retry_within(NAMES_RETRY)
+            .subject(Subject {
+                exchange: VENUE.to_owned(),
+                name: "Hyperliquid names".to_owned(),
+                detail: "Wallets and vaults".to_owned(),
+            });
+        self.queries.watch(query)
+    }
+
     /// Watches the top of the list `L` as `ranking` orders it: one request
     /// shared by everything showing the same, asked again every [`REFRESH`].
     pub fn watch_ranked<L: Ranked>(&self, ranking: &Ranking) -> Watch<L> {
@@ -302,6 +364,32 @@ mod tests {
             "/v1/hyperliquid/vaults?period=allTime&sort=createdAt&order=asc&minTvl=10000\
              &search=HLP+%26+co&limit=500"
         );
+    }
+
+    #[test]
+    fn public_names_are_by_address_and_say_whose_choice_they_are() {
+        let names = PublicNames::read(&json!({
+            "columns": ["address", "name", "kind"],
+            "names": [
+                ["0x0123456789ABCDEF0123456789abcdef01234567", " Bobby ", "wallet"],
+                ["0xdfc24b077bc1425ad1dea75bcb6f8158e10df303", "HLP", "vault"],
+                ["0x00000000000000000000000000000000000000aa", "  ", "wallet"],
+                ["bobby", "Bobby", "wallet"],
+                ["0x00000000000000000000000000000000000000bb"],
+            ],
+        }))
+        .unwrap();
+        let named = |address: &str| names.get(address).map(|it| (it.name.as_str(), it.vault));
+        assert_eq!(
+            named("0x0123456789abcdef0123456789abcdef01234567"),
+            Some(("Bobby", false))
+        );
+        assert_eq!(
+            named("0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"),
+            Some(("HLP", true))
+        );
+        assert_eq!(names.0.len(), 2);
+        assert!(PublicNames::read(&json!({})).is_err());
     }
 
     #[test]

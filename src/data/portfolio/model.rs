@@ -441,6 +441,38 @@ impl Performance {
     }
 }
 
+/// How an account is linked to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    /// It owns the other.
+    Master,
+    /// The other owns it.
+    SubAccount,
+    /// It may sign the other's orders, and holds nothing itself.
+    Agent,
+}
+
+/// An account linked to another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub address: String,
+    pub kind: LinkKind,
+    /// What its owner calls it there.
+    pub name: Option<String>,
+    /// What its margin account is worth, in US dollars.
+    pub value: Option<f64>,
+    /// When an agent stops being one, in Unix milliseconds.
+    pub until_ms: Option<f64>,
+}
+
+/// The accounts linked to one: its master, its sub-accounts, its agents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Links {
+    /// The account is an agent itself, whose master is the first linked.
+    pub is_agent: bool,
+    pub linked: Vec<Link>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

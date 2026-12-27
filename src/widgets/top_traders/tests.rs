@@ -10,7 +10,7 @@ use nsh_testing::{Headless, StubNetwork, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    session::{UNAVAILABLE, age, called},
+    session::{UNAVAILABLE, age},
     settings::{Least, List, TopTradersSettings},
     view::{spelled, summary},
 };
@@ -19,9 +19,8 @@ use crate::{
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
-        common::{
-            ferris_bench::{FERRIS, Routes, answer, asked, member, route_of, start, workspace_of},
-            table::Tone,
+        common::ferris_bench::{
+            FERRIS, Routes, answer, asked, member, route_of, start, workspace_of,
         },
     },
 };
@@ -59,12 +58,6 @@ fn settings_save_only_what_differs_and_read_leniently() {
 
 #[test]
 fn names_ages_and_counts_read_as_they_are() {
-    let yours = |name: &str| Some(name.to_owned());
-    assert_eq!(called(yours("Me"), Some("Bobby"), BOBBY).0, "Me");
-    let (name, tone) = called(None, Some("Bobby"), BOBBY);
-    assert_eq!(name, "Bobby");
-    assert!(matches!(tone, Tone::Muted));
-    assert!(called(None, None, BOBBY).0.starts_with("0x0123"));
     assert_eq!(spelled(BOBBY, None), BOBBY);
     assert!(spelled(BOBBY, Some("Bobby")).starts_with(BOBBY));
 
@@ -146,7 +139,7 @@ fn started(routes: Routes) -> (Headless, Arc<StubNetwork>) {
 /// What was last asked of a list.
 fn last(network: &StubNetwork) -> String {
     let mut asked = asked(network);
-    asked.retain(|route| route.starts_with("/v1/hyperliquid/"));
+    asked.retain(|route| route.contains("?period="));
     asked.pop().unwrap_or_default()
 }
 
@@ -212,6 +205,9 @@ fn a_search_asks_once_and_a_row_opens_its_card() {
             .matches(&format!("id:wallet-card >> text:{BOBBY}"))
             .unwrap()
     );
+    // Named there, it is called that in the ranking at once.
+    app.type_text("id:wallet-card-name", "Rival").unwrap();
+    app.wait_for("id:top-traders >> text:Rival").unwrap();
 }
 
 #[test]

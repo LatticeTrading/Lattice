@@ -83,13 +83,19 @@ const CROWD_OF: usize = 60;
 pub(crate) const LIMITED: &str = "0x00000000000000000000000000000000000000ff";
 /// An address with two accounts and a pool on Lighter.
 pub(crate) const TRADER: &str = "0xe117d3d94b30f7e7aa4f29704d0d2f43c009b9a8";
+/// A Hyperliquid master with two sub-accounts and an agent, which calls itself
+/// `Maker` in public.
+pub(crate) const MASTER: &str = "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00";
+pub(crate) const MASTER_SUB: &str = "0x8185204d31602595fadbb9305155e8981762e60c";
+pub(crate) const MASTER_AGENT: &str = "0x57ea93cf8e94a4673c9774e607a4c2f962d2caae";
 /// The indexes of [`TRADER`]'s main account, its sub-account and its pool.
 pub(crate) const TRADER_MAIN: u64 = 2_180;
 pub(crate) const TRADER_SUB: u64 = 281_474_976_689_919;
 const TRADER_POOL: u64 = 281_474_976_710_000;
 /// When [`USER`]'s history begins, in Unix milliseconds.
 pub(crate) const HISTORY: u64 = 1_741_886_630_493;
-/// The stubbed Ferris: its candles are answered, no more.
+/// The stubbed Ferris: its candles and the names wallets go by are answered, no
+/// more.
 const FERRIS: &str = "https://ferris.test";
 
 /// What settings save for `address` on Hyperliquid.
@@ -264,6 +270,16 @@ pub(crate) fn routes() -> Vec<(String, StubRoute)> {
         (
             format!("POST {TXFLOW}/info"),
             StubRoute::Handler(Arc::new(stub_txflow)),
+        ),
+        (
+            format!("GET {FERRIS}/v1/hyperliquid/names"),
+            StubRoute::Handler(Arc::new(|_, reply: StubReply| {
+                let names = json!({ "names": [[MASTER, "Maker", "wallet"]] });
+                let mut response = StubResponse::default();
+                response.status = 200;
+                response.body = serde_json::to_vec(&names).expect("the answer is JSON");
+                reply.send(response);
+            })),
         ),
         (
             format!("POST {FERRIS}/v1/fetchOHLCV"),
@@ -648,6 +664,29 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
         "userFills" if known => user_fills(),
         "userFills" if user == CROWD => crowd_fills(),
         "userFills" => json!([]),
+        "subAccounts" if user == MASTER => {
+            let sub = |name: &str, address: &str, worth: &str| {
+                json!({ "name": name, "subAccountUser": address, "master": MASTER,
+                        "clearinghouseState": { "marginSummary": { "accountValue": worth } },
+                        "spotState": { "balances": [] } })
+            };
+            json!([
+                sub("test", "0x82578861165b62466f8e11e51efe74455ed0e1a6", "0.0"),
+                sub("sub1", MASTER_SUB, "16562.94"),
+            ])
+        }
+        "subAccounts" => Value::Null,
+        "extraAgents" if user == MASTER => json!([
+            { "name": "spot1", "address": MASTER_AGENT, "validUntil": 4_102_444_800_000_u64 }
+        ]),
+        "extraAgents" => json!([]),
+        "userRole" if user == MASTER_SUB => {
+            json!({ "role": "subAccount", "data": { "master": MASTER } })
+        }
+        "userRole" if user == MASTER_AGENT => {
+            json!({ "role": "agent", "data": { "user": MASTER } })
+        }
+        "userRole" => json!({ "role": "user" }),
         "userFees" if known => user_fees(),
         "userFees" => json!({
             "dailyUserVlm": [],

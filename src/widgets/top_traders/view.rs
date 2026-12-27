@@ -118,9 +118,7 @@ fn traders(session: &Rc<TopTradersSession>, tab: &TabContext<TopTradersSettings>
     .view(
         &order,
         anew(session, tab),
-        move |listed, column| {
-            session::trader_cell(listed.rank, listed.row, column, |a| names.name_of(a))
-        },
+        move |listed, column| session::trader_cell(listed.rank, listed.row, column, names),
         |column, _| match column {
             TraderColumn::Name => Extra::Says(Box::new(|row: &Trader| {
                 spelled(&row.address, row.name.as_deref())
@@ -153,16 +151,13 @@ fn vaults(session: &Rc<TopTradersSession>, tab: &TabContext<TopTradersSettings>)
         &order,
         anew(session, tab),
         move |listed, column| {
-            session::vault_cell(listed.rank, listed.row, column, unix_ms(), |a| {
-                names.name_of(a)
-            })
+            session::vault_cell(listed.rank, listed.row, column, unix_ms(), names)
         },
-        |column, _| match column {
+        move |column, _| match column {
             VaultColumn::Name => Extra::Says(Box::new(vault_spelled)),
-            VaultColumn::Leader => Extra::Says(Box::new(|row: &Vault| {
-                row.leader
-                    .clone()
-                    .unwrap_or_else(|| "Hyperliquid does not say who runs it".to_owned())
+            VaultColumn::Leader => Extra::Says(Box::new(move |row: &Vault| match &row.leader {
+                Some(leader) => names.spelled(leader),
+                None => "Hyperliquid does not say who runs it".to_owned(),
             })),
             _ => Extra::None,
         },

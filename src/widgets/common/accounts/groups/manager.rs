@@ -29,6 +29,7 @@ use super::{
     super::card::opens_card,
     exchanges::{Venues, exchange_button, name_of},
     model::{GroupAddress, NAME_LENGTH},
+    names::WalletNames,
     store::AddressGroups,
 };
 use crate::{
@@ -588,9 +589,8 @@ impl Manager {
             )
     }
 
-    /// The line of `address`, the `at`th of the group `group`: the address,
-    /// which opens the wallet's card,
-    /// the exchanges it is watched on (which opens their checklist), and ×
+    /// The line of `address`, the `at`th of the group `group`: what the wallet
+    /// is called, or its whole address, which opens its card, the exchanges it is watched on (which opens their checklist), and ×
     /// which takes it out of the group.
     fn address_line(&self, group: &str, address: String, at: usize) -> View {
         let Self {
@@ -640,7 +640,11 @@ impl Manager {
                     groups.update(|groups| groups.take(&group, &address));
                 })
         };
-        let whole = address.clone();
+        let names = WalletNames::get();
+        let called = {
+            let address = address.clone();
+            move || names.called(&address)
+        };
         // On the first of the exchanges it is watched on: its card is of an
         // account.
         let venue = groups
@@ -660,16 +664,32 @@ impl Manager {
             .items_center()
             .px(px(10.0))
             .child(
-                text(address)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .tabular_nums()
-                    .text_color(theme::TEXT),
+                text({
+                    let (called, address) = (called.clone(), address.clone());
+                    // There is room for the whole address of one with no name.
+                    move || {
+                        let called = called().text;
+                        if called == short {
+                            address.clone()
+                        } else {
+                            called
+                        }
+                    }
+                })
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .tabular_nums()
+                .text_color({
+                    let called = called.clone();
+                    move || called().color()
+                }),
             );
-        let wallet = opens_card(wallet, &account, format!("Wallet {short}"))
-            .test_id(&format!("address-group-wallet-{at}"))
-            .tooltip(ui::hint(move || whole.clone()));
+        let wallet = opens_card(wallet, &account, move || {
+            format!("Wallet {}", called().text)
+        })
+        .test_id(&format!("address-group-wallet-{at}"))
+        .tooltip(ui::hint(move || names.spelled(&address)));
         view()
             .h(px(LINE_HEIGHT))
             .w_full()

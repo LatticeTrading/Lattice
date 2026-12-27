@@ -131,7 +131,7 @@ fn rows_list_the_latest_trades_once_and_totals_count_them_all() {
     ]);
     let listed: Vec<(&str, f64)> = rows
         .iter()
-        .map(|row| (row.owner.as_ref().unwrap().named.as_str(), row.time_ms))
+        .map(|row| (row.owner.as_ref().unwrap().unnamed(), row.time_ms))
         .collect();
     assert_eq!(
         listed,

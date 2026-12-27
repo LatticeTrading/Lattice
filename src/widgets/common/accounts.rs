@@ -60,7 +60,7 @@ pub(crate) use self::{
     figures::{NONE, Tone, made, shown},
     form::account_rows,
     frame::{account_frame, bare_account_frame, report_note, said, venue_name},
-    groups::{AddressGroups, WalletNames},
+    groups::{AddressGroups, Called, WalletNames},
     mark::{Mark, mark_logo, mark_view, venue_of},
     panel::account_panel,
     report::{Reports, Standing, follow_all},

@@ -47,7 +47,7 @@ use super::{
 use crate::{
     data::{
         Wallet,
-        portfolio::{Direction, MarginAccount, MarginMode, Position, short_address},
+        portfolio::{Direction, MarginAccount, MarginMode, Position},
         trading::{OpenOrder, Side, TimeInForce},
         wallet::Phase,
     },
@@ -59,7 +59,7 @@ use crate::{
         common::{
             LogoStyle,
             access::{Voice, stacked, strip, venue_rows, wallet_rows},
-            accounts::{NONE, Standing, Tone as Made, shown},
+            accounts::{NONE, Standing, Tone as Made, WalletNames, shown},
             exchange_logo, tag_text,
         },
     },
@@ -206,6 +206,7 @@ fn account_bar(session: &Rc<TradeSession>, narrow: Memo<bool>) -> View {
                 .map_or_else(String::new, |account| account.address.clone())
         })
     };
+    let names = WalletNames::get();
     let who = view()
         .h_full()
         .flex_1()
@@ -216,7 +217,7 @@ fn account_bar(session: &Rc<TradeSession>, narrow: Memo<bool>) -> View {
         .px(px(8.0))
         .text_size(px(11.0))
         .test_id(&format!("{ID}-account"))
-        .tooltip(ui::hint(address))
+        .tooltip(ui::hint(move || names.spelled(&address())))
         .child(dynamic(move || exchange_logo(&venue.get(), LOGO)))
         .child(
             text(move || venue_name.get())
@@ -224,11 +225,11 @@ fn account_bar(session: &Rc<TradeSession>, narrow: Memo<bool>) -> View {
                 .number_of_lines(1),
         )
         .child(
-            text(move || short_address(&address()))
+            text(move || names.called(&address()).text)
                 .min_w(px(0.0))
                 .truncate()
                 .tabular_nums()
-                .text_color(theme::TEXT_MUTED),
+                .text_color(move || names.called(&address()).color()),
         );
     let figure = |name: &'static str, id: &'static str, read: fn(&MarginAccount) -> String| {
         let session = session.clone();

@@ -529,7 +529,7 @@ fn several_accounts_positions_are_one_table_each_marked_with_its_account() {
         .iter()
         .map(|row| {
             (
-                row.owner.as_ref().unwrap().named.as_str(),
+                row.owner.as_ref().unwrap().unnamed(),
                 row.instrument.as_str(),
                 row.value.as_str(),
             )

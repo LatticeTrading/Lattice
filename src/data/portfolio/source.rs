@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use super::{
-    AddressError, Balances, Fees, Fills, MarginAccount, MarketNames, Performance, Prices, Staking,
-    Vaults,
+    AddressError, Balances, Fees, Fills, Links, MarginAccount, MarketNames, Performance, Prices,
+    Staking, Vaults,
 };
 use crate::data::{
     net::{Queries, QuerySpec},
@@ -134,6 +134,13 @@ pub trait AccountSource {
     /// The address that owns the account `number`, for such a venue; an
     /// answer of `None` is an account that is no wallet's.
     fn owner_query(&self, _number: u64) -> Option<QuerySpec<Option<String>>> {
+        None
+    }
+
+    /// The accounts linked to `address`, for a venue where an owner's
+    /// accounts are addresses of their own: its master, its sub-accounts and
+    /// the agents it approved. Asked for by the wallet's card alone.
+    fn links_query(&self, _address: &str) -> Option<QuerySpec<Links>> {
         None
     }
 

@@ -183,11 +183,9 @@ impl Tells {
         })
     }
 
-    /// What the wallet of `account` is called: by the user, or its address
-    /// in short.
+    /// What the wallet of `account` is called.
     fn who(&self, account: &Account) -> String {
-        let name = untracked(|| self.names.name_of(&account.address));
-        name.unwrap_or_else(|| account.short_address())
+        untracked(|| self.names.called(&account.address).text)
     }
 }
 

@@ -16,11 +16,11 @@ use crate::{
             rankings::{Head, Ranked, Ranking, Trader, Traders, Vault, Vaults},
         },
         net::ApiError,
-        portfolio::short_address,
     },
     format,
     widgets::common::{
         Shared,
+        accounts::{Called, WalletNames},
         figures::Sign,
         request::{self, Standing, Words},
         table::{self, Rows, Table, TableSettings, Tone, none},
@@ -101,27 +101,26 @@ pub(super) fn age(made_ms: f64, now_ms: f64) -> String {
     }
 }
 
-/// What a wallet is called in a row: `yours` (the name the user gave it),
-/// the one it `chose` for itself, or its address in short.
-pub(super) fn called(yours: Option<String>, chose: Option<&str>, address: &str) -> (String, Tone) {
-    match (yours, chose) {
-        (Some(name), _) => (name, Tone::Plain),
-        (None, Some(name)) => (name.to_owned(), Tone::Muted),
-        (None, None) => (short_address(address), Tone::Muted),
-    }
+/// A wallet as a cell names it.
+fn named(called: Called) -> (String, Tone) {
+    let tone = if called.yours {
+        Tone::Plain
+    } else {
+        Tone::Muted
+    };
+    (called.text, tone)
 }
 
-/// What the cell of `row`, the `rank`th, reads in `column`; `yours` says the
-/// name the user gave an address.
+/// What the cell of `row`, the `rank`th, reads in `column`.
 pub(super) fn trader_cell(
     rank: usize,
     row: &Trader,
     column: TraderColumn,
-    yours: impl Fn(&str) -> Option<String>,
+    names: WalletNames,
 ) -> (String, Tone) {
     match column {
         TraderColumn::Rank => (rank.to_string(), Tone::Faint),
-        TraderColumn::Name => called(yours(&row.address), row.name.as_deref(), &row.address),
+        TraderColumn::Name => named(names.called_or(&row.address, row.name.as_deref())),
         TraderColumn::Value => dollars(row.account_value),
         TraderColumn::Pnl => made(row.pnl),
         TraderColumn::Roi => table::change(row.roi),
@@ -135,11 +134,11 @@ pub(super) fn vault_cell(
     row: &Vault,
     column: VaultColumn,
     now_ms: f64,
-    yours: impl Fn(&str) -> Option<String>,
+    names: WalletNames,
 ) -> (String, Tone) {
     match column {
         VaultColumn::Rank => (rank.to_string(), Tone::Faint),
-        VaultColumn::Name => called(yours(&row.address), row.name.as_deref(), &row.address),
+        VaultColumn::Name => named(names.called_or(&row.address, row.name.as_deref())),
         VaultColumn::Tvl => dollars(row.tvl),
         VaultColumn::Apr => table::change(row.apr),
         VaultColumn::Pnl => made(row.pnl),
@@ -147,7 +146,7 @@ pub(super) fn vault_cell(
             .created_ms
             .map_or_else(none, |made| (age(made, now_ms), Tone::Muted)),
         VaultColumn::Leader => match &row.leader {
-            Some(leader) => called(yours(leader), None, leader),
+            Some(leader) => named(names.called(leader)),
             None => none(),
         },
     }
