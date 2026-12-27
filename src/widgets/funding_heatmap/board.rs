@@ -21,7 +21,7 @@ use crate::{
     data::{
         ferris::{
             StatsFieldName,
-            coin::{Named, coin_of},
+            coin::{Named, calls, coin_of},
             funding_history::{Bucket, FundingGrid, WINDOWS},
             market_stats::{FieldState, StatsField},
             universe::{Derived, Row as StatsRow, Universe, is_dollar},
@@ -390,7 +390,8 @@ fn coins(universe: &Universe) -> Vec<Coin> {
         let exchange = universe.feed(&row).scope.exchange.as_str();
         let base = price_of(universe, &row);
         let Named { coin, units } =
-            coin_of(exchange, market.exchange_market_id.as_deref(), &market.base);
+            coin_of(exchange, market.exchange_market_id.as_deref(), &market.base)
+                .filed(market.asset_class);
         let price = base.map(|price| price / units);
         let found = |name: &str, price: Option<f64>| {
             let named = by_name.get(name)?;
@@ -539,10 +540,10 @@ pub(super) fn board_of(universe: &Universe, past: &Past, settings: &HeatSettings
             );
         }
     } else {
-        coins.retain(|coin| assets.contains(&coin.name));
+        coins.retain(|coin| assets.iter().any(|asset| calls(asset, &coin.name)));
         let unlisted: Vec<&str> = assets
             .iter()
-            .filter(|asset| !coins.iter().any(|coin| coin.name == **asset))
+            .filter(|asset| !coins.iter().any(|coin| calls(asset, &coin.name)))
             .map(String::as_str)
             .collect();
         if !unlisted.is_empty() && universe.answered && !universe.waiting {

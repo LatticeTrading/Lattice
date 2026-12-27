@@ -24,6 +24,7 @@ use crate::{
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
             StatsSnapshot,
+            coin::{calls, unit_name},
             market_stats::{FieldState, StatsField, StatsMarket},
             stats_scopes,
             universe::{FeedSnap, is_dollar},
@@ -743,7 +744,7 @@ fn spot_quote<'a>(
         exchange,
         market_id: &market.market_id,
         symbol: &market.symbol,
-        base: &market.base,
+        base: name_of(&snap.scope.exchange, market),
         annualized: None,
         apr: 0.0,
         mark: last.or_else(mid).filter(|price| *price > 0.0),
@@ -755,6 +756,12 @@ fn spot_quote<'a>(
         // Spot settles nothing: what the pair paid is the short leg's.
         paid: [Some(0.0); 2],
     }
+}
+
+/// What the pairs of `exchange`'s `market` are grouped by.
+fn name_of<'a>(exchange: &str, market: &'a StatsMarket) -> &'a str {
+    let native = market.exchange_market_id.as_deref();
+    unit_name(exchange, native, &market.base, market.asset_class)
 }
 
 /// `market`'s quote as of `now`, from the feed `snap`: its funding a year
@@ -786,7 +793,7 @@ fn quote_of<'a>(
         exchange: &snap.scope.exchange,
         market_id: &market.market_id,
         symbol: &market.symbol,
-        base: &market.base,
+        base: name_of(&snap.scope.exchange, market),
         annualized: Some(annualized),
         apr,
         mark,
@@ -818,7 +825,8 @@ pub(super) fn quotes_of<'a>(
             if !market.active || market.product != snap.scope.partition.product {
                 continue;
             }
-            if !assets.is_empty() && !assets.iter().any(|a| *a == asset_of(&market.base)) {
+            let asset = asset_of(name_of(&snap.scope.exchange, market));
+            if !assets.is_empty() && !assets.iter().any(|named| calls(named, &asset)) {
                 continue;
             }
             let quote = match market.product {
@@ -917,7 +925,7 @@ pub(super) fn board_of(
     // In an order of their own, so the same pairs ranked anew are the same
     // request.
     wanted.sort_unstable();
-    let of_picked = |pair: &Pair<'_>| selected.is_some_and(|asset| pair.asset == asset);
+    let of_picked = |pair: &Pair<'_>| selected.is_some_and(|asset| calls(asset, &pair.asset));
     let picked = match ranked.iter().find(|row| of_picked(&row.pair)) {
         Some(row) => Some(row.keep()),
         None => {
@@ -940,7 +948,7 @@ pub(super) fn board_of(
         left_out: found.left_out.len(),
         selected: picked,
         selected_left_out: selected
-            .is_some_and(|asset| found.left_out.iter().any(|left| left == asset)),
+            .is_some_and(|asset| found.left_out.iter().any(|left| calls(asset, left))),
         legs: quotes
             .iter()
             .filter(|quote| quote.annualized.is_some())

@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use super::calc::{Pairs, RankBy, Terms, Window, asset_of};
 use crate::{
-    data::ferris::MarketSelection,
+    data::ferris::{Filed, MarketSelection, coin::unit_name},
     link::{LinkColor, WidgetLink},
     widgets::common::{
         choice::{Choice, Offer, kept, read, save},
@@ -673,6 +673,14 @@ impl FundingArbSettings {
     /// the row of its base asset is picked. The table shows every asset's
     /// best pair, so a linked market names a row and replaces nothing.
     pub fn with_linked_market(self, market: MarketSelection) -> Self {
-        self.with_selected(Some(&market.base))
+        // What it is filed as is not said: the board knows it by either name.
+        let native = market.exchange_market_id.as_deref();
+        let native = native.or(Some(market.exchange_symbol.as_str()));
+        self.with_selected(Some(unit_name(
+            &market.exchange,
+            native,
+            &market.base,
+            Filed::Unsaid,
+        )))
     }
 }
