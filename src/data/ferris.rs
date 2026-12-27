@@ -44,6 +44,8 @@
 //!   follows on the exchanges that publish them, with their liquidation
 //!   prices, and how much of the open interest they are
 //!   ([`Ferris::census_query`], [`Ferris::census_positions_query`]).
+//! - Events ([`events`]): what is dated, from economic releases to exchanges'
+//!   notices, around now or in a stretch of time ([`Ferris::events_query`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -106,6 +108,7 @@ mod comeback;
 pub mod correlations;
 pub mod defillama;
 pub mod ethos;
+pub mod events;
 pub mod exchange_comparison;
 pub mod fear_greed;
 pub mod funding_history;

@@ -102,7 +102,7 @@ pub(crate) fn data_of<T: 'static>(state: State<T>) -> Option<Rc<T>> {
 /// all: it is older than the route, or the part behind it is switched off
 /// there.
 pub(crate) fn unserved(error: &ApiError) -> bool {
-    error.status == Some(404) || error.code == "SOURCE_OFF"
+    error.status == Some(404) || matches!(error.code.as_str(), "SOURCE_OFF" | "EVENTS_OFF")
 }
 
 /// How a watched request stands: what a widget says of it.
@@ -260,8 +260,12 @@ pub(crate) fn warnings(words: &Words, parts: &[(&Standing, &str)]) -> Option<Str
 /// When Ferris got a reply from its source, on the clock `prefs` set:
 /// `as of Dec 20 09:32`; nothing for a reply that does not say.
 pub(crate) fn as_of(credit: &Credit, prefs: ClockPrefs) -> Option<String> {
-    let fetched = credit.fetched_at_ms?;
-    let at = clock::format_day_time((fetched / 1000.0).floor() as i64, prefs);
+    as_of_ms(credit.fetched_at_ms, prefs)
+}
+
+/// The same of what was got at `fetched`, in Unix milliseconds.
+pub(crate) fn as_of_ms(fetched: Option<f64>, prefs: ClockPrefs) -> Option<String> {
+    let at = clock::format_day_time((fetched? / 1000.0).floor() as i64, prefs);
     Some(format!("as of {at}"))
 }
 

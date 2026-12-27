@@ -129,6 +129,29 @@ impl Default for WidgetLink {
     }
 }
 
+/// The [`WidgetLink`] of a widget that shows every market until it is asked
+/// to follow a color: linked to none until then, which is what is left out of
+/// its settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct LaterLink {
+    #[serde(
+        rename = "linkColor",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "by_id"
+    )]
+    pub color: Option<LinkColor>,
+}
+
+impl LaterLink {
+    /// The link saved among `members`: what names no color is none.
+    pub fn read(members: &Map<String, Value>) -> Self {
+        let color = members.get("linkColor").and_then(Value::as_str);
+        Self {
+            color: color.and_then(LinkColor::from_id),
+        }
+    }
+}
+
 impl WidgetLink {
     /// The link saved among `members`, read leniently: `""` is none, as is
     /// the old app's `null`, and what names no color is the default one.

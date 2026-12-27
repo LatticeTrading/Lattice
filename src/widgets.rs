@@ -37,6 +37,7 @@ mod depth_chart;
 mod ethos_market;
 mod ethos_markets;
 mod ethos_score;
+mod events;
 mod fear_greed;
 mod funding_arb;
 mod funding_heatmap;
@@ -90,6 +91,7 @@ registry::registry! {
     ethos_market::EthosMarket,
     ethos_markets::EthosMarkets,
     ethos_score::EthosScore,
+    events::Events,
     fear_greed::FearGreed,
     funding_arb::FundingArb,
     funding_heatmap::FundingHeatmap,
