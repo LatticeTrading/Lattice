@@ -5,20 +5,21 @@ use nsh_testing::{Headless, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    session::{self, Listing},
-    settings::{Column, Group, MarketTotalsSettings},
+    session::{self, Comparing, Line, Listing},
+    settings::{Column, DepthCoin, Group, MarketTotalsSettings},
     view,
 };
 use crate::{
-    data::ferris::market_totals::Totals,
+    data::ferris::{exchange_comparison::Comparison, market_totals::Totals},
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
         common::{
+            Shared,
             choice::Choice as _,
             ferris_bench::{FERRIS, Routes, answer, asked, start, workspace_of},
             figures::NONE,
-            table::{TableSettings as _, Tone, order_of},
+            table::{Rows, TableSettings as _, Tone, order_of},
         },
     },
 };
@@ -63,8 +64,39 @@ fn coins() -> Value {
     })
 }
 
+/// The exchanges beside each other: Bybit's book is short, and TxFlow gives
+/// neither open interest nor candles.
+fn compared() -> Value {
+    json!({
+        "source": "ferris", "sourceUrl": null, "stale": false, "coin": "BTC",
+        "exchanges": [
+            { "exchange": "binance", "perpVolume24hUsd": 40_000_000_000.0,
+              "openInterestUsd": 12_500_000_000.0, "openInterestMissing": 3, "spreadBps": 0.02,
+              "depth10BpsUsd": 14_200_000.0, "depthIsFloor": false, "volumeTiming": 0.55,
+              "volumeTimingAgainst": "bybit" },
+            { "exchange": "bybit", "perpVolume24hUsd": 9_100_000_000.0,
+              "openInterestUsd": 7_000_000_000.0, "openInterestMissing": 0, "spreadBps": 0.03,
+              "depth10BpsUsd": 1_200_000.0, "depthIsFloor": true, "volumeTiming": 0.6,
+              "volumeTimingAgainst": "binance" },
+            { "exchange": "txflow", "perpVolume24hUsd": 5_000_000.0, "openInterestUsd": null,
+              "openInterestMissing": 4, "spreadBps": null, "depth10BpsUsd": null,
+              "depthIsFloor": false, "volumeTiming": null, "volumeTimingAgainst": null },
+        ],
+    })
+}
+
+fn listed(reply: &Value, comparing: &Comparing) -> Listing {
+    let totals = Rc::new(Totals::read(reply).unwrap());
+    Listing::of(totals, comparing, DepthCoin::Btc)
+}
+
 fn listing(reply: &Value) -> Listing {
-    Listing::of(Rc::new(Totals::read(reply).unwrap()))
+    listed(reply, &Comparing::Loading)
+}
+
+/// The line of `list` at `at`.
+fn line(list: &Listing, at: usize) -> &Line {
+    &Rows::rows(list)[at]
 }
 
 #[test]
@@ -82,7 +114,8 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "by": "coin", "sort": "funding", "reversed": true, "linkColor": "red",
         "columns": ["openInterest", "funding"],
         "columnOrder": ["name", "funding", "openInterest", "openInterestShare",
-                        "openInterest24h", "volume", "volumeShare", "markets"],
+                        "openInterest24h", "volume", "volumeShare", "markets", "turnover",
+                        "spread", "depth", "volumeTiming"],
     });
     let settings = MarketTotalsSettings::from(saved.clone());
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
@@ -107,7 +140,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
 #[test]
 fn cells_read_what_is_recorded_and_say_why_there_is_none() {
     let list = listing(&exchanges());
-    let line = |at: usize| &crate::widgets::common::table::Rows::rows(&list)[at];
+    let line = |at: usize| line(&list, at);
     let read = |at: usize, column: Column| session::cell_of(line(at), column);
     let cell = |text: &str, tone: Tone| (text.to_owned(), tone);
     assert_eq!(read(0, Column::Name), cell("Binance", Tone::Plain));
@@ -138,8 +171,7 @@ fn cells_read_what_is_recorded_and_say_why_there_is_none() {
         assert_eq!(order.last(), Some(&2));
     }
     let coins = listing(&coins());
-    let btc = &crate::widgets::common::table::Rows::rows(&coins)[0];
-    let says = session::says_of(btc, Column::Funding);
+    let says = session::says_of(self::line(&coins, 0), Column::Funding);
     assert!(says.contains("Binance  41.2% of it at 7.30%"), "{says}");
 }
 
@@ -166,13 +198,19 @@ fn the_strips_say_the_totals_and_name_the_silent_exchanges() {
 }
 
 fn routes() -> Routes {
-    vec![(
-        format!("GET {FERRIS}/v1/market-totals?*"),
-        StubRoute::Handler(Arc::new(|request, reply| {
-            let coin = request.url.contains("by=coin");
-            answer(reply, 200, &if coin { coins() } else { exchanges() });
-        })),
-    )]
+    vec![
+        (
+            format!("GET {FERRIS}/v1/exchanges?*"),
+            StubRoute::Handler(Arc::new(|_, reply| answer(reply, 200, &compared()))),
+        ),
+        (
+            format!("GET {FERRIS}/v1/market-totals?*"),
+            StubRoute::Handler(Arc::new(|request, reply| {
+                let coin = request.url.contains("by=coin");
+                answer(reply, 200, &if coin { coins() } else { exchanges() });
+            })),
+        ),
+    ]
 }
 
 #[component]
@@ -248,4 +286,116 @@ fn a_column_is_hidden_from_the_gears_panel() {
     app.press("id:market-totals-settings >> text:OI share")
         .unwrap();
     app.wait_for_gone("38.46%", WAIT).unwrap();
+}
+
+#[test]
+fn an_exchange_is_compared_and_what_it_lacks_is_last_both_ways() {
+    let comparison = Shared::new(Comparison::read(&compared()).unwrap());
+    let list = listed(&exchanges(), &Comparing::Got(comparison));
+    let read = |at: usize, column: Column| session::cell_of(line(&list, at), column).0;
+    let says = |at: usize, column: Column| session::says_of(line(&list, at), column);
+    assert_eq!(read(0, Column::Turnover), "3.20");
+    assert_eq!(read(1, Column::Spread), "0.03");
+    assert_eq!(read(0, Column::Depth), "$14.20M");
+    // A book too short to reach is a floor, and says so.
+    assert_eq!(read(1, Column::Depth), "≥ $1.200M");
+    assert!(says(1, Column::Depth).contains("at least this"));
+    assert!(!says(0, Column::Depth).contains("at least this"));
+    assert!(says(0, Column::Turnover).contains("no open interest: 3"));
+    // The timing says what was measured, against whom, and claims no more.
+    assert_eq!(read(0, Column::Timing), "0.55");
+    let timing = says(0, Column::Timing);
+    assert!(timing.contains("Binance's BTC volume, minute by minute, moves with Bybit's"));
+    assert!(timing.contains("not proof"));
+
+    // TxFlow's open interest is unknown: a dash that says so, last both ways.
+    for (column, why) in [
+        (Column::Turnover, "TxFlow gives no open interest"),
+        (Column::Spread, "no BTC book of TxFlow"),
+        (Column::Depth, "no BTC book of TxFlow"),
+        (Column::Timing, "TxFlow serves no one-minute candles"),
+    ] {
+        assert_eq!(read(2, column), NONE, "{column:?}");
+        assert!(says(2, column).contains(why), "{}", says(2, column));
+        for descending in [true, false] {
+            let order = order_of(&list, column, descending, |_| true);
+            assert_eq!(order.last(), Some(&2), "{column:?}");
+        }
+    }
+
+    // With no comparison the four say why, and the rest is as it was.
+    for (comparing, why) in [
+        (Comparing::Loading, "being compared"),
+        (Comparing::Failed("offline".to_owned()), "offline"),
+        (
+            Comparing::Got(Shared::new(Comparison::default())),
+            "Binance is not among",
+        ),
+    ] {
+        let list = listed(&exchanges(), &comparing);
+        assert_eq!(session::cell_of(line(&list, 0), Column::Spread).0, NONE);
+        let says = session::says_of(line(&list, 0), Column::Spread);
+        assert!(says.contains(why), "{says}");
+        assert_eq!(
+            session::cell_of(line(&list, 0), Column::OpenInterest).0,
+            "$12.00B"
+        );
+    }
+}
+
+#[test]
+fn coins_are_not_compared() {
+    let by_spread = json!({ "sort": "spread", "depthCoin": "SOL" });
+    let settings = MarketTotalsSettings::from(by_spread.clone());
+    assert_eq!(serde_json::to_value(&settings).unwrap(), by_spread);
+    assert_eq!(settings.compares(), Some(DepthCoin::Sol));
+    // Coins have none of the four, so they are ordered as at first.
+    let coins = settings.with_by(Group::Coin);
+    assert_eq!(
+        (coins.compares(), coins.sort()),
+        (None, Column::OpenInterest)
+    );
+    assert!(!coins.columns().iter().any(|column| column.compares()));
+}
+
+/// How often the comparison was asked for, and by which coins.
+fn comparisons(network: &nsh_testing::StubNetwork) -> Vec<String> {
+    let mut asked = asked(network);
+    asked.retain(|url| url.contains("/v1/exchanges"));
+    asked
+}
+
+#[component]
+fn Uncompared() -> impl IntoElement {
+    let columns = json!({ "columns": ["openInterest", "volume"] });
+    workspace_of(WidgetKind::MarketTotals, Some(columns))
+}
+
+#[test]
+fn the_comparison_is_asked_only_while_a_column_shows_it() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Uncompared>(), routes());
+    app.wait_for("$12.00B").unwrap();
+    app.settle();
+    assert!(comparisons(&network).is_empty());
+
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-totals-settings").unwrap();
+    let panel = "id:market-totals-settings >> text";
+    app.press(&format!("{panel}:Vol/OI")).unwrap();
+    app.wait_for("3.20").unwrap();
+    assert_eq!(comparisons(&network), ["/v1/exchanges?coin=BTC"]);
+    app.press("label:Spread and depth of").unwrap();
+    app.press("role:option[ETH]").unwrap();
+    app.wait_until("ETH's books", WAIT, |_| comparisons(&network).len() == 2)
+        .unwrap();
+    assert_eq!(comparisons(&network)[1], "/v1/exchanges?coin=ETH");
+    // Coins have no such column, in the table or the panel.
+    app.press("label:Close Market Totals settings").unwrap();
+    app.press("label:List").unwrap();
+    app.press("role:option[Coins]").unwrap();
+    app.wait_for("PEPE").unwrap();
+    assert!(!app.shows("Vol/OI"));
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-totals-settings").unwrap();
+    assert!(app.shows("OI share") && !app.shows("Vol/OI") && !app.shows("Spread and depth of"));
 }

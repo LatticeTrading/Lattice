@@ -31,7 +31,9 @@ use crate::{
             access::warning,
             bound_exchange_logo,
             choice::choice_select,
-            foot_strip, strip_cell,
+            foot_strip,
+            request::warnings,
+            strip_cell,
             table::{self, Extra, RowPress, Shown, Table},
         },
     },
@@ -98,6 +100,7 @@ pub(super) fn totals_view(
     tab: &TabContext<MarketTotalsSettings>,
 ) -> View {
     let (standing, saved, typed) = (session.standing, tab.settings, session.search);
+    let compared = session.compared;
     let table = session.table;
     let coins = computed(move || saved.with(|settings| settings.by() == Group::Coin));
     let search = ui::text_field(typed)
@@ -145,7 +148,9 @@ pub(super) fn totals_view(
         )
         .child(
             warning(move || {
-                standing.with(|standing| standing.warning(&session::WORDS, "market totals"))
+                let (standing, compared) = (standing.get(), compared.get());
+                let parts = [(&standing, "market totals"), (&compared, "comparison")];
+                warnings(&session::WORDS, &parts)
             })
             .test_id(&format!("{ID}-warning")),
         )

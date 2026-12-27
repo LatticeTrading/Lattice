@@ -1,7 +1,10 @@
 //! The Market Totals: every perpetual and future Ferris records, added up
 //! by exchange or by coin, in a table: open interest and its share, how it
 //! moved in a day, the day's volume and its share, the funding weighted by
-//! open interest, and how many markets that is.
+//! open interest, and how many markets that is. The exchanges are compared, too:
+//! volume over open interest, the spread and the depth within 10 basis points
+//! on one coin, and how each one's volume moves with the largest's, minute by
+//! minute.
 //!
 //! Its bar has the one choice, exchanges or coins, and with coins a field
 //! that searches them; a title orders the rows by its column, and again the
@@ -16,12 +19,17 @@
 //!   a request every widget showing it shares, asked again every minute,
 //!   which is how often Ferris adds them up. A search is over the coins it
 //!   has, and asks nothing.
+//! - The comparison is a request of its own
+//!   ([`Ferris::exchange_comparison_query`](crate::data::ferris::Ferris::exchange_comparison_query)),
+//!   asked only while exchanges and one of its columns show, and joined to
+//!   the list by the exchange's id.
 //! - While it shows, a new list, another search or another order makes its
 //!   table again. A hidden widget keeps its watch and does none of it.
 //!
 //! Settings ([`MarketTotalsSettings`]: the list, the order, the columns shown
-//! and their places, and the link color) are saved in its tab record; the
-//! pane's gear opens the columns ([`panel`]).
+//! and their places, the coin the exchanges are compared by, and the link
+//! color) are saved in its tab record; the
+//! pane's gear opens the columns and that coin ([`panel`]).
 //!
 //! Linking: a coin pressed sends its largest market to the link color, found
 //! in the app's market directory; an exchange is no market to send.
