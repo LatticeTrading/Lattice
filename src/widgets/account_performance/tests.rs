@@ -237,9 +237,6 @@ fn a_deposit_counts_from_the_start_of_the_step_it_came_in() {
     // work, not ten times the 100 there was before.
     let deposited = Returned::of(&sampled(&[(100.0, 0.0), (11_000.0, 1_000.0)]));
     assert!(near(deposited.total().unwrap(), 0.1), "{deposited:?}");
-    // The same from an empty account.
-    let opened = Returned::of(&sampled(&[(0.0, 0.0), (11_000.0, 1_000.0)]));
-    assert!(near(opened.total().unwrap(), 0.1), "{opened:?}");
     // What was taken out was at work too: a tenth of the 10,000 before.
     let withdrawn = Returned::of(&sampled(&[(10_000.0, 0.0), (2_000.0, 1_000.0)]));
     assert!(near(withdrawn.total().unwrap(), 0.1), "{withdrawn:?}");
@@ -247,7 +244,7 @@ fn a_deposit_counts_from_the_start_of_the_step_it_came_in() {
 
 #[test]
 fn a_step_from_next_to_nothing_has_no_return_and_a_loss_takes_all_at_most() {
-    // Not funded yet: it begins with the deposit that funds it. A step from
+    // Not funded yet: it begins with the first sample that is. A step from
     // a few dollars left behind is passed over.
     let sparse = Returned::of(&sampled(&[
         (0.0, 0.0),
@@ -257,12 +254,27 @@ fn a_step_from_next_to_nothing_has_no_return_and_a_loss_takes_all_at_most() {
         (1_050.0, 50.0),
         (1_155.0, 155.0),
     ]));
-    let expected = [0.0, 0.0, -0.95, -0.95, 0.05 * 1.1 - 1.0];
+    let expected = [0.0, -0.95, -0.95, 0.05 * 1.1 - 1.0];
     assert!(
-        line(&sparse).iter().zip(expected).all(|(a, b)| near(*a, b)) && sparse.bars.len() == 5,
+        line(&sparse).iter().zip(expected).all(|(a, b)| near(*a, b)) && sparse.bars.len() == 4,
         "{sparse:?}"
     );
-    assert_eq!(sparse.bars[0].time, 3_600.0);
+    assert_eq!(sparse.bars[0].time, 7_200.0);
+
+    // Money that came and was lost between two samples with nothing in the
+    // account says nothing of a return, and does not end it.
+    let emptied = Returned::of(&sampled(&[
+        (1_000.0, 0.0),
+        (0.0, -100.0),
+        (0.0, -7_100.0),
+        (0.0, -14_100.0),
+        (10_000.0, -14_100.0),
+        (11_000.0, -13_100.0),
+    ]));
+    assert!(
+        near(emptied.total().unwrap(), 0.9 * 1.1 - 1.0),
+        "{emptied:?}"
+    );
 
     // 5,000 lost by an account that had 1,000: 9,000 came in before it was
     // lost, and half of the 10,000 went.
