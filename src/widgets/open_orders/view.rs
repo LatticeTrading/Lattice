@@ -3,25 +3,30 @@
 //! - while there is no account whose orders to list: one bordered piece in
 //!   the middle of the pane, the rows that connect a wallet and then the
 //!   rows that enable each exchange for it
-//!   ([`access`](crate::widgets::common::access), the wallet panel's own);
-//! - a bar: a cell for each exchange trading lists (its logo, its name and
+//!   ([`access`](crate::widgets::common::access), the wallet panel's own),
+//!   or, while the settings leave the wallet out, those that add an account
+//!   to follow;
+//! - a bar: while a wallet is connected and wanted, a cell for each exchange trading lists (its logo, its name and
 //!   how many of the account's orders are open there, or `off` while
 //!   trading is not enabled on it; its tooltip says so in full), then
-//!   `Cancel all` at the far edge. With cancelling confirmed (the settings'
+//!   one for the accounts followed (their exchanges' logos, one's address or
+//!   how many they are, and how many orders they have open), which opens the
+//!   settings, then `Cancel all` at the far edge, about the wallet's own. With cancelling confirmed (the settings'
 //!   default) the first press turns it into the question (`Cancel 3
 //!   orders?`, in red on a red tint) with × beside it; the second cancels.
 //!   In a pane [`NARROW`] wide or less the exchanges' names are left out;
 //! - what is to be said: that the orders are loading or could not be read,
-//!   then what the last cancel came to, with × to take it away;
+//!   the wallet's and then those of the accounts followed, then what the last cancel came to, with × to take it away;
 //! - the table ([`fitted`](crate::widgets::common::table::fitted)), a row
 //!   per order under titles that stay at the top while the rows scroll: the
 //!   market (its exchange's logo where there are several, named in its
-//!   tooltip, then its instrument), the side (green
+//!   tooltip, then its instrument), whose it is while an account is followed (`Yours`, or
+//!   the address in short), the side (green
 //!   buy, red sell), the kind as the exchange calls it, the price it may
 //!   trade at (muted for an order that waits: it is then only how far past
 //!   its trigger it may trade), what is left of it to fill, the price it
 //!   waits for, the take profit and stop loss placed with it, and × which
-//!   cancels it;
+//!   cancels it, on the wallet's own that trading reaches and on no other;
 //! - a column is at least as wide as what it holds and they share the room
 //!   left over; a pane narrower than the columns scrolls sideways, and one
 //!   shorter than the rows scrolls down under the titles;
@@ -36,19 +41,24 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{OpenOrdersSession, Row, Stand, stand_line, standing_line},
+    session::{
+        OpenOrdersSession, Row, Stand, builders_line, followed_line, stand_line, standing_line,
+    },
     settings::OpenOrdersSettings,
 };
 use crate::{
-    data::{trading::Side, wallet::Phase},
+    data::{portfolio::Account, trading::Side, wallet::Phase},
     theme::{self, Role},
     ui::{self, Tone},
     widgets::{
         TabContext,
         common::{
             LogoStyle,
-            access::{Said, stacked, strip, venue_rows, wallet_rows},
-            accounts::mark_view,
+            access::{Said, Voice, stacked, strip, venue_rows, wallet_rows},
+            accounts::{
+                NONE, Standing, account_rows, counted, described, logos, mark_view, spelled,
+                venue_name,
+            },
             exchange_logo,
             table::fitted::{Columns, Fitted, breadth},
             tag_text,
@@ -78,7 +88,11 @@ const NARROW: f32 = 420.0;
 /// The columns that say something: each at least as wide as its
 /// widest cell, sharing the room left over in proportion to what a column
 /// of its kind usually holds.
-const COLUMNS: &str = "minmax(max-content,14fr) minmax(max-content,6fr) \
+/// The market's comes first, then whose the order is while an account is
+/// followed, then the rest.
+const MARKET_COLUMN: &str = "minmax(max-content,14fr)";
+const WHOSE_COLUMN: &str = "minmax(max-content,9fr)";
+const COLUMNS: &str = "minmax(max-content,6fr) \
                        minmax(max-content,13fr) minmax(max-content,9fr) \
                        minmax(max-content,8fr) minmax(max-content,9fr) \
                        minmax(max-content,12fr)";
@@ -94,20 +108,23 @@ const LOGO: LogoStyle = LogoStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     Market,
+    /// Whose order it is, while an account is followed.
+    Whose,
     Side,
     Kind,
     Price,
     Size,
     Trigger,
     Exits,
-    /// What cancels the row's order.
+    /// While the table may list what can be cancelled: what cancels the row's order.
     Cancel,
 }
 
 impl Column {
     /// Every column, in the table's order.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Market,
+        Self::Whose,
         Self::Side,
         Self::Kind,
         Self::Price,
@@ -120,6 +137,7 @@ impl Column {
     fn title(self) -> &'static str {
         match self {
             Self::Market => "Market",
+            Self::Whose => "Wallet",
             Self::Side => "Side",
             Self::Kind => "Type",
             Self::Price => "Price",
@@ -135,6 +153,7 @@ impl Column {
     fn figure(self, row: &Row) -> String {
         match self {
             Self::Market => row.instrument.clone(),
+            Self::Whose => row.whose.clone(),
             Self::Side => row.side.label().to_owned(),
             Self::Kind => row.kind.clone(),
             Self::Price => row.price.clone(),
@@ -159,14 +178,17 @@ pub(super) fn orders_view(
     session: &Rc<OpenOrdersSession>,
     tab: &TabContext<OpenOrdersSettings>,
 ) -> View {
-    let (traders, reports, rows) = (session.traders, session.reports, session.rows);
-    let ready = computed(move || traders.with(|traders| !traders.is_empty()));
+    let (traders, followed, rows) = (session.traders, session.followed, session.rows);
+    let ready = computed(move || !traders.with(Vec::is_empty) || !followed.with(Vec::is_empty));
     let gate = {
-        let session = session.clone();
-        dynamic(move || (!ready.get()).then(|| ask(&session)))
+        let (session, tab) = (session.clone(), tab.clone());
+        dynamic(move || (!ready.get()).then(|| ask(&session, &tab)))
     };
     // Nothing open: said once every exchange has arrived to say it.
-    let none_open = computed(move || reports.settled() && rows.with(|rows| rows.0.is_empty()));
+    let none_open = {
+        let session = session.clone();
+        computed(move || session.settled() && rows.with(|rows| rows.0.is_empty()))
+    };
     let empty = view()
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
@@ -188,7 +210,7 @@ pub(super) fn orders_view(
         .flex_col()
         .style_when(move || !ready.get(), |s| s.hidden())
         .child(bar(session, tab, narrow))
-        .child(report_strip(session))
+        .children(report_strips(session))
         .child(said_strip(session.said))
         .child(area);
     view()
@@ -208,12 +230,14 @@ pub(super) fn orders_view(
 
 /// What the widget shows while there is no account whose orders to list:
 /// the rows that connect a wallet, then the rows that enable each exchange
-/// for its account, one bordered piece in the middle (tracked: made again
-/// as the connection comes along).
-fn ask(session: &OpenOrdersSession) -> View {
+/// for its account, or those that add an account to follow while the wallet
+/// is left out: one bordered piece in the middle (tracked: made again as
+/// the connection comes along).
+fn ask(session: &OpenOrdersSession, tab: &TabContext<OpenOrdersSettings>) -> View {
     let wallet = &session.wallet;
     let state = wallet.with(Clone::clone);
     let rows = match &state.phase {
+        _ if !session.wants_wallet.get() => vec![account_rows(tab, &session.portfolio)],
         Phase::Connected(account) => {
             let (trading, reach) = (&session.trading, wallet.reach());
             let rows = |venue| venue_rows(trading, venue, &account.wallet, reach);
@@ -247,11 +271,19 @@ fn bar(
     tab: &TabContext<OpenOrdersSettings>,
     narrow: Memo<bool>,
 ) -> View {
+    // Where the wallet stands is said while there is one, and wanted.
+    let (wants, wallet) = (session.wants_wallet, session.wallet.clone());
+    let own = computed(move || wants.get() && wallet.account().is_some());
     let venues = session.venues.iter();
     let cells: Vec<View> = venues
-        .map(|&(venue, name)| venue_cell(session, venue, name, narrow))
+        .map(|&(venue, name)| {
+            venue_cell(session, venue, name, narrow).style_when(move || !own.get(), |s| s.hidden())
+        })
         .collect();
     let (ask_again, keep) = cancel_all(session, tab);
+    // There is nothing to cancel while only accounts followed are listed.
+    let traders = session.traders;
+    let ask_again = ask_again.style_when(move || traders.with(Vec::is_empty), |s| s.hidden());
     view()
         .h(px(BAR_HEIGHT))
         .w_full()
@@ -263,6 +295,7 @@ fn bar(
         .text_size(px(11.0))
         .test_id(&format!("{ID}-bar"))
         .children(cells)
+        .child(followed_cell(session, tab, narrow))
         .child(view().h_full().flex_1().min_w(px(0.0)))
         .child(ask_again)
         .child(keep)
@@ -321,6 +354,68 @@ fn venue_cell(
         )
 }
 
+/// The cell of the accounts followed: their exchanges' logos, whose they are
+/// (left out in a narrow pane) and how many of their orders are open. It
+/// opens the settings, where they are listed, added to and taken from; there
+/// is none while none is followed.
+fn followed_cell(
+    session: &Rc<OpenOrdersSession>,
+    tab: &TabContext<OpenOrdersSettings>,
+    narrow: Memo<bool>,
+) -> View {
+    let (followed, portfolio) = (session.followed, session.portfolio.clone());
+    let accounts: Memo<Vec<(String, Account)>> = computed(move || {
+        followed.with(|followed| {
+            let named =
+                |account: &Account| (venue_name(&portfolio, &account.venue), account.clone());
+            followed.iter().map(named).collect()
+        })
+    });
+    let count = {
+        let session = session.clone();
+        computed(move || match session.followed_count() {
+            Some(count) => count.to_string(),
+            None if session.watched.standing.get() == Standing::Loading => "…".to_owned(),
+            None => NONE.to_owned(),
+        })
+    };
+    let tab = tab.clone();
+    view()
+        .h_full()
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(PADDING))
+        .border_r_1()
+        .border_color(theme::BORDER)
+        .role(AccessibilityRole::Button)
+        .label(move || accounts.with(|accounts| described(accounts)))
+        .test_id(&format!("{ID}-account"))
+        .tooltip(ui::hint(move || {
+            accounts.with(|accounts| spelled(accounts))
+        }))
+        .hover(|s| s.bg(theme::PANEL))
+        .active(|s| s.bg(theme::BORDER))
+        .style_when(move || followed.with(Vec::is_empty), |s| s.hidden())
+        .on_press(move || tab.open_settings())
+        .child(logos(accounts))
+        .child(
+            text(move || accounts.with(|accounts| counted(accounts)))
+                .flex_none()
+                .number_of_lines(1)
+                .tabular_nums()
+                .style_when(move || narrow.get(), |s| s.hidden()),
+        )
+        .child(
+            text(move || count.get())
+                .flex_none()
+                .number_of_lines(1)
+                .tabular_nums()
+                .font_weight(FontWeight::MEDIUM),
+        )
+}
+
 /// The cell that cancels every order, and the × that lets its question go.
 /// Asked again in place: the first press turns it into how many orders it
 /// would cancel, in red on a red tint, with × beside it; the second cancels
@@ -329,7 +424,7 @@ fn cancel_all(
     session: &Rc<OpenOrdersSession>,
     tab: &TabContext<OpenOrdersSettings>,
 ) -> (View, View) {
-    let (rows, armed, clearing) = (session.rows, session.armed, session.clearing);
+    let (cancellable, armed, clearing) = (session.cancellable, session.armed, session.clearing);
     let saved = tab.settings;
     let asked = move || armed.with(Option::is_some);
     let says = move || {
@@ -346,10 +441,10 @@ fn cancel_all(
         if asked() || clearing.get() {
             says()
         } else {
-            "Cancel all open orders".to_owned()
+            "Cancel all of your open orders".to_owned()
         }
     };
-    let unusable = move || clearing.get() || rows.with(|rows| rows.0.is_empty());
+    let unusable = move || clearing.get() || cancellable.get() == 0;
     let ask_again = {
         let session = session.clone();
         view()
@@ -403,17 +498,42 @@ fn cancel_all(
     (ask_again, keep)
 }
 
-/// What is to be said of the orders' reports: that they are loading, in
-/// muted text; that some could not be read or are not up to date, as a
-/// warning. Hidden while all is well.
-fn report_strip(session: &Rc<OpenOrdersSession>) -> View {
-    let standing = session.reports.standing;
-    let said = computed(move || standing.with(standing_line));
+/// What is to be said of the orders' reports, each hidden while all is well:
+/// of the wallet's own as trading says them, of what it has on others'
+/// exchanges, and of the accounts followed.
+fn report_strips(session: &Rc<OpenOrdersSession>) -> [View; 3] {
+    let (own, builders, watched) = (
+        session.reports.standing,
+        session.builders.standing,
+        session.watched.standing,
+    );
+    let (followed, portfolio) = (session.followed, session.portfolio.clone());
+    // Accounts that stand as one of one exchange are said by its name.
+    let venue = computed(move || {
+        followed.with(|followed| {
+            let first = followed.first();
+            first.map_or_else(String::new, |first| venue_name(&portfolio, &first.venue))
+        })
+    });
+    [
+        report_strip("report", move || own.with(standing_line)),
+        report_strip("builders-report", move || builders.with(builders_line)),
+        report_strip("followed-report", move || {
+            watched.with(|watched| followed_line(watched, &venue.get()))
+        }),
+    ]
+}
+
+/// What `line` says of some reports: that they are loading, in muted text;
+/// that some could not be read or are not up to date, as a warning. Hidden
+/// while it says nothing.
+fn report_strip(id: &str, line: impl Fn() -> Option<(Voice, String)> + 'static) -> View {
+    let said = computed(line);
     view()
         .flex_none()
         .border_b_1()
         .border_color(theme::BORDER)
-        .test_id(&format!("{ID}-report"))
+        .test_id(&format!("{ID}-{id}"))
         .style_when(move || said.with(Option::is_none), |s| s.hidden())
         .child(dynamic(move || {
             said.get().map(|(voice, text)| strip(text, voice))
@@ -448,13 +568,30 @@ fn said_strip(said: Signal<Option<Said>>) -> View {
 /// The table: the titles, then a row per order; `empty` with none.
 fn table(session: &Rc<OpenOrdersSession>, empty: View) -> View {
     let rows = session.rows;
+    let (traders, followed) = (session.traders, session.followed);
+    let whose = computed(move || followed.with(|followed| !followed.is_empty()));
+    let cancels = computed(move || traders.with(|traders| !traders.is_empty()));
     let session = session.clone();
     let columns = Columns {
         columns: &Column::ALL,
-        shows: None,
+        shows: Some(Rc::new(move |column| match column {
+            Column::Whose => whose.get(),
+            Column::Cancel => cancels.get(),
+            _ => true,
+        })),
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
-        template: Rc::new(|| format!("{COLUMNS} {CANCEL_WIDTH}px")),
+        template: Rc::new(move || {
+            let mut template = MARKET_COLUMN.to_owned();
+            if whose.get() {
+                template = format!("{template} {WHOSE_COLUMN}");
+            }
+            template = format!("{template} {COLUMNS}");
+            if cancels.get() {
+                template = format!("{template} {CANCEL_WIDTH}px");
+            }
+            template
+        }),
         title: Rc::new(title),
         cell: Rc::new(move |column, row| match column {
             Column::Cancel => cancel_cell(&session, row),
@@ -500,7 +637,9 @@ fn boxed(height: f32, column: Column) -> View {
     match column {
         Column::Cancel => cell.border_l_1(),
         Column::Exits => cell.px(px(PADDING)).justify_end(),
-        Column::Market | Column::Side | Column::Kind => cell.px(px(PADDING)).border_r_1(),
+        Column::Market | Column::Whose | Column::Side | Column::Kind => {
+            cell.px(px(PADDING)).border_r_1()
+        }
         _ => cell.px(px(PADDING)).border_r_1().justify_end(),
     }
 }
@@ -540,6 +679,16 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
                         .font_weight(FontWeight::SEMIBOLD),
                 )
         }
+        Column::Whose => {
+            let color = move || {
+                if row.with(|row| row.own) {
+                    theme::TEXT.get()
+                } else {
+                    theme::TEXT_MUTED.get()
+                }
+            };
+            boxed(ROW_HEIGHT, column).child(figure().select_text().text_color(color))
+        }
         Column::Side => {
             // An order keeps its side.
             let side = row.with_untracked(|row| row.side);
@@ -565,9 +714,14 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
 }
 
 /// `row`'s cell of the last column: × which cancels its order, and takes
-/// no press while that is on its way or every order is being cancelled.
+/// no press while that is on its way or every order is being cancelled;
+/// nothing for an order that is only read.
 fn cancel_cell(session: &Rc<OpenOrdersSession>, row: ReadSignal<Row>) -> View {
-    // A row keeps its key, its account and its order.
+    // A row keeps its key, its account and its order; one that can be
+    // cancelled has another key than when it could only be read.
+    if !row.with_untracked(|row| row.cancels) {
+        return boxed(ROW_HEIGHT, Column::Cancel);
+    }
     let (key, venue, id) =
         row.with_untracked(|row| (row.key.clone(), row.account.venue.clone(), row.id.clone()));
     let (cancelling, clearing) = (session.cancelling, session.clearing);

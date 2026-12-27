@@ -13,6 +13,15 @@
 //!   account is watched before the last one is let go, and with none there
 //!   is no watch. A hidden widget keeps its watch, so showing it again is
 //!   instant.
+//! - What an account holds on the exchanges others run on its own
+//!   (Hyperliquid's builders, `xyz:SILVER`) is a report apart
+//!   ([`Portfolio::watch_builder_margin`](crate::data::Portfolio::watch_builder_margin)),
+//!   whose rows join the table. Nothing closes them here, the wallet's own
+//!   included: trading reaches its venue's own exchange alone.
+//! - The open orders of every account whose exchange tells them to anybody
+//!   ([`Portfolio::watch_open_orders`](crate::data::Portfolio::watch_open_orders))
+//!   are watched: those that wait to close a position are said in its row as
+//!   its take profit and its stop loss.
 //! - Of several accounts it watches each one's report, and lists an
 //!   account's positions as soon as its own arrives, none waiting for
 //!   another: while some are still on their way the frame says how many
@@ -47,8 +56,8 @@
 //!   follows its account live
 //!   ([`Trading::follow`](crate::data::Trading::follow)), trading enabled
 //!   or not, so its rows are current and show what changed them at once,
-//!   and watches its open orders: those that wait to close a position are
-//!   said in its row as its take profit and its stop loss. The position
+//!   and reads its exits from the orders trading lists, which say what
+//!   changed as it does. The position
 //!   being closed and the size typed for it live in the session, so another
 //!   tab or page leaves them as they were.
 //!

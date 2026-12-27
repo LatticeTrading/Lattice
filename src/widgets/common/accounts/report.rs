@@ -145,6 +145,15 @@ impl<T> Reports<T> {
         })
     }
 
+    /// Why `account` has no report to show (tracked); `None` while it has
+    /// one, or may yet.
+    pub fn missing(&self, account: &Account) -> Option<String> {
+        self.parts.with(|parts| {
+            let part = parts.iter().find(|part| part.account == *account)?;
+            missing(&part.standing)
+        })
+    }
+
     /// Whether a report that has arrived is only a part of it, the rest
     /// being on its way (tracked): what the widget adds up is not final.
     pub fn filling(&self) -> bool {

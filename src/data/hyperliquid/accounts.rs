@@ -7,9 +7,9 @@
 //!   must be the account's own (a master or sub-account): an agent wallet's
 //!   address reads as an empty account.
 //! - Margin is the perpetuals account ([`super::perps`]) of Hyperliquid's
-//!   own perpetuals dex; positions on builder-deployed dexes are a request
-//!   per dex and are not asked for yet.
-//! - Every report is refetched every five minutes ([`REFRESH`]) while
+//!   own perpetuals dex; positions on builder-deployed dexes are a report of
+//!   their own, and open orders one over all of them ([`super::builders`]).
+//! - Every other report is refetched every five minutes ([`REFRESH`]) while
 //!   watched, so an account costs Hyperliquid little however many widgets
 //!   show it: the two account states weigh 2 each, the others 20, so one
 //!   account's reports spend 84 every five minutes (about 17 a minute), and
@@ -24,7 +24,7 @@
 use std::time::Duration;
 
 use super::{
-    Hyperliquid, Info,
+    Hyperliquid, Info, builders,
     fees::UserFees,
     performance::PortfolioReply,
     perps::ClearinghouseState,
@@ -38,6 +38,7 @@ use crate::data::{
         AccountSource, AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices,
         Staking, Vaults, evm_address, short_address,
     },
+    trading::OpenOrders,
 };
 
 /// The venue's id: the exchange id Hyperliquid's name and logo are filed
@@ -47,7 +48,7 @@ pub(super) const VENUE: &str = "hyperliquid";
 /// How often every report is asked for again while it is watched: the
 /// account's perpetuals, balances, history, staking, vaults and fees, and
 /// the tokens' prices.
-const REFRESH: Duration = Duration::from_secs(5 * 60);
+pub(super) const REFRESH: Duration = Duration::from_secs(5 * 60);
 
 /// `input` as a Hyperliquid address: `0x` and forty hexadecimal digits, in
 /// lower case.
@@ -58,7 +59,7 @@ pub(super) fn parse_address(input: &str) -> Result<String, AddressError> {
 }
 
 /// What the connection panel calls a request about `address`.
-fn subject(address: &str, detail: &str) -> Subject {
+pub(super) fn subject(address: &str, detail: &str) -> Subject {
     Subject {
         exchange: VENUE.to_owned(),
         name: short_address(address),
@@ -98,6 +99,18 @@ impl AccountSource for Hyperliquid {
             subject(address, "Perpetuals account"),
             |state: ClearinghouseState| state.into(),
         ))
+    }
+
+    fn builder_margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>> {
+        Some(self.builder_positions_query(address))
+    }
+
+    fn open_orders_query(&self, address: &str) -> Option<QuerySpec<OpenOrders>> {
+        Some(self.all_orders_query(address))
+    }
+
+    fn is_builder_market(&self, instrument: &str) -> bool {
+        builders::is_builders(instrument)
     }
 
     fn balances_query(&self, address: &str) -> Option<QuerySpec<Balances>> {

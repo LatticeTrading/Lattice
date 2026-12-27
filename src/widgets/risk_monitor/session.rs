@@ -371,7 +371,7 @@ impl RiskSession {
             let marks = marks.clone();
             scope.run_while(
                 move || scope.is_open() || notifies.get(),
-                move || follow_prices(&prices, reports, pricing, &marks, &heard),
+                move || follow_prices(&prices, [reports], pricing, &marks, &heard),
             );
         }
         let work = {

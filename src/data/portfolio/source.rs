@@ -3,7 +3,10 @@
 use super::{
     AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices, Staking, Vaults,
 };
-use crate::data::net::{Queries, QuerySpec};
+use crate::data::{
+    net::{Queries, QuerySpec},
+    trading::OpenOrders,
+};
 
 /// One venue's accounts: how its addresses read, and the shared request
 /// behind each report.
@@ -37,6 +40,30 @@ pub trait AccountSource {
 
     /// `address`'s margin trading: its standing and its open positions.
     fn margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>>;
+
+    /// `address`'s open positions on the exchanges others run on the venue
+    /// (Hyperliquid's builders). A report of its own beside
+    /// [`Self::margin_query`]'s, and of the positions alone: each of those
+    /// exchanges has a margin account of its own, and trading reaches none.
+    fn builder_margin_query(&self, _address: &str) -> Option<QuerySpec<MarginAccount>> {
+        None
+    }
+
+    /// `address`'s open orders, for whoever only watches it: every one the
+    /// venue has, on others' exchanges too. What trading shows of the
+    /// connected account is asked for by trading itself
+    /// ([`TradingVenue::open_orders_query`](crate::data::trading::TradingVenue::open_orders_query)).
+    /// `None` also where the venue tells them to the account alone: an
+    /// empty list would say that it has none.
+    fn open_orders_query(&self, _address: &str) -> Option<QuerySpec<OpenOrders>> {
+        None
+    }
+
+    /// Whether `instrument` is a market of an exchange somebody else runs on
+    /// the venue, which the venue's trading does not reach.
+    fn is_builder_market(&self, _instrument: &str) -> bool {
+        false
+    }
 
     /// The assets `address` holds.
     fn balances_query(&self, address: &str) -> Option<QuerySpec<Balances>>;

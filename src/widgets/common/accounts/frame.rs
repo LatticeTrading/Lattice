@@ -109,7 +109,7 @@ fn frame<S: AccountSettings>(
 
 /// What the exchange `venue` is called: its source's name, else the name
 /// Lattice knows its id by.
-pub(super) fn venue_name(portfolio: &Portfolio, venue: &str) -> String {
+pub(crate) fn venue_name(portfolio: &Portfolio, venue: &str) -> String {
     portfolio.source(venue).map_or_else(
         || exchanges::display_name(venue).to_owned(),
         |source| source.name().to_owned(),
@@ -144,7 +144,7 @@ pub(crate) fn report_note<S: AccountSettings>(
 /// What the frame says of a report standing as `standing`, and whether it
 /// warns; nothing while all is well. `venue` is the account's exchange and
 /// `what` what the widget shows of it.
-fn said(standing: &Standing, venue: &str, what: &str) -> Option<(bool, String)> {
+pub(crate) fn said(standing: &Standing, venue: &str, what: &str) -> Option<(bool, String)> {
     Some(match standing {
         Standing::Unset | Standing::Ready => return None,
         Standing::Loading => (false, format!("Loading {what}…")),

@@ -9,7 +9,7 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, Close, Desk, Part, Totals, closing_order, exits_on},
+    session::{self, Close, Desk, OrdersOf, Part, Totals, closing_order, exits_on},
     settings::PositionsSettings,
 };
 use crate::{
@@ -202,6 +202,7 @@ fn several_accounts_positions_are_one_table_each_marked_with_its_account() {
         positions,
         prices: None,
         desk: None,
+        orders: OrdersOf::Unreported("Lighter"),
     };
     let rows = session::rows_of_all(&[part(&first, &held[..]), part(&second, &twice[..])]);
     // The largest first, whichever account each is of.
@@ -310,11 +311,15 @@ fn the_table_shows_the_account_s_positions_and_follows_its_settings() {
     );
     assert!(!app.shows("No open positions"));
 
-    // The account's perpetuals alone are asked for, by its address in
-    // lower case.
+    // The account's perpetuals and its open orders alone are asked for, by
+    // its address in lower case, and which exchanges others run.
     let requests = asked(&network);
     assert!(count(&requests, "clearinghouseState", USER) >= 1);
-    assert_eq!(count(&requests, "clearinghouseState", USER), requests.len());
+    for request in &requests {
+        let kind = request["type"].as_str().unwrap();
+        assert!(["clearinghouseState", "frontendOpenOrders", "perpDexs"].contains(&kind));
+        assert!(kind == "perpDexs" || request["user"] == USER);
+    }
 
     // The strip opens the settings, which list the account as saved, the
     // field empty for another; × takes it out, and one with nothing open
@@ -362,10 +367,10 @@ fn a_request_hyperliquid_refuses_is_said_and_not_shown_as_an_empty_account() {
 }
 
 /// A workspace of one Positions widget watching the stubbed account, with
-/// a budget of two of its requests a minute.
+/// a budget of what it asks for once a minute and little more.
 #[component]
 fn Paced() -> impl IntoElement {
-    workspace_within(WidgetKind::Positions, Some(account(USER)), 4)
+    workspace_within(WidgetKind::Positions, Some(account(USER)), 44)
 }
 
 #[test]
@@ -379,7 +384,7 @@ fn the_account_is_asked_for_every_five_minutes_within_a_small_budget() {
     app.run_for(Duration::from_secs(4 * 60)).unwrap();
     assert_eq!(polls(), 1);
 
-    // Then once more, which the budget (two requests a minute) affords,
+    // Then once more, which the budget affords,
     // and nothing failed meanwhile: the positions stay, with no warning
     // over them.
     app.run_for(Duration::from_secs(2 * 60)).unwrap();
@@ -626,7 +631,6 @@ fn only_the_wallets_own_rows_can_be_closed_and_a_half_is_cut_to_the_markets_plac
         Desk {
             venue: "hyperliquid",
             instruments,
-            orders: None,
         }
     }
     let instrument = |symbol: &str, size_decimals: u32| Instrument {
@@ -666,6 +670,7 @@ fn only_the_wallets_own_rows_can_be_closed_and_a_half_is_cut_to_the_markets_plac
             positions: &held[..],
             prices: None,
             desk,
+            orders: OrdersOf::Unknown(String::new()),
         }])
     };
 
@@ -763,6 +768,7 @@ fn a_price_heard_since_the_report_moves_the_figures_and_not_the_rows() {
             positions: &held[..],
             prices,
             desk: None,
+            orders: OrdersOf::Unreported("Lighter"),
         }])
     };
     let figures =
@@ -901,32 +907,40 @@ fn the_orders_that_wait_to_close_a_position_are_its_exits() {
     };
     assert_eq!(exits_on(&waiting, &unpriced), exits(None, None));
 
-    // A row says them for the wallet's own account alone: dashes until its
-    // orders have arrived, and nothing for anybody else's.
+    // A row says them of any account whose exchange tells its orders:
+    // dashes until they have arrived, with why, and nothing where it does
+    // not.
     let held = [long];
-    let row = |desk: Option<Desk>| {
+    let row = |orders: OrdersOf| {
         let part = Part {
             mark: None,
             positions: &held[..],
             prices: None,
-            desk,
+            desk: None,
+            orders,
         };
-        session::rows_of_all(&[part]).remove(0).exits
+        let row = session::rows_of_all(&[part]).remove(0);
+        assert!(row.close.is_none());
+        (row.exits, row.unread)
     };
-    let desk = |orders| Desk {
-        venue: "hyperliquid",
-        instruments: None,
-        orders,
-    };
-    assert_eq!(row(None), None);
-    assert_eq!(row(Some(desk(None))), Some(format!("{NONE} / {NONE}")));
     assert_eq!(
-        row(Some(desk(Some(&waiting)))).as_deref(),
-        Some("65000.0 / 58000.0")
+        row(OrdersOf::Unreported("Lighter")),
+        (
+            None,
+            Some("Lighter does not report open orders.".to_owned())
+        )
     );
     assert_eq!(
-        row(Some(desk(Some(&stop)))),
-        Some(format!("{NONE} / 58000.0"))
+        row(OrdersOf::Unknown("offline".to_owned())),
+        (Some(format!("{NONE} / {NONE}")), Some("offline".to_owned()))
+    );
+    assert_eq!(
+        row(OrdersOf::Listed(&waiting)),
+        (Some("65000.0 / 58000.0".to_owned()), None)
+    );
+    assert_eq!(
+        row(OrdersOf::Listed(&stop)),
+        (Some(format!("{NONE} / 58000.0")), None)
     );
 }
 
@@ -1414,11 +1428,13 @@ fn the_wallets_own_account_is_followed_live_and_says_its_exits() {
         Clock::system(),
     );
     app.wait_for("$610.00").unwrap();
-    // Somebody else's, as far as the app knows: no exits are read of it.
-    assert!(!app.shows("TP / SL"));
+    // Somebody else's, as far as the app knows: what waits on it is read as
+    // anybody may.
+    app.wait_for(&format!("{NONE} / {NONE}")).unwrap();
+    assert!(app.shows("TP / SL") && !app.shows("CLOSE AT MARKET"));
 
     // The wallet connects: the account is followed from then on, trading
-    // enabled or not, and its row says what waits on it.
+    // enabled or not, and its row says what waits on it as it changes.
     app.press("the wallet connects").unwrap();
     app.wait_for("TP / SL").unwrap();
     let account = json!({ "type": "clearinghouseState", "user": ACCOUNT });
@@ -1554,4 +1570,45 @@ fn a_long_table_shows_on_a_desktop_and_scrolls_to_its_end() {
         .unwrap();
     app.wait_for("C59").unwrap();
     assert!(!app.shows("C0"));
+}
+
+#[test]
+fn a_followed_wallets_exits_and_builder_markets_show_and_nothing_closes_them() {
+    let exchange = Exchange::new();
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    exchange.hold_beyond("xyz:SILVER", "40", "1240.0");
+    exchange.exit(7001, "BTC", "A", "65000.0", true);
+    exchange.exit(7002, "xyz:SILVER", "A", "28.5", false);
+    let Bench {
+        mut app, network, ..
+    } = start_on(
+        nsh_testing::windowed_root::<Own>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::system(),
+    );
+    // No wallet: somebody's account. Its exits on both exchanges, from one
+    // request, and nothing to close either with.
+    app.wait_for("text:xyz:SILVER").unwrap();
+    app.wait_for(&format!("65000.0 / {NONE}")).unwrap();
+    app.wait_for(&format!("{NONE} / 28.500")).unwrap();
+    assert!(says(&app, "positions-total-count", "2"));
+    assert!(says(&app, "positions-total-value", "$1,850.00"));
+    assert!(!app.shows("CLOSE AT MARKET"));
+    assert!(!app.screen().matches("id:positions-close").unwrap());
+
+    // The wallet's own, trading enabled: the one on Hyperliquid's own
+    // exchange can be closed, the other never.
+    app.press("the wallet connects").unwrap();
+    app.press("the account enables trading").unwrap();
+    app.wait_for("hyperliquid is Ready").unwrap();
+    app.wait_for(CLOSE).unwrap();
+    assert!(app.screen().matches(REDUCE).unwrap());
+    for control in ["Close", "Reduce"] {
+        let there = format!("label:{control} the xyz:SILVER long");
+        assert!(!app.screen().matches(&there).unwrap(), "{control}");
+    }
+    assert!(app.shows("xyz:SILVER") && app.shows(&format!("{NONE} / 28.500")));
+    assert!(acted(&network).is_empty());
 }

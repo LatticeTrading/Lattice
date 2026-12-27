@@ -25,9 +25,9 @@
 //!
 //! A failed fetch keeps the previous value and reports its error beside it.
 //! A key that has never succeeded retries sooner (1s, doubling up to its
-//! interval). An unwatched value is kept for ten minutes, so the next
-//! widget to ask gets it immediately; then the hub drops it, whether or not
-//! anything asks of it meanwhile.
+//! interval). An unwatched value is kept for ten minutes from when it was
+//! last watched or given, so the next widget to ask gets it immediately;
+//! then the hub drops it, whether or not anything asks for others meanwhile.
 //!
 //! A released watch keeps nothing: its state goes with it, not with the
 //! owner it was made under, which may live as long as the app (the market
@@ -837,6 +837,10 @@ impl Queries {
             if entry.is_fresh(spec.freshness(), now())
                 && let Some(data) = &entry.data
             {
+                // Asked for: it is kept from now on.
+                if let Some(since) = &mut entry.idle_since {
+                    *since = now();
+                }
                 return typed(data.clone(), &spec.key);
             }
             let started = entry.in_flight.is_none();

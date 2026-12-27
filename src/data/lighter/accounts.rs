@@ -352,6 +352,9 @@ impl AccountSource for Lighter {
         self.queries()
     }
 
+    // No `open_orders_query`: Lighter tells an account's open orders to its
+    // own key alone.
+
     fn margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>> {
         Some(self.report(
             address,

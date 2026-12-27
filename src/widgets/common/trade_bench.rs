@@ -77,6 +77,11 @@ pub(crate) enum Mishap {
 pub(crate) struct Book {
     /// The orders that rest, as the open orders are answered.
     pub(crate) resting: Vec<Value>,
+    /// The orders of anybody else a test names, by address.
+    pub(crate) others: HashMap<String, Vec<Value>>,
+    /// The position every account holds on the exchange somebody else runs
+    /// there (`xyz`), as its perpetuals account there lists one.
+    pub(crate) beyond: Option<Value>,
     /// The last order id it gave.
     pub(crate) last: u64,
     /// The agent last approved, which is the one it lists.
@@ -153,9 +158,19 @@ pub(crate) fn account_state(book: &Book) -> Value {
     })
 }
 
-/// The open orders' frame for user.
+/// The orders of `user` that are open: everywhere, or on Hyperliquid's own
+/// exchange alone.
+fn open_orders(book: &Book, user: &str, everywhere: bool) -> Vec<Value> {
+    let orders = book.others.get(user).unwrap_or(&book.resting).iter();
+    let here = |order: &&Value| everywhere || !order["coin"].as_str().unwrap().contains(':');
+    orders.filter(here).cloned().collect()
+}
+
+/// The open orders' frame for user, which are those on Hyperliquid's own
+/// exchange.
 pub(crate) fn orders_frame(book: &Book, user: &str) -> String {
-    json!({ "channel": "openOrders", "data": { "dex": "", "user": user, "orders": book.resting } })
+    let orders = open_orders(book, user, false);
+    json!({ "channel": "openOrders", "data": { "dex": "", "user": user, "orders": orders } })
         .to_string()
 }
 
@@ -286,6 +301,8 @@ impl Exchange {
         ];
         let book = Arc::new(Mutex::new(Book {
             resting: Vec::new(),
+            others: HashMap::new(),
+            beyond: None,
             last: 0,
             agent: None,
             followed: None,
@@ -418,6 +435,22 @@ impl Exchange {
         self.tell(&book, account_frame);
     }
 
+    /// Every account holds `size` of `coin` on the exchange `xyz`, worth
+    /// `value`.
+    pub(crate) fn hold_beyond(&self, coin: &str, size: &str, value: &str) {
+        self.book.lock().unwrap().beyond = Some(json!({ "type": "oneWay", "position": {
+            "coin": coin, "szi": size, "leverage": { "type": "isolated", "value": 5 },
+            "entryPx": "30.0", "positionValue": value, "unrealizedPnl": "1.0",
+            "returnOnEquity": "0.01", "liquidationPx": null, "marginUsed": "10.0",
+        } }));
+    }
+
+    /// The orders `user` has open come to be `orders`.
+    pub(crate) fn others(&self, user: &str, orders: Vec<Value>) {
+        let mut book = self.book.lock().unwrap();
+        book.others.insert(user.to_owned(), orders);
+    }
+
     /// `coin` comes to be marked at `price`, and its context says so to an
     /// app that follows it.
     pub(crate) fn mark(&self, coin: &str, price: &str) {
@@ -506,8 +539,15 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
             { "szDecimals": 0, "name": "kPEPE", "maxLeverage": 10 },
         ] }),
         "allMids" => json!({ "BTC": "61012.7", "ETH": "1891.4", "kPEPE": "0.011111" }),
+        "perpDexs" => json!([null, { "name": "xyz" }]),
+        "clearinghouseState" if body["dex"] == "xyz" => {
+            json!({ "assetPositions": book.beyond.iter().collect::<Vec<_>>() })
+        }
         "clearinghouseState" => account_state(&book),
-        "frontendOpenOrders" => Value::Array(book.resting.clone()),
+        "frontendOpenOrders" => {
+            let user = body["user"].as_str().unwrap_or_default();
+            Value::Array(open_orders(&book, user, body["dex"] == "ALL_DEXS"))
+        }
         "extraAgents" if book.unlisted => {
             response.error = Some("the connection was lost".to_owned());
             reply.send(response);

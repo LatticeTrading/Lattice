@@ -51,10 +51,10 @@ mod settings;
 pub(crate) mod testing;
 
 pub(crate) use self::{
-    badge::{account_badge, menu_badge},
+    badge::{account_badge, counted, described, logos, menu_badge, spelled},
     figures::{NONE, Tone, shown},
     form::account_rows,
-    frame::{account_frame, bare_account_frame, report_note},
+    frame::{account_frame, bare_account_frame, report_note, said, venue_name},
     groups::AddressGroups,
     mark::{Mark, mark_view},
     panel::account_panel,

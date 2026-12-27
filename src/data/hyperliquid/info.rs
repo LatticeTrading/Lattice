@@ -20,6 +20,10 @@ use crate::data::net::{ApiError, Pace, QuerySpec, Subject, canonical_json};
 
 /// The endpoint every [`Info`] request is posted to.
 const PATH: &str = "/info";
+/// What [`Info::FrontendOpenOrders`] names as its dex to be answered for
+/// all of them at once. Hyperliquid does not document it (checked
+/// 2026-12-27; it answers a dex it does not know with a `500`).
+pub(super) const ALL_DEXS: &str = "ALL_DEXS";
 /// The most fills a request for them is answered with.
 pub(super) const MOST_FILLS: usize = 2000;
 
@@ -72,9 +76,17 @@ pub enum Info {
     Meta,
     /// The mid price of everything traded, by its name.
     AllMids,
+    /// The perpetuals dexes, Hyperliquid's own among them.
+    PerpDexs,
     /// A user's open orders, with what each is (its kind, its trigger,
     /// whether it only reduces).
-    FrontendOpenOrders { user: String },
+    FrontendOpenOrders {
+        user: String,
+        /// The perpetuals dex asked about; Hyperliquid's own and spot when
+        /// left out, every one of them and spot for [`ALL_DEXS`].
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dex: Option<String>,
+    },
     /// The agents a user has approved by name, each with when it runs
     /// out.
     ExtraAgents { user: String },
@@ -100,6 +112,7 @@ impl Info {
             | Self::UserFills { .. }
             | Self::UserFillsByTime { .. }
             | Self::Meta
+            | Self::PerpDexs
             | Self::FrontendOpenOrders { .. }
             | Self::ExtraAgents { .. }
             | Self::ActiveAssetData { .. } => 20,
@@ -262,12 +275,26 @@ mod tests {
         assert_eq!(Info::AllMids.weight(), 2);
         let orders = Info::FrontendOpenOrders {
             user: USER.to_owned(),
+            dex: None,
         };
         assert_eq!(
             serde_json::to_value(&orders).unwrap(),
             json!({ "type": "frontendOpenOrders", "user": USER })
         );
         assert_eq!(orders.weight(), 20);
+        let everywhere = Info::FrontendOpenOrders {
+            user: USER.to_owned(),
+            dex: Some(ALL_DEXS.to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&everywhere).unwrap(),
+            json!({ "type": "frontendOpenOrders", "user": USER, "dex": "ALL_DEXS" })
+        );
+        assert_ne!(everywhere.key(), orders.key());
+        assert_eq!(
+            serde_json::to_value(Info::PerpDexs).unwrap(),
+            json!({ "type": "perpDexs" })
+        );
         let agents = Info::ExtraAgents {
             user: USER.to_owned(),
         };

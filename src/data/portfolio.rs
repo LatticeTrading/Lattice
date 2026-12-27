@@ -55,7 +55,10 @@ pub use model::{
 };
 pub use source::AccountSource;
 
-use super::net::{QuerySpec, Watch};
+use super::{
+    net::{QuerySpec, Watch},
+    trading::OpenOrders,
+};
 
 /// Why a report of an account cannot be watched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,44 @@ impl Portfolio {
     /// positions. Every watcher of one account shares one request.
     pub fn watch_margin(&self, account: &Account) -> Result<Watch<MarginAccount>, Unavailable> {
         self.watch(account, |source, address| source.margin_query(address))
+    }
+
+    /// Watches `account`'s open positions on the exchanges others run on its
+    /// venue ([`AccountSource::builder_margin_query`]).
+    pub fn watch_builder_margin(
+        &self,
+        account: &Account,
+    ) -> Result<Watch<MarginAccount>, Unavailable> {
+        self.watch(account, |source, address| {
+            source.builder_margin_query(address)
+        })
+    }
+
+    /// Whether `account`'s venue has exchanges others run, whose positions
+    /// [`Self::watch_builder_margin`] watches.
+    pub fn has_builder_markets(&self, account: &Account) -> bool {
+        self.source(&account.venue)
+            .is_some_and(|source| source.builder_margin_query(&account.address).is_some())
+    }
+
+    /// Watches `account`'s open orders as anybody may see them
+    /// ([`AccountSource::open_orders_query`]).
+    pub fn watch_open_orders(&self, account: &Account) -> Result<Watch<OpenOrders>, Unavailable> {
+        self.watch(account, |source, address| source.open_orders_query(address))
+    }
+
+    /// Whether `account`'s venue tells anybody its open orders
+    /// ([`Self::watch_open_orders`]).
+    pub fn reports_open_orders(&self, account: &Account) -> bool {
+        self.source(&account.venue)
+            .is_some_and(|source| source.open_orders_query(&account.address).is_some())
+    }
+
+    /// Whether `instrument` of `venue` is traded on an exchange somebody
+    /// else runs there, which trading does not reach.
+    pub fn is_builder_market(&self, venue: &str, instrument: &str) -> bool {
+        self.source(venue)
+            .is_some_and(|source| source.is_builder_market(instrument))
     }
 
     /// Watches the assets `account` holds.

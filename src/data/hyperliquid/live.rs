@@ -129,6 +129,7 @@ fn orders(queries: &Queries, user: &str, data: &Value) {
     };
     let request = Info::FrontendOpenOrders {
         user: user.to_owned(),
+        dex: None,
     };
     queries.supply(&request.key(), OpenOrders::from(orders));
 }

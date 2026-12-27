@@ -489,7 +489,10 @@ impl Hyperliquid {
     fn refresh_account(&self, owner: Address) {
         let user = format!("{owner:#x}");
         for changed in [
-            Info::FrontendOpenOrders { user: user.clone() },
+            Info::FrontendOpenOrders {
+                user: user.clone(),
+                dex: None,
+            },
             Info::ClearinghouseState { user, dex: None },
         ] {
             self.queries.refresh_at(&changed.key(), Urgency::Trading);
@@ -529,6 +532,7 @@ impl TradingVenue for Hyperliquid {
     fn open_orders_query(&self, address: &str) -> QuerySpec<OpenOrders> {
         let request = Info::FrontendOpenOrders {
             user: address.to_owned(),
+            dex: None,
         };
         self.info_query(
             request,
