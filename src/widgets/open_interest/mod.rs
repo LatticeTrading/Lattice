@@ -10,15 +10,15 @@
 //! covering. Either one flat (to the hundredth of a percent shown) is no
 //! tag.
 //!
-//! What it can see: Ferris serves a market's open interest now, and no
-//! history of it. So the session samples it, one sample a minute for each
-//! market at most, kept for a day ([`session::Samples`]), and a window's
-//! change is measured from the sample taken a window ago. Until the samples
-//! span a window its change reads "warming up"; they start when the widget
-//! starts watching a market and are not saved, so a restart warms up again.
-//! Binance's and Aster's open interest Ferris reads market by market, most
-//! of them every five minutes: such a market is sampled as often, and until
-//! its first reading its row shows a dash and says that it is on its way.
+//! What it can see: Ferris records the open interest of every market once a
+//! minute and says how far each moved over an hour and a day
+//! ([`recorder`](crate::data::ferris::recorder)), so the changes are there
+//! as soon as the widget opens. The app measures none itself: where the
+//! recorder is off, has stopped, does not have a market or has not run for
+//! a window yet, the change is a dash that says so. Binance's and Aster's
+//! open interest Ferris reads market by market, most of them every five
+//! minutes: until its first reading a market's row shows a dash and says
+//! that it is on its way.
 //!
 //! Data (the widget's session, [`Tracker`] in [`session`]):
 //!
@@ -32,11 +32,13 @@
 //! - It holds one lease per market on the market's five-minute candles
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles)), shared
 //!   with whatever else charts it, which the price's changes are measured
-//!   from at once. A market whose candles do not reach has its price's
-//!   change measured from the prices sampled with its open interest.
-//! - Samples are taken whenever statistics arrive, hidden or not, so the
-//!   windows warm up while the widget is anywhere in the workspace. While
-//!   it shows, the rows are made again when statistics arrive and every two
+//!   from. Until they are there, and where they do not reach, the price's
+//!   change is the recorder's.
+//! - It watches what Ferris recorded of the exchanges watched, asked again
+//!   once a minute
+//!   ([`Ferris::recorder_query`](crate::data::ferris::Ferris::recorder_query)):
+//!   one shared request for all of them together.
+//! - While it shows, the rows are made again when statistics arrive and every two
 //!   seconds, and set only when they changed. A hidden widget makes none.
 //!
 //! Settings ([`OpenInterestSettings`]: the markets, the linked market and

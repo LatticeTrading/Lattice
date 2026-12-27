@@ -14,12 +14,12 @@
 //!   one. The picker offers the perpetuals and futures of the exchanges
 //!   that report open interest. A change that cannot
 //!   be made says why in a warning strip.
-//! - Nothing is left blank without a word: a change whose window the
-//!   samples do not span yet reads "warming up" (its hint says for how
-//!   long, and a strip says why); a row whose exchange serves no open
-//!   interest says so where the figure would be, and a strip says it whole;
-//!   one whose open interest is not read yet shows a dash, and a quiet strip
-//!   says that it comes.
+//! - Nothing is left blank without a word: a change that is not known is a
+//!   dash whose hint says why, and a strip says it where it is so of every
+//!   market (the server records nothing, or stopped); a row whose exchange
+//!   serves no open interest says so where the figure would be, and a strip
+//!   says it whole; one whose open interest is not read yet shows a dash,
+//!   and a quiet strip says that it comes.
 //!
 //! A row is made once per market and its cells follow its row's values, so
 //! a tick's new figures rewrite text and make no view.
@@ -27,12 +27,14 @@
 use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
 
 use super::{
-    session::{Change, Direction, NONE, Row, Status, Tag, Tracker, minutes_text},
+    session::{Change, Direction, NONE, Row, Status, Tag, Tracker},
     settings::{OpenInterestSettings, Refused, Toggle, Window},
 };
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Product, StatsFieldName},
-    exchanges, theme, ui,
+    exchanges,
+    shell::clock::{self, Clock},
+    theme, ui,
     widgets::{
         TabContext,
         common::{Ground, LogoStyle, MarketPicker, Shared, exchange_logo, sends, tag_text},
@@ -65,10 +67,6 @@ const LOGO: LogoStyle = LogoStyle {
 const BUTTON_GAP: f32 = 6.0;
 /// What marks the market the widget's link color was last sent.
 const LINKED: &str = "LINKED";
-/// What the widget says while a window warms up.
-const WARMING_UP: &str = "Lattice has no open interest history: a change is measured from the \
-                          samples taken, at most one a minute, since this widget began watching \
-                          the market, and reads \"warming up\" until they span its window.";
 
 /// A column of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,8 +135,8 @@ impl Column {
                  amount at the market's mark price",
             ),
             Self::Interest(_) => Some(
-                "The open interest's change over the window, measured from the samples this \
-                 widget has taken",
+                "The open interest's change over the window, counted in coins, as the server \
+                 recorded it",
             ),
             Self::Price(_) => Some("The price's change over the window, from five-minute candles"),
             Self::Tag(_) => Some(
@@ -176,39 +174,30 @@ impl Column {
     }
 
     /// What `row`'s cell of it says on hover, when there is more to say
-    /// than it reads.
-    fn said(self, row: &Row, lead: bool) -> Option<String> {
-        let warming = |change: Change, of: &str, from: &str| match change {
-            Change::Warming(left) => Some(format!(
-                "Warming up: {of} is measured from {from}, which span its window in about {}.",
-                minutes_text(left)
-            )),
-            _ => None,
-        };
+    /// than it reads, with a time in `date`'s words.
+    fn said(self, row: &Row, lead: bool, date: impl Fn(f64) -> String) -> Option<String> {
         match self {
             Self::Coins | Self::Worth => match &row.trouble {
                 Some(trouble) if lead => Some(trouble.why.clone()),
-                None if row.stale => Some(
-                    "Stale: older than its exchange's freshness window, so it is not sampled."
-                        .to_owned(),
-                ),
+                None if row.stale => {
+                    Some("Stale: older than its exchange's freshness window.".to_owned())
+                }
                 _ => None,
             },
-            Self::Interest(window) => warming(
-                row.interest[window.index()],
-                "the open interest's change",
-                "the samples taken since this widget began watching the market",
-            ),
-            Self::Price(window) => warming(
-                row.price[window.index()],
-                "with no candles reaching that far back, the price's change",
-                "the prices sampled with the open interest",
-            ),
-            Self::Tag(_) => match row.tag {
-                Tag::Warming(left) => Some(format!(
-                    "Warming up: the tag needs both changes over its window, in about {}.",
-                    minutes_text(left)
+            Self::Interest(window) => match &row.interest[window.index()] {
+                Change::Unknown(missing) => Some(missing.why(window.span(), date)),
+                _ => None,
+            },
+            Self::Price(window) => match &row.price[window.index()] {
+                Change::Unknown(missing) => Some(format!(
+                    "No candles reach {} back. {}",
+                    window.id(),
+                    missing.why(window.span(), date)
                 )),
+                _ => None,
+            },
+            Self::Tag(window) => match &row.tag {
+                Tag::Unknown(missing) => Some(missing.why(window.span(), date)),
                 _ => None,
             },
             Self::Market | Self::Remove => None,
@@ -356,15 +345,18 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
     };
     let troubles = warning(move || why(false));
     let awaited = note(move || why(true));
-    let warming = note(move || {
-        let warming = rows.with(|rows| {
-            rows.0.iter().any(|row| {
-                row.interest
-                    .iter()
-                    .any(|change| matches!(change, Change::Warming(_)))
+    // Why no row shows a change, when it is so of every market.
+    let date = date_text();
+    let unrecorded = note(move || {
+        rows.with(|rows| {
+            let mut changes = rows.0.iter().flat_map(|row| row.interest.iter());
+            changes.find_map(|change| match change {
+                Change::Unknown(missing) if missing.is_of_all() => {
+                    Some(missing.why(Window::default().span(), date))
+                }
+                _ => None,
             })
-        });
-        warming.then(|| WARMING_UP.to_owned())
+        })
     });
     let empty = note(move || {
         saved
@@ -421,10 +413,20 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
         .child(refused)
         .child(troubles)
         .child(awaited)
-        .child(warming)
+        .child(unrecorded)
         .child(empty)
         .child(area)
         .child(picker)
+}
+
+/// A Unix time in milliseconds as the Everything Bar's clock shows it, with
+/// its day: `Dec 26 15:42`.
+fn date_text() -> impl Fn(f64) -> String + Copy + 'static {
+    let clock = use_context::<Clock>();
+    move |at| {
+        let prefs = clock.map(Clock::get).unwrap_or_default();
+        clock::format_day_time((at / 1_000.0) as i64, prefs)
+    }
 }
 
 /// A strip above the table saying `content` in small muted text, with a
@@ -545,12 +547,12 @@ enum Tone {
     Down,
     /// A figure that says nothing either way.
     Plain,
-    /// Something in a figure's place: warming up, a reason, nothing.
+    /// Something in a figure's place: on its way, a reason, nothing.
     Quiet,
 }
 
 impl Tone {
-    fn of(change: Change) -> Self {
+    fn of(change: &Change) -> Self {
         match change.direction() {
             Some(Direction::Up) => Self::Up,
             Some(Direction::Down) => Self::Down,
@@ -571,13 +573,13 @@ fn tone(column: Column, row: &Row, lead: bool) -> Tone {
                 Tone::Plain
             }
         }
-        Column::Interest(window) => Tone::of(row.interest[window.index()]),
-        Column::Price(window) => Tone::of(row.price[window.index()]),
-        Column::Tag(_) => match row.tag {
+        Column::Interest(window) => Tone::of(&row.interest[window.index()]),
+        Column::Price(window) => Tone::of(&row.price[window.index()]),
+        Column::Tag(_) => match &row.tag {
             Tag::Is(quadrant) if quadrant.rising() => Tone::Up,
             Tag::Is(_) => Tone::Down,
             Tag::Flat => Tone::Plain,
-            Tag::Warming(_) | Tag::Unknown => Tone::Quiet,
+            Tag::Loading | Tag::Unknown(_) => Tone::Quiet,
         },
         Column::Market | Column::Remove => Tone::Plain,
     }
@@ -639,7 +641,8 @@ fn content(
                 Tone::Plain => theme::TEXT.get(),
                 Tone::Quiet => theme::TEXT_MUTED.get(),
             };
-            let said = computed(move || row.with(|row| column.said(row, lead)));
+            let date = date_text();
+            let said = computed(move || row.with(|row| column.said(row, lead, date)));
             cell.relative()
                 .px(px(CELL_PADDING))
                 .child(
