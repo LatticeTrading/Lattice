@@ -40,6 +40,7 @@ mod fear_greed;
 mod funding_arb;
 mod funding_rates;
 mod liquidation_feed;
+mod liquidation_map;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
@@ -85,6 +86,7 @@ registry::registry! {
     funding_arb::FundingArb,
     funding_rates::FundingRates,
     liquidation_feed::LiquidationFeed,
+    liquidation_map::LiquidationMap,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
