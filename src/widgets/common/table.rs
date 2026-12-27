@@ -29,12 +29,10 @@ use std::borrow::Cow;
 
 use nsh_core::prelude::*;
 
-#[allow(unused_imports, reason = "no table's rows do anything on a press yet")]
-pub(crate) use self::view::RowPress;
 pub(crate) use self::{
     order::{Listed, Rows, Table, kept, order_of},
     sort::{Sort, TableSettings},
-    view::{Extra, Shown, bar, frame},
+    view::{Extra, RowPress, Shown, bar, frame},
 };
 use super::{
     choice::Choice,

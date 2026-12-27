@@ -4,6 +4,9 @@
 //! - titles that order the rows by their column on a press, and again the
 //!   other way round (the ordered one in the accent color, with which way
 //!   it runs);
+//! - over a list that comes a page at a time, titles that only name their
+//!   columns ([`Shown::paged`]), and the next page asked for as the last
+//!   row shows;
 //! - a virtualized list of rows. The name's column takes the room the
 //!   others leave; a pane narrower than the columns scrolls sideways, and
 //!   the rows scroll down as the table tells them to ([`RowScroll`]), with
@@ -127,6 +130,35 @@ pub(crate) struct Shown<L: Rows> {
 }
 
 impl<L: Rows> Shown<L> {
+    /// The table of a list that comes in its source's order, a page at a
+    /// time: its titles order nothing, and `end` is called while the last
+    /// of its rows shows, and again when more came and the last of those
+    /// does. It starts at the top again when what `anew` reads changes.
+    pub fn paged<C: Column<Row = L::Row>>(
+        self,
+        anew: impl Fn() + 'static,
+        end: impl Fn() + 'static,
+        read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
+        extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
+    ) -> View {
+        let id = self.id;
+        self.laid(
+            anew,
+            move |column, name_width, last| {
+                heading(
+                    id,
+                    column,
+                    move || column.label().to_owned(),
+                    name_width,
+                    last,
+                )
+            },
+            Some(Box::new(end)),
+            read,
+            extra,
+        )
+    }
+
     /// The table, which fills the room its widget's view leaves, ordered
     /// as `tab`'s settings say. Another order starts the rows at the top,
     /// as does a change of whatever else `anew` reads (another category,
@@ -143,6 +175,31 @@ impl<L: Rows> Shown<L> {
         S: TableSettings,
         S::Column: Column<Row = L::Row>,
     {
+        let (id, saved, tab) = (self.id, tab.settings, tab.clone());
+        let sorting =
+            computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
+        self.laid(
+            move || {
+                sorting.get();
+                anew();
+            },
+            move |column, name_width, last| title(id, tab.clone(), column, name_width, last),
+            None,
+            read,
+            extra,
+        )
+    }
+
+    /// The table: `head` makes a column's title, given the name's width and
+    /// whether it is the last.
+    fn laid<C: Column<Row = L::Row>>(
+        self,
+        anew: impl Fn() + 'static,
+        head: impl Fn(C, Memo<f32>, bool) -> View,
+        end: Option<Box<dyn Fn()>>,
+        read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
+        extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
+    ) -> View {
         let Self {
             id,
             label,
@@ -152,26 +209,32 @@ impl<L: Rows> Shown<L> {
             says,
             press,
         } = self;
-        let saved = tab.settings;
         let list = element_ref();
         let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
 
-        let sorting =
-            computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
         let first = Cell::new(true);
         effect(move || {
-            sorting.get();
             anew();
             if !first.replace(false) {
                 vertical.to(0.0);
             }
         });
+        if let Some(end) = end {
+            effect(move || {
+                // Rows that came leave the end where it was in a pane they
+                // do not fill.
+                let some = table.with(|table| table.0.len() > 0);
+                if vertical.at_end() && some {
+                    untracked(&end);
+                }
+            });
+        }
 
         // The pane's size, which the table fills (and scrolls past
         // sideways).
         let viewport = signal(Size::new(px(0.0), px(0.0)));
-        let name = S::Column::NAME;
-        let fixed: f32 = S::Column::ALL
+        let name = C::NAME;
+        let fixed: f32 = C::ALL
             .iter()
             .filter(|column| **column != name)
             .map(|column| column.width())
@@ -192,7 +255,7 @@ impl<L: Rows> Shown<L> {
             .w(move || px(fixed + name_width.get()))
             .h(move || px(viewport.get().height.0))
             .flex_col()
-            .child(titles(id, tab, name_width))
+            .child(titles(head, name_width))
             .child(rows(cells, label, empty, list, vertical));
         pane(body, viewport, vertical, scrollbar, TITLE_HEIGHT)
     }
@@ -244,13 +307,14 @@ fn placed<E: Styled, C: Column>(cell: E, column: C, name_width: Memo<f32>, last:
     if last { cell } else { cell.border_r_1() }
 }
 
-/// The titles, over the rows: a cell a column, as wide as its cells.
-fn titles<S: TableSettings>(id: &'static str, tab: &TabContext<S>, name_width: Memo<f32>) -> View {
-    let last = S::Column::ALL.len() - 1;
-    let cells = S::Column::ALL
+/// The titles, over the rows: a cell a column, made by `head`, as wide as
+/// its cells.
+fn titles<C: Column>(head: impl Fn(C, Memo<f32>, bool) -> View, name_width: Memo<f32>) -> View {
+    let last = C::ALL.len() - 1;
+    let cells = C::ALL
         .iter()
         .enumerate()
-        .map(|(at, column)| title(id, tab.clone(), *column, name_width, at == last));
+        .map(|(at, column)| head(*column, name_width, at == last));
     view()
         .h(px(TITLE_HEIGHT))
         .w_full()
@@ -283,6 +347,31 @@ fn title<S: TableSettings>(
             },
         )
     };
+    let cell = heading(id, column, says, name_width, last);
+    if !column.sorts() {
+        return cell;
+    }
+    cell.role(AccessibilityRole::Button)
+        .label(format!("Sort by {}", column.label()))
+        .accessibility_state(move || AccessibilityState {
+            selected: ordered(),
+            ..Default::default()
+        })
+        .hover(|s| s.bg(theme::PANEL))
+        .active(|s| s.bg(theme::BORDER))
+        .style_when(ordered, |s| s.text_color(theme::ACCENT))
+        .on_press(move || tab.save(&saved.get_untracked().sorted_by(column)))
+}
+
+/// A column's title as a cell that reads `says`, its test id
+/// `{id}-title-{column}`.
+fn heading<C: Column>(
+    id: &'static str,
+    column: C,
+    says: impl Fn() -> String + 'static,
+    name_width: Memo<f32>,
+    last: bool,
+) -> View {
     let cell = view()
         .flex()
         .items_center()
@@ -298,24 +387,11 @@ fn title<S: TableSettings>(
                 .letter_spacing(px(0.4)),
         );
     let cell = placed(cell, column, name_width, last);
-    let cell = if column.numeric() {
+    if column.numeric() {
         cell.justify_end()
     } else {
         cell
-    };
-    if !column.sorts() {
-        return cell;
     }
-    cell.role(AccessibilityRole::Button)
-        .label(format!("Sort by {}", column.label()))
-        .accessibility_state(move || AccessibilityState {
-            selected: ordered(),
-            ..Default::default()
-        })
-        .hover(|s| s.bg(theme::PANEL))
-        .active(|s| s.bg(theme::BORDER))
-        .style_when(ordered, |s| s.text_color(theme::ACCENT))
-        .on_press(move || tab.save(&saved.get_untracked().sorted_by(column)))
 }
 
 /// The rows, named `label`, virtualized. They scroll vertically only as

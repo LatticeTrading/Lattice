@@ -10,8 +10,9 @@
 //! one trade's price, so the line is the default. Over the plot are the
 //! market's person, which opens the picker of the markets ([`picker`]),
 //! the interval and the side, which open their menus; under those the
-//! latest price and how far it moved over the series. Under the plot, a
-//! strip: what was traded in the market over the day, what it holds and
+//! latest price and how far it moved over the series. Under the plot, in a
+//! pane tall enough, what was bought and sold in the market or who holds
+//! its shares, a tab each ([`lists`]); then a strip: what was traded in the market over the day, what it holds and
 //! its person's credibility score, and Ethos's credit, which opens the
 //! person's page there.
 //!
@@ -27,6 +28,8 @@
 //!   ([`Ferris::watch_ethos_markets`](crate::data::ferris::Ferris::watch_ethos_markets)),
 //!   the request the Ethos Markets shares, which names its market and
 //!   fills its picker: the picker's search asks for nothing.
+//! - It watches the market's trades or its holders, whichever list shows,
+//!   only while it does ([`lists`]).
 //! - While it shows, new bars or another style marks its plot, which
 //!   makes the scene its view draws at most once a frame. A hidden widget
 //!   does none of it. The viewport lives in the session.
@@ -34,6 +37,7 @@
 //! Settings ([`EthosMarketSettings`]) are saved in its tab record; the
 //! pane's gear opens them ([`panel`]).
 
+mod lists;
 mod panel;
 mod picker;
 mod session;
@@ -73,7 +77,7 @@ impl Widget for EthosMarket {
         EthosMarketSession::new(scope, services.ferris.clone(), settings)
     }
 
-    /// Its plot and its strip, for the market and the bars its tab's
+    /// Its plot, its lists and its strip, for the market and the bars its tab's
     /// settings name.
     fn view(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>) -> View {
         view::market_view(session, tab)
