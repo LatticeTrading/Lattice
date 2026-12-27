@@ -29,7 +29,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::{
-    theme,
+    theme, ui,
     widgets::{TabContext, common::choice::Choice, host::KindSettings},
 };
 
@@ -217,6 +217,46 @@ impl<C: Arranged> ColumnChoice<C> {
         }
         Self::of(shown)
     }
+}
+
+/// A settings panel's list of `offered` columns under a header, each checked
+/// while it `shows`; one that is `kept` cannot be unchecked. A press calls
+/// `toggle`.
+pub(crate) fn column_list<C: Choice>(
+    offered: impl IntoIterator<Item = C>,
+    shows: impl Fn(C) -> bool + Copy + 'static,
+    kept: impl Fn(C) -> bool + Copy + 'static,
+    toggle: impl Fn(C) + 'static,
+) -> View {
+    let toggle = Rc::new(toggle);
+    let rows = offered.into_iter().map(|column| {
+        let toggle = toggle.clone();
+        ui::check_row(
+            column.label(),
+            move || shows(column),
+            move || kept(column),
+            move || toggle(column),
+        )
+    });
+    view()
+        .flex_col()
+        .child(
+            view()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .px(px(10.0))
+                .text_size(px(11.0))
+                .text_color(theme::TEXT_MUTED)
+                .role(AccessibilityRole::Header)
+                .child(text("Columns")),
+        )
+        .child(
+            scroll()
+                .max_h(px(360.0))
+                .label("Columns")
+                .child(view().flex_col().pb(px(4.0)).children(rows)),
+        )
 }
 
 /// Moves a column to a side of another, for good.
@@ -494,15 +534,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        ui,
-        widgets::{
-            WidgetSettings,
-            common::{
-                Shared,
-                request::Standing,
-                table::{By, Column, Extra, Listed, Rows, Shown, Sort, Table, TableSettings, Tone},
-            },
+    use crate::widgets::{
+        WidgetSettings,
+        common::{
+            Shared,
+            request::Standing,
+            table::{By, Column, Extra, Listed, Rows, Shown, Sort, Table, TableSettings, Tone},
         },
     };
 

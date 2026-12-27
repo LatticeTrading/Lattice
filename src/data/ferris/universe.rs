@@ -69,13 +69,35 @@ impl FeedSnap {
 
     /// What `market`, one of its snapshot quoted in an asset taken for a
     /// dollar ([`is_dollar`]), traded in the last 24 hours, in dollars; none
-    /// while the venue does not say, or says it in another asset.
+    /// while the venue does not say.
+    ///
+    /// A venue that says it in coins alone (Bitfinex, Binance's COIN-M) has
+    /// them at the market's own price. So has one that says it in the coin a
+    /// market settles in (KuCoin's coin-margined ones, whose base figure
+    /// counts contracts and is not read).
     pub fn dollar_volume(&self, market: &StatsMarket, now_ms: f64) -> Option<f64> {
-        if !is_dollar(&market.quote) || !has_quote_asset_volume(market) {
+        let state = self.effective(market.fields.meta(StatsFieldName::Volume24h), now_ms);
+        if !is_dollar(&market.quote) || !matches!(state, FieldState::Available | FieldState::Stale)
+        {
             return None;
         }
-        let (state, amount) = quote_volume(self, market, now_ms);
-        amount.filter(|_| matches!(state, FieldState::Available | FieldState::Stale))
+        let volume = market.fields.volume24h.as_ref()?.value.as_ref()?;
+        let coins = if has_quote_asset_volume(market) {
+            match volume.quote_volume {
+                Some(dollars) => return figure(dollars),
+                None => volume.base_volume,
+            }
+        } else if market.settle.as_deref() == Some(market.base.as_str()) {
+            volume.quote_volume
+        } else {
+            None
+        };
+        let price = COIN_PRICES.into_iter().find_map(|field| {
+            let price = market.fields.price(field)?.usable()?;
+            let price = price.amount.as_str().trim().parse::<f64>().ok()?;
+            Some(price).filter(|price| price.is_finite() && *price > 0.0)
+        })?;
+        figure(figure(coins?)? * price)
     }
 
     /// The state of `market`'s `field` as shown (`market` is one of this
@@ -753,6 +775,13 @@ const PRICE_PREFERENCE: [StatsFieldName; 3] = [
     StatsFieldName::IndexPrice,
 ];
 
+/// The prices a volume in coins is valued at, in order of preference.
+const COIN_PRICES: [StatsFieldName; 3] = [
+    StatsFieldName::MarkPrice,
+    StatsFieldName::LastPrice,
+    StatsFieldName::IndexPrice,
+];
+
 /// The assets a rate may go through when an asset has no market quoted in an
 /// anchor.
 const REFERENCES: [&str; 2] = ["BTC", "ETH"];
@@ -852,6 +881,11 @@ fn has_quote_asset_volume(market: &StatsMarket) -> bool {
     !settlement_volume || market.settle.as_deref() == Some(market.quote.as_str())
 }
 
+/// `amount` when it can be a volume: finite and not negative.
+fn figure(amount: f64) -> Option<f64> {
+    (amount.is_finite() && amount >= 0.0).then_some(amount)
+}
+
 /// The 24h quote volume of `market`, of `feed`, when it is a finite,
 /// non-negative number, and its effective state as of `now_ms`.
 fn quote_volume(feed: &FeedSnap, market: &StatsMarket, now_ms: f64) -> (FieldState, Option<f64>) {
@@ -862,7 +896,7 @@ fn quote_volume(feed: &FeedSnap, market: &StatsMarket, now_ms: f64) -> (FieldSta
         .as_ref()
         .and_then(|field| field.value.as_ref())
         .and_then(|volume| volume.quote_volume)
-        .filter(|amount| amount.is_finite() && *amount >= 0.0);
+        .and_then(figure);
     (state, amount)
 }
 

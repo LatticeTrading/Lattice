@@ -5,9 +5,11 @@
 //! The pairs change with every rate, one or two at a time, so each reply is
 //! kept by market and only the markets without a figure, or with one older
 //! than Ferris keeps, are asked for: one request at a time, of as many as it
-//! may name. A figure is let go once it is too old to go by ([`KEPT`]), so a
-//! server that stops answering leaves rows without slippage, not with an old
-//! one.
+//! may name, and none while the finder is hidden. A figure is let go once it
+//! is too old to go by ([`KEPT`]), so a server that stops answering leaves
+//! rows without slippage, not with an old one. A figure is as old as the book
+//! it was read from: Ferris goes on answering with its last one while an
+//! exchange is down.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
@@ -33,7 +35,7 @@ const TICK: Duration = Duration::from_secs(5);
 /// such route.
 const RETRY: Duration = Duration::from_secs(30);
 const RETRY_UNSERVED: Duration = Duration::from_secs(10 * 60);
-/// How old a figure may grow.
+/// How old a figure may grow, and the book it is of.
 const KEPT: Duration = Duration::from_secs(5 * 60);
 
 /// A market whose slippage is wanted: its exchange and its catalog id.
@@ -67,7 +69,8 @@ impl Trouble {
     }
 }
 
-/// A market's figures, and when they came.
+/// A market's figures, and when they came: how old the book is they say
+/// themselves.
 #[derive(Clone)]
 struct Read {
     at_ms: f64,
@@ -100,6 +103,15 @@ impl Books {
         let read = self
             .of(exchange, market_id)
             .filter(|read| within(read.at_ms, KEPT, now));
+        let old = |read: &&Read| {
+            let fetched = read.impact.fetched_at_ms;
+            !fetched.is_some_and(|at| within(at, KEPT, now))
+        };
+        // One without any book says why itself.
+        let has_book = |read: &&Read| !matches!(read.impact.round_trip(0.0), Depth::Unknown(_));
+        if read.filter(old).filter(has_book).is_some() {
+            return Slip::NoBook("its last order book is too old to go by".into());
+        }
         match read.map(|read| (read.impact.round_trip(f64::from(usd)), read.impact.stale)) {
             Some((Depth::Costs(bps), stale)) => Slip::Bps { bps, stale },
             Some((Depth::TooThin, _)) => Slip::TooThin,
@@ -194,6 +206,13 @@ impl Slippage {
                 timer(TICK).await;
                 tick.try_set(tick.get_untracked().wrapping_add(1));
             }
+        });
+        // The session holds the watch: hidden with a request out, it would be
+        // asked again for as long as the widget is there.
+        let hidden = self.clone();
+        cleanup(move || {
+            let asking = hidden.asking.take();
+            drop(asking);
         });
         let slippage = self.clone();
         effect(move || {

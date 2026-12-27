@@ -89,6 +89,7 @@ mod comeback;
 pub mod correlations;
 pub mod defillama;
 pub mod ethos;
+pub mod exchange_comparison;
 pub mod fear_greed;
 pub mod funding_history;
 pub mod impact;

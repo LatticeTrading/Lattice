@@ -64,13 +64,28 @@ pub(crate) fn follow_while<T: 'static>(
     shown: Memo<bool>,
     watch: impl Fn() -> Watch<T> + 'static,
 ) -> Signal<State<T>> {
+    let key = computed(move || shown.get().then_some(()));
+    follow_some(scope, key, move |()| watch())
+}
+
+/// [`follow`] of what `key` names while it names something: otherwise there
+/// is no watch, as in [`follow_while`].
+pub(crate) fn follow_some<K, T>(
+    scope: SessionScope,
+    key: Memo<Option<K>>,
+    watch: impl Fn(&K) -> Watch<T> + 'static,
+) -> Signal<State<T>>
+where
+    K: Clone + PartialEq + 'static,
+    T: 'static,
+{
     let feed: Signal<State<T>> = signal(None);
     let held: RefCell<Option<Watch<T>>> = RefCell::new(None);
     effect(move || {
-        let shown = shown.get();
+        let key = key.get();
         untracked(|| {
             // Under the session, not this run of the effect.
-            let next = shown.then(|| scope.run(&watch));
+            let next = key.map(|key| scope.run(|| watch(&key)));
             feed.set(next.as_ref().map(Watch::state));
             *held.borrow_mut() = next;
         });
