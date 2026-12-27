@@ -1,10 +1,11 @@
 //! The Liquidation Feed's settings, saved in its tab's record: `markets`
 //! (the markets watched), `exchanges` (the exchanges watched whole, every
 //! market of them at once), `minSize` (the least a liquidation is worth to
-//! be shown and counted) and `window` (how far back the totals reach).
+//! be shown and counted), `window` (how far back the totals reach) and
+//! `linkColor` (the link color its markets are sent to).
 //!
 //! Each is left out of the saved form while it holds its default
-//! (Hyperliquid's BTC/USDC perpetual; Binance; every size; an hour), and
+//! (Hyperliquid's BTC/USDC perpetual; Binance; every size; an hour; blue), and
 //! read leniently: an unreadable market is dropped, a repeated one kept
 //! once, an exchange that is no text dropped, a size that is not one of
 //! those offered read as the next one under it, a member of the wrong type
@@ -22,7 +23,10 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::{MarketKey, MarketSelection};
+use crate::{
+    data::ferris::{MarketKey, MarketSelection},
+    link::{LinkColor, WidgetLink},
+};
 
 /// The minimum sizes offered: what a liquidation is worth (the notional
 /// its venue or Ferris gives it), in its market's quote currency. Zero is
@@ -128,6 +132,9 @@ pub(crate) struct LiquidationFeedSettings {
     /// How far back the totals reach; `None` is the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<Window>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for LiquidationFeedSettings {
@@ -169,7 +176,7 @@ impl From<Value> for LiquidationFeedSettings {
         {
             settings = settings.with_window(window);
         }
-        settings
+        settings.with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -276,5 +283,16 @@ impl LiquidationFeedSettings {
             exchanges.push(id);
         }
         self.with_exchanges(exchanges)
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
+        self
     }
 }

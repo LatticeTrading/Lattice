@@ -97,6 +97,7 @@ pub(super) fn pools_view(
         table,
         standing,
         says: [LOADING, "", EMPTY],
+        press: None,
     }
     .view(
         tab,

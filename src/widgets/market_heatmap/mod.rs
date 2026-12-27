@@ -38,9 +38,8 @@
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
 //! pane header and its settings choose. It takes no market sent to that
-//! color. Sending a pressed tile's market to it is not done yet: a widget
-//! can save its own tab's settings and nothing else, so that needs the host
-//! to offer it. A press reads the tile out.
+//! color: a map shows an exchange's markets, not one of them. A press reads
+//! the tile out.
 
 mod board;
 mod change;
@@ -95,6 +94,6 @@ impl Widget for MarketHeatmap {
     const LINKING: Option<Linking<HeatmapSettings>> = Some(Linking {
         link: HeatmapSettings::link,
         with_link: HeatmapSettings::with_link,
-        with_market: HeatmapSettings::with_linked_market,
+        with_market: None,
     });
 }

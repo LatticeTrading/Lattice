@@ -98,6 +98,6 @@ impl Widget for BasisMonitor {
     const LINKING: Option<Linking<BasisMonitorSettings>> = Some(Linking {
         link: BasisMonitorSettings::link,
         with_link: BasisMonitorSettings::with_link,
-        with_market: BasisMonitorSettings::with_linked_market,
+        with_market: Some(BasisMonitorSettings::with_linked_market),
     });
 }

@@ -472,7 +472,7 @@ fn results(search: Search, markets: Markets, enter: Enter) -> View {
     let pick: Rc<dyn Fn(&CatalogMarket)> = Rc::new(move |market| {
         let mut state = search.workspace.get_untracked();
         let color = search.link.get_untracked();
-        if layout::link_market(&mut state, color, &market.selection) > 0 {
+        if layout::link_market(&mut state, color, &market.selection, None) > 0 {
             layout::persist(&state);
             search.workspace.set(state);
         }

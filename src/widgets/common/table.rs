@@ -11,8 +11,9 @@
 //!   again while the widget shows, once a reply ([`kept`]);
 //! - [`view`]: the table's view ([`Shown`]): titles that order the rows on
 //!   a press over a virtualized list of rows, with what a column's cells
-//!   have besides their text ([`Extra`]), in the view of a widget that is
-//!   its table ([`frame`], with its [`bar`]).
+//!   have besides their text ([`Extra`]) and what a press on a row does
+//!   ([`RowPress`]), in the view of a widget that is its table ([`frame`],
+//!   with its [`bar`]).
 //!
 //! The widgets that list an account's own (the Positions, the Open Orders,
 //! the Trade History and the Risk Monitor) and the Funding Rates have rows
@@ -28,6 +29,8 @@ use std::borrow::Cow;
 
 use nsh_core::prelude::*;
 
+#[allow(unused_imports, reason = "no table's rows do anything on a press yet")]
+pub(crate) use self::view::RowPress;
 pub(crate) use self::{
     order::{Listed, Rows, Table, kept, order_of},
     sort::{Sort, TableSettings},

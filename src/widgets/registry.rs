@@ -139,8 +139,21 @@ macro_rules! registry {
                 }
             }
 
+            /// Whether the widget shows a market sent to its link color;
+            /// one that only sends them does not.
+            pub fn takes_market(&self) -> bool {
+                match self {
+                    $(
+                        Self::$kind(_) => {
+                            <$module::$kind as $crate::widgets::host::Widget>::LINKING
+                                .is_some_and(|linking| linking.with_market.is_some())
+                        }
+                    )+
+                }
+            }
+
             /// These settings showing `market`, sent to the color they are
-            /// linked to; `None` for a widget that cannot be linked.
+            /// linked to; `None` for a widget that takes none.
             pub fn with_market(
                 &self,
                 market: &$crate::data::ferris::MarketSelection,
@@ -149,11 +162,9 @@ macro_rules! registry {
                     $(
                         Self::$kind(settings) => {
                             <$module::$kind as $crate::widgets::host::Widget>::LINKING
-                                .map(|linking| {
-                                    Self::$kind((linking.with_market)(
-                                        settings.clone(),
-                                        market.clone(),
-                                    ))
+                                .and_then(|linking| linking.with_market)
+                                .map(|with_market| {
+                                    Self::$kind(with_market(settings.clone(), market.clone()))
                                 })
                         }
                     )+

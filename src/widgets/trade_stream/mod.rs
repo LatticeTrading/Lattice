@@ -32,7 +32,7 @@ use nsh_core::prelude::*;
 use self::{session::Stream, settings::TradeStreamSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{Category, Linking, TabContext, host::Widget},
 };
 
 /// The Trade Stream, as the registry lists it.
@@ -63,4 +63,11 @@ impl Widget for TradeStream {
     fn panel(_stream: &Rc<Stream>, tab: &TabContext<TradeStreamSettings>) -> Option<Overlay> {
         Some(panel::panel(tab.clone()))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<TradeStreamSettings>> = Some(Linking {
+        link: TradeStreamSettings::link,
+        with_link: TradeStreamSettings::with_link,
+        with_market: None,
+    });
 }

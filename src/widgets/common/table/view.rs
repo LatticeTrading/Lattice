@@ -7,13 +7,18 @@
 //! - a virtualized list of rows. The name's column takes the room the
 //!   others leave; a pane narrower than the columns scrolls sideways, and
 //!   the rows scroll down as the table tells them to ([`RowScroll`]), with
-//!   its scrollbar at the pane's right edge.
+//!   its scrollbar at the pane's right edge. A row is a button where its
+//!   widget says what a press on it does ([`RowPress`]).
 //!
 //! Only the rows near the viewport exist, and a row is cheap to bind: each
 //! cell is one text sized by its column, typeset when its row changes and
 //! never measured.
 
-use std::{borrow::Cow, cell::Cell, rc::Rc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use nsh_core::prelude::*;
 
@@ -75,6 +80,17 @@ pub(crate) enum Extra<R> {
     Mark(View),
 }
 
+/// What a press on a row does, as its widget says: sends its market to the
+/// widget's link color, opens what the row names.
+pub(crate) struct RowPress<R> {
+    /// Whether a press on the row does anything now (tracked): one it does
+    /// nothing on is no button.
+    pub offered: Box<dyn Fn(&R) -> bool>,
+    /// Hears the row a press went down on, whatever its place shows by the
+    /// release.
+    pub press: Box<dyn Fn(&R)>,
+}
+
 /// What a cell reads and how it is toned, for the row and the column it is
 /// in.
 type Read<L, C> = Rc<dyn Fn(Listed<'_, L>, C) -> (String, Tone)>;
@@ -86,6 +102,7 @@ struct Cells<L: Rows, C> {
     name_width: Memo<f32>,
     read: Read<L, C>,
     extra: Box<dyn Fn(C, Position) -> Extra<L::Row>>,
+    press: Option<Rc<RowPress<L::Row>>>,
 }
 
 /// A widget's table as its view shows it: what names it, and what it
@@ -105,6 +122,8 @@ pub(crate) struct Shown<L: Rows> {
     /// ([`Standing::said`]); the widget's strips say the rest.
     pub standing: Memo<Standing>,
     pub says: [&'static str; 3],
+    /// What a press on a row does; `None` where it does nothing.
+    pub press: Option<RowPress<L::Row>>,
 }
 
 impl<L: Rows> Shown<L> {
@@ -131,6 +150,7 @@ impl<L: Rows> Shown<L> {
             table,
             standing,
             says,
+            press,
         } = self;
         let saved = tab.settings;
         let list = element_ref();
@@ -162,6 +182,7 @@ impl<L: Rows> Shown<L> {
             name_width,
             read: Rc::new(read),
             extra: Box::new(extra),
+            press: press.map(Rc::new),
         };
         // The strips say what is wrong; this, what is on its way or that
         // there is no row.
@@ -338,18 +359,69 @@ where
     C: Column<Row = L::Row>,
 {
     let last = C::ALL.len() - 1;
-    let cells = C::ALL
+    let shown = C::ALL
         .iter()
         .enumerate()
         .map(|(index, column)| cell(cells, *column, at, index == last));
-    view()
+    let row = view()
         .h(px(ROW_HEIGHT))
         .w_full()
         .flex_row()
         .border_b_1()
         .border_color(theme::BORDER)
         .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
-        .children(cells)
+        .children(shown);
+    match &cells.press {
+        Some(press) => pressed(row, cells.table, at, press.clone()),
+        None => row,
+    }
+}
+
+/// `row` as the button `press` makes of it, while a press on the row at its
+/// place does something. While it does nothing the row takes no press and
+/// does not change under the pointer.
+fn pressed<L: Rows>(
+    row: View,
+    table: Signal<Shared<Table<L>>>,
+    at: Position,
+    press: Rc<RowPress<L::Row>>,
+) -> View {
+    let offered = {
+        let press = press.clone();
+        computed(move || {
+            table.with(|table| {
+                table
+                    .0
+                    .row(at.index())
+                    .is_some_and(|listed| (press.offered)(listed.row))
+            })
+        })
+    };
+    // The table and the place a press went down on: another order, or a
+    // scroll, may show another row there by its release.
+    let aimed = Rc::new(RefCell::new(None::<(Shared<Table<L>>, usize)>));
+    let aim = aimed.clone();
+    row.role(move || {
+        if offered.get() {
+            AccessibilityRole::Button
+        } else {
+            AccessibilityRole::None
+        }
+    })
+    .disabled(move || !offered.get())
+    .active(|s| s.bg(theme::BORDER))
+    .disabled_style(|s| s.bg(theme::BACKGROUND))
+    .on_press_down(move |_: &PressEvent| {
+        *aim.borrow_mut() = Some((table.get_untracked(), at.index()));
+    })
+    .on_press(move || {
+        // An assistive technology presses without a pointer going down.
+        let aimed = aimed.borrow_mut().take();
+        let (table, at) = aimed.unwrap_or_else(|| (table.get_untracked(), at.index()));
+        if let Some(listed) = table.0.row(at) {
+            (press.press)(listed.row);
+        }
+    })
 }
 
 /// A row's cell as one text: binding it to another row only typesets it.
@@ -409,5 +481,134 @@ where
             .child(figure.size_full())
             .child(mark)
             .into_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nsh_engine::EngineConfig;
+    use nsh_testing::{DragOptions, Headless};
+
+    use super::*;
+    use crate::widgets::common::table::{By, order_of};
+
+    struct Names([&'static str; 3]);
+
+    impl Rows for Names {
+        type Row = &'static str;
+
+        fn rows(&self) -> &[&'static str] {
+            &self.0
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Name;
+
+    impl Choice for Name {
+        const ALL: &'static [Self] = &[Self];
+
+        fn id(self) -> &'static str {
+            "name"
+        }
+
+        fn label(self) -> &'static str {
+            "Name"
+        }
+    }
+
+    impl Column for Name {
+        type Row = &'static str;
+
+        const DEFAULT: Self = Self;
+        const NAME: Self = Self;
+
+        fn hint(self) -> &'static str {
+            "Name"
+        }
+
+        fn width(self) -> f32 {
+            100.0
+        }
+
+        fn numeric(self) -> bool {
+            false
+        }
+
+        fn by(self) -> Option<By<&'static str>> {
+            None
+        }
+    }
+
+    fn table_of(names: [&'static str; 3]) -> Shared<Table<Names>> {
+        let list = Rc::new(Names(names));
+        let order = order_of(&*list, Name, true, |_| true);
+        Shared::new(Table::listing(list, order))
+    }
+
+    /// Three rows, one of a market Lattice does not know, whose presses go
+    /// to a color that can be taken away. The key S puts another market in
+    /// the first row's place.
+    #[component]
+    fn Pressable() -> impl IntoElement {
+        let table = signal(table_of(["BTC", "ETH", "unknown"]));
+        let linked = signal(true);
+        let heard = signal(Vec::<&'static str>::new());
+        let list = element_ref();
+        let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
+        let cells = Cells::<Names, Name> {
+            table,
+            name_width: computed(|| 200.0),
+            read: Rc::new(|listed, _| ((*listed.row).to_owned(), Tone::Plain)),
+            extra: Box::new(|_, _| Extra::None),
+            press: Some(Rc::new(RowPress {
+                offered: Box::new(move |name| linked.get() && *name != "unknown"),
+                press: Box::new(move |name| heard.update(|heard| heard.push(*name))),
+            })),
+        };
+        on_key("s", move |_| table.set(table_of(["SOL", "BTC", "ETH"])));
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || format!("heard {}", heard.get().join(" "))))
+            .child(
+                view().h(px(24.0)).flex_none().child(
+                    ui::button("Unlink", ui::Tone::Normal).on_press(move || linked.set(false)),
+                ),
+            )
+            .child(rows(cells, "Names", || "", list, vertical))
+    }
+
+    #[test]
+    fn a_row_press_gets_the_row_it_went_down_on_and_only_an_offered_row_is_a_button() {
+        let root = nsh_testing::windowed_root::<Pressable>();
+        let mut app = Headless::start(EngineConfig::new(root)).unwrap();
+        app.wait_for("unknown").unwrap();
+        assert_eq!(app.screen().count("role:button[ETH]"), Ok(1));
+        assert_eq!(app.screen().count("role:button[unknown]"), Ok(0));
+        app.press("role:button[ETH]").unwrap();
+        app.wait_for("heard ETH").unwrap();
+
+        // Another market takes the row's place under the pointer.
+        app.drag_and_hold(
+            "role:button[BTC]",
+            point(px(0.0), px(0.0)),
+            // Longer than a finger rests in a list before it presses.
+            DragOptions::default().hold(Duration::from_millis(300)),
+        )
+        .unwrap();
+        app.press_key("s").unwrap();
+        app.wait_for("SOL").unwrap();
+        app.drop_held().unwrap();
+        app.wait_for("heard ETH BTC").unwrap();
+
+        // With nothing to send to, no row is a button.
+        app.press("Unlink").unwrap();
+        app.wait_until("no row to press", nsh_testing::WAIT, |screen| {
+            screen.count("role:button[ETH]") == Ok(0)
+        })
+        .unwrap();
     }
 }

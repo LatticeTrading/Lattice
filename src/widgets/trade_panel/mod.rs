@@ -100,6 +100,6 @@ impl Widget for TradePanel {
     const LINKING: Option<Linking<TradePanelSettings>> = Some(Linking {
         link: TradePanelSettings::link,
         with_link: TradePanelSettings::with_link,
-        with_market: TradePanelSettings::with_linked_market,
+        with_market: Some(TradePanelSettings::with_linked_market),
     });
 }

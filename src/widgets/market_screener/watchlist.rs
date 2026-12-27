@@ -34,9 +34,10 @@ use super::{
 };
 use crate::{
     data::{DataServices, SessionScope, ferris::MarketSelection},
+    link::LinkColor,
     theme,
     widgets::{
-        Category, TabContext,
+        Category, Linking, TabContext,
         common::{
             MarketPicker,
             access::{Voice, strip},
@@ -118,6 +119,13 @@ impl Widget for Watchlist {
     fn panel(screener: &Rc<Screener>, tab: &TabContext<WatchlistSettings>) -> Option<Overlay> {
         Some(panel::panel(screener.clone(), columns_of(tab)))
     }
+
+    /// The color its markets are sent to; it takes none.
+    const LINKING: Option<Linking<WatchlistSettings>> = Some(Linking {
+        link: WatchlistSettings::link,
+        with_link: WatchlistSettings::with_link,
+        with_market: None,
+    });
 }
 
 /// The tab seen as the screener's settings it holds.
@@ -254,8 +262,8 @@ fn is_zero(value: &usize) -> bool {
 }
 
 /// One watchlist's settings: its lists (`lists`), the one shown
-/// (`activeList`), and the screener's column settings under their own
-/// names. Each is left out of the saved form while it holds its default
+/// (`activeList`), and the screener's column settings and link color under
+/// their own names. Each is left out of the saved form while it holds its default
 /// (one empty `List 1`, shown), and read leniently.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct WatchlistSettings {
@@ -330,6 +338,20 @@ impl WatchlistSettings {
 
     fn with_table(self, table: ScreenerSettings) -> Self {
         Self { table, ..self }
+    }
+
+    /// The link color its markets are sent to, if any: the screener's
+    /// settings hold it.
+    fn link(&self) -> Option<LinkColor> {
+        self.table.link()
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    fn with_link(self, color: Option<LinkColor>) -> Self {
+        Self {
+            table: self.table.with_link(color),
+            ..self
+        }
     }
 
     /// These settings with `lists` (one empty `List 1` when none), the

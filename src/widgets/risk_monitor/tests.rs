@@ -138,11 +138,11 @@ fn the_registry_lists_the_monitor_as_a_linkable_portfolio_widget() {
     layout::spawn(&mut workspace, kind);
     assert_eq!(layout::link_counts(&workspace)[LinkColor::Blue.index()], 1);
     assert_eq!(
-        layout::link_market(&mut workspace, LinkColor::Red, &ether),
+        layout::link_market(&mut workspace, LinkColor::Red, &ether, None),
         0
     );
     assert_eq!(
-        layout::link_market(&mut workspace, LinkColor::Blue, &ether),
+        layout::link_market(&mut workspace, LinkColor::Blue, &ether, None),
         1
     );
 }

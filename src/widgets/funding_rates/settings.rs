@@ -1,10 +1,11 @@
 //! The Funding Rates' settings, saved in its tab's record under the old
-//! app's names: `markets` (the perpetuals watched) and a switch per column
+//! app's names: `markets` (the perpetuals watched), a switch per column
 //! (`showExchange`, `showFundingRate`, `showHourlyRate`, `showEightHourRate`,
-//! `showDailyRate`, `showAnnualizedRate`, `showPaymentInterval`, `showAge`).
+//! `showDailyRate`, `showAnnualizedRate`, `showPaymentInterval`, `showAge`)
+//! and `linkColor` (the link color its markets are sent to).
 //!
 //! Each is left out of the saved form while it holds its default (no
-//! market; every column but 8H and 1D), and read leniently: a switch of the
+//! market; every column but 8H and 1D; blue), and read leniently: a switch of the
 //! wrong type reads as its default, and a market that is not a perpetual
 //! with a catalog id is dropped and counted ([`FundingRatesSettings::rejected`]),
 //! so the widget can say how many it left out, as the old one did. The
@@ -18,7 +19,10 @@ use std::{collections::HashSet, rc::Rc};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::{MarketSelection, MarketType};
+use crate::{
+    data::ferris::{MarketSelection, MarketType},
+    link::{LinkColor, WidgetLink},
+};
 
 /// What tells two watched markets apart, and finds a market's statistics:
 /// its exchange and the id the catalog issued it (the old app's
@@ -187,6 +191,9 @@ pub(crate) struct FundingRatesSettings {
     interval: Option<bool>,
     #[serde(rename = "showAge", skip_serializing_if = "Option::is_none")]
     age: Option<bool>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for FundingRatesSettings {
@@ -220,7 +227,7 @@ impl From<Value> for FundingRatesSettings {
                 .unwrap_or(toggle.default());
             settings = settings.with_toggle(toggle, on);
         }
-        settings
+        settings.with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -334,5 +341,16 @@ impl FundingRatesSettings {
             .into_iter()
             .filter(|period| self.shows(Toggle::Rates) && self.shows(period.toggle()))
             .collect()
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
+        self
     }
 }

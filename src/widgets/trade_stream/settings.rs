@@ -1,9 +1,10 @@
 //! The Trade Stream's settings, saved in its tab's record under the old
-//! app's names: `markets` (the markets watched) and `maxTrades` (how many
-//! prints show, 10-200).
+//! app's names: `markets` (the markets watched), `maxTrades` (how many
+//! prints show, 10-200) and `linkColor` (the link color its markets are
+//! sent to).
 //!
-//! Both are left out of the saved form while they hold their defaults
-//! (Bybit BTC/USDT perpetual; 50), and read leniently: an unreadable
+//! Each is left out of the saved form while it holds its default (Bybit
+//! BTC/USDT perpetual; 50; blue), and read leniently: an unreadable
 //! market is dropped, a repeated one kept once, a count out of range
 //! clamped, a member of the wrong type read as its default. An explicit
 //! empty list is kept: the stream then asks for a market.
@@ -11,7 +12,10 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::data::ferris::MarketSelection;
+use crate::{
+    data::ferris::MarketSelection,
+    link::{LinkColor, WidgetLink},
+};
 
 /// The fewest and most prints the stream shows, and its default.
 pub(super) const MIN_TRADES: u16 = 10;
@@ -33,6 +37,9 @@ pub(crate) struct TradeStreamSettings {
     /// How many prints show; `None` is the default.
     #[serde(rename = "maxTrades", skip_serializing_if = "Option::is_none")]
     max_trades: Option<u16>,
+    /// The link color its markets are sent to.
+    #[serde(flatten)]
+    link: WidgetLink,
 }
 
 impl From<Value> for TradeStreamSettings {
@@ -55,7 +62,7 @@ impl From<Value> for TradeStreamSettings {
             settings =
                 settings.with_max_trades(count.floor().clamp(0.0, f64::from(u16::MAX)) as u16);
         }
-        settings
+        settings.with_link(WidgetLink::read(&members).color)
     }
 }
 
@@ -114,6 +121,17 @@ impl TradeStreamSettings {
     pub fn with_max_trades(mut self, count: u16) -> Self {
         let count = count.clamp(MIN_TRADES, MAX_TRADES);
         self.max_trades = (count != DEFAULT_TRADES).then_some(count);
+        self
+    }
+
+    /// The link color its markets are sent to, if any.
+    pub fn link(&self) -> Option<LinkColor> {
+        self.link.color
+    }
+
+    /// These settings linked to `color` (`None`: to no color).
+    pub fn with_link(mut self, color: Option<LinkColor>) -> Self {
+        self.link.color = color;
         self
     }
 }

@@ -108,6 +108,15 @@ impl<L: Rows> Default for Table<L> {
 }
 
 impl<L: Rows> Table<L> {
+    /// `list`, its rows at the places `order` gives, in that order.
+    #[cfg(test)]
+    pub fn listing(list: Rc<L>, order: Vec<usize>) -> Self {
+        Self {
+            list: Some(list),
+            order,
+        }
+    }
+
     /// How many rows it shows.
     pub fn len(&self) -> usize {
         self.order.len()
