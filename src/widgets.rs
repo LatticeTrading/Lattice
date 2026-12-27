@@ -56,6 +56,7 @@ mod market_totals;
 mod open_interest;
 mod open_orders;
 mod order_book;
+mod outcome_markets;
 mod pnl_calendar;
 mod positions;
 mod premium_arb_chart;
@@ -113,6 +114,7 @@ registry::registry! {
     open_interest::OpenInterest,
     open_orders::OpenOrders,
     order_book::OrderBook,
+    outcome_markets::OutcomeMarkets,
     pnl_calendar::PnlCalendar,
     positions::Positions,
     premium_arb_chart::PremiumArbChart,

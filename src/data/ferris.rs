@@ -70,6 +70,10 @@
 //! - A coin's largest pools on decentralized exchanges ([`dex_pools`]), as
 //!   GeckoTerminal reports them, a shared query a coin
 //!   ([`Ferris::watch_dex_pools`]).
+//! - Outcome markets ([`outcomes`]): what Hyperliquid's markets say of the
+//!   Fed's decisions, coins' levels and other events, and one outcome's
+//!   price over time, each a shared query ([`Ferris::watch_outcomes`],
+//!   [`Ferris::watch_outcome_history`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list, a shared
 //!   query ([`Ferris::defillama_protocols_query`]).
@@ -133,6 +137,7 @@ pub mod market_stats;
 pub mod market_totals;
 pub mod options;
 pub mod order_book;
+pub mod outcomes;
 pub mod price_pair;
 mod protocol;
 pub mod rankings;

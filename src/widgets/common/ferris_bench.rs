@@ -18,7 +18,7 @@ use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse,
 use serde_json::Value;
 
 use crate::{
-    data::{DataServices, ferris::FerrisConfig},
+    data::{DataConfig, DataServices, ferris::FerrisConfig, hyperliquid::HyperliquidConfig},
     layout,
     shell::clock::Clock as BarClock,
     storage::StoredWorkspace,
@@ -68,10 +68,19 @@ pub(crate) fn answer(reply: StubReply, status: u16, body: &Value) {
 
 /// The data services as the shell provides them, over the stubbed Ferris.
 pub(crate) fn services() -> DataServices {
-    DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
+    DataServices::provide_with(DataConfig {
+        ferris: FerrisConfig {
+            http_base: FERRIS.to_owned(),
+            ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+            ..FerrisConfig::production()
+        },
+        // Nor does a test hear Hyperliquid's own prices; what it asks there,
+        // the stub network answers.
+        hyperliquid: HyperliquidConfig {
+            ws_url: Some("ws://127.0.0.1:9/ws".to_owned()),
+            ..HyperliquidConfig::production()
+        },
+        ..DataConfig::default()
     })
 }
 

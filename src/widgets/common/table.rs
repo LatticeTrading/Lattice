@@ -34,7 +34,7 @@ use std::borrow::Cow;
 use nsh_core::prelude::*;
 
 pub(crate) use self::{
-    order::{Listed, Rows, Table, kept, order_of},
+    order::{Listed, Rows, Table, kept, lacking_last, order_of},
     sort::{Sort, TableSettings},
     view::{Extra, RowPress, Shown, bar, frame},
 };
