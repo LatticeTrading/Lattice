@@ -725,7 +725,7 @@ fn spot_quote<'a>(
 ) -> Quote<'a> {
     let exchange = snap.scope.exchange.as_str();
     let field = market.fields.last_price.as_ref();
-    let state = snap.effective(field.map(StatsField::meta), now);
+    let state = snap.effective(market, StatsFieldName::LastPrice, now);
     let last = field
         .filter(|_| matches!(state, FieldState::Available | FieldState::Stale))
         .and_then(|field| number(field.value.as_ref()?.amount.as_str()));
