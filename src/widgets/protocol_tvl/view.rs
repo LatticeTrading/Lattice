@@ -80,7 +80,7 @@ fn plot(session: &Rc<ProtocolTvlSession>, tab: &TabContext<ProtocolTvlSettings>)
         // A point is one value, which the crosshair's tag on the axis
         // names.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // A point is a day: a time of day says nothing.

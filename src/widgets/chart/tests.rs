@@ -4202,8 +4202,14 @@ fn hidden_badges_take_no_room_in_a_narrow_pane() {
     };
 
     // Too narrow for the header and every badge, the last ends at the
-    // plot's area.
-    app.wait_for("BTC/USDT  ·  Bybit").unwrap();
+    // plot's area, and the header before the first, with the whole of it in
+    // its tooltip.
+    app.wait_for("BTC/USDT").unwrap();
+    assert!(!app.shows("BTC/USDT  ·  Bybit"));
+    let header = placed(&app, "chart-header").expect("the header");
+    let first = placed(&app, "chart-timeframe").expect("the first badge");
+    assert!(header.origin.x.0 + header.size.width.0 <= first.origin.x.0);
+    assert!(appears(&app, "chart-title"));
     app.wait_for("label:Fast mode").unwrap();
     assert_eq!(short(&app, "chart-style"), 0.0);
 
@@ -4675,6 +4681,151 @@ fn a_second_market_is_saved_beside_the_first_and_only_then() {
     // What is no market is none.
     let odd = ChartSettings::from(json!({ "secondMarket": "ETH", "secondAs": 5 }));
     assert_eq!(odd, ChartSettings::default());
+}
+
+#[test]
+fn two_markets_made_into_one_have_a_name_and_drawings_of_their_own() {
+    let of = |second: Value, how: &str| {
+        let settings = json!({ "market": ether(), "secondMarket": second, "secondAs": how });
+        let read = ChartSettings::from(settings.clone());
+        assert_eq!(
+            ChartSettings::from(serde_json::to_value(&read).unwrap()),
+            read
+        );
+        read.charted()
+    };
+    let with = |changes: Value| {
+        let mut market = ether();
+        for (name, value) in changes.as_object().expect("members") {
+            market[name] = value.clone();
+        }
+        market
+    };
+    let bitcoin = with(json!({ "symbol": "BTC/USDT", "requestSymbol": "BTC/USDT:USDT" }));
+    let ratio = of(bitcoin.clone(), "ratio");
+    assert_eq!(ratio.title(), "ETH/USDT ÷ BTC/USDT  ·  Bybit");
+    assert_eq!(ratio.key(), "bybit:ETH/USDT:USDT|ratio|bybit:BTC/USDT:USDT");
+    assert_eq!(
+        of(bitcoin.clone(), "spread").title(),
+        "ETH/USDT \u{2212} BTC/USDT  ·  Bybit"
+    );
+    // Compared, it is the first market's chart, with its drawings.
+    let compared = of(bitcoin, "compare");
+    assert_eq!(compared.title(), "ETH/USDT  ·  Bybit");
+    assert_eq!(compared.key(), "bybit:ETH/USDT:USDT");
+    // What the two share is said once.
+    let binance = of(with(json!({ "exchange": "binance" })), "premium");
+    assert_eq!(binance.title(), "ETH/USDT  ·  Bybit premium to Binance");
+    let spot = with(json!({ "type": "spot", "requestSymbol": "ETH/USDT" }));
+    let spot = of(spot, "ratio");
+    assert_eq!(spot.title(), "ETH/USDT PERP ÷ SPOT  ·  Bybit");
+}
+
+#[test]
+fn a_title_with_little_room_loses_its_exchange_first() {
+    let bitcoin = serde_json::to_value(MarketSelection::bybit_btc_usdt()).unwrap();
+    let ratio = json!({ "market": ether(), "secondMarket": bitcoin, "secondAs": "ratio" });
+    let within = |settings: &Value, most: usize| {
+        ChartSettings::from(settings.clone())
+            .charted()
+            .title_within(most)
+    };
+    let whole = "ETH/USDT ÷ BTC/USDT  ·  Bybit";
+    assert_eq!(within(&ratio, whole.chars().count()), whole);
+    assert_eq!(within(&ratio, 28), "ETH/USDT ÷ BTC/USDT");
+    assert_eq!(within(&ratio, 19), "ETH/USDT ÷ BTC/USDT");
+    assert_eq!(within(&ratio, 12), "ETH/USDT ÷ \u{2026}");
+    assert_eq!(within(&ratio, 0), "");
+    assert_eq!(within(&json!({ "market": ether() }), 10), "ETH/USDT");
+    // Two exchanges are what the two markets differ in: they are cut last.
+    let mut binance = ether();
+    binance["exchange"] = json!("binance");
+    let premium = json!({ "market": ether(), "secondMarket": binance, "secondAs": "premium" });
+    assert_eq!(within(&premium, 18), "ETH/USDT  ·  Bybi\u{2026}");
+}
+
+#[test]
+fn a_line_on_a_ratio_stays_with_it_and_never_shows_on_either_market() {
+    let bitcoin = serde_json::to_value(MarketSelection::bybit_btc_usdt()).unwrap();
+    let (mut app, storage, _) = start_saved(&json!({
+        "market": ether(), "secondMarket": bitcoin, "secondAs": "ratio",
+    }));
+    let drawings = {
+        let storage = storage.clone();
+        move || saved_list(&storage, "drawings")
+    };
+    app.wait_for("ETH/USDT ÷ BTC/USDT  ·  Bybit").unwrap();
+    // The stubbed prices are the same for both.
+    app.wait_for("1.000").unwrap();
+    assert!(appears(&app, "chart-title"));
+    app.press("Trend line").unwrap();
+    app.drag(
+        "id:chart-plot",
+        Point::new(px(120.0), px(-60.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_until("the line", WAIT, |_| drawings().len() == 1)
+        .unwrap();
+    let made = drawings();
+    assert_eq!(
+        made[0]["market"],
+        "bybit:ETH/USDT:USDT|ratio|bybit:BTC/USDT:USDT"
+    );
+
+    // Whether the chart has a drawing: only then can they be removed.
+    let has_one = |app: &mut Headless| app.press("id:chart-tools-remove").is_ok();
+    let shown_as = |app: &mut Headless, how: &str| {
+        app.press("Widget settings").unwrap();
+        app.press("label:Shown As").unwrap();
+        app.press(&format!("role:option[{how}]")).unwrap();
+        app.press_key("Escape").unwrap();
+    };
+    // Plain ETH, with BTC over it.
+    shown_as(&mut app, "Compare");
+    app.wait_for("ETH/USDT  ·  Bybit").unwrap();
+    assert!(!appears(&app, "chart-title"));
+    assert!(!has_one(&mut app));
+    shown_as(&mut app, "Spread");
+    app.wait_for("ETH/USDT \u{2212} BTC/USDT  ·  Bybit")
+        .unwrap();
+    assert!(!has_one(&mut app));
+    // And back.
+    shown_as(&mut app, "Ratio");
+    app.wait_for("ETH/USDT ÷ BTC/USDT  ·  Bybit").unwrap();
+    assert!(has_one(&mut app));
+    assert_eq!(drawings(), made);
+}
+
+#[test]
+fn a_pair_names_the_market_that_is_missing_and_says_when_both_are_one() {
+    let bitcoin = MarketSelection::bybit_btc_usdt();
+    let settings = |market: &Value| json!({ "market": market, "secondMarket": bitcoin, "secondAs": "premium" });
+    let one = serde_json::to_value(&bitcoin).unwrap();
+    let (mut app, ..) = start_saved(&settings(&one));
+    app.wait_for("Both sides are the same market").unwrap();
+
+    // The first market's history is refused, and every topic is.
+    let route = StubRoute::Handler(Arc::new(|request: HttpRequest, reply: StubReply| {
+        let HttpBody::Bytes(body) = &request.body else {
+            return stub_candles(request, reply);
+        };
+        if String::from_utf8_lossy(body).contains("ETH/USDT") {
+            let mut response = StubResponse::default();
+            response.status = 400;
+            return reply.send(response);
+        }
+        stub_candles(request, reply);
+    }));
+    let (mut app, ..) = start_root(
+        nsh_testing::windowed_root::<Refused>(),
+        holding(&settings(&ether())),
+        1280.0,
+        [(format!("POST {FERRIS}/v1/fetchOHLCV"), route)],
+        CacheOptions::off(),
+    );
+    app.wait_for("ETH/USDT Bybit: Live data is unavailable for this market.")
+        .unwrap();
 }
 
 #[test]

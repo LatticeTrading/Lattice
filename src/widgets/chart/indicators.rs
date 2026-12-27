@@ -119,7 +119,7 @@ pub(crate) use self::{
     input::Input,
     layer::layer,
     legend::{ROW, control, legend, legend_height, pane_legends, row_view},
-    menu::{BADGE_WIDTH, badge},
+    menu::{badge, badge_width},
     pick::{Pick, Picker},
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
     vwap::{DAY, Period},
@@ -922,12 +922,21 @@ fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices
     Some(Prices::fitting(low, high))
 }
 
+/// How `indicator`'s values are written on `scene`'s plot: those that are
+/// prices as its own are.
+fn written(indicator: &Indicator, scene: &Scene) -> fn(f64) -> String {
+    match scene.figures {
+        Some(figures) if indicator.kind().priced() => figures.text(),
+        _ => indicator.text(),
+    }
+}
+
 /// `indicator`'s scale of its own on `scene`'s plot, as a pane shows it.
 fn scale(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Scale> {
     Some(Scale {
         values: range(indicator, output, scene)?,
         marks: indicator.kind().guides(),
-        text: indicator.text(),
+        text: written(indicator, scene),
     })
 }
 
@@ -980,7 +989,7 @@ fn grounds<'a>(
                 scale: Some(Scale {
                     values: scene.prices,
                     marks: &[],
-                    text: price_text,
+                    text: written(indicator, scene),
                 }),
             }),
             Placement::Over => {
@@ -1056,7 +1065,7 @@ pub(crate) fn said(
     // Bars that are not the market now have a value under the pointer alone.
     let newest = scene.last.and(computed.bars().checked_sub(1));
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
-    let text = indicator.text();
+    let text = written(indicator, scene);
     let own = |steps| Hue::Of(after(indicator.color(), steps));
     let said = output.lines.iter().fold(Said::default(), |said, line| {
         // A trend's side of the bars, or its own color.

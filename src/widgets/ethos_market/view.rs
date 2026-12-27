@@ -88,7 +88,7 @@ fn plot(session: &Rc<EthosMarketSession>, tab: &TabContext<EthosMarketSettings>)
         bar_prices: computed(move || {
             saved.with(|settings| settings.style() == super::settings::Style::Candles)
         }),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| FIGURES as f32 * LINE),
         // A bar of a day or more has no time of day.

@@ -114,7 +114,7 @@ fn plot(
         grid: computed(move || saved.with(RelativePerformanceSettings::grid)),
         // A bar is the start's level: the lines' values are their labels'.
         bar_prices: computed(|| false),
-        status: computed(move || status.get()),
+        status: computed(move || status.get().into()),
         pointer: None,
         legend: computed(|| 0.0),
         times: computed(move || times_of(saved.with(RelativePerformanceSettings::timeframe))),

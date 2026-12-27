@@ -41,8 +41,14 @@ use crate::{
 const WORD: &str = "INDICATORS";
 const BADGE_ICON: f32 = 12.0;
 const BADGE_SPACE: f32 = 4.0;
-/// How wide the badge is.
-pub(crate) const BADGE_WIDTH: f32 = badges::width(WORD.len(), BADGE_ICON + BADGE_SPACE);
+/// How wide the badge is; `short`, it is its icon alone.
+pub(crate) const fn badge_width(short: bool) -> f32 {
+    if short {
+        badges::width(0, BADGE_ICON)
+    } else {
+        badges::width(WORD.len(), BADGE_ICON + BADGE_SPACE)
+    }
+}
 /// The menu's width (its longest name and short name, and the scrollbar),
 /// and a row's height (a select's).
 const MENU_WIDTH: f32 = 330.0;
@@ -61,10 +67,11 @@ const NAME: &str = "Indicators";
 
 /// The badge that opens the menu of indicators for the chart in `tab`,
 /// `left` points from the plot's view's left edge. Adding an anchored kind
-/// arms `pick`.
+/// arms `pick`. While `short` it says no word.
 pub(crate) fn badge(
     tab: &TabContext<ChartSettings>,
     pick: Pick,
+    short: Memo<bool>,
     left: impl Fn() -> f32 + 'static,
 ) -> View {
     let tab = tab.clone();
@@ -81,8 +88,12 @@ pub(crate) fn badge(
             || include_str!("../../../../assets/icons/indicators.svg"),
             BADGE_ICON,
         ))
-        .child(text(WORD).number_of_lines(1));
-    badges::floating(left, || BADGE_WIDTH, open)
+        .child(
+            text(WORD)
+                .number_of_lines(1)
+                .style_when(move || short.get(), |s| s.hidden()),
+        );
+    badges::floating(left, move || badge_width(short.get()), open)
         .element_ref(&anchor)
         .label(NAME)
         .test_id("chart-indicators")

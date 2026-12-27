@@ -99,6 +99,11 @@
 //! market's candles beside the chart's own; the prices, the drawings and the
 //! indicators stay the first market's.
 //!
+//! The same market as a series with the first ([`pair`]): their ratio, their
+//! spread or the premium of one over the other as candles, on which the
+//! indicators, the styles, the panes and the drawings work as on a market's.
+//! What is drawn on one stays with it, and never shows on either market alone.
+//!
 //! The chart can be linked ([`crate::link`]): its pane header's link button
 //! picks a color (blue at first), and a market picked in the Everything
 //! Bar's search while the bar has that color becomes the chart's market
@@ -117,6 +122,7 @@ mod fast;
 mod indicators;
 mod key_levels;
 mod marks;
+mod pair;
 mod panel;
 mod session;
 mod sessions;

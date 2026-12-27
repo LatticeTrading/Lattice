@@ -11,7 +11,10 @@
 use nsh_core::prelude::*;
 
 use super::Anchor;
-use crate::{theme, widgets::common::Pen};
+use crate::{
+    theme,
+    widgets::common::{Pen, plot::Figures},
+};
 
 /// How far past the plot's edges a line is drawn, so its end never shows.
 const MARGIN: f64 = 8.0;
@@ -102,6 +105,8 @@ pub(crate) struct Brush<'a> {
     /// The plot's size, in points.
     pub width: f64,
     pub height: f64,
+    /// What the plot's values are.
+    pub figures: Figures,
     /// How wide a line is: wider while the drawing is under the pointer or
     /// picked.
     pub weight: f64,

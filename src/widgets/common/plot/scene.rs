@@ -28,7 +28,10 @@ use super::{
     shader::{CANDLE_CAPACITY, LINE_CAPACITY},
     viewport::{Prices, Viewport},
 };
-use crate::data::ferris::Candle;
+use crate::{
+    data::ferris::Candle,
+    format::{price_text, ratio_text},
+};
 
 /// A candle's narrowest slot, in points; narrower slots are merged.
 const CANDLE_PITCH: f64 = 2.0;
@@ -65,6 +68,37 @@ impl Mode {
     /// Whether it colors the line by the side of the baseline it is on.
     pub fn is_signed(self) -> bool {
         matches!(self, Self::Signed | Self::SignedArea)
+    }
+}
+
+/// What the values of a series are, where they are not what its widget's
+/// look says ([`super::PlotLook::values`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Figures {
+    #[default]
+    Price,
+    /// One price less another: it may be nothing, or less.
+    Spread,
+    /// One price over another, however small.
+    Ratio,
+    /// Percent.
+    Percent,
+}
+
+impl Figures {
+    /// How one is written.
+    pub fn text(self) -> fn(f64) -> String {
+        match self {
+            Self::Price | Self::Spread => price_text,
+            Self::Ratio => ratio_text,
+            Self::Percent => |value| format!("{value:+.3}%"),
+        }
+    }
+
+    /// Whether a change of one says something as a share of it: one that may
+    /// be nothing has none.
+    pub fn have_shares(self) -> bool {
+        matches!(self, Self::Price | Self::Ratio)
     }
 }
 
@@ -158,6 +192,9 @@ pub(crate) struct Scene {
     /// the scene its own ([`Self::with_panes`]).
     pub panes: Vec<Pane>,
     pub last: Option<Last>,
+    /// What its values are, where the widget's look does not say
+    /// ([`Self::with_figures`]).
+    pub figures: Option<Figures>,
     /// The price a signed line ([`Mode::is_signed`]) is colored about: 0
     /// until told otherwise.
     pub baseline: f64,
@@ -384,6 +421,7 @@ impl Scene {
                 close: bar.close,
                 rising: bar.close >= bar.open,
             }),
+            figures: None,
             baseline: 0.0,
         }
         .with_baseline(0.0)
@@ -408,6 +446,13 @@ impl Scene {
     pub fn without_newest(mut self) -> Self {
         self.last = None;
         self.newest = None;
+        self
+    }
+
+    /// The scene of values that are `figures`.
+    #[must_use]
+    pub fn with_figures(mut self, figures: Figures) -> Self {
+        self.figures = Some(figures);
         self
     }
 

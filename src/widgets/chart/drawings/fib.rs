@@ -5,7 +5,6 @@
 //! line joins the two points.
 
 use super::shape::{Brush, Shape, Spot, segment_distance};
-use crate::format::price_text;
 
 /// The ratios of the move a level is at.
 pub(super) const RATIOS: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
@@ -48,10 +47,11 @@ impl Shape for Fib {
             return;
         };
         brush.dashes(from.place(), to.place(), brush.ink.dim);
+        let text = brush.figures.text();
         for level in levels(from, to) {
             brush.line(level.left, level.right, brush.ink.line);
             brush.text(
-                &format!("{} ({})", level.ratio, price_text(level.price)),
+                &format!("{} ({})", level.ratio, text(level.price)),
                 level.left.0 + NAME_IN,
                 level.left.1 - NAME_ABOVE,
                 brush.ink.text,

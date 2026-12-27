@@ -224,9 +224,12 @@ fn market_row(saved: Memo<ChartSettings>, which: Which, picking: Signal<Option<W
 fn picker(tab: &TabContext<ChartSettings>, which: Which, picking: Signal<Option<Which>>) -> View {
     let saved = tab.settings;
     let settings = saved.get_untracked();
+    let paired = settings.charted().second.is_some();
     let requirement = match settings.interval() {
         // Made of trades wherever the exchange has no such candles.
         Interval::Candles(timeframe) if timeframe.unit() != Unit::Second => Requirement::candles(),
+        // Of two markets, made of their books' prices.
+        _ if paired => Requirement::realtime(Channel::OrderBook),
         Interval::Tick | Interval::Candles(_) => Requirement::realtime(Channel::Trades),
     };
     let save = {

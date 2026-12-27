@@ -3,7 +3,7 @@
 //! ([`Timeline`]) with the slots and prices the plot shows ([`Scene`]).
 
 use super::{Anchor, shape::Spot};
-use crate::widgets::common::plot::{Scene, Timeline};
+use crate::widgets::common::plot::{Figures, Scene, Timeline};
 
 /// The plot's scale now: what turns points into places on it and back.
 pub(crate) struct Scale<'a> {
@@ -21,6 +21,11 @@ impl<'a> Scale<'a> {
     /// The plot's size, in points.
     pub fn size(&self) -> (f64, f64) {
         (f64::from(self.scene.width), f64::from(self.scene.height))
+    }
+
+    /// What the plot's values are.
+    pub fn figures(&self) -> Figures {
+        self.scene.figures.unwrap_or_default()
     }
 
     /// Where `anchor` is on the plot, or off it; nowhere while the series

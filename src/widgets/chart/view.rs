@@ -32,13 +32,13 @@ use super::{
     ChartSettings, badges, compare,
     drawings::{self, Editor},
     fast, indicators, key_levels, marks,
-    session::{ChartSession, Status},
+    session::{ChartSession, Standing},
     settings::Interval,
     style, timeframe,
 };
 use crate::{
     data::ferris::{Timeframe, Unit},
-    exchanges, theme,
+    theme, ui,
     widgets::{
         TabContext,
         common::plot::{self, PlotLook, Times, paned_view},
@@ -54,7 +54,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     // the drawing tools do.
     let picker = indicators::Picker::new(session, tab, editor.clone());
     let pick = picker.pick();
-    let title = computed(move || saved.with(heading));
+    let title = computed(move || saved.with(|settings| settings.charted().title()));
     // How far under the header the compared market's row and the indicators'
     // reach.
     let legend = computed(move || {
@@ -78,12 +78,53 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         id: "chart",
         grid: computed(move || saved.with(ChartSettings::grid)),
         bar_prices: computed(move || saved.with(ChartSettings::ohlc)),
-        status: computed(move || status.get().text()),
+        status: computed(move || {
+            let standing = status.get();
+            saved
+                .with(|settings| standing.text(&settings.charted()))
+                .into()
+        }),
         pointer: Some(picker.clone()),
         legend,
         times,
         values: crate::format::price_text,
     };
+    // Where the badges beside the header start: the timeframe's, as wide
+    // as the interval it says, then the indicators', then fast mode's,
+    // then the style's, as wide as the style it says. A tick chart hides
+    // the last two, which then take no room. Where the header's name would not
+    // fit before them, they say less.
+    let drawn = computed(move || saved.with(ChartSettings::style));
+    let fast = computed(move || saved.with(ChartSettings::takes_fast));
+    let widths = move |short: bool| {
+        let interval = interval.get();
+        let candles = interval != Interval::Tick;
+        [
+            timeframe::badge_width(interval),
+            indicators::badge_width(short),
+            if fast.get() {
+                fast::badge_width(short)
+            } else {
+                0.0
+            },
+            if candles {
+                style::badge_width(drawn.get())
+            } else {
+                0.0
+            },
+        ]
+    };
+    let size = session.plot.size;
+    let short = computed(move || {
+        let name = saved.with(|settings| settings.charted().name());
+        badges::crowd(&name, &widths(false), size.get().0)
+    });
+    let lefts = badges::lefts(&session.plot, title, move || widths(short.get()));
+    // The header, as much of it as there is room for before the first badge.
+    let shown = computed(move || {
+        let most = plot::header_room(lefts.get()[0] - badges::GAP);
+        saved.with(|settings| settings.charted().title_within(most))
+    });
     let over = view()
         .absolute()
         .size_full()
@@ -91,27 +132,8 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(indicators::layer(session))
         .child(marks::layer(key_levels::placed(session, saved)))
         .child(drawings::layer(&editor))
-        .child(plot::header(move || title.get()).test_id("chart-header"))
+        .child(plot::header(move || shown.get()).test_id("chart-header"))
         .child(note(session, legend));
-    // Where the badges beside the header start: the timeframe's, as wide
-    // as the interval it says, then the indicators', then fast mode's,
-    // then the style's, as wide as the style it says. A tick chart hides
-    // the last two, which then take no room.
-    let drawn = computed(move || saved.with(ChartSettings::style));
-    let lefts = badges::lefts(&session.plot, title, move || {
-        let interval = interval.get();
-        let candles = interval != Interval::Tick;
-        [
-            timeframe::badge_width(interval),
-            indicators::BADGE_WIDTH,
-            if candles { fast::BADGE_WIDTH } else { 0.0 },
-            if candles {
-                style::badge_width(drawn.get())
-            } else {
-                0.0
-            },
-        ]
-    });
     // The plot, and laid over its view (after it, so over its surfaces)
     // the indicators' legend, the badges beside the header and the one
     // that opens the toolbar.
@@ -127,7 +149,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
                 move |pane, share| indicators::resize(&tab, pane, share)
             })
             .style_when(
-                move || status.get().not_live().is_some(),
+                move || status.get().status.not_live().is_some(),
                 |s| s.opacity(DIMMED),
             ),
         )
@@ -139,9 +161,10 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
             compare::row(session, tab),
         ))
         .child(indicators::pane_legends(session, tab, pick))
+        .child(more(saved, title, shown))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
-        .child(indicators::badge(tab, pick, move || lefts.get()[1]))
-        .child(fast::badge(tab, move || lefts.get()[2]))
+        .child(indicators::badge(tab, pick, short, move || lefts.get()[1]))
+        .child(fast::badge(tab, short, move || lefts.get()[2]))
         .child(style::badge(tab, move || lefts.get()[3]))
         .child(drawings::toolbar_badge(tab, &session.plot));
     view()
@@ -154,16 +177,36 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
         .child(plot)
 }
 
-/// What the plot's header says, in its top left corner: the market
-/// charted and its exchange. The interval is the badge's beside it.
-fn heading(settings: &ChartSettings) -> String {
-    let market = settings.market();
-    format!(
-        "{}  ·  {}",
-        market.symbol,
-        exchanges::display_name(&market.exchange)
-    )
+/// Over the header (`shown`), what it cannot say itself: the whole of what is
+/// charted where it is cut short, and of two markets made into one that nobody
+/// knows how far the bars' wicks went. Nothing over any other.
+fn more(saved: Memo<ChartSettings>, title: Memo<String>, shown: Memo<String>) -> View {
+    let (left, top) = plot::HEADER_ORIGIN;
+    let says = computed(move || {
+        let cut = title.with(|title| shown.with(|shown| title != shown));
+        // Bars of live prices have the wicks they had.
+        let approximate =
+            saved.with(|saved| saved.charted().second.is_some() && saved.takes_fast());
+        let whole = cut.then(|| title.get());
+        let wicks = approximate.then(|| APPROXIMATE.to_owned());
+        let says: Vec<String> = whole.into_iter().chain(wicks).collect();
+        says.join("\n")
+    });
+    view()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(move || px(shown.with(|shown| plot::header_end(shown)) - left))
+        .h(px(16.0))
+        .test_id("chart-title")
+        .tooltip(ui::hint(move || says.get()))
+        .style_when(move || says.with(String::is_empty), |s| s.hidden())
 }
+
+/// What the header of two markets says of their bars.
+const APPROXIMATE: &str = "Wicks are approximate, and so are the last day's, week's and month's \
+highs and lows: candles do not say which prices the two markets had at one moment. Opens and \
+closes are exact.";
 
 /// How opaque the plot is while none of its bars is the market now.
 const DIMMED: f32 = 0.45;
@@ -171,8 +214,8 @@ const DIMMED: f32 = 0.45;
 /// The note over the dimmed plot that its bars are the app's last run's
 /// ([`Status::not_live`](super::session::Status::not_live)), above the time
 /// axis, where nothing else is written.
-fn not_live(status: Signal<Status>) -> View {
-    let note = move || status.get().not_live();
+fn not_live(status: Signal<Standing>) -> View {
+    let note = move || status.get().status.not_live();
     view()
         .absolute()
         .left(px(0.0))
@@ -206,8 +249,8 @@ fn note(session: &ChartSession, legend: Memo<f32>) -> Text {
     let (loading, status) = (session.loading_older, session.status);
     let missing = session.key_levels.missing;
     let said = computed(move || {
-        if status.get().building() {
-            "Building from live trades"
+        if let Some(building) = status.get().status.building() {
+            building
         } else if loading.get() {
             "Loading older candles..."
         } else if missing.get() {

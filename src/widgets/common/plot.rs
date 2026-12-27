@@ -80,13 +80,13 @@ pub(crate) use self::{
     block::{LINE, figure, plot_block},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     roll::Stretch,
-    scene::{Laid, Mode, Scene},
+    scene::{Figures, Laid, Mode, Scene},
     series::{Range, Style, bars_of, moved},
     session::{Room, Series, SeriesPlot},
     timeline::Timeline,
     view::{
         AREA_ORIGIN, HEADER_ORIGIN, PlotLook, Pointer, Times, UNDER_HEADER, area, header,
-        header_end, on_bars, paned_view, plot_view,
+        header_end, header_room, on_bars, paned_view, plot_view,
     },
     viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };
