@@ -40,11 +40,17 @@
 //!   after a price arrives and once a second ([`figures`], which is where
 //!   every figure is worked out).
 //!
-//! Settings ([`MarketDataSettings`]: the market and the link color) are
-//! saved in its tab record. It is linkable: it shows the market sent to its
+//! Under the statistics it can show what the exchange says of the contract
+//! ([`details`]: its facts, its leverage tiers, its index and a liquidation
+//! calculator), each block where its settings ask for it: until one does,
+//! nothing of it is asked.
+//!
+//! Settings ([`MarketDataSettings`]: the market, the link color and the
+//! details shown) are saved in its tab record. It is linkable: it shows the market sent to its
 //! link color from the Everything Bar's search. Its own bar and its
 //! settings panel ([`panel`]) both open the market picker.
 
+mod details;
 pub(in crate::widgets) mod figures;
 mod panel;
 pub(in crate::widgets) mod session;
@@ -85,6 +91,7 @@ impl Widget for MarketData {
             scope,
             services.ferris.clone(),
             services.prices.clone(),
+            services.markets.clone(),
             settings,
         )
     }

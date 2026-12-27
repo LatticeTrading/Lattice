@@ -55,7 +55,7 @@ use nsh_core::prelude::*;
 
 pub use model::{
     Access, AccountEvent, CancelRequest, Exits, Instrument, Instruments, MARKET_SLIPPAGE,
-    OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, TimeInForce,
+    OpenOrder, OpenOrders, OrderKind, OrderRequest, Placed, Side, Surplus, TimeInForce,
 };
 pub(in crate::data) use venue::Pressed;
 pub use venue::{Doing, DoingEach, Following, Hears, Holds, TradingVenue};
@@ -309,6 +309,18 @@ impl Trading {
             .ok_or(Unavailable::UnknownVenue)?;
         let spec = venue
             .leverage_query(&account.address, instrument)
+            .ok_or(Unavailable::NotReported)?;
+        Ok(venue.queries().watch(spec))
+    }
+
+    /// Watches what the cross margin of `account` can lose before its
+    /// positions are liquidated ([`TradingVenue::surplus_query`]).
+    pub fn watch_surplus(&self, account: &Account) -> Result<Watch<Surplus>, Unavailable> {
+        let venue = self
+            .venue(&account.venue)
+            .ok_or(Unavailable::UnknownVenue)?;
+        let spec = venue
+            .surplus_query(&account.address)
             .ok_or(Unavailable::NotReported)?;
         Ok(venue.queries().watch(spec))
     }

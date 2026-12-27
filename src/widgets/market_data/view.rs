@@ -17,6 +17,9 @@
 //! └──────────────┴──────────────┴──────────────┴─────────────┘
 //! ```
 //!
+//! The contract's details ([`super::details`]) follow under the statistics
+//! where the settings show any.
+//!
 //! It reads from the smallest pane to the largest ([`Shape`]):
 //!
 //! - The price block takes the room the other blocks leave, and the price
@@ -173,7 +176,8 @@ pub(super) fn market_view(
     session: &Rc<MarketDataSession>,
     tab: &TabContext<MarketDataSettings>,
 ) -> View {
-    let (market, quote, stats) = (session.market, session.quote, session.stats);
+    let (market, quote) = (session.market, session.quote);
+    let details = session.details;
     let picking = signal(false);
     // A tab that is not shown has no picker open.
     let shown = tab.shown;
@@ -190,17 +194,26 @@ pub(super) fn market_view(
     // The body's size, and the room under its bar and strip.
     let size = signal((0.0_f32, 0.0_f32));
     let room = signal(0.0_f32);
+    // What the contract's details take of it.
+    let detailed = signal(0.0_f32);
     let figures = computed(move || market.with(|market| Figure::of(market.kind)));
     let shape = computed(move || {
         let (width, height) = size.get();
-        Shape::of(width, height, room.get(), figures.get().len())
+        let detailed = if details.shown.with(Vec::is_empty) {
+            0.0
+        } else {
+            detailed.get()
+        };
+        Shape::of(width, height, room.get() - detailed, figures.get().len())
     });
     let compact = computed(move || shape.with(|shape| shape.compact));
+    let held = session.clone();
     let form = dynamic(move || {
         if compact.get() {
             ticker(market, quote, picking)
         } else {
-            full(market, quote, stats, shape, size, room, picking)
+            let details = details.view(market, detailed);
+            full(&held, details, shape, size, room, picking)
         }
     });
     view()
@@ -224,14 +237,14 @@ pub(super) fn market_view(
 /// price, the range and the statistics, which scroll in a pane too short
 /// for them.
 fn full(
-    market: Memo<MarketSelection>,
-    quote: Signal<Quote>,
-    stats: Signal<Stats>,
+    session: &MarketDataSession,
+    details: View,
     shape: Memo<Shape>,
     size: Signal<(f32, f32)>,
     room: Signal<f32>,
     picking: Signal<bool>,
 ) -> View {
+    let (market, quote, stats) = (session.market, session.quote, session.stats);
     let bar = dynamic(move || market.with(|market| bar(market, picking)));
     let columns = computed(move || shape.with(|shape| shape.columns));
     let figures = computed(move || market.with(|market| Figure::of(market.kind)));
@@ -249,7 +262,8 @@ fn full(
         .flex_col()
         .child(headline(quote, shape, size))
         .child(range(quote))
-        .child(grid);
+        .child(grid)
+        .child(details);
     let area = view()
         .flex_1()
         .min_h(px(0.0))

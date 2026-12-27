@@ -20,6 +20,8 @@
 //! - [`portfolio`] is what an account holds and has made, in one shape
 //!   whatever its exchange, and the exchanges that report accounts
 //!   ([`Portfolio`]): what the portfolio widgets read.
+//! - [`margin`] is the arithmetic of where a position not yet opened would
+//!   be liquidated, from an exchange's leverage tiers.
 //! - [`prices`] is what an instrument is priced at on an exchange now,
 //!   followed live, whichever stream prices that exchange ([`Prices`]):
 //!   what values positions between reports and what a ticket shows.
@@ -43,6 +45,7 @@ pub mod gmx;
 pub mod hyperliquid;
 mod keyed;
 pub mod lighter;
+pub mod margin;
 pub mod markets;
 pub mod net;
 pub mod phoenix;

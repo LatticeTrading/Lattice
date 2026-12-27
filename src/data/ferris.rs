@@ -49,6 +49,8 @@
 //!   ([`Ferris::census_query`], [`Ferris::census_positions_query`]).
 //! - Events ([`events`]): what is dated, from economic releases to exchanges'
 //!   notices, around now or in a stretch of time ([`Ferris::events_query`]).
+//! - What a contract is ([`contract`]): its steps, its funding, its leverage
+//!   tiers, its index and what insures it ([`Ferris::watch_contract`]).
 //! - How exchanges are doing ([`exchange_status`]): whether each trades by its
 //!   own word, and which coins cannot be moved there
 //!   ([`Ferris::exchange_status_query`]).
@@ -128,6 +130,7 @@ pub mod census;
 pub mod coin;
 #[cfg(test)]
 mod comeback;
+pub mod contract;
 pub mod correlations;
 pub mod defillama;
 pub mod dex_pools;

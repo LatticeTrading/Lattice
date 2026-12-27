@@ -36,6 +36,7 @@ use serde::Deserialize;
 
 use super::state::{figure, list};
 use crate::data::{
+    margin::Tiers,
     net::ApiError,
     portfolio::{Leverage, MarginMode},
     trading::{Instrument, Instruments},
@@ -68,6 +69,7 @@ struct Detail {
     price_decimals: u32,
     default_initial_margin_fraction: u32,
     min_initial_margin_fraction: u32,
+    maintenance_margin_fraction: u32,
     market_config: Option<Config>,
 }
 
@@ -99,6 +101,9 @@ pub(super) struct Market {
     pub default_fraction: u32,
     /// The least margin fraction it allows: its most leverage.
     pub min_fraction: u32,
+    /// The margin fraction a position must keep, however large it is; 0 when
+    /// Lighter does not say.
+    pub kept_fraction: u32,
     /// Whether it is traded with a position's own margin only.
     pub isolated_only: bool,
     /// Whether it takes only orders that reduce a position.
@@ -149,7 +154,18 @@ impl Market {
             max_leverage: self.max_leverage(),
             tradable: self.active,
             isolated_only: self.isolated_only,
+            tiers: self.tiers(),
         }
+    }
+
+    /// What a position must keep: the same share however large it is.
+    fn tiers(&self) -> Option<Tiers> {
+        let whole = f64::from(WHOLE_FRACTION);
+        // To the hundredth, as a setting's leverage reads: the most a market
+        // gives is what many start with (15.02x of 6.66%).
+        let most = |least: f64| (whole / least * 100.0).round() / 100.0;
+        let most = (self.min_fraction > 0).then(|| most(f64::from(self.min_fraction)))?;
+        Tiers::stepped([(0.0, most, f64::from(self.kept_fraction) / whole)])
     }
 
     /// How an account that never set it trades the market: its starting
@@ -297,6 +313,7 @@ impl From<MarketsReply> for Markets {
                     min_worth: detail.min_quote_amount.filter(|least| *least > 0.0),
                     default_fraction: detail.default_initial_margin_fraction,
                     min_fraction: detail.min_initial_margin_fraction,
+                    kept_fraction: detail.maintenance_margin_fraction,
                     isolated_only: config.market_margin_mode == 1,
                     reduce_only: config.force_reduce_only,
                 }
@@ -419,6 +436,7 @@ pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::data::{margin::Opening, portfolio::Direction};
 
     /// Markets as Lighter answered on 2026-11-22, cut to what is read: BTC,
     /// a market with a position's own margin only, and a symbol two markets
@@ -480,6 +498,24 @@ pub(super) mod tests {
         let btc = markets.find(" btc ").unwrap();
         assert_eq!((btc.size_decimals, btc.price_decimals), (5, 1));
         assert_eq!((btc.min_size, btc.min_worth), (Some(0.000_07), Some(10.0)));
+        assert_eq!(btc.tiers(), Tiers::stepped([(0.0, 50.0, 0.012)]));
+        // The most it gives is what an account that never set it trades it
+        // with (UNI: 6.66%, 15.015x, which reads as 15.02x).
+        let uni = Market {
+            default_fraction: 666,
+            min_fraction: 666,
+            kept_fraction: 400,
+            ..btc.clone()
+        };
+        let long = Opening {
+            direction: Direction::Long,
+            entry: 6.0,
+            size: 10.0,
+            leverage: uni.default_setting().unwrap().value,
+        };
+        assert!(uni.tiers().unwrap().isolated(long).is_ok());
+        // One that does not say what a position must keep says no tiers.
+        assert_eq!(markets.find("1000PEPE").unwrap().tiers(), None);
         // 2% at the least is 50x at the most; 5% to start with is 20x.
         assert_eq!(btc.max_leverage(), Some(50));
         assert_eq!(

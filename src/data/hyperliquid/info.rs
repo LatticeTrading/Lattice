@@ -97,6 +97,9 @@ pub enum Info {
     /// What an address is: a user, a sub-account or an agent (with whose),
     /// or a vault.
     UserRole { user: String },
+    /// How a user's account is margined: its perpetuals by themselves, or
+    /// with its tokens.
+    UserAbstraction { user: String },
     /// How a user is set to trade a perpetual, whether it holds any or
     /// not: its leverage and margin mode there, and how much it could
     /// trade of it now.
@@ -124,6 +127,7 @@ impl Info {
             | Self::FrontendOpenOrders { .. }
             | Self::ExtraAgents { .. }
             | Self::SubAccounts { .. }
+            | Self::UserAbstraction { .. }
             | Self::ActiveAssetData { .. } => 20,
             Self::UserRole { .. } => 60,
         }

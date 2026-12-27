@@ -13,6 +13,7 @@ use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse,
 use serde_json::{Value, json};
 
 use super::{
+    details::{Detail, NOT_AVAILABLE, UNAVAILABLE, UNWRITTEN, bound, facts, liquidation},
     figures::{
         Day, Discovery, Figure, Held, Live, Quote, Source, Standing, Stats, Tone, day_of, live_of,
         price_text, stats_of,
@@ -25,10 +26,13 @@ use crate::{
         DataServices,
         ferris::{
             Candle, Capabilities, FerrisConfig, MarketSelection, MarketType, StatsFieldName,
-            StatsSnapshot, stats_scopes,
+            StatsSnapshot,
+            contract::{Contract, tests::example},
+            stats_scopes,
             universe::{DayStat, DayStats, FeedSnap},
         },
         net::ApiError,
+        portfolio::Direction,
     },
     layout,
     link::LinkColor,
@@ -1158,6 +1162,8 @@ fn the_tile_shows_its_market_and_follows_its_link_and_its_pane() {
     assert!(app.shows("Link Color") && app.shows("Market"));
     app.press("label:Close Market Data settings").unwrap();
     app.wait_for_gone("id:market-data-settings", WAIT).unwrap();
+    // Nothing is asked for details nobody shows.
+    assert!(contracts_asked(&network).is_empty());
 
     // A narrow pane has two statistics across, the last row filled out.
     app.set_viewport(Size::new(px(336.0), px(800.0))).unwrap();
@@ -1452,4 +1458,279 @@ fn a_24h_figure_that_is_stale_or_unavailable_is_absent_with_its_reason() {
         "openPrice": null, "previousClosePrice": null,
     }));
     assert!(serde_json::from_value::<StatsSnapshot>(snapshot).is_err());
+}
+
+#[test]
+fn the_details_shown_are_saved_in_their_order_and_none_at_first() {
+    assert!(MarketDataSettings::default().details().is_empty());
+    let both = MarketDataSettings::default()
+        .toggling(Detail::Liquidation)
+        .toggling(Detail::Contract);
+    assert_eq!(
+        saved(&both),
+        json!({ "details": ["liquidation", "contract"] })
+    );
+    assert_eq!(MarketDataSettings::from(saved(&both)), both);
+    let moved = both.clone().moving(Detail::Contract, true);
+    assert_eq!(moved.details(), [Detail::Contract, Detail::Liquidation]);
+    // Nothing past an end, and one that is not shown does not move.
+    for still in [
+        moved.clone().moving(Detail::Contract, true),
+        moved.clone().moving(Detail::Liquidation, false),
+        moved.clone().moving(Detail::Index, true),
+    ] {
+        assert_eq!(still, moved);
+    }
+    let one = moved.toggling(Detail::Contract);
+    assert_eq!(one.details(), [Detail::Liquidation]);
+    assert_eq!(saved(&one.toggling(Detail::Liquidation)), json!({}));
+    // One twice is one, and one nobody knows is none.
+    let read = MarketDataSettings::from(json!({
+        "details": ["index", "index", "orders", 3, "tiers"]
+    }));
+    assert_eq!(read.details(), [Detail::Index, Detail::Tiers]);
+    assert!(
+        MarketDataSettings::from(json!({ "details": "index" }))
+            .details()
+            .is_empty()
+    );
+}
+
+/// Bybit's BTC/USDT as `CONTRACT.md` shapes a contract, with every part.
+fn whole_contract() -> Value {
+    let mut contract = example();
+    for (member, value) in [
+        ("exchange", json!("bybit")),
+        ("tickSize", json!(0.1)),
+        ("minOrderSize", json!(0.001)),
+        ("fundingIntervalMs", json!(28_800_000)),
+        ("fundingCap", json!(0.00333)),
+        ("listedAt", json!(1_585_526_400_000_u64)),
+        (
+            "index",
+            json!([
+                { "exchange": "bybit", "symbol": "BTCUSDT", "weight": 0.3068 },
+                { "exchange": "binance", "symbol": "BTCUSDT", "weight": null },
+            ]),
+        ),
+        (
+            "insuranceFund",
+            json!({ "scope": "pool", "balances": [{ "asset": "USDT", "amount": 394_974_612.6 }] }),
+        ),
+    ] {
+        contract[member] = value;
+    }
+    contract
+}
+
+fn contract(reply: &Value) -> Contract {
+    Contract::read(reply).unwrap()
+}
+
+#[test]
+fn a_fact_reads_with_its_unit_or_says_who_does_not_publish_it() {
+    let bybit = MarketSelection::bybit_btc_usdt();
+    let read = |reply: &Value| -> Vec<(String, Option<String>, String)> {
+        facts(&contract(reply), &bybit)
+            .into_iter()
+            .map(|line| (line.name, line.value, line.hint))
+            .collect()
+    };
+    let lines = read(&whole_contract());
+    let reads = |name: &str| {
+        let line = lines.iter().find(|line| line.0 == name).unwrap();
+        line.1.clone().unwrap_or_else(|| line.2.clone())
+    };
+    assert_eq!(reads("Tick"), "0.1 USDT");
+    assert_eq!(reads("Smallest order"), "0.001 BTC");
+    assert_eq!(reads("Funding interval"), "8h");
+    assert_eq!(reads("Funding cap"), "±0.333% per 8h");
+    assert_eq!(reads("Listed"), "2020-03-30");
+    assert_eq!(reads("Delists"), "Not published by Bybit.");
+    assert_eq!(reads("Insurance fund"), "395M USDT");
+    assert!(lines.iter().all(|line| line.0 != "Contract size"));
+
+    // Orders counted in contracts, and a part that failed.
+    let mut lots = whole_contract();
+    lots["contractSize"] = json!(0.001);
+    lots["minOrderSize"] = json!(1);
+    lots["insuranceFund"] = Value::Null;
+    lots["failed"] = json!(["insuranceFund"]);
+    let lines = read(&lots);
+    let line = |name: &str| lines.iter().find(|line| line.0 == name).unwrap().clone();
+    assert_eq!(line("Smallest order").1.as_deref(), Some("1"));
+    assert_eq!(line("Contract size").1.as_deref(), Some("0.001 BTC"));
+    assert_eq!(line("Insurance fund").2, "Could not be read from Bybit.");
+}
+
+#[test]
+fn a_position_is_liquidated_as_the_exchanges_tiers_say_or_not_at_all() {
+    let whole = contract(&whole_contract());
+    let tiers = whole.tiers.clone().unwrap();
+    assert_eq!(bound(&tiers[0], "USDT"), "Up to 150M USDT");
+    assert_eq!(bound(&tiers[1], "USDT"), "Above 150M USDT");
+
+    let at = |contract: &Contract, kind, direction, written| {
+        liquidation(contract, kind, direction, written).map(|at| (at * 100.0).round() / 100.0)
+    };
+    let written = ["49000", "1", "20x"];
+    let perp = MarketType::Perp;
+    assert_eq!(at(&whole, perp, Direction::Long, written), Ok(47_139.24));
+    assert_eq!(at(&whole, perp, Direction::Short, written), Ok(50_814.81));
+    for unwritten in [["", "1", "20"], ["49000", "", "20"], ["49000", "1", "1,5"]] {
+        let read = at(&whole, perp, Direction::Long, unwritten);
+        assert_eq!(read, Err(UNWRITTEN.to_owned()));
+    }
+    let above = at(&whole, perp, Direction::Long, ["49000", "1", "41"]);
+    assert_eq!(
+        above,
+        Err("At this size the most leverage is 40x.".to_owned())
+    );
+
+    // An option, an inverse contract, and a rate nobody publishes.
+    let none = Err(NOT_AVAILABLE.to_owned());
+    assert_eq!(
+        at(&whole, MarketType::Option, Direction::Long, written),
+        none
+    );
+    let mut inverse = whole_contract();
+    inverse["tierUnit"] = json!("base");
+    let mut unrated = whole_contract();
+    unrated["tiers"][0]["maintenanceRate"] = Value::Null;
+    for reply in [inverse, unrated] {
+        assert_eq!(at(&contract(&reply), perp, Direction::Long, written), none);
+    }
+}
+
+/// A workspace of one Market Data widget that shows every detail.
+#[component]
+fn Detailed() -> impl IntoElement {
+    let services = DataServices::provide_with(FerrisConfig {
+        http_base: FERRIS.to_owned(),
+        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+        ..FerrisConfig::production()
+    });
+    provide_context(Clock::restore());
+    let mut workspace = StoredWorkspace::default();
+    layout::normalize(&mut workspace);
+    layout::spawn(&mut workspace, WidgetKind::MarketData);
+    let widget = layout::widget_ids(&workspace)
+        .into_iter()
+        .next()
+        .expect("the widget just added");
+    let saved = json!({ "details": ["liquidation", "contract", "tiers", "index"] });
+    let settings = WidgetSettings::read(WidgetKind::MarketData, saved);
+    assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
+    let workspace = signal(workspace);
+    let picker = Picker::new();
+    services
+        .sessions
+        .follow(move || layout::widget_ids(&workspace.get()));
+    view()
+        .size_full()
+        .flex_col()
+        .child(layout::workspace(workspace, picker))
+        .child(picker.view(workspace))
+}
+
+/// The widget that shows every detail, over a Ferris that answers
+/// `/v1/contract` with `status` and `answer`.
+fn start_detailed(status: u16, answer: Value) -> (Headless, Arc<StubNetwork>) {
+    let network = Arc::new(StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
+                let mut response = StubResponse::default();
+                let body = if request.url.ends_with("/v1/capabilities") {
+                    response.status = 200;
+                    json!({ "exchanges": [stub_exchange("bybit")] })
+                } else {
+                    response.status = status;
+                    answer.clone()
+                };
+                response.body = serde_json::to_vec(&body).unwrap();
+                reply.send(response);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ]));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Detailed>());
+    config.viewport = Size::new(px(1280.0), px(1600.0));
+    config.storage = Some(MemoryStorage::new([]));
+    config.network = Some(network.clone());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    (Headless::start(config).unwrap(), network)
+}
+
+fn contracts_asked(network: &StubNetwork) -> Vec<String> {
+    let sent = network.requests().into_iter().map(|request| request.url);
+    sent.filter(|url| url.contains("/v1/contract")).collect()
+}
+
+#[test]
+fn the_contracts_details_show_in_their_order_and_a_liquidation_is_read() {
+    let (mut app, network) = start_detailed(200, whole_contract());
+    app.wait_for("id:market-data-block-contract").unwrap();
+    for shown in [
+        "0.1 USDT",
+        "±0.333% per 8h",
+        "395M USDT",
+        "40x",
+        "1.25%",
+        "30.68%",
+    ] {
+        app.wait_for(shown)
+            .unwrap_or_else(|_| panic!("{shown}: {:?}", app.screen().texts()));
+    }
+    let asked = contracts_asked(&network);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].ends_with("/v1/contract?exchange=bybit&marketId=bybit%3Aperp%3ABTCUSDT"),
+        "{asked:?}"
+    );
+    // Under the statistics, in the order they are saved in.
+    let tops = [
+        "market-data-stats",
+        "market-data-block-liquidation",
+        "market-data-block-contract",
+    ]
+    .map(|id| frame(&app, id).1);
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+
+    app.type_text("id:market-data-liquidation-entry", "49000")
+        .unwrap();
+    app.type_text("id:market-data-liquidation-size", "1")
+        .unwrap();
+    assert!(
+        app.screen()
+            .matches(&format!("id:market-data-liquidation-long >> text:{NONE}"))
+            .unwrap()
+    );
+    app.type_text("id:market-data-liquidation-leverage", "20")
+        .unwrap();
+    app.wait_for("id:market-data-liquidation-long >> text:47139.2")
+        .unwrap();
+    app.wait_for("id:market-data-liquidation-short >> text:50814.8")
+        .unwrap();
+
+    // The settings take a block away.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:market-data-settings-details").unwrap();
+    app.press("id:market-data-details-liquidation").unwrap();
+    app.wait_for_gone("id:market-data-block-liquidation", WAIT)
+        .unwrap();
+}
+
+#[test]
+fn an_older_server_has_no_details_and_says_so() {
+    let (mut app, _network) =
+        start_detailed(404, json!({ "code": "NOT_FOUND", "message": "none" }));
+    app.wait_for(UNAVAILABLE).unwrap();
+    assert!(!app.shows("Leverage tiers"));
+    // The rest of the tile is as it was.
+    app.wait_for("61,234.5").unwrap();
 }

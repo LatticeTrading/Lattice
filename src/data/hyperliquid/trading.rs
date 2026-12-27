@@ -93,7 +93,8 @@ use crate::data::{
     portfolio::{AccountSource, Direction, Leverage, MarginAccount, MarginMode, short_address},
     trading::{
         CancelRequest, Doing, DoingEach, Exits, Following, Hears, Holds, Instrument, Instruments,
-        OpenOrders, OrderKind, OrderRequest, Placed, Pressed, Side, TimeInForce, TradingVenue,
+        OpenOrders, OrderKind, OrderRequest, Placed, Pressed, Side, Surplus, TimeInForce,
+        TradingVenue,
     },
     wallet::{WalletSigner, describe_signing},
 };
@@ -569,6 +570,10 @@ impl TradingVenue for Hyperliquid {
         Some(query.urgency(Urgency::Trading))
     }
 
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Surplus>> {
+        Some(self.surplus_of(address))
+    }
+
     fn nearest_price(&self, instrument: &Instrument, price: f64) -> Option<f64> {
         nearest_price(price, instrument)
     }
@@ -816,6 +821,7 @@ mod tests {
             max_leverage: Some(40),
             tradable: true,
             isolated_only: false,
+            tiers: None,
         }
     }
 

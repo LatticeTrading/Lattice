@@ -28,7 +28,7 @@ pub fn sized_label_column_row(name: &'static str, column: Points) -> View {
             view()
                 .w(column)
                 .flex_none()
-                .px(px(10.0))
+                .pl(px(10.0))
                 .text_color(theme::TEXT_MUTED)
                 .child(text(name)),
         )

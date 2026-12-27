@@ -176,7 +176,12 @@ fn accounts_query(api: &Api, address: &str) -> QuerySpec<AccountStates> {
     let (api, user) = (api.clone(), address.to_owned());
     let query = QuerySpec::paced(format!("accounts {address}"), move |pace| {
         let (api, user) = (api.clone(), user.clone());
-        async move { api.accounts(&user, &pace).await }
+        async move {
+            let asked_at_ms = unix_ms();
+            let mut accounts = api.accounts(&user, &pace).await?;
+            accounts.asked_at_ms = asked_at_ms;
+            Ok(accounts)
+        }
     });
     query.subject(subject(address, "Accounts"))
 }
@@ -248,6 +253,18 @@ impl Lighter {
         accounts_of(&self.api, &self.queries.downgrade(), address, pace).await
     }
 
+    /// [`Self::accounts`], asked for again unless they are only just in: for
+    /// what a new order is priced from.
+    pub(super) async fn accounts_now(
+        &self,
+        address: &str,
+        pace: &Pace,
+    ) -> Result<Rc<AccountStates>, ApiError> {
+        const JUST_IN: Duration = Duration::from_secs(2);
+        let query = accounts_query(&self.api, address).fresh_for(JUST_IN);
+        self.queries.get_at(query, pace).await
+    }
+
     /// [`refresh_soon`] for `address` after something the user did here,
     /// with this client's own parts.
     pub(super) fn refresh_soon(&self, address: &str, also: &[String]) {
@@ -263,7 +280,7 @@ impl Lighter {
 }
 
 /// Asks again, a moment from now, for `address`'s accounts and the reports
-/// read from them (its margin and its balances, and `also`, the keys of
+/// read from them (its margin, its balances and what it can lose, and `also`, the keys of
 /// other requests that read them): after a transaction of its own, or when
 /// its stream says something changed (`cause`). Several within the moment
 /// are one asking, and what the stream sets off is spaced out
@@ -325,7 +342,7 @@ pub(super) fn refresh_soon(
         };
         let anew = accounts_query(&api, &user).fresh_for(Duration::ZERO);
         if hub.get(anew.urgency(urgency)).await.is_ok() {
-            let reports = ["margin", "balances"].map(|name| report_key(name, &user));
+            let reports = ["margin", "balances", "surplus"].map(|name| report_key(name, &user));
             for key in reports.iter().chain(&also) {
                 hub.refresh_at(key, urgency);
             }

@@ -8,6 +8,10 @@
 //! then brought up to date as the market changes them, and each fill is
 //! said under the ticket as it happens ([`fill_line`]).
 //!
+//! What the order is written for is followed too: where the position it opens
+//! would be liquidated ([`liquidation_of`]), by the exchange's own tiers and
+//! the account's margin.
+//!
 //! Besides the order: how the account is set to trade the market (its
 //! leverage and margin mode, watched and set: [`TradeSession::set_leverage`]),
 //! and, when it holds a position in it, that position with the exits typed
@@ -18,28 +22,33 @@
 //! [`placed_line`]: [`orders`](crate::widgets::common::orders)), so the
 //! view only lays it out and both are tested without one.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
 use super::settings::TradePanelSettings;
 use crate::{
     data::{
         Prices, SessionScope, Trading, Wallet,
-        net::{QueryState, TaskSet, Watch},
+        margin::{Opening, Tiers, Unliquidated},
+        net::{QueryState, TaskHandle, TaskSet, Watch},
         portfolio::{
             Account, Direction, Leverage, MarginAccount, MarginMode, Position, Unavailable,
         },
         prices::PriceKind,
         trading::{
             Access, AccountEvent, CancelRequest, Exits, Following, Instrument, Instruments,
-            OpenOrder, OpenOrders, OrderKind, OrderRequest, Side, TimeInForce,
+            OpenOrder, OpenOrders, OrderKind, OrderRequest, Side, Surplus as Reported, TimeInForce,
         },
     },
     exchanges, format,
     widgets::common::{
         access::Voice,
-        accounts::{Reports, follow_all},
+        accounts::{Reports, Standing, follow_all},
         orders::fill_line,
     },
 };
@@ -144,6 +153,207 @@ pub(super) fn leverage_of(text: &str, mode: MarginMode) -> Result<Leverage, &'st
         .ok_or("Enter leverage as a whole number (20).")
 }
 
+/// What the account's cross margin can lose, as far as it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Surplus {
+    Known(f64),
+    /// Why it is not.
+    Unknown(String),
+}
+
+/// What the ticket's order would open a position with, besides what is
+/// typed.
+pub(super) struct Backing<'a> {
+    /// The market's price now.
+    pub mid: Option<f64>,
+    /// How the account is set to trade the market, or why that is not known;
+    /// `None` until it is said, and on an exchange without such a setting.
+    pub leverage: Option<Result<Leverage, String>>,
+    pub tiers: Option<&'a Tiers>,
+    /// Whether the account holds a position in the market; why that is not
+    /// known, when it is not.
+    pub held: Result<bool, String>,
+    pub surplus: Surplus,
+}
+
+/// Why nothing is said of a market whose tiers did not read.
+pub(super) const NO_TIERS: &str =
+    "Not available for this contract: its leverage tiers could not be read.";
+/// Why nothing is said while what is known of the account may be old.
+pub(super) const LOADING: &str = "Loading the account";
+/// How much later than it is due a figure of the account may be, for the time
+/// its request takes, and still count as the account's.
+const LATE: Duration = Duration::from_secs(3);
+/// How often the exchanges are asked again for the leverage.
+const LEVERAGE_EVERY: Duration = Duration::from_secs(60);
+/// How long after a leverage was set another may still be the answer to a
+/// request sent before.
+const SETTLES: Duration = Duration::from_secs(2);
+/// The least time between two askings for a figure that is out of date.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
+/// How much money coming or going makes the account another one, in US dollars:
+/// less is what funding and rounding move.
+const MOVED: f64 = 1.0;
+
+/// What of an account changes by what is done, not by the market: what it
+/// holds, and its money without what its positions have made.
+#[derive(Clone, Debug, PartialEq)]
+struct Makeup {
+    account: Account,
+    held: Vec<(String, Direction, f64, Option<f64>)>,
+    money: Option<f64>,
+}
+
+impl Makeup {
+    fn of(account: &Account, margin: &MarginAccount) -> Self {
+        let held = margin.positions.iter().map(|position| {
+            (
+                position.instrument.clone(),
+                position.direction,
+                position.size,
+                position.entry_price,
+            )
+        });
+        Self {
+            account: account.clone(),
+            held: held.collect(),
+            money: margin
+                .equity
+                .zip(margin.unrealized_pnl)
+                .map(|(equity, made)| equity - made),
+        }
+    }
+
+    /// Whether something was done to the account since it was `before`.
+    fn changed_since(&self, before: &Self) -> bool {
+        let moved = match (self.money, before.money) {
+            (Some(now), Some(then)) => (now - then).abs() >= MOVED,
+            (now, then) => now.is_some() != then.is_some(),
+        };
+        moved || self.account != before.account || self.held != before.held
+    }
+}
+
+/// What `state` says the account can lose, at `now`: only a figure asked for
+/// after `changed`, when something last happened to the account, and no older
+/// than its interval. (All in Unix milliseconds.)
+pub(super) fn surplus_of(state: &QueryState<Reported>, changed: f64, now: f64) -> Surplus {
+    let unknown = |why: &str| Surplus::Unknown(why.to_owned());
+    match (&state.error, state.data.as_deref()) {
+        (Some(error), _) => unknown(&format!("Could not read the account: {}", error.message)),
+        (None, None) => unknown(LOADING),
+        (None, Some(said)) if outdated(said, changed, now) => unknown(LOADING),
+        (None, Some(said)) => said.left.map_or_else(
+            || unknown("Not known for how this account is margined."),
+            Surplus::Known,
+        ),
+    }
+}
+
+/// Whether `said` is of before `changed`, or older than it is let be at `now`.
+fn outdated(said: &Reported, changed: f64, now: f64) -> bool {
+    said.asked_at_ms <= changed || now - said.asked_at_ms > ms(said.every + LATE)
+}
+
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1_000.0
+}
+
+/// How `state` says the account trades the market, at `now`: not while the
+/// latest request failed or is overdue, nor what may be from before `set`, a
+/// setting made here and when. `None` until it is said, and for a market with
+/// no setting.
+pub(super) fn leverage_now(
+    state: &QueryState<Option<Leverage>>,
+    set: Option<(Leverage, f64)>,
+    now: f64,
+) -> Option<Result<Leverage, String>> {
+    if let Some(error) = &state.error {
+        return Some(Err(format!(
+            "Could not read the leverage: {}",
+            error.message
+        )));
+    }
+    let said = state.data.as_deref().copied()??;
+    let at = state.updated_at_ms.unwrap_or(0.0);
+    let old = now - at > ms(LEVERAGE_EVERY + LATE);
+    let before = set.is_some_and(|(wanted, set_at)| said != wanted && at <= set_at + ms(SETTLES));
+    Some(if old || before {
+        Err(LOADING.to_owned())
+    } else {
+        Ok(said)
+    })
+}
+
+/// Has `ask` ask again while `outdated` says that what is known is, every
+/// [`ASK_AGAIN`] at most.
+fn ask_while(outdated: Memo<bool>, ask: impl Fn() + 'static) {
+    let ask = Rc::new(ask);
+    let asked: Rc<Cell<f64>> = Rc::default();
+    let asking: RefCell<Option<TaskHandle>> = RefCell::new(None);
+    effect(move || {
+        let task = outdated.get().then(|| {
+            let (ask, asked) = (ask.clone(), asked.clone());
+            TaskHandle::spawn(async move {
+                loop {
+                    let since = (unix_ms() - asked.get()).max(0.0);
+                    timer(ASK_AGAIN.saturating_sub(Duration::from_secs_f64(since / 1_000.0))).await;
+                    asked.set(unix_ms());
+                    ask();
+                }
+            })
+        });
+        *asking.borrow_mut() = task;
+    });
+}
+
+/// The price at which the position `draft`'s order opens would be
+/// liquidated, or why there is none to say. `None` while there is no such
+/// order yet (no size or price typed, no leverage known), and for one that
+/// only reduces.
+///
+/// It is that of the whole order filled: at the market's price when that is
+/// better than a limit's, since it then trades at once.
+pub(super) fn liquidation_of(draft: &Draft, backing: Backing) -> Option<Result<f64, String>> {
+    let above_zero = |text: &str| typed(text).filter(|number| *number > 0.0);
+    if draft.reduce_only {
+        return None;
+    }
+    let size = above_zero(&draft.size)?;
+    let limit = match draft.market {
+        true => None,
+        false => Some(above_zero(&draft.price)?),
+    };
+    let leverage = backing.leverage?;
+    let price = || {
+        let tiers = backing.tiers.ok_or_else(|| NO_TIERS.to_owned())?;
+        let leverage = leverage?;
+        if backing.held? {
+            return Err("Its order would change the position you hold here.".to_owned());
+        }
+        let mid = backing
+            .mid
+            .ok_or_else(|| "Waiting for the market's price".to_owned())?;
+        let (direction, entry) = match draft.side {
+            Side::Buy => (Direction::Long, limit.map_or(mid, |limit| limit.min(mid))),
+            Side::Sell => (Direction::Short, limit.map_or(mid, |limit| limit.max(mid))),
+        };
+        let opening = Opening {
+            direction,
+            entry,
+            size,
+            leverage: leverage.value,
+        };
+        match (leverage.mode, backing.surplus) {
+            (MarginMode::Isolated, _) => tiers.isolated(opening),
+            (MarginMode::Cross, Surplus::Known(surplus)) => tiers.cross(opening, surplus),
+            (MarginMode::Cross, Surplus::Unknown(why)) => return Err(why),
+        }
+        .map_err(Unliquidated::sentence)
+    };
+    Some(price())
+}
+
 /// `20x Isolated`: a leverage setting.
 pub(super) fn leverage_text(leverage: Leverage) -> String {
     format!(
@@ -205,7 +415,7 @@ pub(super) fn open_order_line(order: &OpenOrder) -> String {
 }
 
 /// Where the instrument the settings name stands on the exchange.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Listing {
     /// The exchange has not said what it trades yet.
     Unknown,
@@ -348,8 +558,16 @@ pub(crate) struct TradeSession {
     pub(super) mode_draft: Signal<MarginMode>,
     /// Whether a new setting is on its way.
     pub(super) setting: Signal<bool>,
+    /// The setting last made here for the instrument, and when, in Unix
+    /// milliseconds.
+    leverage_set: Signal<Option<(Leverage, f64)>>,
+    /// When something last happened to the account, in Unix milliseconds.
+    changed: Signal<f64>,
     /// The position the account holds in the instrument, if it holds one.
     pub(super) position: Memo<Option<Position>>,
+    /// Where the position the ticket's order opens would be liquidated, or
+    /// why that cannot be said ([`liquidation_of`]).
+    pub(super) liquidation: Memo<Option<Result<f64, String>>>,
     /// The exits being typed for that position.
     pub(super) protect_take: Signal<String>,
     pub(super) protect_stop: Signal<String>,
@@ -470,6 +688,25 @@ impl TradeSession {
             untracked(|| said.set(None));
         });
 
+        // When something last happened to the account, in Unix milliseconds,
+        // and when an order of its own last traded: what was known of it before
+        // prices no order any more, nor what was before the panel followed it.
+        let (changed, traded_at) = (signal(unix_ms()), signal(0.0_f64));
+        {
+            let last: RefCell<Option<Makeup>> = RefCell::new(None);
+            effect(move || {
+                let arrived = margin.arrived().and_then(|all| all.into_iter().next());
+                let Some((account, report)) = arrived else {
+                    return;
+                };
+                let made = Makeup::of(&account, &report);
+                let before = last.borrow_mut().replace(made.clone());
+                if before.is_some_and(|before| made.changed_since(&before)) {
+                    changed.set(unix_ms());
+                }
+            });
+        }
+
         // The account is followed live for as long as it trades here: what
         // the watches above read arrives as it changes, and a fill is said
         // as it happens. Held by the session, so a hidden widget's orders
@@ -482,7 +719,10 @@ impl TradeSession {
                 untracked(|| {
                     let hears = move |event: &AccountEvent| match event {
                         AccountEvent::Filled(fill) => {
+                            let now = unix_ms();
                             // The session may be gone by the time it is told.
+                            changed.try_set(now);
+                            traded_at.try_set(now);
                             said.try_set(Some(Said {
                                 text: fill_line(fill),
                                 voice: Voice::Passed,
@@ -508,10 +748,12 @@ impl TradeSession {
             }
         });
         let leverage_offered = signal(false);
+        let leverage_state = signal(None::<ReadSignal<QueryState<Option<Leverage>>>>);
+        let leverage_watch: Rc<RefCell<Option<Watch<Option<Leverage>>>>> = Rc::default();
+        let leverage_set = signal(None::<(Leverage, f64)>);
         let leverage = {
             let trading = trading.clone();
-            let current = signal(None::<ReadSignal<QueryState<Option<Leverage>>>>);
-            let held: Rc<RefCell<Option<Watch<Option<Leverage>>>>> = Rc::default();
+            let (current, held) = (leverage_state, leverage_watch.clone());
             effect(move || {
                 let wanted = set_for.get();
                 untracked(|| {
@@ -524,6 +766,8 @@ impl TradeSession {
                     // setting.
                     let made = made.and_then(Result::ok);
                     leverage_offered.set(made.is_some());
+                    // What was set was another market's.
+                    leverage_set.set(None);
                     current.set(made.as_ref().map(Watch::state));
                     *held.borrow_mut() = made;
                 });
@@ -554,6 +798,126 @@ impl TradeSession {
             let (_, account) = margin.arrived()?.into_iter().next()?;
             position_in(&account, &instrument.symbol)
         });
+        let setting = signal(false);
+        let liquidation = {
+            // What the cross margin can lose is asked for only while an
+            // order is written that it would back.
+            let written = computed(move || {
+                let opens = !ticket.reduce_only.get()
+                    && ticket
+                        .size
+                        .with(|size| typed(size).is_some_and(|size| size > 0.0));
+                trader.get().filter(|_| opens)
+            });
+            let backed = computed(move || {
+                let mode = leverage.get().map(|leverage| leverage.mode);
+                written.get().filter(|_| mode == Some(MarginMode::Cross))
+            });
+            let feed = signal(None::<ReadSignal<QueryState<Reported>>>);
+            let held: Rc<RefCell<Option<Watch<Reported>>>> = Rc::default();
+            {
+                let (trading, held) = (trading.clone(), held.clone());
+                effect(move || {
+                    let backed = backed.get();
+                    untracked(|| {
+                        // Under the session, not this run of the effect.
+                        let made = backed
+                            .and_then(|account| scope.run(|| trading.watch_surplus(&account)).ok());
+                        feed.set(made.as_ref().map(Watch::state));
+                        *held.borrow_mut() = made;
+                    });
+                });
+            }
+            // What is known of the account ages with nothing said: looked at
+            // again every second an order is written.
+            let tick = signal(0_u64);
+            {
+                let ticking: RefCell<Option<TaskHandle>> = RefCell::new(None);
+                effect(move || {
+                    let ticks = written.with(Option::is_some).then(|| {
+                        TaskHandle::spawn(async move {
+                            loop {
+                                timer(Duration::from_secs(1)).await;
+                                let now = tick.try_get().unwrap_or_default();
+                                tick.try_set(now.wrapping_add(1));
+                            }
+                        })
+                    });
+                    *ticking.borrow_mut() = ticks;
+                });
+            }
+            let now = move || {
+                tick.get();
+                unix_ms()
+            };
+            let set = move || leverage_set.get();
+            let current = move || {
+                let state = leverage_state.get()?;
+                state.with(|state| leverage_now(state, set(), now()))
+            };
+            // One that is out of date is asked for at once, and again until
+            // it is not; one that fails is asked again as every request is.
+            let old = computed(move || {
+                feed.get().is_some_and(|state| {
+                    state.with(|state| {
+                        let said = state.data.as_deref().filter(|_| state.error.is_none());
+                        said.is_some_and(|said| outdated(said, changed.get(), now()))
+                    })
+                })
+            });
+            ask_while(old, move || {
+                if let Some(watch) = &*held.borrow() {
+                    watch.refresh();
+                }
+            });
+            let unset = computed(move || {
+                written.with(Option::is_some) && current() == Some(Err(LOADING.to_owned()))
+            });
+            let watched = leverage_watch.clone();
+            ask_while(unset, move || {
+                if let Some(watch) = &*watched.borrow() {
+                    watch.refresh();
+                }
+            });
+            computed(move || {
+                let Listing::Listed(instrument) = listing.get() else {
+                    return None;
+                };
+                let account = trader.get()?;
+                // A report from before an order of the account's traded does
+                // not say what that opened.
+                let read_at = margin.updated_at_ms(&account).unwrap_or(0.0);
+                let held = match margin.standing.get() {
+                    Standing::Ready if read_at < traded_at.get() => Err(LOADING.to_owned()),
+                    Standing::Ready => Ok(position.with(Option::is_some)),
+                    Standing::Failed(why) | Standing::Stale(why) => {
+                        Err(format!("Could not read the account: {why}"))
+                    }
+                    _ => Err(LOADING.to_owned()),
+                };
+                let surplus = match feed.get() {
+                    Some(state) => state.with(|state| surplus_of(state, changed.get(), now())),
+                    None => Surplus::Unknown(
+                        "The exchange does not say what backs a cross position.".to_owned(),
+                    ),
+                };
+                let leverage = match current() {
+                    // Another is on its way to the exchange.
+                    Some(_) if setting.get() => Some(Err(LOADING.to_owned())),
+                    current => current,
+                };
+                liquidation_of(
+                    &ticket.draft(),
+                    Backing {
+                        mid: mid.get(),
+                        leverage,
+                        tiers: instrument.tiers.as_ref(),
+                        held,
+                        surplus,
+                    },
+                )
+            })
+        };
         let (protect_take, protect_stop) = (signal(String::new()), signal(String::new()));
 
         Self {
@@ -576,8 +940,11 @@ impl TradeSession {
             leverage_offered,
             leverage_draft,
             mode_draft,
-            setting: signal(false),
+            setting,
+            leverage_set,
+            changed,
             position,
+            liquidation,
             protect_take,
             protect_stop,
             protecting: signal(false),
@@ -634,13 +1001,16 @@ impl TradeSession {
         let placing = self
             .trading
             .place(&self.venue.get_untracked(), order.clone());
-        let (sending, said) = (self.sending, self.said);
+        let (sending, said, changed) = (self.sending, self.said, self.changed);
         self.tasks.spawn(async move {
             let came = match placing.await {
-                Ok(placed) => Said {
-                    text: placed_line(&order, &placed),
-                    voice: Voice::Passed,
-                },
+                Ok(placed) => {
+                    changed.try_set(unix_ms());
+                    Said {
+                        text: placed_line(&order, &placed),
+                        voice: Voice::Passed,
+                    }
+                }
                 Err(error) => Said {
                     text: error.message,
                     voice: Voice::Failed,
@@ -707,13 +1077,21 @@ impl TradeSession {
         let setting_it = self
             .trading
             .set_leverage(&venue, &instrument.symbol, wanted);
-        let (setting, said) = (self.setting, self.said);
+        let (setting, said, set) = (self.setting, self.said, self.leverage_set);
+        let symbol = self.symbol;
+        let of = symbol.get_untracked();
         self.tasks.spawn(async move {
             let came = match setting_it.await {
-                Ok(()) => Said {
-                    text: format!("{} set to {}.", instrument.symbol, leverage_text(wanted)),
-                    voice: Voice::Passed,
-                },
+                Ok(()) => {
+                    // The panel may be on another market by now, or gone.
+                    if symbol.try_get() == Some(of) {
+                        set.try_set(Some((wanted, unix_ms())));
+                    }
+                    Said {
+                        text: format!("{} set to {}.", instrument.symbol, leverage_text(wanted)),
+                        voice: Voice::Passed,
+                    }
+                }
                 Err(error) => Said {
                     text: error.message,
                     voice: Voice::Failed,
