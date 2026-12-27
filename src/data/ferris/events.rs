@@ -14,7 +14,8 @@
 //! is on every clock.
 //!
 //! Nothing forecasts: a release's figures ([`Figure`]) are what was published
-//! and what was before.
+//! and what was before. The Fed's next decision has the odds a prediction market
+//! trades at ([`Odds`]), which are its traders' word.
 //!
 //! The reply is read leniently, event by event: one without an id or a title,
 //! or of a kind the app does not know (Ferris gains some), is left out, and
@@ -152,6 +153,29 @@ impl Figure {
     }
 }
 
+/// What a prediction market says the Fed will do, each way a share of one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Odds {
+    pub increase: f64,
+    pub hold: f64,
+    pub decrease: f64,
+    /// Whose market it is.
+    pub source: String,
+}
+
+impl Odds {
+    /// The odds in `value`; `None` unless all three are shares.
+    fn read(value: &Value) -> Option<Self> {
+        let share = |name: &str| number(value, name).filter(|share| (0.0..=1.0).contains(share));
+        Some(Self {
+            increase: share("increase")?,
+            hold: share("hold")?,
+            decrease: share("decrease")?,
+            source: string(value, "source")?,
+        })
+    }
+}
+
 /// Something dated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -184,6 +208,8 @@ pub struct Event {
     /// Its page, on a site of its source.
     pub page: Option<String>,
     pub figures: Vec<Figure>,
+    /// Of the Fed's next decision, while its market has a price.
+    pub odds: Option<Odds>,
 }
 
 impl Event {
@@ -217,6 +243,7 @@ impl Event {
                 .collect(),
             page: string(value, "url").filter(|page| page_of(&source, page)),
             figures: list("values").flatten().filter_map(Figure::read).collect(),
+            odds: value.get("odds").and_then(Odds::read),
             source,
         })
     }

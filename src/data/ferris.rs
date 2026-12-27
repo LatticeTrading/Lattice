@@ -46,6 +46,9 @@
 //!   ([`Ferris::census_query`], [`Ferris::census_positions_query`]).
 //! - Events ([`events`]): what is dated, from economic releases to exchanges'
 //!   notices, around now or in a stretch of time ([`Ferris::events_query`]).
+//! - How exchanges are doing ([`exchange_status`]): whether each trades by its
+//!   own word, and which coins cannot be moved there
+//!   ([`Ferris::exchange_status_query`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -124,6 +127,7 @@ pub mod dex_pools;
 pub mod ethos;
 pub mod events;
 pub mod exchange_comparison;
+pub mod exchange_status;
 pub mod fear_greed;
 pub mod funding_history;
 pub mod hyperliquid_apps;

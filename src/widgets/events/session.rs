@@ -2,25 +2,36 @@
 //! the board its view shows, made again as events come and as the clock
 //! reaches one, and the notifications it was asked for.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{board::Board, settings::EventsSettings, tell::Teller};
+use super::{
+    board::Board,
+    settings::{EventsSettings, List},
+    tell::Teller,
+};
 use crate::{
     data::{
         DataServices, SessionScope, Shared,
-        ferris::events::{Events, EventsAsked},
+        ferris::{
+            events::{Events, EventsAsked},
+            exchange_status::ExchangeStatuses,
+        },
         markets::MarketId,
         net::ApiError,
     },
+    exchanges,
     notify::Notifications,
     shell::clock::{Clock, ticking_seconds},
-    widgets::common::request::{Standing, State, data_of, follow_some, unserved},
+    widgets::common::request::{Standing, State, data_of, follow_some, follow_while, unserved},
 };
 
 /// What is said of a server that has no events.
 pub(super) const UNAVAILABLE: &str = "Events are not available from Lattice's server.";
+/// The same of one that does not say how the exchanges are doing.
+pub(super) const STATUS_UNAVAILABLE: &str =
+    "How the exchanges are doing is not available from Lattice's server.";
 /// How soon a source's schedule ends for it to be said, in milliseconds.
 const ENDS_SOON: f64 = 45.0 * 86_400_000.0;
 
@@ -41,6 +52,10 @@ pub(crate) struct EventsSession {
     /// The market followed is one its exchange does not list, so there is no
     /// telling its coin's events.
     pub(super) unlisted: Memo<bool>,
+    /// How the exchanges are doing; watched only while that view shows.
+    pub(super) statuses: Signal<State<ExchangeStatuses>>,
+    /// The exchanges whose halted coins show.
+    pub(super) opened: Signal<HashSet<String>>,
     /// The widget has room for the time left and the kinds.
     pub(super) width: Signal<f32>,
 }
@@ -78,6 +93,14 @@ impl EventsSession {
             ferris.queries().watch(ferris.events_query(asked))
         });
 
+        let of_exchanges = computed(move || {
+            scope.is_visible() && settings.with(|settings| settings.list() == List::Exchanges)
+        });
+        let ferris = services.ferris.clone();
+        let statuses = follow_while(scope, of_exchanges, move || {
+            ferris.queries().watch(ferris.exchange_status_query())
+        });
+
         let seconds = ticking_seconds();
         // Counted, not told the time: the board reads the clock itself.
         let turn = signal(0_u32);
@@ -107,6 +130,8 @@ impl EventsSession {
             unlisted: computed(move || {
                 id.with(|id| matches!(id, Some(MarketId::Failed | MarketId::Unlisted)))
             }),
+            statuses,
+            opened: signal(HashSet::new()),
             width: signal(f32::INFINITY),
         }
     }
@@ -136,6 +161,52 @@ impl EventsSession {
         });
         let said: Vec<String> = failed.into_iter().chain(stale).chain(unlisted).collect();
         (!said.is_empty()).then(|| said.join(" "))
+    }
+}
+
+impl EventsSession {
+    /// What is wrong with how the exchanges are doing (tracked).
+    pub(super) fn status_trouble(&self) -> Option<String> {
+        let state = self.statuses.get()?;
+        let error = state.with(|state| state.error.clone());
+        let failed = error.map(|error| {
+            if unserved(&error) {
+                STATUS_UNAVAILABLE.to_owned()
+            } else if state.with(|state| state.data.is_some()) {
+                format!(
+                    "Could not refresh how the exchanges are doing ({}): showing it as it last \
+                     came.",
+                    error.message
+                )
+            } else {
+                format!(
+                    "Could not load how the exchanges are doing: {}",
+                    error.message
+                )
+            }
+        });
+        let old = data_of(Some(state)).and_then(|statuses| {
+            let stale = statuses.0.iter().filter(|status| {
+                let transfers = status.transfers.as_ref();
+                transfers.is_some_and(|transfers| transfers.stale)
+            });
+            let names: Vec<&str> = stale
+                .map(|status| exchanges::display_name(&status.exchange))
+                .collect();
+            let names = names.join(", ");
+            (!names.is_empty()).then(|| format!("Halted coins as they last were: {names}."))
+        });
+        let said: Vec<String> = failed.into_iter().chain(old).collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// Shows the halted coins of `exchange`, or hides them.
+    pub(super) fn toggle(&self, exchange: &str) {
+        self.opened.update(|opened| {
+            if !opened.remove(exchange) {
+                opened.insert(exchange.to_owned());
+            }
+        });
     }
 }
 

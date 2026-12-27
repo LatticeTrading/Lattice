@@ -9,23 +9,29 @@ use nsh_testing::{Headless, StubNetwork, StubReply, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    board::{Board, ago_text, ahead_text, countdown, figures_text, left_text, said_text},
-    session::{UNAVAILABLE, ends_text, stale_text},
+    board::{
+        Board, ago_text, ahead_text, countdown, figures_text, left_text, likeliest_text, odds_text,
+        said_text,
+    },
+    session::{STATUS_UNAVAILABLE, UNAVAILABLE, ends_text, stale_text},
     settings::{Before, EventsSettings, List},
+    status::{halted_text, ordered, state_color, state_text},
     tell::Teller,
 };
 use crate::{
     data::ferris::{
         MarketSelection,
         events::{DAY_MS, Event, Events, Kind},
+        exchange_status::{ExchangeStatuses, Trading},
     },
     link::LinkColor,
     notify::Notifications,
     shell::clock::ClockPrefs,
+    theme,
     widgets::{
         WidgetKind,
         common::ferris_bench::{
-            FERRIS, Routes, answer, asked, reads, start_manual_at, workspace_of,
+            self, FERRIS, Routes, answer, asked, asked_times, reads, start_manual_at, workspace_of,
         },
     },
 };
@@ -456,5 +462,163 @@ fn a_server_without_events_is_said_to_have_none() {
         let (mut app, _) = open(nsh_testing::windowed_root::<Plain>(), status, body);
         app.wait_for(&format!("text:{UNAVAILABLE}")).unwrap();
         assert!(!app.shows("Nothing ahead that shows here."));
+    }
+}
+
+/// An Events of the exchanges themselves.
+#[component]
+fn Exchanges() -> impl IntoElement {
+    workspace_of(WidgetKind::Events, Some(json!({ "view": "exchanges" })))
+}
+
+fn status_routes(status: u16, body: Value) -> Routes {
+    let mut routes = routes(200, Arc::new(Mutex::new(reply())));
+    routes.push((
+        format!("GET {FERRIS}/v1/exchange-status"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, status, &body))),
+    ));
+    routes
+}
+
+#[test]
+fn an_exchange_with_a_problem_comes_first_and_one_that_says_nothing_is_not_well() {
+    let exchange = |id: &str, state: &str, reported: bool, halted: Value| {
+        json!({
+            "exchange": id, "state": state, "reported": reported, "message": null,
+            "since": null, "checkedAt": NOW, "lastDataAt": NOW, "transfers": halted,
+        })
+    };
+    let halted = json!({ "fetchedAt": NOW, "stale": false, "halted": [
+        { "asset": "USDT", "network": "TON", "deposit": true, "withdraw": false },
+    ] });
+    let body = json!({ "timestamp": NOW, "exchanges": [
+        exchange("binance", "normal", true, Value::Null),
+        exchange("aster", "unknown", false, Value::Null),
+        exchange("kucoin", "limited", true, halted),
+        exchange("nado", "maintenance", true, Value::Null),
+    ] });
+    let statuses = ExchangeStatuses::read(&body).unwrap();
+    let ordered = ordered(&statuses);
+    let shown: Vec<(&str, &str)> = ordered
+        .iter()
+        .map(|status| (status.exchange.as_str(), state_text(status.trading)))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("nado", "Maintenance"),
+            ("kucoin", "Limited"),
+            ("aster", "Not published"),
+            ("binance", "Normal")
+        ]
+    );
+    assert_ne!(state_color(Trading::Unpublished), theme::SUCCESS);
+    assert_ne!(state_color(Trading::Unknown), theme::SUCCESS);
+    // What an exchange does not say of its coins is not that all can be moved.
+    assert_eq!(halted_text(&ordered[3]), "—");
+
+    let (mut app, network) = ferris_bench::start_manual(
+        nsh_testing::windowed_root::<Exchanges>(),
+        status_routes(200, body),
+    );
+    app.wait_for("id:events-exchange-aster >> text:Not published")
+        .unwrap();
+    assert!(reads(
+        &app,
+        "events-summary",
+        "4 exchanges · 2 with a problem · 1 publishes no status"
+    ));
+    let top = |id: &str| {
+        let nodes = app.screen().layout_nodes();
+        let node = nodes
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some(id));
+        node.unwrap().bounds.origin.y.0
+    };
+    assert!(top("events-exchange-nado") < top("events-exchange-aster"));
+    // A press shows the coins that cannot be moved, and hides them.
+    assert!(!app.shows("No withdrawals"));
+    app.press("id:events-exchange-kucoin").unwrap();
+    app.wait_for("No withdrawals").unwrap();
+    assert!(app.shows("USDT") && app.shows("TON"));
+    app.press("id:events-exchange-kucoin").unwrap();
+    app.wait_until("them hidden", WAIT, |screen| {
+        !screen.texts().contains(&"No withdrawals")
+    })
+    .unwrap();
+
+    // It is asked for only while that view shows.
+    app.press("id:events >> label:View").unwrap();
+    app.press("role:option[Upcoming]").unwrap();
+    app.wait_for("id:events-list >> text:US CPI, December")
+        .unwrap();
+    let so_far = asked_times(&network, "/v1/exchange-status");
+    app.run_for(Duration::from_secs(70)).unwrap();
+    assert_eq!(asked_times(&network, "/v1/exchange-status"), so_far);
+}
+
+#[test]
+fn a_server_without_the_exchanges_status_still_has_its_events() {
+    let none = json!({ "error": { "code": "NOT_FOUND", "message": "no such route" } });
+    let (mut app, _) = ferris_bench::start_manual(
+        nsh_testing::windowed_root::<Exchanges>(),
+        status_routes(404, none),
+    );
+    app.wait_for(&format!("text:{STATUS_UNAVAILABLE}")).unwrap();
+    app.press("id:events >> label:View").unwrap();
+    app.press("role:option[Upcoming]").unwrap();
+    app.wait_for("id:events-list").unwrap();
+    assert!(!app.shows(STATUS_UNAVAILABLE));
+}
+
+/// The Fed's decision a day ahead with `odds`, and the one after it.
+fn decisions(odds: Value) -> Value {
+    let decision = |id: &str, days: f64, odds: Value| {
+        let more = json!({ "importance": "high", "title": "Fed decision", "odds": odds });
+        event(id, "fed", NOW + days * DAY_MS, more)
+    };
+    json!({ "events": [
+        decision("next", 1.0, odds),
+        decision("later", 43.0, Value::Null),
+    ] })
+}
+
+#[test]
+fn a_decision_has_its_odds_under_it_and_one_without_has_no_line() {
+    let odds = |increase: f64, hold: Value, decrease: f64| json!({ "increase": increase, "hold": hold, "decrease": decrease, "source": "Hyperliquid" });
+    let read = |odds: Value| Events::read(&decisions(odds)).unwrap();
+    let priced = read(odds(0.891, json!(0.102), 0.007));
+    let (next, later) = (&priced.events[0], &priced.events[1]);
+    assert_eq!(
+        odds_text(next, NOW).unwrap(),
+        "Hike 89%  Hold 10%  Cut 1%  Hyperliquid"
+    );
+    assert_eq!(likeliest_text(next, NOW).unwrap(), "Hike 89%");
+    assert_eq!(
+        (odds_text(later, NOW), likeliest_text(later, NOW)),
+        (None, None)
+    );
+    // Once it is out there is nothing to bet on, and a way without a price
+    // leaves no odds of the others.
+    assert_eq!(odds_text(next, NOW + DAY_MS), None);
+    let unpriced = read(odds(0.9, Value::Null, 0.1));
+    assert_eq!(odds_text(&unpriced.events[0], NOW), None);
+    // What is not nothing is not said to be.
+    let sure = read(odds(0.997, json!(0.003), 0.0));
+    let sure = odds_text(&sure.events[0], NOW).unwrap();
+    assert_eq!(sure, "Hike 100%  Hold <1%  Cut 0%  Hyperliquid");
+
+    let shown = [
+        (odds(0.891, json!(0.102), 0.007), true),
+        (Value::Null, false),
+    ];
+    for (odds, has) in shown {
+        let (mut app, _) = open(nsh_testing::windowed_root::<Plain>(), 200, decisions(odds));
+        app.wait_for("id:events-list >> text:Fed decision").unwrap();
+        // The bar has the likeliest beside the countdown.
+        assert!(reads(&app, "events-next", "24:00:00"));
+        assert_eq!(reads(&app, "events-next", "Hike 89%"), has);
+        let line = "Hike 89%  Hold 10%  Cut 1%  Hyperliquid";
+        assert_eq!(reads(&app, "events-odds", line), has);
     }
 }

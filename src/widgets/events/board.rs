@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::settings::EventsSettings;
 use crate::{
-    data::ferris::events::{DAY_MS, Event, Events, Figure, Importance, Precision},
+    data::ferris::events::{DAY_MS, Event, Events, Figure, Importance, Odds, Precision},
     format,
     shell::clock::{self, ClockPrefs},
 };
@@ -210,6 +210,54 @@ pub(super) fn figure_says(figure: &Figure, out: bool) -> String {
     } else {
         format!("{name} {}", parts.join(", "))
     }
+}
+
+/// The three ways a decision can go, each with its odds.
+fn ways(odds: &Odds) -> [(&'static str, f64); 3] {
+    [
+        ("Hike", odds.increase),
+        ("Hold", odds.hold),
+        ("Cut", odds.decrease),
+    ]
+}
+
+/// A share as odds are read: `89%`, and `<1%` for one that is not nothing.
+fn share_text(share: f64) -> String {
+    let percent = (share * 100.0).round();
+    if percent == 0.0 && share > 0.0 {
+        "<1%".to_owned()
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+/// The odds of `event`, a decision still ahead that has some.
+fn odds_of(event: &Event, now: f64) -> Option<&Odds> {
+    event.odds.as_ref().filter(|_| is_ahead(event, now))
+}
+
+/// The odds of `event` and whose they are: `Hike 89%  Hold 10%  Cut 1%
+/// Hyperliquid`.
+pub(super) fn odds_text(event: &Event, now: f64) -> Option<String> {
+    let odds = odds_of(event, now)?;
+    let ways = ways(odds).map(|(way, share)| format!("{way} {}", share_text(share)));
+    Some(format!("{}  {}", ways.join("  "), odds.source))
+}
+
+/// The likeliest way it goes: `Hike 89%`.
+pub(super) fn likeliest_text(event: &Event, now: f64) -> Option<String> {
+    let ways = ways(odds_of(event, now)?).into_iter();
+    let (way, share) = ways.max_by(|(_, one), (_, other)| one.total_cmp(other))?;
+    Some(format!("{way} {}", share_text(share)))
+}
+
+/// What the odds of `event` are, for the hint over them.
+pub(super) fn odds_says(event: &Event, now: f64) -> Option<String> {
+    let source = &odds_of(event, now)?.source;
+    Some(format!(
+        "Implied by the price of {source}'s outcome market. The direction only, not how far, and \
+         thinly traded."
+    ))
 }
 
 /// What the line under `event` says of its figures; `None` without any.

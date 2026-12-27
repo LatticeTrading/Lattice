@@ -9,6 +9,9 @@
 //!   first ([`board`]). An event that was announced and is still ahead is in
 //!   both, as is one that has begun and goes on (an open vote). A press on one
 //!   opens its page outside the app.
+//! - A third view is of the exchanges themselves ([`status`]): whether each
+//!   trades, by its own word, and which coins cannot be moved. One that
+//!   publishes nothing is said to, never to be well.
 //! - An event known by its date alone is shown on that date whatever the
 //!   clock's offset, and never counted down to by the hour.
 //!
@@ -16,7 +19,8 @@
 //! request of the events around now ([`crate::data::ferris::events`]), shared
 //! by every Events widget that follows no coin, and asked every minute whether
 //! or not the widget shows, as it may have something to tell. What moves from
-//! one list to the other does so by the clock, not by a reply.
+//! one list to the other does so by the clock, not by a reply. How the exchanges
+//! are doing is asked for only while that view shows.
 //!
 //! It posts notifications if asked to ([`tell`]): some minutes before an event
 //! of high importance, and of what Ferris had not seen before. Each event is
@@ -30,6 +34,7 @@ mod board;
 mod panel;
 mod session;
 mod settings;
+mod status;
 mod tell;
 #[cfg(test)]
 mod tests;
