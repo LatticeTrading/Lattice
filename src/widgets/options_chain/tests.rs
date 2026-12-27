@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 
 use super::{
     board::{Board, Place, expiry_of, expiry_text},
-    settings::{ARRANGING, Column, OptionsChainSettings, Prices},
-    view::dated,
+    interest::{Interest, figure},
+    settings::{ARRANGING, BarMeasure, BarUnit, Column, OptionsChainSettings, Prices, Shows},
+    view::{dated, left_out},
 };
 use crate::{
     data::ferris::{
@@ -34,6 +35,7 @@ use crate::{
             figures::NONE,
             options::UNSERVED,
             table::columns::Side,
+            xy_plot::Layer,
         },
     },
 };
@@ -222,14 +224,16 @@ fn settings_save_only_what_differs_and_read_leniently() {
     assert_eq!(settings(written), defaults);
 
     let value = json!({
-        "venue": "bybit", "underlying": "ETH", "expiry": FAR, "prices": "coin",
+        "venue": "bybit", "underlying": "ETH", "expiry": FAR, "prices": "coin", "view": "oi",
+        "allExpiries": true, "barMeasure": "volume", "barUnit": "usd",
         "columns": ["bid", "ask", "gamma"], "linkColor": "",
         "columnOrder": ["ask", "bid", "mark", "bidIv", "iv", "askIv", "delta", "gamma", "vega",
             "theta", "oi", "volume"],
     });
     assert_eq!(saved(&settings(value.clone())), value);
     for damaged in [
-        json!({ "venue": 1, "expiry": "soon", "prices": "gold", "columns": [], "columnOrder": 3 }),
+        json!({ "venue": 1, "expiry": "soon", "prices": "gold", "view": 2,
+                "allExpiries": "yes", "barMeasure": "x", "barUnit": 1, "columns": [], "columnOrder": 3 }),
         json!(null),
     ] {
         assert_eq!(settings(damaged), defaults);
@@ -246,6 +250,14 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (picked.pick().venue(), Some(FAR))
     );
     assert_eq!(sent.prices(), Prices::Coin);
+    assert_eq!(
+        (sent.view(), sent.all_expiries()),
+        (Shows::OpenInterest, true)
+    );
+    assert_eq!(
+        (sent.measure(), sent.unit()),
+        (BarMeasure::Volume, BarUnit::Dollars)
+    );
 
     let kind = WidgetKind::from_id("options-chain").expect("the widget is registered");
     assert_eq!(
@@ -256,6 +268,130 @@ fn settings_save_only_what_differs_and_read_leniently() {
         WidgetSettings::new(kind).link(),
         Some(Some(LinkColor::DEFAULT))
     );
+}
+
+/// A chain of three strikes about its forward and one far under and far
+/// over it, of the open interest `(calls, puts)`.
+fn open(strikes: &[(f64, Option<f64>, Option<f64>)]) -> OptionsChain {
+    let mut chain = btc();
+    let one = chain.contracts[0].clone();
+    chain.contracts.clear();
+    for (strike, calls, puts) in strikes {
+        for (side, amount) in [(OptionSide::Call, calls), (OptionSide::Put, puts)] {
+            let mut contract = one.clone();
+            contract.expiry_ms = FAR as f64;
+            (contract.strike, contract.side) = (*strike, side);
+            (contract.open_interest, contract.volume) = (*amount, Some(1.0));
+            chain.contracts.push(contract);
+        }
+    }
+    chain
+}
+
+fn fixed() -> OptionsChain {
+    open(&[
+        (20_000.0, Some(40.0), Some(1_200.0)),
+        (45_000.0, Some(100.0), Some(300.0)),
+        (50_000.0, Some(500.0), Some(250.0)),
+        (52_000.0, Some(400.0), None),
+        (150_000.0, Some(900.0), Some(2.0)),
+    ])
+}
+
+#[test]
+fn the_bars_and_both_edges_add_up_to_the_total() {
+    let mut chain = fixed();
+    chain.expiries[1].max_pain = Some(52_000.0);
+    let shown = Interest::of(&chain, &settings(json!({ "view": "oi" })));
+    let figure = figure(&shown);
+    // The marker is at the reply's max pain, not at one worked out here.
+    let marks: Vec<(f64, &str)> = figure
+        .markers
+        .iter()
+        .map(|marker| (marker.x, marker.label.as_str()))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (49_493.55, "Forward 49,493.6"),
+            (52_000.0, "Max pain 52,000")
+        ]
+    );
+
+    let (from, to) = (49_493.55 * 0.5, 49_493.55 * 2.0);
+    let [Layer::Bars(calls), Layer::Bars(puts)] = &figure.layers[..] else {
+        panic!("calls and puts");
+    };
+    // Calls stand up and puts hang down; one that did not say has no bar.
+    assert_eq!(calls.points[2], (50_000.0, Some(500.0)));
+    assert_eq!(puts.points[2], (50_000.0, Some(-250.0)));
+    assert_eq!(puts.points[3], (52_000.0, None));
+    let on = calls.points.iter().chain(&puts.points);
+    let on: f64 = on
+        .filter(|(strike, _)| (from..=to).contains(strike))
+        .filter_map(|(_, amount)| amount.map(f64::abs))
+        .sum();
+    let (below, above) = shown.beyond((from, to));
+    assert_eq!((on, below, above), (1_550.0, 1_240.0, 902.0));
+    let (all_calls, all_puts) = shown.sums();
+    assert_eq!(on + below + above, all_calls + all_puts);
+    assert_eq!(
+        shown.edges((from, to)),
+        ["1,240 BTC below", "902 BTC above"]
+    );
+    assert_eq!(shown.edges((0.0, 1e9)), ["", ""]);
+
+    assert_eq!(shown.put_call(), Some(1_752.0 / 1_940.0));
+    assert_eq!(shown.unknown, 1);
+    assert_eq!(
+        left_out(&shown).unwrap(),
+        "1 contract without open interest left out"
+    );
+}
+
+#[test]
+fn every_expiry_adds_up_with_the_index_and_no_max_pain() {
+    let mut chain = fixed();
+    let near = chain.contracts.clone().into_iter().map(|mut contract| {
+        contract.expiry_ms = NEAR as f64;
+        contract
+    });
+    chain.contracts.extend(near.collect::<Vec<_>>());
+    chain.index_price = Some(50_000.0);
+    let one = Interest::of(&chain, &settings(json!({ "view": "oi" })));
+    let all = Interest::of(
+        &chain,
+        &settings(json!({ "view": "oi", "allExpiries": true })),
+    );
+    assert_eq!(all.strikes.len(), one.strikes.len());
+    assert_eq!(all.sums().0, one.sums().0 * 2.0);
+    assert_eq!((all.price, all.max_pain), (Some(50_000.0), None));
+    let labels: Vec<String> = figure(&all)
+        .markers
+        .into_iter()
+        .map(|mark| mark.label)
+        .collect();
+    assert_eq!(labels, ["Index 50,000"]);
+
+    // Dollars are at the index price; volume is another measure.
+    let dollars = Interest::of(&chain, &settings(json!({ "barUnit": "usd" })));
+    assert_eq!(dollars.strikes[2].calls, Some(25_000_000.0));
+    let volume = Interest::of(&chain, &settings(json!({ "barMeasure": "volume" })));
+    assert_eq!((volume.sums(), volume.unknown), ((5.0, 5.0), 0));
+    // Picking one expiry ends the sum of all.
+    let picked = settings(json!({ "allExpiries": true })).with_expiry(NEAR);
+    assert!(!picked.all_expiries());
+}
+
+#[test]
+fn no_open_interest_is_said_and_never_drawn_as_zero() {
+    let of = |chain: &OptionsChain| Interest::of(chain, &settings(json!({ "view": "oi" })));
+    let none = of(&open(&[(50_000.0, Some(0.0), Some(0.0))]));
+    assert!(none.is_empty() && figure(&none).layers.is_empty());
+    assert_eq!(none.nothing(), "No open interest at this expiry");
+    let unread = of(&open(&[(50_000.0, None, None)]));
+    assert_eq!(unread.nothing(), "The venue did not give its open interest");
+    assert_eq!((unread.put_call(), unread.unknown), (None, 2));
 }
 
 #[test]
@@ -364,6 +500,30 @@ fn a_market_sent_to_its_color_shows_that_coin() {
             .any(|url| url.ends_with("/v1/options/deribit/ETH")),
         "{chains:?}"
     );
+}
+
+#[component]
+fn ByStrike() -> impl IntoElement {
+    workspace_of(WidgetKind::OptionsChain, Some(json!({ "view": "oi" })))
+}
+
+#[test]
+fn the_other_view_reads_the_whole_expiry() {
+    let root = nsh_testing::windowed_root::<ByStrike>();
+    let (mut app, network) = start(root, routes(&Arc::new(AtomicBool::new(false))));
+    // Five calls and four puts of 1,934.9 each.
+    app.wait_for("17,414 BTC").unwrap();
+    assert!(app.shows("0.80") && app.shows("7,740 BTC"));
+    assert!(reads(&app, "options-chain-interest-pain", "50,000"));
+    assert!(!app.shows("id:options-chain-table"));
+    // Both views read one chain.
+    app.press("id:options-chain-interest-measure").unwrap();
+    app.wait_for("id:options-chain-interest-measure-menu")
+        .unwrap();
+    app.press("id:options-chain-interest-measure-volume")
+        .unwrap();
+    app.wait_for("No volume at this expiry").unwrap();
+    assert_eq!(asked(&network).len(), 2);
 }
 
 #[test]

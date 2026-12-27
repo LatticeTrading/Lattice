@@ -1,14 +1,16 @@
 //! The Options Chain's view, a column of full-width blocks:
 //!
-//! - the bar: the select of the chain and the select of the expiry;
+//! - the bar: the selects of the chain, the expiry and the view;
 //! - what is wrong with the chain, as a warning strip, hidden while nothing
 //!   is;
-//! - what the two sides of the table are, with the forward and the
+//! - in the open interest view, its plot ([`super::interest_view`]); in the
+//!   table's, what the two sides of the table are, with the forward and the
 //!   volatility at it between them;
 //! - the table ([`Fitted`]): a row a strike, the calls at the left. It opens
 //!   with the strike and the forward in the middle; a pane narrower than its
 //!   columns scrolls sideways;
-//! - a strip: when the open interest is from, then the venue's credit.
+//! - a strip: when the open interest is from and how many contracts did not
+//!   say theirs, then the venue's credit.
 
 use std::rc::Rc;
 
@@ -17,8 +19,10 @@ use nsh_core::prelude::*;
 
 use super::{
     board::{Place, Row, expiry_of, expiry_text},
+    interest::Interest,
+    interest_view::interest_view,
     session::OptionsChainSession,
-    settings::{ARRANGING, Column, OptionsChainSettings},
+    settings::{ARRANGING, BarMeasure, Column, OptionsChainSettings, Shows},
 };
 use crate::{
     data::ferris::options::{OptionSide, OptionsChain},
@@ -63,16 +67,29 @@ pub(super) fn chain_view(
     session: &Rc<OptionsChainSession>,
     tab: &TabContext<OptionsChainSettings>,
 ) -> View {
-    let feed = session.feed;
+    let (feed, saved) = (session.feed, tab.settings);
+    let shows = computed(move || saved.with(OptionsChainSettings::view));
+    let (shown, of) = (session.clone(), tab.clone());
     table::frame(ID)
         .child(bar(session, tab))
         .child(warning(move || feed.warning()).test_id(&format!("{ID}-warning")))
-        .child(sides(session))
-        .child(rows(session, tab))
-        .child(strip(session))
+        .child(dynamic(move || match shows.get() {
+            Shows::Table => view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .flex_col()
+                .child(sides(&shown))
+                .child(rows(&shown, &of)),
+            Shows::OpenInterest => interest_view(&shown, &of),
+        }))
+        .child(strip(session, shows))
 }
 
-/// The bar: the chain, then the expiry.
+/// What the select of the expiry knows every one of them by.
+const EVERY: &str = "all";
+
+/// The bar: the chain, the expiry, the view.
 fn bar(session: &Rc<OptionsChainSession>, tab: &TabContext<OptionsChainSettings>) -> View {
     let (feed, saved) = (session.feed, tab.settings);
     let coin = {
@@ -81,45 +98,78 @@ fn bar(session: &Rc<OptionsChainSession>, tab: &TabContext<OptionsChainSettings>
             tab.save(&saved.get_untracked().with_pick(pick));
         })
     };
-    table::bar().child(coin).child(expiry_select(session, tab))
+    let shows = {
+        let tab = tab.clone();
+        bar_select(
+            "View",
+            1.1,
+            move || saved.with(|settings| settings.view().label().to_owned()),
+            || {
+                let item = |view: &Shows| SelectItem::new(view.id(), view.label());
+                Shows::ALL.iter().map(item).collect()
+            },
+            move || saved.with(|settings| settings.view().id().to_owned()),
+            move |id| {
+                if let Some(view) = Shows::from_id(id) {
+                    tab.save(&saved.get_untracked().with_view(view));
+                }
+            },
+        )
+    };
+    table::bar()
+        .child(coin)
+        .child(expiry_select(session, tab))
+        .child(shows)
 }
 
-/// The select of the chain's expiries.
+/// The select of the chain's expiries, and in the open interest view of all
+/// of them together.
 fn expiry_select(
     session: &Rc<OptionsChainSession>,
     tab: &TabContext<OptionsChainSettings>,
 ) -> impl IntoElement + use<> {
     let (chain, saved, tab) = (session.feed.chain, tab.settings, tab.clone());
+    let interest = computed(move || saved.with(|settings| settings.view() == Shows::OpenInterest));
+    let every = computed(move || interest.get() && saved.with(OptionsChainSettings::all_expiries));
     let current = computed(move || {
+        if every.get() {
+            return Some((EVERY.to_owned(), "All expiries".to_owned()));
+        }
         let picked = saved.with(OptionsChainSettings::expiry);
         chain.with(|chain| {
             let expiry = expiry_of(&chain.as_ref()?.0, picked)?;
-            Some((expiry.expiry_ms as u64, expiry_text(expiry)))
+            let id = (expiry.expiry_ms as u64).to_string();
+            Some((id, expiry_text(expiry)))
         })
     });
     bar_select(
         "Expiry",
+        1.2,
         move || current.with(|current| current.as_ref().map_or_else(String::new, |c| c.1.clone())),
         move || {
             chain.with(|chain| {
+                let every = SelectItem::new(EVERY, "All expiries");
                 let expiries = chain.iter().flat_map(|chain| &chain.0.expiries);
-                expiries
-                    .map(|expiry| {
-                        let id = (expiry.expiry_ms as u64).to_string();
-                        SelectItem::new(id, expiry_text(expiry))
-                    })
-                    .collect()
+                let expiries = expiries.map(|expiry| {
+                    let id = (expiry.expiry_ms as u64).to_string();
+                    SelectItem::new(id, expiry_text(expiry))
+                });
+                let every = interest.get().then_some(every);
+                every.into_iter().chain(expiries).collect()
             })
         },
         move || {
             current.with(|current| {
-                let id = current.as_ref().map(|(id, _)| id.to_string());
+                let id = current.as_ref().map(|(id, _)| id.clone());
                 id.unwrap_or_default()
             })
         },
         move |id| {
-            if let Ok(expiry) = id.parse() {
-                tab.save(&saved.get_untracked().with_expiry(expiry));
+            let settings = saved.get_untracked();
+            if id == EVERY {
+                tab.save(&settings.with_all_expiries(true));
+            } else if let Ok(expiry) = id.parse() {
+                tab.save(&settings.with_expiry(expiry));
             }
         },
     )
@@ -358,15 +408,35 @@ pub(super) fn dated(chain: &OptionsChain, prefs: ClockPrefs) -> String {
     }
 }
 
-/// The strip: when the open interest is from, then the venue's credit.
-fn strip(session: &Rc<OptionsChainSession>) -> View {
-    let feed = session.feed;
+/// How many contracts are in no sum of `interest`; nothing while each is.
+pub(super) fn left_out(interest: &Interest) -> Option<String> {
+    let what = match interest.measure {
+        BarMeasure::OpenInterest => "open interest",
+        BarMeasure::Volume => "volume",
+    };
+    match interest.unknown {
+        0 => None,
+        1 => Some(format!("1 contract without {what} left out")),
+        count => Some(format!("{count} contracts without {what} left out")),
+    }
+}
+
+/// The strip: when the open interest is from and what the sums leave out,
+/// then the venue's credit.
+fn strip(session: &Rc<OptionsChainSession>, shows: Memo<Shows>) -> View {
+    let (feed, interest) = (session.feed, session.interest);
     let clock = use_context::<Clock>();
     let said = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
         feed.chain.with(|chain| {
             let chain = chain.as_ref();
-            chain.map_or_else(String::new, |chain| dated(&chain.0, prefs))
+            chain.map_or_else(String::new, |chain| {
+                let dated = dated(&chain.0, prefs);
+                let out = (shows.get() == Shows::OpenInterest)
+                    .then(|| interest.with(|interest| left_out(&interest.0)))
+                    .flatten();
+                out.map_or_else(|| dated.clone(), |out| format!("{dated} · {out}"))
+            })
         })
     };
     let venue = computed(move || match feed.listing.get() {

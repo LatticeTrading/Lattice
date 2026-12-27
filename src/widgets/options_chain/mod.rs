@@ -1,8 +1,9 @@
 //! The Options Chain: one coin's options on one venue, an expiry at a time:
-//! a row a strike, its call at the left and its put at the right.
+//! a row a strike, its call at the left and its put at the right, or a plot
+//! of what is open at each strike.
 //!
-//! From the top: a bar with the selects of the chain (`Deribit BTC`) and the
-//! expiry; what names the two sides, with the forward and the volatility at
+//! From the top: a bar with the selects of the chain (`Deribit BTC`), the
+//! expiry and the view; in the table's, what names the two sides, with the forward and the volatility at
 //! it between them; the table; and a strip that says when the open interest
 //! is from and credits the venue.
 //!
@@ -15,19 +16,27 @@
 //!   the settings say so: the dollar price over the expiry's forward, which
 //!   is how the venue quotes it.
 //!
+//! The other view ([`interest_view`]) draws the open interest or the volume
+//! by strike ([`interest`]), calls up and puts down, of the expiry or of all
+//! of them added up, with the forward and max pain marked. Each venue has a
+//! max pain of its own, and one an expiry. A contract that does not say
+//! its open interest is in no sum, and the strip says how many do not.
+//!
 //! Data (the widget's session, [`OptionsChainSession`] in [`session`]): the
 //! list of what the venues have and the chain the settings name
 //! ([`OptionsFeed`](crate::widgets::common::options::OptionsFeed)), both
 //! shared requests. A hidden widget keeps them and makes nothing of them.
 //!
-//! Settings ([`OptionsChainSettings`]: the chain, the expiry, the columns,
-//! the prices, the link color) are saved in its tab record; the pane's gear
+//! Settings ([`OptionsChainSettings`]: the chain, the expiry, the view and what
+//! its bars are, the columns, the prices, the link color) are saved in its tab record; the pane's gear
 //! opens those the bar does not hold ([`panel`]).
 //!
 //! Linking: a market sent to the widget's color changes its coin. Nothing
 //! here is sent: no other widget can show a contract.
 
 mod board;
+mod interest;
+mod interest_view;
 mod panel;
 mod session;
 mod settings;
