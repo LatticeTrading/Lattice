@@ -524,6 +524,49 @@ fn two_coins_of_one_name_make_no_pair() {
 }
 
 #[test]
+fn gold_is_paired_under_both_its_names_and_a_coin_of_that_name_is_not() {
+    let now = 1_800_000_000_000.0;
+    let of = |class: Value| {
+        let named = |snap: FeedSnap| {
+            let builder = snap.scope.exchange == "hyperliquid";
+            let (exchange, base, native, quote, apr) = if builder {
+                ("hyperliquid", "XYZ-GOLD", "xyz:GOLD", "USDC", "2")
+            } else {
+                ("bybit", "XAU", "XAUUSDT", "USDT", "30")
+            };
+            let mut row = market_row(exchange, base, quote, "perp");
+            row["exchangeMarketId"] = json!(native);
+            row["assetClass"] = class.clone();
+            let market = stub_stats(row, json!(apr), HOUR, "3643.7", now - 5_000.0);
+            let snapshot: StatsSnapshot = serde_json::from_value(json!({
+                "timestamp": now,
+                "coverage": { "returnedMarkets": 1, "enumerationComplete": true },
+                "markets": [market],
+            }))
+            .unwrap();
+            FeedSnap::new(snap.scope.clone(), Some(Rc::new(snapshot)), None)
+        };
+        snaps(now, None).into_iter().map(named).collect::<Vec<_>>()
+    };
+    let gold = of(json!("commodity"));
+    let board = board_of(&gold, now, &FundingArbSettings::default());
+    assert_eq!(board.rows.len(), 1);
+    assert_eq!(board.rows[0].asset, "XAU");
+    assert_eq!(board.rows[0].long.exchange, "hyperliquid");
+    // It is found and picked by either name.
+    for name in ["GOLD", "XAU"] {
+        let settings = FundingArbSettings::default()
+            .with_assets_text(name)
+            .with_selected(Some(name));
+        let board = board_of(&gold, now, &settings);
+        assert_eq!((board.rows.len(), board.selected.is_some()), (1, true));
+    }
+    let coins = of(json!("crypto"));
+    let board = board_of(&coins, now, &FundingArbSettings::default());
+    assert!(board.rows.is_empty());
+}
+
+#[test]
 fn a_coins_pair_is_the_best_after_fees_not_the_widest() {
     let terms = FundingArbSettings::default().terms();
     let quotes = |dear: Fee| {

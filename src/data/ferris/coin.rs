@@ -3,12 +3,52 @@
 //! TSLA. A widget that lays coins out across exchanges groups its markets by
 //! this name; Ferris's own totals name coins by the same rule.
 //!
+//! What is no coin runs under several names too: XAU is GOLD, US500 is SP500
+//! ([`second_name`]). Coins of those names exist, so it is told only of a
+//! market that is not filed as crypto.
+//!
 //! Two things can share a ticker (CVX is a coin and a stock), and no name
 //! tells them apart: whoever groups by it holds the prices, for one
 //! [`Named::units`] of the coin, against each other.
 
+use super::{AssetClass, Filed};
+
 /// Units a name starts with, the longest first.
-const UNITS: [(&str, f64); 4] = [("1000000", 1e6), ("10000", 1e4), ("1000", 1e3), ("1M", 1e6)];
+const UNITS: [(&str, f64); 5] = [
+    ("1000000", 1e6),
+    ("100000", 1e5),
+    ("10000", 1e4),
+    ("1000", 1e3),
+    ("1M", 1e6),
+];
+
+/// The second names exchanges list a metal, an index, a currency pair or a
+/// company under, and the one they are laid out by here. Each pair's mark
+/// prices were within 0.3% of each other on 27 December 2026.
+const SECOND_NAMES: [(&str, &str); 22] = [
+    ("GOLD", "XAU"),
+    ("SILVER", "XAG"),
+    ("PALLADIUM", "XPD"),
+    ("PLATINUM", "XPT"),
+    ("XCU", "COPPER"),
+    ("XBR", "BZ"),
+    ("BRENTOIL", "BZ"),
+    ("WTI", "CL"),
+    ("XNG", "NATGAS"),
+    ("US500", "SP500"),
+    ("SPX500M", "SP500"),
+    ("TECH100M", "XYZ100"),
+    ("EURUSD", "EUR"),
+    ("GBPUSD", "GBP"),
+    ("USDJPY", "JPY"),
+    ("ANTHROP", "ANT"),
+    ("ANTH", "ANT"),
+    ("SKHX", "SKHYNIX"),
+    ("NOKIA", "NOK"),
+    ("BBX", "BB"),
+    ("ACNX", "ACN"),
+    ("GIGADEVICE", "GIGADEV"),
+];
 
 /// What a market is of.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,9 +64,19 @@ pub struct Named {
 /// exchange to its asset, so Hyperliquid's and Extended's are read from the
 /// exchange's own name.
 pub fn coin_of(exchange: &str, native: Option<&str>, base: &str) -> Named {
-    let native = native.filter(|native| !native.is_empty() && !native.starts_with('@'));
-    let written = match (exchange, native) {
-        ("hyperliquid", Some(native)) => native.split_once(':').map_or(native, |(_, name)| name),
+    named(written(exchange, native, base))
+}
+
+/// The name [`coin_of`] reads: the market's without its builder, its hours or
+/// what sets a stock apart.
+fn written<'a>(exchange: &str, native: Option<&'a str>, base: &'a str) -> &'a str {
+    match (exchange, native) {
+        // Its spot markets are named by their pair or a number: only a
+        // builder's and a counted one's name say more than the base.
+        ("hyperliquid", Some(native)) => match native.split_once(':') {
+            Some((_, name)) => name,
+            None => small_k(native).map_or(base, |_| native),
+        },
         // `TSLA_24_5` is Tesla, traded round the clock on weekdays.
         ("extended", native) => {
             let name = native
@@ -41,8 +91,57 @@ pub fn coin_of(exchange: &str, native: Option<&str>, base: &str) -> Named {
             .filter(|ticker| !ticker.is_empty())
             .unwrap_or(base),
         _ => base,
-    };
-    named(written)
+    }
+}
+
+impl Named {
+    /// It by its first name, for a market `filed` so.
+    pub fn filed(mut self, filed: Filed) -> Self {
+        if let Some(first) = first_name(&self.coin, filed) {
+            first.clone_into(&mut self.coin);
+        }
+        self
+    }
+}
+
+/// What `name` (upper case) is the second name of, where it is one.
+fn second_name(name: &str) -> Option<&'static str> {
+    let mut names = SECOND_NAMES.iter();
+    names.find_map(|&(second, first)| (second == name).then_some(first))
+}
+
+/// What a market of `name`, `filed` so, is laid out by where that is another
+/// name. Of one filed as crypto, and of a server that files none, nothing says
+/// that it is not a coin of that name.
+fn first_name(name: &str, filed: Filed) -> Option<&'static str> {
+    match filed {
+        Filed::As(AssetClass::Crypto) | Filed::Unsaid => None,
+        Filed::As(_) | Filed::Unknown => second_name(name),
+    }
+}
+
+/// Whether what somebody named `name` (upper case) is what is laid out as
+/// `coin`: they may know it by its second name.
+pub fn calls(name: &str, coin: &str) -> bool {
+    name == coin || second_name(name) == Some(coin)
+}
+
+/// What the markets that hold one unit of the same thing are named alike by,
+/// for who sets their contracts against each other as they are: the name of
+/// [`coin_of`], and the base as it is for a contract of thousands
+/// (`1000PEPE`).
+pub fn unit_name<'a>(
+    exchange: &str,
+    native: Option<&'a str>,
+    base: &'a str,
+    filed: Filed,
+) -> &'a str {
+    let (name, units) = split(written(exchange, native, base));
+    if units == 1.0 {
+        first_name(name, filed).unwrap_or(name)
+    } else {
+        base
+    }
 }
 
 /// The coin a name is of: `1000PEPE`, `1MBABYDOGE`, `kPEPE`, `SHIB1000`.
@@ -53,6 +152,11 @@ pub fn named(name: &str) -> Named {
         coin: coin.to_ascii_uppercase(),
         units,
     }
+}
+
+/// Whether `one` and `other` name the same coin, however each counts it.
+pub fn same(one: &str, other: &str) -> bool {
+    named(one).coin == named(other).coin
 }
 
 fn split(name: &str) -> (&str, f64) {
@@ -102,9 +206,45 @@ mod tests {
             ("bybit", None, "1000X", "1000X", 1.0),
             ("bybit", None, "1INCH", "1INCH", 1.0),
             ("hyperliquid", Some("@107"), "HYPE", "HYPE", 1.0),
+            ("hyperliquid", Some("PURR/USDC"), "PURR", "PURR", 1.0),
         ] {
             let found = coin_of(exchange, native, base);
             assert_eq!((found.coin.as_str(), found.units), (coin, units), "{base}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_coin_has_one_name_too() {
+        let commodity = Filed::As(AssetClass::Commodity);
+        let of = |exchange: &str, native: &str, base: &str, filed: Filed| {
+            let coin = coin_of(exchange, Some(native), base).filed(filed).coin;
+            assert_eq!(unit_name(exchange, Some(native), base, filed), coin);
+            coin
+        };
+        assert_eq!(of("hyperliquid", "xyz:GOLD", "XYZ-GOLD", commodity), "XAU");
+        assert_eq!(of("binance", "XAUUSDT", "XAU", commodity), "XAU");
+        assert_eq!(of("aster", "GOLDUSDT", "GOLD", Filed::Unknown), "XAU");
+        // A coin of that name is that coin, and a token of gold is not gold.
+        let crypto = Filed::As(AssetClass::Crypto);
+        assert_eq!(of("bybit", "GOLDUSDT", "GOLD", crypto), "GOLD");
+        assert_eq!(of("bybit", "GOLDUSDT", "GOLD", Filed::Unsaid), "GOLD");
+        assert_eq!(of("bybit", "PAXGUSDT", "PAXG", Filed::Unknown), "PAXG");
+        // No name leads on to another, or two would never meet.
+        for (second, first) in SECOND_NAMES {
+            assert_eq!(second_name(first), None, "{second}");
+        }
+        assert!(calls("GOLD", "XAU") && calls("GOLD", "GOLD") && !calls("XAU", "GOLD"));
+        // A contract of thousands is not one of the coin.
+        let pepe = unit_name("hyperliquid", Some("kPEPE"), "KPEPE", crypto);
+        assert_eq!(pepe, "KPEPE");
+    }
+
+    #[test]
+    fn a_coin_is_the_same_whatever_it_is_counted_in() {
+        assert!(same("1000PEPE", "kPEPE") && same("pepe", "100000PEPE"));
+        assert!(!same("KAS", "AS") && !same("BTC", "xyz:BTC"));
+        for name in ["k", "1000", "1INCH", "KAS", "xyz:TSLA"] {
+            assert_eq!(named(name).coin, name.to_ascii_uppercase(), "{name}");
         }
     }
 }

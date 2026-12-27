@@ -34,7 +34,7 @@ use super::{
     settings::{ARRANGING, Column, FundingArbSettings, Side},
 };
 use crate::{
-    data::ferris::MarketSelection,
+    data::ferris::{MarketSelection, coin::calls},
     exchanges, format,
     theme::{self, Role},
     ui,
@@ -721,13 +721,21 @@ fn cell(
     let asset = row.with_untracked(|row| row.asset.clone());
     let is_picked = {
         let asset = asset.clone();
-        computed(move || saved.with(|settings| settings.selected() == Some(asset.as_str())))
+        computed(move || {
+            saved.with(|settings| {
+                settings
+                    .selected()
+                    .is_some_and(|picked| calls(picked, &asset))
+            })
+        })
     };
     let pick = {
         let (tab, asset) = (tab.clone(), asset.clone());
         move |market: Option<Rc<MarketSelection>>| {
             let settings = saved.get_untracked();
-            let picked = settings.selected() == Some(asset.as_str());
+            let picked = settings
+                .selected()
+                .is_some_and(|picked| calls(picked, &asset));
             let market = market.filter(|_| tab.link_color().is_some());
             let sends = market.is_some() && (!picked || column.leg().is_some());
             if !(picked && sends) {

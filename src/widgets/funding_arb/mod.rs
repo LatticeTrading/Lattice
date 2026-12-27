@@ -42,9 +42,10 @@
 //!   a spread is to be held against; the table can be ranked by it. The pair
 //!   of an asset is still the best by today's rates.
 //! - Mark gap is the short exchange's mark price over the long exchange's,
-//!   in basis points of the latter. Assets are grouped by the base their
-//!   statistics name, as it is written: a contract of a thousand of a coin
-//!   (`1000PEPE`) is not paired with one of the coin.
+//!   in basis points of the latter. Assets are grouped by what
+//!   their markets hold one unit of ([`unit_name`](crate::data::ferris::coin::unit_name)):
+//!   Hyperliquid's `xyz:GOLD` is paired with Binance's XAU, and a contract of
+//!   a thousand of a coin (`1000PEPE`) is not with one of the coin.
 //! - Left out, and counted under the table: legs not quoted in dollars or
 //!   that trade less than `minVolume` a day (one whose volume nobody says
 //!   too), and pairs whose mark prices are further apart than `maxGap` or

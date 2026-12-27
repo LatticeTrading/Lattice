@@ -129,6 +129,13 @@ pub(crate) fn format_day_time(secs: i64, prefs: ClockPrefs) -> String {
     format!("{month} {day} {}", format_minute(secs, prefs))
 }
 
+/// `secs` (since the Unix epoch) as its date in UTC: `Nov 14` (something known
+/// by its date alone, which no clock's offset moves).
+pub(crate) fn format_month_day(secs: i64) -> String {
+    let (_, month, day) = crate::format::civil_date(secs.div_euclid(86_400));
+    format!("{} {day}", MONTHS[(month - 1).clamp(0, 11) as usize])
+}
+
 /// `secs` (since the Unix epoch) as a day of a year and a time of day on
 /// the clock, without seconds: `Nov 14 2026 14:05` (an indicator's
 /// anchor).
