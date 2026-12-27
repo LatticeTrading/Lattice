@@ -47,7 +47,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{PositionsSession, Row, Take, Totals, closing_order},
+    session::{PositionsSession, Row, Take, Totals, closing_order, exits_line},
     settings::PositionsSettings,
 };
 use crate::{
@@ -57,7 +57,7 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            access::{Said, strip},
+            access::{Said, Voice, strip, strip_when},
             accounts::{NONE, Tone, account_frame, mark_view, report_note},
             orders::order_line,
             table::fitted::{Columns, Fitted, breadth},
@@ -206,6 +206,7 @@ pub(super) fn positions_view(
             session.builders.standing,
             "positions on builder markets",
         ))
+        .child(exits_strip(session))
         .child(said_strip(session.said))
         .child(totals_bar(session.totals))
         .child(area);
@@ -217,6 +218,22 @@ pub(super) fn positions_view(
         "positions",
         content,
     )
+}
+
+/// That the exits are missing or old, over the table: a stop that was
+/// cancelled may still show. Hidden while they are as they should be.
+fn exits_strip(session: &PositionsSession) -> View {
+    let orders = session.orders;
+    strip_when(
+        move || {
+            let lines = orders.iter();
+            lines
+                .filter_map(|standing| standing.with(exits_line))
+                .next()
+        },
+        Voice::Waiting,
+    )
+    .test_id(&format!("{ID}-exits-report"))
 }
 
 /// What closing a position came to, or why nothing was sent, over the

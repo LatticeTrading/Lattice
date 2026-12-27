@@ -40,7 +40,9 @@ use crate::{
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
-        accounts::{AccountSettings, Mark, NONE, Reports, Tone, follow_all, shown},
+        accounts::{
+            AccountSettings, Mark, NONE, Reports, Standing, Tone, follow_all, shown, venue_name,
+        },
         orders::{placed_line, typed},
     },
 };
@@ -122,9 +124,7 @@ impl Row {
         let (exits, unread) = match &part.orders {
             OrdersOf::Listed(orders) => (said(exits_on(orders, position)), None),
             OrdersOf::Unknown(why) => (said(Exits::default()), Some(why.clone())),
-            OrdersOf::Unreported(venue) => {
-                (None, Some(format!("{venue} does not report open orders.")))
-            }
+            OrdersOf::Unreported(why) => (None, Some(why.clone())),
         };
         Self {
             key,
@@ -180,8 +180,8 @@ pub(super) struct Desk<'a> {
 /// What is known of an account's open orders, of which those that wait to
 /// close a position show as its exits.
 pub(super) enum OrdersOf<'a> {
-    /// Its exchange, called this, does not tell them.
-    Unreported(&'a str),
+    /// Its exchange does not tell them, and why.
+    Unreported(String),
     /// They have not arrived, and why.
     Unknown(String),
     Listed(&'a OpenOrders),
@@ -247,7 +247,7 @@ pub(super) fn rows_of(positions: &[Position]) -> Vec<Row> {
         positions,
         prices: None,
         desk: None,
-        orders: OrdersOf::Unreported("This exchange"),
+        orders: OrdersOf::Unreported(String::new()),
     }])
 }
 
@@ -382,6 +382,18 @@ fn orders_of<'a>(
 /// What exchanges price instruments at now, as heard since the reports
 /// were made: by exchange, then by instrument.
 pub(in crate::widgets) type Heard = HashMap<String, HashMap<String, f64>>;
+
+/// What is said of the open orders standing as `standing`, of which the
+/// exits are read, while they are missing or old; nothing while they are on
+/// their way, which the cells say.
+pub(super) fn exits_line(standing: &Standing) -> Option<String> {
+    Some(match standing {
+        Standing::Failed(why) => format!("Could not load TP / SL: {why}"),
+        Standing::Stale(why) => format!("TP / SL are not up to date: {why}"),
+        Standing::Partial(missing) => format!("Not every TP / SL is up to date. {missing}"),
+        _ => return None,
+    })
+}
 
 /// Follows the price of the instrument of every position in any of `reports`, the
 /// one `kind` names ([`Prices::follow`]), under the current owner:
@@ -593,6 +605,9 @@ pub(crate) struct PositionsSession {
     /// them.
     beyond: Memo<Vec<Account>>,
     pub(super) builders: Reports<MarginAccount>,
+    /// Where the open orders the exits are read from stand: those anybody
+    /// may see, and the wallet's own as trading says them.
+    pub(super) orders: [Memo<Standing>; 2],
     /// The rows, in the table's order, updated while the widget is visible:
     /// with each report, and with the prices heard since, once a frame.
     pub(super) rows: Signal<Shared<Vec<Row>>>,
@@ -828,17 +843,17 @@ impl PositionsSession {
                         let beyond = builders.arrived().unwrap_or_default();
                         let own_orders = orders.arrived().unwrap_or_default();
                         let told_orders = public_orders.arrived().unwrap_or_default();
-                        let (own, told) = (own.get(), told.get());
+                        let (own, told, tradable) = (own.get(), told.get(), tradable.get());
                         let (made, sums) = {
                             let marks = marks.borrow();
                             let read = |account: &Account| {
                                 if told.contains(account) {
                                     return orders_of(public_orders, &told_orders, account);
                                 }
-                                let source = portfolio.source(&account.venue);
-                                OrdersOf::Unreported(
-                                    source.map_or("Its exchange", |source| source.name()),
-                                )
+                                OrdersOf::Unreported(format!(
+                                    "{} does not report open orders.",
+                                    venue_name(&portfolio, &account.venue)
+                                ))
                             };
                             let main = arrived.iter().map(|(account, margin)| {
                                 let own = own.contains(account);
@@ -850,10 +865,18 @@ impl PositionsSession {
                                         venue: &account.venue,
                                         instruments: of(&listed, account),
                                     }),
-                                    orders: if own {
+                                    // An exchange that tells them to the
+                                    // account alone says nothing of them
+                                    // before trading is enabled there.
+                                    orders: if !own {
+                                        read(account)
+                                    } else if told.contains(account) || tradable.contains(account) {
                                         orders_of(orders, &own_orders, account)
                                     } else {
-                                        read(account)
+                                        OrdersOf::Unreported(format!(
+                                            "{} tells them once trading is enabled there.",
+                                            venue_name(&portfolio, &account.venue)
+                                        ))
                                     },
                                 }
                             });
@@ -914,6 +937,7 @@ impl PositionsSession {
             reports,
             beyond,
             builders,
+            orders: [public_orders.standing, orders.standing],
             rows,
             totals,
             pricing,

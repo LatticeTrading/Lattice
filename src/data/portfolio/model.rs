@@ -294,6 +294,13 @@ impl Prices {
     }
 }
 
+/// What people call the markets a venue names by a code
+/// ([`AccountSource::is_market_code`](super::AccountSource::is_market_code)),
+/// by that code (`@107` is `HYPE/USDC`). For showing alone: the venue knows
+/// the market by its code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarketNames(pub HashMap<String, String>);
+
 /// What an account has staked: the venue's token, delegated to validators
 /// or on its way in or out.
 #[derive(Clone, Debug, PartialEq)]

@@ -465,7 +465,7 @@ fn several_accounts_positions_are_one_table_each_marked_with_its_account() {
         positions,
         prices: None,
         desk: None,
-        orders: OrdersOf::Unreported("Lighter"),
+        orders: OrdersOf::Unreported("why".to_owned()),
     };
     let rows = session::rows_of_all(&[part(&first, &held[..]), part(&second, &twice[..])]);
     // The largest first, whichever account each is of.
@@ -1031,7 +1031,7 @@ fn a_price_heard_since_the_report_moves_the_figures_and_not_the_rows() {
             positions: &held[..],
             prices,
             desk: None,
-            orders: OrdersOf::Unreported("Lighter"),
+            orders: OrdersOf::Unreported("why".to_owned()),
         }])
     };
     let figures =
@@ -1187,11 +1187,8 @@ fn the_orders_that_wait_to_close_a_position_are_its_exits() {
         (row.exits, row.unread)
     };
     assert_eq!(
-        row(OrdersOf::Unreported("Lighter")),
-        (
-            None,
-            Some("Lighter does not report open orders.".to_owned())
-        )
+        row(OrdersOf::Unreported("why".to_owned())),
+        (None, Some("why".to_owned()))
     );
     assert_eq!(
         row(OrdersOf::Unknown("offline".to_owned())),
@@ -1772,11 +1769,11 @@ fn another_exchanges_positions_are_reduced_and_closed_through_the_same_table() {
     );
     assert!(!app.screen().matches("id:positions-close").unwrap());
 
-    // The wallet's own: it can be closed, and its exits are said (none: the
-    // exchange lists no orders that wait).
+    // The wallet's own: it can be closed. Its exits are not claimed to be
+    // none while the exchange has not told its orders.
     app.press("the wallet connects").unwrap();
     app.wait_for(CLOSE).unwrap();
-    app.wait_for(&format!("{NONE} / {NONE}")).unwrap();
+    assert!(!app.shows("TP / SL"));
     // Trading is enabled exchange by exchange: what there is to do names
     // this one.
     app.press(REDUCE).unwrap();
@@ -1788,6 +1785,7 @@ fn another_exchanges_positions_are_reduced_and_closed_through_the_same_table() {
     app.press("the account enables trading on Paper").unwrap();
     app.wait_for("paper is Ready").unwrap();
     assert!(app.shows("hyperliquid is Locked"));
+    app.wait_for(&format!("{NONE} / {NONE}")).unwrap();
 
     // Half, to this exchange's size places (one), sold at its mark.
     app.press(REDUCE).unwrap();
@@ -1972,4 +1970,35 @@ fn a_followed_wallet_is_told_of_once_while_the_page_is_hidden_and_the_users_own_
             .iter()
             .any(|text| text.starts_with("told 2: "))
     );
+}
+
+#[test]
+fn exits_whose_orders_fail_to_come_again_are_said_to_be_old() {
+    let exchange = Exchange::new();
+    exchange.hold("BTC", "0.01", "60000.0", "610.0", "10.0");
+    exchange.exit(7001, "BTC", "A", "58000.0", false);
+    let Bench {
+        mut app, exchange, ..
+    } = start_on(
+        nsh_testing::windowed_root::<Own>(),
+        1280.0,
+        &exchange,
+        BTreeMap::new(),
+        Clock::manual(std::time::SystemTime::now()),
+    );
+    app.wait_for(&format!("{NONE} / 58000.0")).unwrap();
+    assert!(!app.screen().matches("id:positions-exits-report").unwrap());
+    exchange.book.lock().unwrap().orders_fail = true;
+    app.run_for(Duration::from_secs(125)).unwrap();
+    app.wait_until("the exits being said to be old", WAIT, |screen| {
+        let texts = screen.texts();
+        let mut said = texts.iter();
+        said.any(|text| text.starts_with("TP / SL are not up to date: "))
+    })
+    .unwrap();
+    assert!(app.shows(&format!("{NONE} / 58000.0")));
+    exchange.book.lock().unwrap().orders_fail = false;
+    app.run_for(Duration::from_secs(150)).unwrap();
+    app.wait_for_gone("id:positions-exits-report", WAIT)
+        .unwrap();
 }

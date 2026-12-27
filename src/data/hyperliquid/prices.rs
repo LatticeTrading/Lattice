@@ -13,7 +13,10 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::data::{net::Figure, portfolio::Prices};
+use crate::data::{
+    net::Figure,
+    portfolio::{MarketNames, Prices},
+};
 
 /// The token every price is in.
 const QUOTE: &str = "USDC";
@@ -22,8 +25,10 @@ const QUOTE: &str = "USDC";
 #[derive(Debug, Deserialize)]
 pub(super) struct SpotMetaAndAssetCtxs(SpotMeta, Vec<MarketContext>);
 
+/// The spot markets and their tokens: that reply's first half, and the reply
+/// to [`Info::SpotMeta`](super::Info).
 #[derive(Debug, Deserialize)]
-struct SpotMeta {
+pub(super) struct SpotMeta {
     #[serde(default)]
     tokens: Vec<Token>,
     #[serde(default)]
@@ -51,13 +56,40 @@ struct MarketContext {
     mid_px: Option<Figure>,
 }
 
-impl From<SpotMetaAndAssetCtxs> for Prices {
-    fn from(SpotMetaAndAssetCtxs(meta, contexts): SpotMetaAndAssetCtxs) -> Self {
-        let names: HashMap<u32, &str> = meta
-            .tokens
+impl SpotMeta {
+    /// What each token is called, by its index.
+    fn tokens(&self) -> HashMap<u32, &str> {
+        self.tokens
             .iter()
             .map(|token| (token.index, token.name.as_str()))
-            .collect();
+            .collect()
+    }
+}
+
+/// Each market Hyperliquid names by a number (`@107`), as the pair it trades
+/// (`HYPE/USDC`).
+impl From<SpotMeta> for MarketNames {
+    fn from(meta: SpotMeta) -> Self {
+        let tokens = meta.tokens();
+        let named = meta.universe.iter().filter_map(|market| {
+            let [base, quote] = market.tokens[..] else {
+                return None;
+            };
+            let pair = format!("{}/{}", tokens.get(&base)?, tokens.get(&quote)?);
+            is_spot_code(&market.name).then(|| (market.name.clone(), pair))
+        });
+        Self(named.collect())
+    }
+}
+
+/// Whether `coin` is a spot market Hyperliquid names by its number.
+pub(super) fn is_spot_code(coin: &str) -> bool {
+    coin.starts_with('@')
+}
+
+impl From<SpotMetaAndAssetCtxs> for Prices {
+    fn from(SpotMetaAndAssetCtxs(meta, contexts): SpotMetaAndAssetCtxs) -> Self {
+        let names = meta.tokens();
         let Some(quote) = meta
             .tokens
             .iter()
@@ -135,5 +167,27 @@ mod tests {
         // No market against USDC: not priced.
         assert_eq!(prices.of("LONE"), None);
         assert_eq!(prices.0.len(), 4);
+    }
+
+    #[test]
+    fn a_numbered_spot_market_is_called_by_its_pair() {
+        let meta: SpotMeta = serde_json::from_value(json!({
+            "tokens": [
+                { "name": "USDC", "index": 0 }, { "name": "PURR", "index": 1 },
+                { "name": "HYPE", "index": 150 }
+            ],
+            "universe": [
+                { "tokens": [1, 0], "name": "PURR/USDC", "index": 0 },
+                { "tokens": [150, 0], "name": "@107", "index": 107 },
+                { "tokens": [999, 0], "name": "@9", "index": 9 }
+            ]
+        }))
+        .unwrap();
+        let MarketNames(names) = meta.into();
+        // One that is a pair already, and one of an unknown token, stay.
+        assert_eq!(
+            names,
+            HashMap::from([("@107".to_owned(), "HYPE/USDC".to_owned())])
+        );
     }
 }

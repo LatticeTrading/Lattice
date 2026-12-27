@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use super::{
-    AddressError, Balances, Fees, Fills, MarginAccount, Performance, Prices, Staking, Vaults,
+    AddressError, Balances, Fees, Fills, MarginAccount, MarketNames, Performance, Prices, Staking,
+    Vaults,
 };
 use crate::data::{
     net::{Queries, QuerySpec},
@@ -68,6 +69,24 @@ pub trait AccountSource {
     /// `None` also where the venue tells them to the account alone: an
     /// empty list would say that it has none.
     fn open_orders_query(&self, _address: &str) -> Option<QuerySpec<OpenOrders>> {
+        None
+    }
+
+    /// What people call the markets the venue names by a code: one request
+    /// for the venue, not per address.
+    fn market_names_query(&self) -> Option<QuerySpec<MarketNames>> {
+        None
+    }
+
+    /// Whether the venue calls `instrument` by a code that says nothing to
+    /// people, which [`Self::market_names_query`] tells the name of.
+    fn is_market_code(&self, _instrument: &str) -> bool {
+        false
+    }
+
+    /// What there is to say of `instrument` to somebody who may not know what
+    /// kind of market it is.
+    fn market_note(&self, _instrument: &str) -> Option<&'static str> {
         None
     }
 

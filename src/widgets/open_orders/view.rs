@@ -152,7 +152,7 @@ impl Column {
     /// one's a control.
     fn figure(self, row: &Row) -> String {
         match self {
-            Self::Market => row.instrument.clone(),
+            Self::Market => row.market.clone(),
             Self::Whose => row.whose.clone(),
             Self::Side => row.side.label().to_owned(),
             Self::Kind => row.kind.clone(),
@@ -313,6 +313,7 @@ fn venue_cell(
         let session = session.clone();
         computed(move || session.stand(venue))
     };
+    let beyond = session.beyond;
     let listed = move || stand.with(|stand| matches!(stand, Stand::Listed(_)));
     view()
         .h_full()
@@ -325,7 +326,8 @@ fn venue_cell(
         .border_color(theme::BORDER)
         .test_id(&format!("{ID}-venue-{venue}"))
         .tooltip(ui::hint(move || {
-            stand.with(|stand| stand_line(name, stand))
+            let beyond = beyond.with(|beyond| beyond.iter().any(|account| account.venue == venue));
+            stand.with(|stand| stand_line(name, stand, beyond))
         }))
         .child(
             exchange_logo(venue, LOGO)
@@ -425,7 +427,7 @@ fn cancel_all(
     tab: &TabContext<OpenOrdersSettings>,
 ) -> (View, View) {
     let (cancellable, armed, clearing) = (session.cancellable, session.armed, session.clearing);
-    let saved = tab.settings;
+    let (saved, beyond) = (tab.settings, session.beyond);
     let asked = move || armed.with(Option::is_some);
     let says = move || {
         if clearing.get() {
@@ -441,7 +443,14 @@ fn cancel_all(
         if asked() || clearing.get() {
             says()
         } else {
-            "Cancel all of your open orders".to_owned()
+            // Trading does not reach those, though they are listed as the
+            // user's.
+            let but = if beyond.with(Vec::is_empty) {
+                ""
+            } else {
+                ", except on builder markets"
+            };
+            format!("Cancel all of your open orders{but}")
         }
     };
     let unusable = move || clearing.get() || cancellable.get() == 0;
@@ -466,6 +475,7 @@ fn cancel_all(
             .role(AccessibilityRole::Button)
             .label(label)
             .test_id(&format!("{ID}-cancel-all"))
+            .tooltip(ui::hint(label))
             .disabled(unusable)
             .hover(|s| s.bg(theme::PANEL))
             .active(|s| s.bg(theme::BORDER))
@@ -667,9 +677,13 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
     match column {
         Column::Market => {
             // A row keeps its account: it is in its key.
-            let mark = row.with_untracked(|row| row.mark.clone());
-            boxed(ROW_HEIGHT, column)
-                .gap(px(8.0))
+            let (mark, note) = row.with_untracked(|row| (row.mark.clone(), row.note));
+            let cell = boxed(ROW_HEIGHT, column);
+            let cell = match note {
+                Some(note) => cell.tooltip(ui::hint(move || note.to_owned())),
+                None => cell,
+            };
+            cell.gap(px(8.0))
                 .children(mark.as_ref().map(mark_view))
                 .child(
                     figure()

@@ -50,8 +50,8 @@ pub use account::{Account, AddressError, evm_address, short_address};
 pub(in crate::data) use history::{joined, since};
 pub use model::{
     Balance, Balances, Direction, Fees, Fill, Fills, Leverage, MarginAccount, MarginMode,
-    Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide, VaultShare, Vaults,
-    Window,
+    MarketNames, Performance, Period, Point, Position, Prices, Scope, Staking, TradeSide,
+    VaultShare, Vaults, Window,
 };
 pub use source::{ALERT_REFRESH, AccountSource};
 
@@ -162,6 +162,25 @@ impl Portfolio {
     pub fn reports_open_orders(&self, account: &Account) -> bool {
         self.source(&account.venue)
             .is_some_and(|source| source.open_orders_query(&account.address).is_some())
+    }
+
+    /// Watches what the markets `account`'s venue names by a code are
+    /// called: one request for the venue, however many accounts watch it.
+    pub fn watch_market_names(&self, account: &Account) -> Result<Watch<MarketNames>, Unavailable> {
+        self.watch(account, |source, _| source.market_names_query())
+    }
+
+    /// Whether `venue` calls `instrument` by a code
+    /// ([`AccountSource::is_market_code`]).
+    pub fn is_market_code(&self, venue: &str, instrument: &str) -> bool {
+        self.source(venue)
+            .is_some_and(|source| source.is_market_code(instrument))
+    }
+
+    /// What there is to say of `instrument` of `venue`
+    /// ([`AccountSource::market_note`]).
+    pub fn market_note(&self, venue: &str, instrument: &str) -> Option<&'static str> {
+        self.source(venue)?.market_note(instrument)
     }
 
     /// Whether `instrument` of `venue` is traded on an exchange somebody

@@ -28,7 +28,7 @@ use super::{
     fees::UserFees,
     performance::PortfolioReply,
     perps::ClearinghouseState,
-    prices::SpotMetaAndAssetCtxs,
+    prices::{SpotMeta, SpotMetaAndAssetCtxs, is_spot_code},
     spot::SpotClearinghouseState,
     staking::{DelegatorSummary, UserVaultEquities},
 };
@@ -36,7 +36,7 @@ use crate::data::{
     net::{Queries, QuerySpec, Subject, Urgency},
     portfolio::{
         ALERT_REFRESH, AccountSource, AddressError, Balances, Fees, Fills, MarginAccount,
-        Performance, Prices, Staking, Vaults, evm_address, short_address,
+        MarketNames, Performance, Prices, Staking, Vaults, evm_address, short_address,
     },
     trading::OpenOrders,
 };
@@ -120,6 +120,25 @@ impl AccountSource for Hyperliquid {
 
     fn open_orders_query(&self, address: &str) -> Option<QuerySpec<OpenOrders>> {
         Some(self.all_orders_query(address))
+    }
+
+    fn market_names_query(&self) -> Option<QuerySpec<MarketNames>> {
+        const REFRESH: Duration = Duration::from_secs(60 * 60);
+        let subject = Subject {
+            exchange: VENUE.to_owned(),
+            name: "Spot".to_owned(),
+            detail: "Market names".to_owned(),
+        };
+        let names = |meta: SpotMeta| meta.into();
+        Some(self.info_query(Info::SpotMeta, REFRESH, subject, names))
+    }
+
+    fn is_market_code(&self, instrument: &str) -> bool {
+        is_spot_code(instrument)
+    }
+
+    fn market_note(&self, instrument: &str) -> Option<&'static str> {
+        instrument.starts_with('#').then_some("Outcome market")
     }
 
     fn is_builder_market(&self, instrument: &str) -> bool {

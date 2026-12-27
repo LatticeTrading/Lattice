@@ -46,6 +46,8 @@ pub enum Info {
     Portfolio { user: String },
     /// The spot markets and their tokens, with each market's prices now.
     SpotMetaAndAssetCtxs,
+    /// The spot markets and their tokens alone.
+    SpotMeta,
     /// What a user has staked.
     DelegatorSummary { user: String },
     /// The vaults a user has a share of.
@@ -106,6 +108,7 @@ impl Info {
             | Self::AllMids => 2,
             Self::Portfolio { .. }
             | Self::SpotMetaAndAssetCtxs
+            | Self::SpotMeta
             | Self::DelegatorSummary { .. }
             | Self::UserVaultEquities { .. }
             | Self::UserFees { .. }

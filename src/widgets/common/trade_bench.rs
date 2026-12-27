@@ -113,6 +113,8 @@ pub(crate) struct Book {
     /// Whether no price is said: a subscription to a context or a best bid
     /// and offer is acknowledged, and nothing follows.
     pub(crate) hushed: bool,
+    /// Whether the connection is lost before it says the open orders.
+    pub(crate) orders_fail: bool,
     /// Whether the connection is lost before it says which agents it lists.
     pub(crate) unlisted: bool,
 }
@@ -326,6 +328,7 @@ impl Exchange {
             quoted: HashSet::new(),
             hushed: false,
             mishaps: VecDeque::new(),
+            orders_fail: false,
             unlisted: false,
         }));
         let script = book.clone();
@@ -544,6 +547,15 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
             json!({ "assetPositions": book.beyond.iter().collect::<Vec<_>>() })
         }
         "clearinghouseState" => account_state(&book),
+        "spotMeta" => json!({
+            "tokens": [{ "name": "USDC", "index": 0 }, { "name": "HYPE", "index": 150 }],
+            "universe": [{ "tokens": [150, 0], "name": "@107", "index": 107 }],
+        }),
+        "frontendOpenOrders" if book.orders_fail => {
+            response.error = Some("the connection was lost".to_owned());
+            reply.send(response);
+            return;
+        }
         "frontendOpenOrders" => {
             let user = body["user"].as_str().unwrap_or_default();
             Value::Array(open_orders(&book, user, body["dex"] == "ALL_DEXS"))
