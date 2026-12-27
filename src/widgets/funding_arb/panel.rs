@@ -5,6 +5,8 @@
 //!
 //! - Link Color: none or one of the five link colors, the same choice as
 //!   the pane header's link button ([`crate::link`]).
+//! - Rank by: what is left after costs, or what the pairs paid over 7 or 30
+//!   days; and whether the columns of the latter show.
 //! - Fees: each exchange's own, or a total of the user's own; that total is
 //!   then the row under it, Fee (bps), what opening and closing both legs
 //!   costs.
@@ -24,9 +26,11 @@ use nsh_base::SelectItem;
 use nsh_core::{Checked, prelude::*};
 
 use super::{
+    calc::Window,
     session::Arb,
     settings::{
-        FEE_BPS, FEES, FundingArbSettings, GAP_BPS, HOLD_DAYS, MIN_VOLUME, OWN_FEE_BPS, SIZE,
+        FEE_BPS, FEES, FundingArbSettings, GAP_BPS, HOLD_DAYS, MIN_VOLUME, OWN_FEE_BPS, RANK_BY,
+        SIZE,
     },
 };
 use crate::{
@@ -59,6 +63,9 @@ pub(super) fn panel(arb: &Rc<Arb>, tab: TabContext<FundingArbSettings>) -> Overl
         .flex_col()
         .py(px(4.0))
         .child(link_row(tab.clone()))
+        .child(choice_row(&tab, &RANK_BY))
+        .child(paid_row(tab.clone(), "Show Paid 7D", Window::Week))
+        .child(paid_row(tab.clone(), "Show Paid 30D", Window::Month))
         .child(choice_row(&tab, &FEES))
         .child(fee_row(tab.clone()))
         .child(choice_row(&tab, &SIZE))
@@ -109,6 +116,21 @@ fn link_row(tab: TabContext<FundingArbSettings>) -> View {
         "Link Color",
     );
     ui::label_edge_row("Link Color").child(select)
+}
+
+/// `name`: whether the column of what pairs paid over `window` shows.
+fn paid_row(tab: TabContext<FundingArbSettings>, name: &'static str, window: Window) -> View {
+    let saved = tab.settings;
+    let check = ui::check_box(
+        name,
+        move || saved.with(|settings| settings.shows_paid(window)),
+        move || {
+            let settings = saved.get_untracked();
+            let on = !settings.shows_paid(window);
+            tab.save(&settings.with_paid(window, on));
+        },
+    );
+    ui::label_edge_row(name).child(check)
 }
 
 /// "Fee (bps)": the user's own total for opening and closing both legs, in

@@ -14,6 +14,8 @@
 //! - A cost says what it leaves out: `20.0+` is the fees alone, `20.0 …` the
 //!   same while the books are being read, and its tooltip adds the parts up to
 //!   it ([`cost_hint`]).
+//! - A title dragged onto another moves its column, and so does Shift with an
+//!   arrow on it ([`columns`](crate::widgets::common::table::columns)).
 //! - Pressing a row picks its asset (pressing it again lets it go): the
 //!   row is tinted, and the strip under the table names its two markets as
 //!   the market directory lists them. The press sends the pair's market to
@@ -26,9 +28,10 @@ use std::rc::Rc;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    calc::{Cost, Fee, Fees, Leg, Net, Opportunity, Slip, Total},
+    calc::{Cost, Fee, Fees, Leg, Net, Opportunity, Slip, Total, Window},
+    record::{DAYS, Record},
     session::{Arb, Board, MAX_ROWS, MEASURED, Status},
-    settings::FundingArbSettings,
+    settings::{ARRANGING, Column, FundingArbSettings, Side},
 };
 use crate::{
     data::ferris::MarketSelection,
@@ -40,8 +43,13 @@ use crate::{
         common::{
             Ground, LogoStyle, Shared, aimed,
             choice::Choice,
-            exchange_logo, sends,
-            table::fitted::{Columns, Fitted, every},
+            exchange_logo,
+            figures::Sign as FigureSign,
+            sends,
+            table::{
+                columns::HOW_TO_MOVE,
+                fitted::{Columns, Fitted, Moved},
+            },
             tag_text,
         },
         funding_rates::session::{Rate, Sign},
@@ -75,13 +83,6 @@ const LOGO: LogoStyle = LogoStyle {
     boxed: true,
 };
 
-/// A side of a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Side {
-    Long,
-    Short,
-}
-
 impl Side {
     fn of(self, row: &Opportunity) -> &Leg {
         match self {
@@ -98,51 +99,12 @@ impl Side {
     }
 }
 
-/// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Column {
-    Asset,
-    Venue(Side),
-    Rate(Side),
-    Spread,
-    Cost,
-    Net,
-    Gap,
-}
-
 impl Column {
-    /// Every column, in the table's order.
-    const ALL: [Self; 9] = [
-        Self::Asset,
-        Self::Venue(Side::Long),
-        Self::Rate(Side::Long),
-        Self::Venue(Side::Short),
-        Self::Rate(Side::Short),
-        Self::Spread,
-        Self::Cost,
-        Self::Net,
-        Self::Gap,
-    ];
-
     /// The leg it is a figure of; none for one of the whole pair.
     const fn leg(self) -> Option<Side> {
         match self {
             Self::Venue(side) | Self::Rate(side) => Some(side),
             _ => None,
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Asset => "Asset",
-            Self::Venue(Side::Long) => "Long on",
-            Self::Rate(Side::Long) => "Long APR",
-            Self::Venue(Side::Short) => "Short on",
-            Self::Rate(Side::Short) => "Short APR",
-            Self::Spread => "Spread APR",
-            Self::Cost => "Cost (bps)",
-            Self::Net => "Net APR",
-            Self::Gap => "Mark gap (bps)",
         }
     }
 
@@ -169,6 +131,10 @@ impl Column {
             Self::Net => {
                 "The spread less the cost, spread over the holding period. ≤ is before slippage: \
                  the pair pays no more than this"
+            }
+            Self::Paid(_) => {
+                "What the pair really paid over these days, before costs, in percent of one leg: \
+                 the short leg's settled rates added up, less the long leg's"
             }
             Self::Gap => {
                 "The short exchange's mark price over the long exchange's, in basis points"
@@ -200,6 +166,7 @@ impl Column {
             Self::Spread => text(&spread_text(row.spread), TEXT_SIZE),
             Self::Cost => text(&cost_text(&row.cost), TEXT_SIZE),
             Self::Net => text(&net_text(row.net), TEXT_SIZE),
+            Self::Paid(window) => text(&paid_text(row.paid[window as usize]), TEXT_SIZE),
             Self::Gap => text(&gap_text(row.gap_bps), TEXT_SIZE),
         };
         2.0 * CELL_PADDING + content
@@ -207,7 +174,7 @@ impl Column {
 
     /// Its content's width: its widest cell's, or its title's.
     fn width(self, rows: &[Opportunity]) -> f32 {
-        let title = 2.0 * CELL_PADDING + self.title().chars().count() as f32 * TEXT_SIZE * ADVANCE;
+        let title = 2.0 * CELL_PADDING + self.label().chars().count() as f32 * TEXT_SIZE * ADVANCE;
         rows.iter()
             .map(|row| self.cell_width(row))
             .fold(title, f32::max)
@@ -218,8 +185,8 @@ impl Column {
 /// room left over in proportion to it (as a browser lays an auto table out,
 /// and as the Funding Rates' table does), so the table is no wider than
 /// its pane while its content fits.
-fn tracks(rows: &[Opportunity]) -> String {
-    Column::ALL
+fn tracks(columns: &[Column], rows: &[Opportunity]) -> String {
+    columns
         .iter()
         .map(|column| format!("minmax(max-content,{:.1}fr)", column.width(rows)))
         .collect::<Vec<_>>()
@@ -245,6 +212,69 @@ pub(super) fn net_text(net: Net) -> String {
         Net::Loading => WAITING.to_owned(),
         Net::Unknown => NONE.to_owned(),
     }
+}
+
+/// `+1.07%`: what a pair paid, in percent of one leg, to two decimals.
+pub(super) fn paid_text(paid: Option<f64>) -> String {
+    paid.map_or_else(
+        || NONE.to_owned(),
+        |paid| format::signed_percent(paid / 100.0),
+    )
+}
+
+/// What the strip says of the days of the pair `row` picked: how many paid,
+/// the worst, and how long it takes to pay its cost at what it paid over the
+/// last seven.
+pub(super) fn record_text(record: &Record, row: &Opportunity) -> String {
+    let days = match record {
+        Record::Loading => "Reading what it paid by day…".to_owned(),
+        Record::Missing(why) => format!("Paid by day: {why}"),
+        Record::Days {
+            known,
+            positive,
+            worst: (day, paid),
+        } => {
+            let known = match *known {
+                DAYS => format!("{DAYS} days"),
+                known => format!("the {known} known of {DAYS} days"),
+            };
+            let day = format::iso_time(Some(day * 1_000.0));
+            format!(
+                "Paid on {positive} of {known} · worst day {} on {}",
+                paid_text(Some(*paid)),
+                day.get(..10).unwrap_or(&day)
+            )
+        }
+    };
+    format!("{days} · {}", break_even_text(row))
+}
+
+/// When what `row` pays has paid what it costs, going on as in the last seven
+/// days.
+fn break_even_text(row: &Opportunity) -> String {
+    const AT: &str = "at its 7-day average";
+    let (bps, over) = match row.cost.total() {
+        Total::Whole(bps) => (bps, ""),
+        Total::Slipping(bps) | Total::Fees(bps) => (bps, "over "),
+        Total::Loading => return "break-even: loading its fees".to_owned(),
+        Total::TooThin | Total::Unknown => {
+            return "no break-even without its whole cost".to_owned();
+        }
+    };
+    let Some(paid) = row.paid[Window::Week as usize] else {
+        return "break-even: what it paid over 7 days is not known".to_owned();
+    };
+    let a_day = paid / f64::from(Window::Week.days());
+    if a_day <= 0.0 {
+        return format!("never breaks even {AT}");
+    }
+    let days = format::grouped(bps / 100.0 / a_day, 1);
+    let slippage = if over.is_empty() {
+        ""
+    } else {
+        ", before slippage"
+    };
+    format!("breaks even in {over}{days} days {AT}{slippage}")
 }
 
 /// `bps` to the tenth that is shown, so what is shown of a cost adds up.
@@ -519,15 +549,23 @@ fn warning(content: impl Fn() -> Option<String> + 'static) -> View {
 /// The table: the titles, then a row per pair.
 fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
     let board = arb.board;
+    let shown = ARRANGING.columns(tab);
+    let moved = Moved {
+        movable: |_| true,
+        save: ARRANGING.mover(tab),
+    };
+    let last = computed(move || shown.with(|shown| shown.last().copied()));
     let (tab, arb) = (tab.clone(), arb.clone());
     let columns = Columns {
-        columns: every(&Column::ALL),
-        moved: None,
+        columns: shown,
+        moved: Some(moved),
         rows: computed(move || board.with(|board| Shared::new(board.0.rows.clone()))),
         key: |row: &Opportunity| row.key().into(),
-        template: Rc::new(move || board.with(|board| tracks(&board.0.rows))),
-        title: Rc::new(title),
-        cell: Rc::new(move |column, row| cell(column, row, &arb, &tab)),
+        template: Rc::new(move || {
+            shown.with(|shown| board.with(|board| tracks(shown, &board.0.rows)))
+        }),
+        title: Rc::new(move |column| title(column, last)),
+        cell: Rc::new(move |column, row| cell(column, row, last, &arb, &tab)),
         breadth: |column, row| Some(column.cell_width(row)),
     };
     Fitted {
@@ -549,31 +587,30 @@ fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
 
 /// What every cell of the table is: as high as its row, its content in the
 /// middle of its height, a line under it and, unless `column` is the
-/// last of its row, one at its right.
-fn boxed(height: f32, column: Column) -> View {
-    let cell = view()
+/// `last` of its row now, one at its right.
+fn boxed(height: f32, column: Column, last: Memo<Option<Column>>) -> View {
+    view()
         .h(px(height))
         .flex()
         .items_center()
         .px(px(CELL_PADDING))
         .border_b_1()
-        .border_color(theme::BORDER);
-    match column {
-        Column::Gap => cell,
-        _ => cell.border_r_1(),
-    }
+        .border_color(theme::BORDER)
+        .style_when(move || last.get() != Some(column), |s| s.border_r_1())
 }
 
 /// A column's title.
-fn title(column: Column) -> View {
-    let name = text(column.title())
+fn title(column: Column, last: Memo<Option<Column>>) -> View {
+    let name = text(column.label())
         .number_of_lines(1)
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::TEXT_FAINT);
-    boxed(TITLE_HEIGHT, column)
+    boxed(TITLE_HEIGHT, column, last)
         .bg(theme::SURFACE)
-        .test_id(&format!("funding-arb-title-{}", column.title()))
-        .tooltip(ui::hint(move || column.hint().to_owned()))
+        .test_id(&format!("funding-arb-title-{}", column.label()))
+        .tooltip(ui::hint(move || {
+            format!("{}. {HOW_TO_MOVE}", column.hint())
+        }))
         .child(name)
 }
 
@@ -595,6 +632,7 @@ fn rate_role(sign: Sign) -> Role {
 fn cell(
     column: Column,
     row: ReadSignal<Opportunity>,
+    last: Memo<Option<Column>>,
     arb: &Rc<Arb>,
     tab: &TabContext<FundingArbSettings>,
 ) -> View {
@@ -623,7 +661,7 @@ fn cell(
         let arb = arb.clone();
         move || row.with(|row| arb.market(column.leg().unwrap_or(Side::Long).of(row)))
     };
-    let cell = boxed(ROW_HEIGHT, column)
+    let cell = boxed(ROW_HEIGHT, column, last)
         .hover(|s| s.bg(theme::ACCENT.opacity(0.06)))
         .style_when(
             move || is_picked.get(),
@@ -710,6 +748,19 @@ fn cell(
                     _ => theme::TEXT_MUTED.get(),
                 }),
         ),
+        Column::Paid(window) => {
+            let arb = arb.clone();
+            let paid = move || row.with(|row| row.paid[window as usize]);
+            cell.tooltip(ui::hint(move || row.with(|row| arb.paid_hint(row, window))))
+                .child(
+                    figure(text(move || paid_text(paid())))
+                        .select_text()
+                        .text_color(move || match paid() {
+                            Some(paid) => FigureSign::of_percent(paid / 100.0).color(),
+                            None => theme::TEXT_MUTED.get(),
+                        }),
+                )
+        }
         Column::Gap => cell.child(
             figure(text(move || row.with(|row| gap_text(row.gap_bps))))
                 .select_text()
@@ -743,7 +794,8 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                 .min_w(px(0.0))
                 .flex_col()
                 .child(leg_line(Side::Long, &pair.long, &arb, &tab))
-                .child(leg_line(Side::Short, &pair.short, &arb, &tab)),
+                .child(leg_line(Side::Short, &pair.short, &arb, &tab))
+                .child(record_line(pair, arb.record)),
             None => view()
                 .flex_1()
                 .min_w(px(0.0))
@@ -775,6 +827,33 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                 .child(clear),
         )
     })
+}
+
+/// What the picked `pair` paid by day, under its legs.
+fn record_line(pair: Opportunity, record: Signal<Record>) -> View {
+    let said = computed(move || record.with(|record| record_text(record, &pair)));
+    view()
+        .h(px(24.0))
+        .flex_row()
+        .items_center()
+        .px(px(CELL_PADDING))
+        .text_size(px(11.0))
+        .text_color(theme::TEXT_MUTED)
+        .role(AccessibilityRole::Text)
+        .test_id("funding-arb-record")
+        .tooltip(ui::hint(move || {
+            format!(
+                "{}\nThe settled rates of both legs added up by UTC day, over the last {DAYS} \
+                 days that are over, before costs. A day with a rate missing is not known.",
+                said.get()
+            )
+        }))
+        .child(
+            text(move || said.get())
+                .min_w(px(0.0))
+                .truncate()
+                .tabular_nums(),
+        )
 }
 
 /// One leg of the picked pair: its side, its exchange, its market and its

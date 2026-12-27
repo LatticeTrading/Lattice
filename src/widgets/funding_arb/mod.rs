@@ -26,6 +26,11 @@
 //!   while it is on its way), its net is the most the pair can pay (`≤`), and
 //!   it comes after those measured. A size that does not fit, a fee nobody
 //!   says or a book that could not be read is no net, and is last.
+//! - Paid 7D and Paid 30D are what holding the pair really paid over those
+//!   days, before costs, in percent of one leg: the short leg's settled rates
+//!   added up less the long leg's. Today's rates seldom last, so this is what
+//!   a spread is to be held against; the table can be ranked by it. The pair
+//!   of an asset is still the best by today's rates.
 //! - Mark gap is the short exchange's mark price over the long exchange's,
 //!   in basis points of the latter. Assets are grouped by the base their
 //!   statistics name, as it is written: a contract of a thousand of a coin
@@ -47,6 +52,10 @@
 //! - While it shows, each new snapshot makes the pairs again ([`calc`]):
 //!   the hundred best, and the picked asset's whether it is among them or
 //!   not. A hidden widget makes none.
+//! - What the markets paid comes a summary per exchange taken in, while
+//!   something shown needs it
+//!   ([`funding_paid`](super::common::funding_paid)). The picked pair's days
+//!   are added up from both legs' own settled rates ([`record`]).
 //! - The books are read through Ferris a market at a time as one falls due
 //!   ([`slippage`]), only while the widget shows.
 //! - A leg's market is found in the app's market directory by the catalog
@@ -56,7 +65,7 @@
 //!
 //! Settings ([`FundingArbSettings`]: the fees, the size, the holding period,
 //! the least volume, the largest price gap, the exchanges left out, the
-//! assets shown) are saved in its tab record; the
+//! assets shown, what the pairs are ranked by, the columns' places) are saved in its tab record; the
 //! pane's gear opens them ([`panel`]).
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]), which its
@@ -68,6 +77,7 @@
 
 mod calc;
 mod panel;
+mod record;
 mod session;
 mod settings;
 mod slippage;

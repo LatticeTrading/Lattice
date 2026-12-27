@@ -1,8 +1,9 @@
 //! The Funding Arb Finder's session ([`Arb`]): the statistics watches of
 //! the exchanges its settings take in, what its pairs cost (the exchanges'
 //! fees, the connected wallet's own on Hyperliquid, the best pairs' order
-//! books), and the pairs its view shows (the widget's data, described in the
-//! parent module).
+//! books), what they paid (each exchange's summary of settled rates, and the
+//! picked pair's own by day), and the pairs its view shows (the widget's data,
+//! described in the parent module).
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -10,8 +11,10 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     calc::{
-        Fee, Leg, Opportunity, Pair, Quote, Ranked, Slip, Terms, asset_of, opportunities, rank,
+        Fee, Leg, Opportunity, Paid, Pair, Quote, Ranked, Slip, Terms, Window, asset_of,
+        opportunities, rank,
     },
+    record::{Record, Records},
     settings::FundingArbSettings,
     slippage::{Books, Slippage, Trouble, Wanted},
 };
@@ -29,7 +32,12 @@ use crate::{
         net::{ApiError, QueryState, Watch},
         portfolio,
     },
-    widgets::common::{Keyed, Shared, accounts::follow_all},
+    exchanges, format,
+    widgets::common::{
+        Keyed, Shared,
+        accounts::follow_all,
+        funding_paid::{Summaries, Summary, follow_summaries, lacking, summaries_now, told},
+    },
 };
 
 /// Funding is a perpetual's: the only product asked for.
@@ -43,7 +51,7 @@ pub(super) const FIELDS: [StatsFieldName; 3] = [
 ];
 /// The pairs the table shows, at most: the best ones.
 pub(super) const MAX_ROWS: usize = 100;
-/// The pairs whose legs' books are read: the best after fees.
+/// The pairs whose legs' books are read: the first as they rank.
 pub(super) const MEASURED: usize = 25;
 /// The exchange a connected wallet's own rates are read from, and the taker
 /// rate everybody starts at there, in basis points: the wallet's share of it
@@ -199,6 +207,10 @@ pub(crate) struct Arb {
     pub(super) status: Memo<Status>,
     /// The pairs, updated while the widget is visible.
     pub(super) board: Signal<Shared<Board>>,
+    /// What each exchange taken in has paid.
+    summaries: Summaries,
+    /// What the picked pair paid by day, updated while the widget is visible.
+    pub(super) record: Signal<Record>,
 }
 
 impl Arb {
@@ -220,6 +232,16 @@ impl Arb {
         follow_venues(scope, ferris.clone(), found, excluded, feeds, venues);
         let own_share = follow_own_share(scope, services);
         let slippage = Rc::new(Slippage::new());
+        let paid_shows = computed(move || settings.with(FundingArbSettings::wants_paid));
+        let taken_in = computed(move || {
+            let offered = venues
+                .get()
+                .map_or_else(Vec::new, |venues| venues.offered.clone());
+            let left_out = excluded.get();
+            let taken = offered.into_iter().filter(|id| !left_out.contains(id));
+            taken.collect::<Vec<_>>()
+        });
+        let summaries = follow_summaries(scope, ferris.clone(), paid_shows, taken_in);
 
         let status = computed(move || {
             let pending = found.with(|state| match (&state.data, &state.error) {
@@ -244,7 +266,30 @@ impl Arb {
         });
 
         let board = signal(Shared::new(Board::default()));
+        let picked = computed(move || {
+            board.with(|board| {
+                let pair = board.0.selected.as_ref()?;
+                Some([&pair.long, &pair.short].map(Leg::wanted))
+            })
+        });
+        let records = Records::follow(scope, ferris.clone(), found, picked);
+        let record = signal(Record::Loading);
         scope.while_visible(move || {
+            let shown = records.clone();
+            effect(move || {
+                // Those of the pair picked now.
+                picked.with(|_| ());
+                shown.show(true);
+            });
+            let hidden = records.clone();
+            cleanup(move || hidden.show(false));
+            let records = records.clone();
+            effect(move || {
+                let next = records.read();
+                if record.with_untracked(|record| *record != next) {
+                    record.set(next);
+                }
+            });
             let markets = markets.clone();
             let wanted = signal(Vec::<Wanted>::new());
             slippage.follow(scope, ferris.clone(), listing, wanted);
@@ -286,6 +331,7 @@ impl Arb {
                         })
                         .collect()
                 });
+                let past = summaries_now(summaries);
                 let (next, asks) = shaped.with(|(terms, assets, selected)| {
                     listing.with(|listing| {
                         books.with(|books| {
@@ -293,6 +339,7 @@ impl Arb {
                                 listing: &|exchange, id| listing_of(&listing.0, exchange, id),
                                 own_share: own_share.get(),
                                 books: &books.0,
+                                paid: &|exchange, id| paid_of(&past, exchange, id),
                             };
                             let selected = selected.as_deref();
                             board_of(&snaps, unix_ms(), terms, assets, selected, &costs)
@@ -334,7 +381,15 @@ impl Arb {
             venues,
             status,
             board,
+            summaries,
+            record,
         }
+    }
+
+    /// What a cell of what `pair` paid over `window` says on hover (tracked):
+    /// how it came to be, or why there is none.
+    pub(super) fn paid_hint(&self, pair: &Opportunity, window: Window) -> String {
+        paid_hint(pair, window, &summaries_now(self.summaries), unix_ms())
     }
 
     /// The market `leg` names, as the app's market directory lists it
@@ -348,6 +403,61 @@ impl Arb {
                 .map(|market| Rc::new(market.selection.clone()))
         })
     }
+}
+
+impl Leg {
+    /// Its market, as what is asked of one names it.
+    fn wanted(&self) -> Wanted {
+        Wanted {
+            exchange: self.exchange.clone(),
+            market_id: self.market_id.clone(),
+        }
+    }
+}
+
+/// What the market `id` of `exchange` paid, by the summaries `past`.
+fn paid_of(past: &[(String, Summary)], exchange: &str, id: &str) -> Paid {
+    let summary = past.iter().find(|(of, _)| of == exchange);
+    let settled = summary.and_then(|(_, summary)| summary.data.as_ref()?.markets.get(id));
+    settled.map_or([None; 2], |settled| [settled.paid[0], settled.paid[1]])
+}
+
+/// [`Arb::paid_hint`] by the summaries `past`, as of `now`.
+pub(super) fn paid_hint(
+    pair: &Opportunity,
+    window: Window,
+    past: &[(String, Summary)],
+    now: f64,
+) -> String {
+    let days = window.days();
+    let legs = [("Short", &pair.short), ("Long", &pair.long)].map(|(side, leg)| {
+        let name = exchanges::display_name(&leg.exchange);
+        let summary = past.iter().find(|(of, _)| *of == leg.exchange);
+        let summary = summary.map(|(_, summary)| summary);
+        let says = match told(&leg.exchange, &leg.market_id, summary) {
+            Err(why) => why,
+            Ok(told) => match told.settled.paid[window as usize] {
+                Some(paid) => format!("{}.{}", points(paid), told.note),
+                None => format!("{}{}", lacking(told.settled, days, now), told.fetching),
+            },
+        };
+        format!("{side} on {name}: {says}")
+    });
+    let whole = match pair.paid[window as usize] {
+        Some(paid) => format!(
+            "Holding the pair for the last {days} days paid {} of one leg, before costs: the \
+             short's settled rates less the long's.",
+            points(paid)
+        ),
+        None => format!("What the pair paid over {days} days is not known."),
+    };
+    format!("{whole}\n{}", legs.join("\n"))
+}
+
+/// `+1.068%`: settled rates added up, to a tenth of a basis point.
+fn points(percent: f64) -> String {
+    let sign = if percent > 0.0 { "+" } else { "" };
+    format!("{sign}{}%", format::grouped(percent, 3))
 }
 
 /// Keeps one statistics watch per funding scope of the exchanges the
@@ -488,6 +598,8 @@ pub(super) struct Costs<'a> {
     /// The connected wallet's share of Hyperliquid's base rate.
     pub own_share: Option<f64>,
     pub books: &'a Books,
+    /// What each market settled added up, by its exchange and its catalog id.
+    pub paid: &'a dyn Fn(&str, &str) -> Paid,
 }
 
 impl Costs<'_> {
@@ -565,6 +677,7 @@ fn quote_of<'a>(
             &snap.scope.exchange,
             (costs.listing)(&snap.scope.exchange, &market.market_id),
         ),
+        paid: (costs.paid)(&snap.scope.exchange, &market.market_id),
     })
 }
 
@@ -609,7 +722,7 @@ pub(super) fn quotes_of<'a>(
 /// What the view shows of `snaps` as of `now`: the pairs of `assets` (or of
 /// every asset) that `terms` let through, after what `costs` says they cost,
 /// and the pair of the asset `selected`. With it the markets whose books are
-/// to be read: both legs of the best [`MEASURED`] pairs after fees.
+/// to be read: both legs of the first [`MEASURED`] pairs whose fees are known.
 pub(super) fn board_of(
     snaps: &[FeedSnap],
     now: f64,
@@ -628,9 +741,9 @@ pub(super) fn board_of(
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut place = 0;
     let ranked = rank(found.pairs, terms, |pair| {
-        // They come the best after fees first.
+        // They come in the order they rank.
         let asked = pair.after_fees.is_some() && place < MEASURED;
-        place += 1;
+        place += usize::from(pair.after_fees.is_some());
         [&pair.long, &pair.short].map(|leg| {
             if asked && !matches!(leg.fee, Fee::Loading | Fee::Unlisted) {
                 wanted.push(Wanted {

@@ -18,22 +18,26 @@ use serde_json::{Value, json};
 
 use super::{
     calc::{
-        Cost, Fee, Fees, Net, Opportunity, Quote, Ranked, Slip, Terms, Total, gap_bps,
-        opportunities, rank,
+        Cost, Fee, Fees, Net, Opportunity, Paid, Quote, RankBy, Ranked, Slip, Terms, Total, Window,
+        gap_bps, opportunities, rank,
     },
+    record::{DAYS, Record, daily, first_day},
     session::{self, Board, Costs, Listing, MAX_ROWS, MEASURED, Venues},
     settings::{FeeSource, FundingArbSettings, LegSize, MinVolume},
     slippage::{Books, Wanted},
-    view::{cost_hint, cost_text, gap_text, net_text, spread_text, terms_text},
+    view::{
+        cost_hint, cost_text, gap_text, net_text, paid_text, record_text, spread_text, terms_text,
+    },
 };
 use crate::{
     data::{
         DataServices,
         ferris::{
-            Capabilities, FerrisConfig, MarketSelection, StatsFieldName, StatsSnapshot, impact,
-            market_stats::Decimal, universe::FeedSnap,
+            Capabilities, FerrisConfig, HistoryPoint, MarketSelection, StatsFieldName,
+            StatsSnapshot, funding_history::FundingSummary, impact, market_stats::Decimal,
+            universe::FeedSnap,
         },
-        net::ApiError,
+        net::{ApiError, QueryState},
     },
     layout,
     link::LinkColor,
@@ -95,12 +99,14 @@ fn settings_save_only_what_differs_and_read_leniently() {
             hold_days: 30,
             min_volume_usd: Some(1_000_000),
             max_gap_bps: 500,
+            rank_by: RankBy::Net,
         }
     );
     assert!(defaults.excluded().is_empty() && defaults.assets().is_empty());
     assert_eq!(defaults.selected(), None);
     let written = json!({
         "holdDays": 30, "sizeUsd": "10000", "minVolume": "1000000", "maxGap": 500,
+        "rankBy": "net", "showPaid7d": true, "showPaid30d": true,
         "excludedVenues": [], "assets": [],
         "selectedAsset": "", "linkColor": "blue",
     });
@@ -109,6 +115,10 @@ fn settings_save_only_what_differs_and_read_leniently() {
     // Every member, under its saved name, and back.
     let saved = json!({
         "feeBps": 8, "sizeUsd": "50000", "holdDays": 7, "minVolume": "off", "maxGap": 120,
+        "rankBy": "paid30d", "showPaid7d": false, "columnOrder": [
+            "net", "asset", "longOn", "longApr", "shortOn", "shortApr", "spread", "cost",
+            "paid7d", "paid30d", "gap",
+        ],
         "excludedVenues": ["binance", "okx"],
         "assets": ["BTC", "ETH"], "selectedAsset": "ETH", "linkColor": "red",
     });
@@ -121,6 +131,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
             hold_days: 7,
             min_volume_usd: None,
             max_gap_bps: 120,
+            rank_by: RankBy::Paid(Window::Month),
         }
     );
     assert_eq!(settings.excluded(), ["binance", "okx"]);
@@ -146,6 +157,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "feeBps": "low", "holdDays": null, "excludedVenues": "binance",
         "assets": 7, "selectedAsset": 3, "linkColor": "teal",
         "sizeUsd": 1, "minVolume": "lots", "maxGap": "wide",
+        "rankBy": "luck", "showPaid7d": "no", "columnOrder": ["gone"],
     }));
     assert_eq!(damaged, defaults);
     assert_eq!(FundingArbSettings::from(json!("arb")), defaults);
@@ -252,6 +264,7 @@ fn quote(
         in_dollars: true,
         volume: Some(5_000_000.0),
         fee: taker(5.0),
+        paid: [None; 2],
     }
 }
 
@@ -613,6 +626,247 @@ fn what_is_not_known_of_a_cost_never_ranks_as_cheap() {
     assert_eq!(of(Fees::Own(8.0), Slip::Loading, short), Total::Unknown);
 }
 
+/// `rows`' assets, in order.
+fn assets(rows: &[Opportunity]) -> Vec<&str> {
+    rows.iter().map(|row| row.asset.as_str()).collect()
+}
+
+#[test]
+fn a_pair_paid_what_its_short_settled_less_its_long() {
+    let of = |short: Paid, long: Paid| {
+        let quotes = [
+            Quote {
+                paid: long,
+                ..quote("hyperliquid", "ETH", "USDC", "-20", Some(2_000.0))
+            },
+            Quote {
+                paid: short,
+                ..quote("bybit", "ETH", "USDT", "5", Some(2_000.0))
+            },
+        ];
+        pairs(&quotes, own(20, 30)).remove(0)
+    };
+    // The short paid 231.8 bps and the long was paid 338.6: 106.8 are left.
+    let pair = of([Some(-2.318), None], [Some(-3.386), Some(1.0)]);
+    let paid = pair.paid[Window::Week as usize].unwrap();
+    assert!(close(paid * 100.0, 106.8), "{paid}");
+    assert_eq!(paid_text(Some(paid)), "+1.07%");
+    // A leg nobody knows of leaves the pair unknown, not the other leg's.
+    assert_eq!(pair.paid[Window::Month as usize], None);
+    assert_eq!(paid_text(None), "—");
+
+    // The cell says how it came to be, and which leg is missing.
+    let now = 1_800_000_000_000.0;
+    let summary = |exchange: &str, id: &str, week: Value| {
+        let reply = json!({
+            "stale": false, "by": if exchange == "bybit" { "recorder" } else { "venue" },
+            "complete": true,
+            "columns": ["marketId", "firstTime", "lastTime", "paid7dPercent", "paid30dPercent"],
+            "rows": [[id, now - 10.0 * 86_400_000.0, now, week, null]],
+        });
+        let state = QueryState {
+            data: Some(Rc::new(FundingSummary::read(&reply).unwrap())),
+            ..QueryState::default()
+        };
+        (exchange.to_owned(), state)
+    };
+    let past = [
+        summary("bybit", &pair.short.market_id, json!(-2.318)),
+        summary("hyperliquid", &pair.long.market_id, json!(-3.386)),
+    ];
+    let week = session::paid_hint(&pair, Window::Week, &past, now);
+    let lines: Vec<&str> = week.lines().collect();
+    assert!(lines[0].contains("paid +1.068% of one leg"), "{week}");
+    assert!(lines[1].starts_with("Short on Bybit: -2.318%. Bybit publishes no past rates"));
+    assert_eq!(lines[2], "Long on Hyperliquid: -3.386%.");
+    let month = session::paid_hint(&pair, Window::Month, &past, now);
+    assert!(month.starts_with("What the pair paid over 30 days is not known."));
+    assert!(month.contains("this needs 30 days of them"), "{month}");
+}
+
+#[test]
+fn pairs_ranked_by_what_they_paid_leave_the_unknown_last() {
+    let table = |rank_by: RankBy| {
+        let quotes: Vec<Quote<'static>> = [
+            ("WIDE", "90", Some(0.1), taker(5.0)),
+            ("PAID", "20", Some(2.0), taker(5.0)),
+            ("LOST", "50", Some(-1.0), taker(5.0)),
+            ("THIN", "60", Some(9.0), taker(5.0)),
+            ("FEE", "55", Some(5.0), Fee::Unknown),
+            ("NEW", "99", None, taker(5.0)),
+        ]
+        .into_iter()
+        .flat_map(|(asset, apr, paid, fee)| {
+            [
+                Quote {
+                    paid: [Some(0.0), Some(0.0)],
+                    ..quote("hyperliquid", asset, "USDC", "0", Some(1.0))
+                },
+                Quote {
+                    paid: [paid, paid.map(|paid| -paid)],
+                    fee,
+                    ..quote("bybit", asset, "USDT", apr, Some(1.0))
+                },
+            ]
+        })
+        .collect();
+        let terms = Terms {
+            rank_by,
+            ..FundingArbSettings::default().terms()
+        };
+        let found = opportunities(&quotes, &terms);
+        let ranked = rank(found.pairs, &terms, |pair| match &*pair.asset {
+            "THIN" => [Slip::TooThin, slips(0.0)],
+            _ => [slips(0.0), slips(0.0)],
+        });
+        ranked.iter().map(Ranked::keep).collect::<Vec<_>>()
+    };
+    // One that cannot be traded, or whose cost nobody knows, comes after
+    // those that can, whatever it paid.
+    assert_eq!(
+        assets(&table(RankBy::Paid(Window::Week))),
+        ["PAID", "WIDE", "LOST", "THIN", "FEE", "NEW"]
+    );
+    assert_eq!(
+        assets(&table(RankBy::Paid(Window::Month))),
+        ["LOST", "WIDE", "PAID", "FEE", "THIN", "NEW"]
+    );
+    assert_eq!(
+        assets(&table(RankBy::Net)),
+        ["NEW", "WIDE", "LOST", "PAID", "THIN", "FEE"]
+    );
+}
+
+/// Settlements every `hours` from `from` to `until` (Unix seconds, `until`
+/// not included), each of `rate` percent.
+fn settled(from: f64, until: f64, hours: f64, rate: f64) -> Vec<HistoryPoint> {
+    let count = ((until - from) / (hours * 3_600.0)).ceil() as usize;
+    (0..count)
+        .map(|at| HistoryPoint {
+            // A little late, as exchanges are.
+            time: from + at as f64 * hours * 3_600.0 + 0.017,
+            values: [rate, hours * 3_600_000.0, f64::NAN, f64::NAN],
+        })
+        .collect()
+}
+
+#[test]
+fn a_day_counts_once_all_its_settlements_are_there() {
+    const DAY: f64 = 86_400.0;
+    let first = first_day(1_800_000_000.0);
+    assert_eq!(first % DAY, 0.0);
+    let end = first + DAYS as f64 * DAY;
+    assert!((0.0..DAY).contains(&(1_800_000_000.0 - end)));
+    let known = |days: &[Option<f64>]| -> Vec<usize> {
+        (0..DAYS).filter(|at| days[*at].is_some()).collect()
+    };
+    let every: Vec<usize> = (0..DAYS).collect();
+
+    // Hourly and eight-hourly, each with a settlement before the first day.
+    let hourly = settled(first - DAY, end, 1.0, 0.001);
+    let days = daily(&hourly, first);
+    assert_eq!(known(&days), every);
+    assert!(days.iter().all(|day| close(day.unwrap(), 0.024)));
+    let days = daily(&settled(first, end, 8.0, 0.01), first);
+    assert_eq!(known(&days), every);
+    assert!(days.iter().all(|day| close(day.unwrap(), 0.03)));
+
+    // Listed in the middle of the third day: that one is not whole.
+    let days = daily(&settled(first + 2.5 * DAY, end, 1.0, 0.001), first);
+    assert_eq!(known(&days), every[3..]);
+    // It ends in the middle of the last but one.
+    let days = daily(&settled(first, end - 1.5 * DAY, 1.0, 0.001), first);
+    assert_eq!(known(&days), every[..DAYS - 2]);
+
+    // Five hours nobody kept, over a midnight: neither day is whole.
+    let mut holed = hourly.clone();
+    let gone = first + 10.0 * DAY - 2.0 * 3_600.0;
+    holed.retain(|point| point.time < gone || point.time > gone + 5.0 * 3_600.0);
+    let days = known(&daily(&holed, first));
+    assert_eq!(days, [&every[..9], &every[11..]].concat());
+    // One rate that is no number.
+    let mut odd = hourly.clone();
+    odd[24 + 5].values[0] = f64::NAN;
+    assert_eq!(known(&daily(&odd, first)), every[1..]);
+
+    // An exchange that changed how often it settles left nothing out.
+    let mut changed = settled(first, first + 4.0 * DAY, 8.0, 0.01);
+    changed.extend(settled(first + 4.0 * DAY, end, 1.0, 0.001));
+    assert_eq!(known(&daily(&changed, first)), every);
+    assert!(known(&daily(&[], first)).is_empty());
+}
+
+#[test]
+fn the_picked_pair_says_its_days_and_when_it_breaks_even() {
+    let first = first_day(1_800_000_000.0);
+    // The short is paid 0.1 a day, but for three days it pays 0.2.
+    let long: Vec<Option<f64>> = vec![Some(0.0); DAYS];
+    let mut short: Vec<Option<f64>> = vec![Some(0.1); DAYS];
+    short[4] = Some(-0.2);
+    short[5] = Some(-0.2);
+    short[6] = Some(-0.25);
+    let record = Record::of(&long, &short, first);
+    let worst_day = first + 6.0 * 86_400.0;
+    assert_eq!(
+        record,
+        Record::Days {
+            known: DAYS,
+            positive: 27,
+            worst: (worst_day, -0.25),
+        }
+    );
+    let rows = |week: Option<f64>, slip: Slip| {
+        let mut row = table_of(&[("ETH", "50", taker(5.0), [slips(0.0), slip])]).remove(0);
+        row.paid[Window::Week as usize] = week;
+        row
+    };
+    // 24 bps at 0.7% in seven days, 10 bps a day.
+    assert_eq!(
+        record_text(&record, &rows(Some(0.7), slips(4.0))),
+        "Paid on 27 of 30 days · worst day -0.25% on 2026-12-22 · breaks even in 2.4 days at \
+         its 7-day average"
+    );
+    let ends = |week, slip, end: &str| {
+        let text = record_text(&record, &rows(week, slip));
+        assert!(text.ends_with(end), "{text}");
+    };
+    ends(
+        Some(0.7),
+        Slip::Unread,
+        "breaks even in over 2.0 days at its 7-day average, before slippage",
+    );
+    ends(
+        Some(-0.7),
+        slips(4.0),
+        "never breaks even at its 7-day average",
+    );
+    ends(
+        Some(0.0),
+        slips(4.0),
+        "never breaks even at its 7-day average",
+    );
+    ends(None, slips(4.0), "what it paid over 7 days is not known");
+    ends(
+        Some(0.7),
+        Slip::TooThin,
+        "no break-even without its whole cost",
+    );
+
+    // Days a leg does not know are none of the pair's.
+    let mut half = long.clone();
+    half[..20].fill(None);
+    let record = Record::of(&half, &short, first);
+    let text = record_text(&record, &rows(Some(0.7), slips(4.0)));
+    assert!(
+        text.starts_with("Paid on 10 of the 10 known of 30 days"),
+        "{text}"
+    );
+    assert!(matches!(
+        Record::of(&[None; DAYS], &short, first),
+        Record::Missing(_)
+    ));
+}
+
 #[test]
 fn a_cost_is_the_sum_of_what_its_tooltip_says() {
     // Figures that round the wrong way: 1.04 four times is 4.16, and 0.45 a
@@ -892,10 +1146,16 @@ fn board_over(
     let costs = Costs {
         listing,
         own_share: None,
+        paid: &unpaid,
         books,
     };
     let (terms, assets) = (settings.terms(), settings.assets());
     session::board_of(snaps, now, &terms, assets, settings.selected(), &costs)
+}
+
+/// No market is known to have paid anything.
+fn unpaid(_: &str, _: &str) -> Paid {
+    [None; 2]
 }
 
 /// The rates the stubbed catalogs have.
@@ -913,6 +1173,7 @@ fn quotes_of(snaps: &[FeedSnap], now: f64) -> Vec<Quote<'_>> {
     let costs = Costs {
         listing: &listed,
         own_share: None,
+        paid: &unpaid,
         books: &Books::default(),
     };
     session::quotes_of(snaps, now, &[], &costs)
@@ -1338,6 +1599,7 @@ fn a_wallets_own_rate_scales_hyperliquids_fees_alone() {
     let costs = Costs {
         listing: &|exchange, _| Listing::Taker(Some(if exchange == "bybit" { 5.5 } else { 0.45 })),
         own_share: Some(0.8),
+        paid: &unpaid,
         books: &Books::default(),
     };
     for quote in session::quotes_of(&fresh, now, &[], &costs) {
@@ -1421,7 +1683,7 @@ fn stub_ferris(request: HttpRequest, reply: StubReply) {
 }
 
 /// The table's titles, in order.
-const TITLES: [&str; 9] = [
+const TITLES: [&str; 11] = [
     "Asset",
     "Long on",
     "Long APR",
@@ -1430,6 +1692,8 @@ const TITLES: [&str; 9] = [
     "Spread APR",
     "Cost (bps)",
     "Net APR",
+    "Paid 7D",
+    "Paid 30D",
     "Mark gap (bps)",
 ];
 
@@ -1469,7 +1733,7 @@ fn the_table_shows_the_best_pair_of_each_asset_and_follows_its_settings() {
     ]));
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
     // Wide enough for the pane to hold every column.
-    config.viewport = Size::new(px(1920.0), px(900.0));
+    config.viewport = Size::new(px(2200.0), px(900.0));
     config.storage = Some(MemoryStorage::new([]));
     config.network = Some(network.clone());
     config.environment.os = Os::Windows;
@@ -1809,4 +2073,116 @@ fn a_finder_hidden_while_books_are_read_asks_for_no_more() {
     app.press("id:pane-tab-1-1").unwrap();
     app.run_for(Duration::from_secs(6)).unwrap();
     assert_eq!(asked(), 2);
+}
+
+/// The finder with ETH picked.
+#[component]
+fn Picked() -> impl IntoElement {
+    ferris_bench::workspace_of(
+        WidgetKind::FundingArb,
+        Some(json!({ "selectedAsset": "ETH" })),
+    )
+}
+
+#[test]
+fn a_finder_shows_what_pairs_paid_and_the_picked_ones_days() {
+    let mut capabilities = stub_capabilities();
+    for exchange in capabilities["exchanges"].as_array_mut().unwrap() {
+        exchange["history"] = json!({ "funding": { "state": "supported", "products": ["perp"] } });
+    }
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("GET {FERRIS}/v1/funding-summary/*"),
+            StubRoute::Handler(Arc::new(|request: HttpRequest, reply| {
+                let (id, week) = if request.url.ends_with("bybit") {
+                    ("bybit:perp:ETHUSDT", -2.318)
+                } else {
+                    ("hyperliquid:perp:ETHUSDC", -3.386)
+                };
+                let reply_of = json!({
+                    "stale": false, "by": "venue", "complete": true,
+                    "columns": ["marketId", "paid7dPercent", "paid30dPercent"],
+                    "rows": [[id, week, null]],
+                });
+                ferris_bench::answer(reply, 200, &reply_of);
+            })),
+        ),
+        (
+            format!("GET {FERRIS}/v1/market-history?*"),
+            StubRoute::Handler(Arc::new(|request: HttpRequest, reply| {
+                let hourly = request.url.contains("exchange=hyperliquid");
+                let until = request
+                    .url
+                    .split("until=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('&').next()?.parse::<f64>().ok())
+                    .unwrap_or_else(unix_ms);
+                // The long is paid 0.024 a day, the short pays 0.015, in
+                // pages of ten days.
+                let (step, rate) = if hourly {
+                    (HOUR, -0.001)
+                } else {
+                    (8.0 * HOUR, -0.005)
+                };
+                let from = ((until - 240.0 * HOUR) / step).ceil() * step;
+                let mut points = Vec::new();
+                let mut time = from;
+                while time < until {
+                    points.push(json!([time, rate, step, null]));
+                    time += step;
+                }
+                let page = json!({
+                    "stale": false, "partial": false, "availableFrom": null, "older": from,
+                    "columns": ["time", "ratePercent", "intervalMs", "annualizedPercent"],
+                    "points": points,
+                });
+                ferris_bench::answer(reply, 200, &page);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ];
+    let (mut app, network) = ferris_bench::start(nsh_testing::windowed_root::<Picked>(), routes);
+    app.wait_for("+1.07%").unwrap();
+    // 24 bps at 1.068% in seven days.
+    let day = |at: f64| {
+        let day = first_day(unix_ms() / 1_000.0) + at * 86_400.0;
+        crate::format::iso_time(Some(day * 1_000.0))[..10].to_owned()
+    };
+    let said = format!(
+        "Paid on 30 of 30 days · worst day +0.01% on {} · breaks even in 1.6 days at its 7-day \
+         average",
+        day(0.0)
+    );
+    app.wait_for(&said).unwrap();
+    // A summary per exchange that serves funding.
+    let summaries = ferris_bench::asked(&network)
+        .into_iter()
+        .filter(|asked| asked.contains("/v1/funding-summary/"));
+    assert_eq!(summaries.count(), 2);
+
+    // A column is hidden in the settings, and moved by its title.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:funding-arb-settings").unwrap();
+    app.press("label:Show Paid 30D").unwrap();
+    app.wait_for_gone("id:funding-arb-title-Paid 30D", WAIT)
+        .unwrap();
+    app.press("Widget settings").unwrap();
+    app.drag(
+        "id:funding-arb-title-Paid 7D",
+        point(px(-3000.0), px(0.0)),
+        nsh_testing::DragOptions::default(),
+    )
+    .unwrap();
+    app.wait(WAIT / 50).unwrap();
+    let left = |app: &Headless, title: &str| span(app, &format!("funding-arb-title-{title}")).0;
+    assert!(left(&app, "Paid 7D") < left(&app, "Asset"));
 }

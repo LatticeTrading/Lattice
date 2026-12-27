@@ -36,6 +36,40 @@ pub(super) struct Terms {
     pub min_volume_usd: Option<u32>,
     /// How far apart the two mark prices may be, in basis points.
     pub max_gap_bps: u16,
+    /// What the pairs are ranked by.
+    pub rank_by: RankBy,
+}
+
+/// How far back what a pair paid is added up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Window {
+    Week,
+    Month,
+}
+
+impl Window {
+    pub const ALL: [Self; 2] = [Self::Week, Self::Month];
+
+    pub const fn days(self) -> u32 {
+        match self {
+            Self::Week => 7,
+            Self::Month => 30,
+        }
+    }
+}
+
+/// What a market or a pair has paid over each of [`Window::ALL`], in percent
+/// of the position, where that is known.
+pub(super) type Paid = [Option<f64>; 2];
+
+/// What pairs are ranked by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RankBy {
+    /// What is left of today's rates after costs.
+    #[default]
+    Net,
+    /// What the pair paid, before costs.
+    Paid(Window),
 }
 
 impl Terms {
@@ -86,6 +120,8 @@ pub(super) struct Quote<'a> {
     /// What it traded in the last 24 hours, in dollars, when that is known.
     pub volume: Option<f64>,
     pub fee: Fee,
+    /// The rates it settled added up: above zero, longs paid.
+    pub paid: Paid,
 }
 
 impl Quote<'_> {
@@ -105,6 +141,7 @@ impl Quote<'_> {
             interval: interval_text(self.interval_ms),
             stale: self.stale,
             fee: self.fee,
+            paid: self.paid,
         }
     }
 }
@@ -127,6 +164,8 @@ pub(super) struct Leg {
     /// Whether the funding is older than its venue's freshness window.
     pub stale: bool,
     pub fee: Fee,
+    /// The rates it settled added up: above zero, longs paid.
+    pub paid: Paid,
 }
 
 /// What opening and closing both legs of a pair costs in fees, in basis
@@ -283,6 +322,8 @@ pub(super) struct Opportunity {
     pub cost: Cost,
     /// The spread less the cost, spread over the holding period.
     pub net: Net,
+    /// What holding the pair paid, in percent of one leg, before costs.
+    pub paid: Paid,
     /// How far the short venue's mark price is above the long venue's, in
     /// basis points of the long venue's; none while either is unknown.
     pub gap_bps: Option<f64>,
@@ -315,7 +356,19 @@ pub(super) struct Pair<'a> {
     pub fees: Fees,
     /// The spread less the fees, a year, while those are known.
     pub after_fees: Option<f64>,
+    pub paid: Paid,
     pub venues: usize,
+}
+
+impl Pair<'_> {
+    /// What it goes by among the others before their books are read.
+    fn standing(&self, rank_by: RankBy) -> (Option<f64>, f64) {
+        let figure = match rank_by {
+            RankBy::Net => self.after_fees,
+            RankBy::Paid(window) => self.paid[window as usize],
+        };
+        (figure, self.spread)
+    }
 }
 
 /// A pair with what it costs, where it ranks.
@@ -337,6 +390,7 @@ impl Ranked<'_> {
             spread: pair.spread,
             cost: self.cost.clone(),
             net: self.net,
+            paid: pair.paid,
             gap_bps: gap_bps(pair.long.mark, pair.short.mark),
             venues: pair.venues,
         }
@@ -360,12 +414,21 @@ pub(super) fn gap_bps(long: Option<f64>, short: Option<f64>) -> Option<f64> {
     (long.is_finite() && short.is_finite() && long > 0.0).then(|| (short - long) / long * 10_000.0)
 }
 
+/// What being long one market and short another paid, where both are known:
+/// what the short was paid less what the long paid.
+fn paid_by(long: Paid, short: Paid) -> Paid {
+    Window::ALL.map(|window| {
+        let at = window as usize;
+        Some(short[at]? - long[at]?)
+    })
+}
+
 /// What a look through the quotes found.
 #[derive(Debug, Default)]
 pub(super) struct Found<'a> {
-    /// The best pair of each asset that has one, the best after fees first,
-    /// then those whose fees are not known, the widest first (ties by asset
-    /// name).
+    /// The best pair of each asset that has one, in the order they rank
+    /// before their books are read: those without the figure they rank by
+    /// last, the widest first (ties by asset name).
     pub pairs: Vec<Pair<'a>>,
     /// The assets two venues or more list that have no pair, for what
     /// `terms` leave out.
@@ -399,7 +462,7 @@ pub(super) fn opportunities<'a>(quotes: &[Quote<'a>], terms: &Terms) -> Found<'a
         }
     }
     found.pairs.sort_by(|a, b| {
-        better((b.after_fees, b.spread), (a.after_fees, a.spread))
+        better(b.standing(terms.rank_by), a.standing(terms.rank_by))
             .then_with(|| a.asset.cmp(&b.asset))
     });
     found
@@ -444,6 +507,7 @@ fn best_pair<'a>(
                     spread,
                     fees,
                     after_fees,
+                    paid: paid_by(long.paid, short.paid),
                     venues,
                 });
             }
@@ -463,9 +527,18 @@ fn better(a: (Option<f64>, f64), b: (Option<f64>, f64)) -> Ordering {
     left.then_with(|| a.1.total_cmp(&b.1))
 }
 
-/// `pairs`, each with its legs' slippage as `slips` reads it, the best net
-/// first. A pair whose slippage is neither known nor on its way comes after
-/// those: its net is only the most it can pay. One with no net is last.
+/// The last place a pair can rank in by what is known of its cost.
+const UNTRADABLE: u8 = 3;
+
+/// `pairs`, each with its legs' slippage as `slips` reads it, ranked as
+/// `terms` have it.
+///
+/// - By net, the best first. A pair whose slippage is neither known nor on its
+///   way comes after those: its net is only the most it can pay. One with no
+///   net is last.
+/// - By what they paid, the most first. One that cannot be traded at the size,
+///   or whose cost is not known, comes after those; one of which it is not
+///   known what it paid is last.
 pub(super) fn rank<'a>(
     pairs: Vec<Pair<'a>>,
     terms: &Terms,
@@ -475,7 +548,7 @@ pub(super) fn rank<'a>(
         Total::Whole(_) | Total::Slipping(_) => 0,
         Total::Fees(_) => 1,
         Total::Loading => 2,
-        Total::TooThin | Total::Unknown => 3,
+        Total::TooThin | Total::Unknown => UNTRADABLE,
     };
     let mut ranked: Vec<Ranked<'a>> = pairs
         .into_iter()
@@ -491,7 +564,14 @@ pub(super) fn rank<'a>(
         })
         .collect();
     ranked.sort_by(|a, b| {
-        let left = |ranked: &Ranked<'_>| (ranked.net.figure(), ranked.pair.spread);
+        let left = |ranked: &Ranked<'_>| match terms.rank_by {
+            RankBy::Net => (ranked.net.figure(), ranked.pair.spread),
+            paid => ranked.pair.standing(paid),
+        };
+        let place = |ranked: &Ranked<'_>| match terms.rank_by {
+            RankBy::Net => (false, place(ranked)),
+            RankBy::Paid(_) => (left(ranked).0.is_none(), place(ranked) / UNTRADABLE),
+        };
         place(a)
             .cmp(&place(b))
             .then_with(|| better(left(b), left(a)))
