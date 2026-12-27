@@ -1,6 +1,8 @@
 //! The Funding Rates: a watchlist of perpetuals, each with its funding
 //! rate restated per hour, eight hours, day and year, how often it is
-//! paid, and how old the figure is (the old app's `FundingRates`).
+//! paid, and how old the figure is (the old app's `FundingRates`); and what
+//! each has paid over the last 7, 30 and 90 days, with where its last
+//! settled rate stands among 90 days of them.
 //!
 //! Data (the widget's session, [`Funding`] in [`session`]):
 //!
@@ -18,8 +20,12 @@
 //!   stale when its exchange's freshness window passes. A hidden widget
 //!   does none of it.
 //!
-//! Settings ([`FundingRatesSettings`]: the markets, and a switch per
-//! column) are saved in its tab record; the session keeps a copy the host
+//! - What the markets have paid is one shared request per exchange watched
+//!   ([`funding_history`](crate::data::ferris::funding_history)), asked only
+//!   while a column shows it. A figure there is none of says why.
+//!
+//! Settings ([`FundingRatesSettings`]: the markets, a switch per column and
+//! the columns' order, which dragging a title changes) are saved in its tab record; the session keeps a copy the host
 //! brings up to date, so what it polls follows them while no view shows
 //! it. The table edits the markets ([`view`]); the pane's gear opens the
 //! switches ([`panel`]).

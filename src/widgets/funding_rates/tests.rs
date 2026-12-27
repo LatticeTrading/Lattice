@@ -8,29 +8,32 @@ use nsh_core::{
     element::Root,
     platform::{Idiom, Os},
     prelude::*,
+    time::unix_ms,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
+use nsh_testing::{
+    DragOptions, Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT,
+};
 use serde_json::{Value, json};
 
 use super::{
-    session::{self, Row, Sign},
-    settings::{FundingRatesSettings, PairKey, Period, Refused, Toggle},
+    session::{self, Besides, Figure, Row, Sign},
+    settings::{Column, FundingRatesSettings, PairKey, Past, Period, Refused, Toggle},
 };
 use crate::{
     data::{
         DataServices,
         ferris::{
             Capabilities, FerrisConfig, MarketSelection, Product, StatsFieldName, StatsSnapshot,
-            stats_scopes, universe::FeedSnap,
+            funding_history::FundingSummary, stats_scopes, universe::FeedSnap,
         },
-        net::ApiError,
+        net::{ApiError, QueryState},
     },
     layout,
     shell::clock::Clock,
-    storage::StoredWorkspace,
+    storage::{self, StoredWorkspace},
     ui,
-    widgets::{WidgetKind, WidgetSettings, picker::Picker},
+    widgets::{WidgetKind, WidgetSettings, common::ferris_bench, picker::Picker},
 };
 
 /// A catalog's row for a market, and the id its statistics share.
@@ -69,7 +72,9 @@ fn settings_save_only_what_differs_and_read_leniently() {
     let written = json!({
         "showExchange": true, "showFundingRate": true, "showHourlyRate": true,
         "showEightHourRate": false, "showDailyRate": false, "showAnnualizedRate": true,
-        "showPaymentInterval": true, "showAge": true,
+        "showPaymentInterval": true, "showAge": true, "showPaid7d": true,
+        "showPaid30d": false, "showPaid90d": false, "showPercentile90d": true,
+        "columnOrder": [],
     });
     assert_eq!(FundingRatesSettings::from(written), defaults);
     assert_eq!(defaults.periods(), [Period::Hour, Period::Year]);
@@ -262,7 +267,7 @@ fn snaps(received: f64, error: Option<ApiError>) -> Vec<FeedSnap> {
 }
 
 fn rows(markets: &[MarketSelection], snaps: &[FeedSnap], now: f64) -> Vec<Row> {
-    session::rows_of(&session::ordered(markets), snaps, now)
+    session::rows_of(&session::ordered(markets), snaps, &Besides::default(), now)
 }
 
 fn rate(row: &Row, period: Period) -> Option<(&str, Sign)> {
@@ -384,12 +389,6 @@ fn Crowded() -> impl IntoElement {
 }
 
 fn watching(markets: &[MarketSelection]) -> View {
-    let services = DataServices::provide_with(FerrisConfig {
-        http_base: FERRIS.to_owned(),
-        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
-        ..FerrisConfig::production()
-    });
-    provide_context(Clock::restore());
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
     layout::spawn(&mut workspace, WidgetKind::FundingRates);
@@ -399,6 +398,25 @@ fn watching(markets: &[MarketSelection]) -> View {
         .expect("the widget just added");
     let settings = WidgetSettings::read(WidgetKind::FundingRates, saved(markets));
     assert!(layout::set_tab_settings(&mut workspace, widget, &settings));
+    opened(workspace)
+}
+
+/// The workspace the app's storage holds, as the shell opens it.
+#[component]
+fn Reopened() -> impl IntoElement {
+    let mut workspace = storage::load();
+    layout::normalize(&mut workspace);
+    opened(workspace)
+}
+
+/// `workspace`, with its data services as the shell provides them.
+fn opened(workspace: StoredWorkspace) -> View {
+    let services = DataServices::provide_with(FerrisConfig {
+        http_base: FERRIS.to_owned(),
+        ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
+        ..FerrisConfig::production()
+    });
+    provide_context(Clock::restore());
     let workspace = signal(workspace);
     let picker = Picker::new();
     services
@@ -409,6 +427,44 @@ fn watching(markets: &[MarketSelection]) -> View {
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+}
+
+/// The stubbed Ferris's funding summary of `exchange`: Bybit's BTC/USDT has
+/// settled for 60 days, Hyperliquid's ETH/USDC for long, seen by Ferris.
+fn stub_summary(exchange: &str) -> Value {
+    let now = unix_ms();
+    let day = 86_400_000.0;
+    let rows = match exchange {
+        "bybit" => json!([[
+            "bybit:perp:BTCUSDT",
+            now - 60.0 * day,
+            now - 1_000.0,
+            0.01,
+            28_800_000,
+            0.142,
+            0.655,
+            null,
+            41.7
+        ]]),
+        _ => json!([[
+            "hyperliquid:perp:ETHUSDC",
+            now - 200.0 * day,
+            now - 1_000.0,
+            0.00125,
+            3_600_000,
+            -0.21,
+            null,
+            -1.93,
+            88
+        ]]),
+    };
+    json!({
+        "source": exchange, "fetchedAt": now, "stale": false,
+        "by": if exchange == "bybit" { "venue" } else { "recorder" }, "complete": true,
+        "columns": ["marketId", "firstTime", "lastTime", "lastRatePercent", "intervalMs",
+                    "paid7dPercent", "paid30dPercent", "paid90dPercent", "percentile90d"],
+        "rows": rows,
+    })
 }
 
 /// Answers the stubbed Ferris's `POST`s: catalogs, and statistics received
@@ -456,6 +512,15 @@ fn span(app: &Headless, test_id: &str) -> (f32, f32) {
 
 /// `root` running in a wide window against the stubbed Ferris.
 fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
+    let (app, network, _) = start_holding(root, Vec::new());
+    (app, network)
+}
+
+/// [`start`] over a storage that holds `saved`, which it gives too.
+fn start_holding(
+    root: Root,
+    saved: Vec<(String, String)>,
+) -> (Headless, Arc<StubNetwork>, Arc<MemoryStorage>) {
     let capabilities =
         json!({ "exchanges": [stub_exchange("bybit"), stub_exchange("hyperliquid")] });
     let mut discovered = StubResponse::default();
@@ -467,17 +532,25 @@ fn start(root: Root) -> (Headless, Arc<StubNetwork>) {
             StubRoute::Response(discovered),
         ),
         (
+            format!("GET {FERRIS}/v1/funding-summary/*"),
+            StubRoute::Handler(Arc::new(|request: HttpRequest, reply: StubReply| {
+                let exchange = request.url.rsplit('/').next().unwrap_or_default();
+                ferris_bench::answer(reply, 200, &stub_summary(exchange));
+            })),
+        ),
+        (
             format!("POST {FERRIS}/v1/*"),
             StubRoute::Handler(Arc::new(stub_ferris)),
         ),
     ]));
     let mut config = EngineConfig::new(root);
-    config.viewport = Size::new(px(1280.0), px(800.0));
-    config.storage = Some(MemoryStorage::new([]));
+    config.viewport = Size::new(px(1600.0), px(800.0));
+    let storage = MemoryStorage::new(saved);
+    config.storage = Some(storage.clone());
     config.network = Some(network.clone());
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
-    (Headless::start(config).unwrap(), network)
+    (Headless::start(config).unwrap(), network, storage)
 }
 
 #[test]
@@ -527,7 +600,7 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
     ] {
         assert!(app.shows(shown), "{shown}");
     }
-    for title in ["Exchange", "Pair", "1H", "1Y", "Interval", "Age", "X"] {
+    for title in SHOWN {
         assert!(app.shows(title), "{title}");
     }
     assert!(!app.shows("8H") && !app.shows("0.01%"));
@@ -562,8 +635,7 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
     // The titles fill the pane side by side, × last and 42 points wide, and
     // the room left over goes to the columns in proportion to their content.
     let (table_left, table_width) = span(&app, "funding-rates-table");
-    let titles = ["Exchange", "Pair", "1H", "1Y", "Interval", "Age", "X"]
-        .map(|title| span(&app, &format!("funding-rates-title-{title}")));
+    let titles = SHOWN.map(|title| span(&app, &format!("funding-rates-title-{title}")));
     let mut edge = table_left;
     for (left, width) in titles {
         assert!((left - edge).abs() < 0.5, "{titles:?}");
@@ -573,11 +645,11 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
         (edge - (table_left + table_width)).abs() < 0.5,
         "{titles:?}"
     );
-    assert!((titles[6].1 - 42.0).abs() < 0.5, "{titles:?}");
+    assert!((titles[8].1 - 42.0).abs() < 0.5, "{titles:?}");
     let (_, pane_width) = span(&app, "funding-rates");
     assert!((table_width - pane_width).abs() < 0.5);
     assert!(
-        titles[1].1 > titles[0].1 && titles[0].1 > titles[5].1,
+        titles[1].1 > titles[0].1 && titles[0].1 > titles[7].1,
         "{titles:?}"
     );
 
@@ -631,12 +703,149 @@ fn the_table_shows_the_watched_markets_and_edits_them() {
         table_width > pane_width + 50.0,
         "{table_width} in {pane_width}"
     );
-    let titles = ["Pair", "1H", "8H", "1Y", "Interval", "Age", "X"]
-        .map(|title| span(&app, &format!("funding-rates-title-{title}")).1);
+    let titles = [
+        "Pair", "1H", "8H", "1Y", "Paid 7D", "90D Pctl", "Interval", "Age", "X",
+    ]
+    .map(|title| span(&app, &format!("funding-rates-title-{title}")).1);
     assert!((titles.iter().sum::<f32>() - table_width).abs() < 0.5);
 
     // With no market left the titles go, and "Add pair" stays.
     app.press("label:Remove pair: Bybit BTC/USDT").unwrap();
     app.wait_for_gone("Pair", WAIT).unwrap();
     assert!(app.shows("Add pair"));
+}
+
+/// The titles a new table shows, in order.
+const SHOWN: [&str; 9] = [
+    "Exchange", "Pair", "1H", "1Y", "Paid 7D", "90D Pctl", "Interval", "Age", "X",
+];
+
+/// `row`'s figure of `past`.
+fn of_past(row: &Row, past: Past) -> &Figure {
+    row.figure(Column::Past(past)).unwrap()
+}
+
+/// `summary` as asked for, or the error it failed with.
+fn asked(summary: Result<Value, ApiError>) -> QueryState<FundingSummary> {
+    let mut state = QueryState::default();
+    match summary {
+        Ok(reply) => state.data = Some(Rc::new(FundingSummary::read(&reply).unwrap())),
+        Err(error) => state.error = Some(error),
+    }
+    state
+}
+
+#[test]
+fn what_a_market_has_paid_is_shown_or_said_why_not() {
+    let markets = [
+        perp("bybit", "BTC", "USDT"),
+        perp("bybit", "SOL", "USDT"),
+        perp("hyperliquid", "ETH", "USDC"),
+    ];
+    let now = unix_ms();
+    let read = |past: Vec<(&str, QueryState<FundingSummary>)>| {
+        let past: Vec<_> = past
+            .into_iter()
+            .map(|(id, state)| (id.to_owned(), state))
+            .collect();
+        let besides = Besides { past };
+        session::rows_of(&session::ordered(&markets), &[], &besides, now)
+    };
+    let of = |row: &Row| Past::ALL.map(|past| of_past(row, past).text().to_owned());
+    let shown = read(vec![
+        ("bybit", asked(Ok(stub_summary("bybit")))),
+        ("hyperliquid", asked(Ok(stub_summary("hyperliquid")))),
+    ]);
+    let (btc, sol, eth) = (&shown[0], &shown[1], &shown[2]);
+    assert_eq!(of(btc), ["0.142%", "0.655%", "—", "41.7"]);
+    assert_eq!(of(eth), ["-0.21%", "—", "-1.93%", "88.0"]);
+    assert_eq!(of_past(btc, Past::Week).sign(), Some(Sign::Positive));
+    assert_eq!(of_past(eth, Past::Week).sign(), Some(Sign::Negative));
+    assert_eq!(of_past(btc, Past::Percentile).sign(), Some(Sign::Zero));
+    // Too short a past, a gap in it, and no row at all each say so.
+    let says = |row: &Row, past| of_past(row, past).says.clone();
+    assert!(says(btc, Past::Quarter).contains("only: this needs 90 days"));
+    assert!(says(eth, Past::Month).contains("of the last 30 days is missing"));
+    assert_eq!(of(sol), ["—"; 4]);
+    assert!(says(sol, Past::Week).contains("no settled rates of this market"));
+    // One whose exchange publishes none says where its figures are from.
+    assert!(says(eth, Past::Week).contains("Hyperliquid publishes no past rates"));
+    assert!(!says(btc, Past::Week).contains("publishes"));
+
+    // Still fetching, still loading, not served yet, and failed.
+    let mut half = stub_summary("bybit");
+    half["complete"] = json!(false);
+    let missing = ApiError::api(Some(404), "HTTP_ERROR", "HTTP 404");
+    let off = ApiError::api(Some(503), "RECORDER_OFF", "The recorder is off");
+    for (state, said) in [
+        (asked(Ok(half)), "The past is still being fetched."),
+        (QueryState::default(), "loading"),
+        (asked(Err(missing)), "does not serve funding history yet"),
+        (asked(Err(off)), "The recorder is off"),
+    ] {
+        let rows = read(vec![("bybit", state)]);
+        let quarter = of_past(&rows[0], Past::Quarter);
+        assert!(quarter.says.contains(said), "{}", quarter.says);
+        assert_eq!(quarter.text(), "—");
+    }
+}
+
+/// The titles shown, from left to right.
+fn titles(app: &Headless) -> Vec<String> {
+    let mut titles: Vec<(f32, String)> = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .filter(|node| node.bounds.size.height.0 > 0.0)
+        .filter_map(|node| {
+            let name = node
+                .test_id?
+                .strip_prefix("funding-rates-title-")?
+                .to_owned();
+            Some((node.bounds.origin.x.0, name))
+        })
+        .collect();
+    titles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    titles.dedup_by(|a, b| a.1 == b.1);
+    titles.into_iter().map(|(_, name)| name).collect()
+}
+
+#[test]
+fn a_moved_column_stays_moved_after_a_restart() {
+    let (mut app, network, storage) =
+        start_holding(nsh_testing::windowed_root::<Harness>(), Vec::new());
+    app.wait_for("0.142%").unwrap();
+    app.wait_for("88.0").unwrap();
+    assert_eq!(titles(&app), SHOWN);
+    // One request per exchange watched, however many columns show it.
+    let requests = network.requests().into_iter();
+    let asked = requests.filter(|request| request.url.contains("/v1/funding-summary/"));
+    assert_eq!(asked.count(), 2);
+
+    // Onto the first title, and past the ×, which stays the last.
+    let options = DragOptions::default();
+    app.drag(
+        "id:funding-rates-title-Paid 7D",
+        point(px(-3000.0), px(0.0)),
+        options,
+    )
+    .unwrap();
+    app.wait(WAIT / 50).unwrap();
+    app.drag(
+        "id:funding-rates-title-1H",
+        point(px(3000.0), px(0.0)),
+        options,
+    )
+    .unwrap();
+    app.wait(WAIT / 50).unwrap();
+    let moved = [
+        "Paid 7D", "Exchange", "Pair", "1Y", "90D Pctl", "Interval", "Age", "1H", "X",
+    ];
+    assert_eq!(titles(&app), moved);
+
+    drop(app);
+    let saved = storage.entries().into_iter().collect();
+    let (mut app, _, _) = start_holding(nsh_testing::windowed_root::<Reopened>(), saved);
+    app.wait_for("0.142%").unwrap();
+    assert_eq!(titles(&app), moved);
 }

@@ -17,6 +17,10 @@
 //!   it), × removes it, and "Add pair" opens the picker to add one. The
 //!   picker offers the perpetuals of the exchanges that report funding. A
 //!   change that cannot be made says why in a warning strip.
+//! - A title dragged onto another moves its column, and so does Shift with
+//!   an arrow on it ([`columns`](crate::widgets::common::table::columns));
+//!   the × stays the last. A cell of what a market has paid says on hover
+//!   how it came to be, or why there is none.
 //!
 //! A row's cells follow its row's values, so each second's new ages rewrite
 //! text and make no view.
@@ -26,8 +30,8 @@ use std::rc::Rc;
 use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
 
 use super::{
-    session::{Funding, NONE, Row, Sign, Status},
-    settings::{FundingRatesSettings, PairKey, Period, Refused, Toggle},
+    session::{Figure, Funding, NONE, Row, Sign, Status},
+    settings::{ARRANGING, Column, FundingRatesSettings, PairKey, Refused},
 };
 use crate::{
     data::ferris::{MarketSelection, StatsFieldName},
@@ -35,8 +39,13 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Ground, LogoStyle, MarketPicker, Shared, exchange_logo, sends,
-            table::fitted::{Columns, Fitted},
+            Ground, LogoStyle, MarketPicker, Shared,
+            choice::Choice,
+            exchange_logo, sends,
+            table::{
+                columns::HOW_TO_MOVE,
+                fitted::{Columns, Fitted, Moved},
+            },
             tag_text,
         },
     },
@@ -70,66 +79,7 @@ const LOGO: LogoStyle = LogoStyle {
 const BUTTON_GAP: f32 = 6.0;
 const NAME_GAP: f32 = 7.0;
 
-/// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Column {
-    Exchange,
-    Pair,
-    Rate(Period),
-    Interval,
-    Age,
-    Remove,
-}
-
 impl Column {
-    /// Every column, in the table's order.
-    const ALL: [Self; 9] = [
-        Self::Exchange,
-        Self::Pair,
-        Self::Rate(Period::Hour),
-        Self::Rate(Period::EightHours),
-        Self::Rate(Period::Day),
-        Self::Rate(Period::Year),
-        Self::Interval,
-        Self::Age,
-        Self::Remove,
-    ];
-
-    /// The columns `settings` show, in order: the pair and × always.
-    fn shown(settings: &FundingRatesSettings) -> Vec<Self> {
-        let periods = settings.periods();
-        let shows = |column: &Self| match column {
-            Self::Exchange => settings.shows(Toggle::Exchange),
-            Self::Rate(period) => periods.contains(period),
-            Self::Interval => settings.shows(Toggle::Interval),
-            Self::Age => settings.shows(Toggle::Age),
-            Self::Pair | Self::Remove => true,
-        };
-        Self::ALL.into_iter().filter(shows).collect()
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Exchange => "Exchange",
-            Self::Pair => "Pair",
-            Self::Rate(period) => period.label(),
-            Self::Interval => "Interval",
-            Self::Age => "Age",
-            Self::Remove => "X",
-        }
-    }
-
-    /// What its title says on hover, for a rate.
-    fn hint(self) -> Option<&'static str> {
-        match self {
-            Self::Rate(Period::Year) => {
-                Some("API-supplied annualized funding rate (simple APR, not compounded APY)")
-            }
-            Self::Rate(_) => Some("API-supplied funding percentage for this period"),
-            _ => None,
-        }
-    }
-
     /// How wide `row`'s cell of it is, borders and padding included.
     fn cell_width(self, row: &Row) -> f32 {
         let text = |text: &str| text.chars().count() as f32 * TEXT_SIZE * ADVANCE;
@@ -155,6 +105,7 @@ impl Column {
             Self::Rate(period) => {
                 2.0 * CELL_PADDING + text(row.rate(period).map_or(NONE, |rate| &rate.text))
             }
+            Self::Past(_) => 2.0 * CELL_PADDING + text(row.figure(self).map_or(NONE, Figure::text)),
             Self::Interval => 2.0 * CELL_PADDING + text(&row.interval),
             Self::Age => 2.0 * CELL_PADDING + text(&row.age),
             Self::Remove => REMOVE_WIDTH,
@@ -163,7 +114,7 @@ impl Column {
 
     /// Its content's width: its widest cell's, or its title's.
     fn width(self, rows: &[Row]) -> f32 {
-        let title = 2.0 * CELL_PADDING + self.title().chars().count() as f32 * TEXT_SIZE * ADVANCE;
+        let title = 2.0 * CELL_PADDING + self.label().chars().count() as f32 * TEXT_SIZE * ADVANCE;
         rows.iter()
             .map(|row| self.cell_width(row))
             .fold(title, f32::max)
@@ -267,7 +218,13 @@ pub(super) fn funding_view(funding: &Funding, tab: &TabContext<FundingRatesSetti
         (status.get() == Status::Unsupported).then(|| "No supported funding markets".to_owned())
     });
 
-    let columns = computed(move || saved.with(Column::shown));
+    let arranged = ARRANGING.columns(tab);
+    // The × ends every row, wherever the others are moved.
+    let columns = computed(move || {
+        let mut columns = arranged.get();
+        columns.push(Column::Remove);
+        columns
+    });
     let table = table(columns, funding.rows, &controls);
     let picker = {
         let controls = controls.clone();
@@ -328,7 +285,10 @@ fn table(shown: Memo<Vec<Column>>, rows: Signal<Shared<Vec<Row>>>, controls: &Co
     let cells = controls.clone();
     let columns = Columns {
         columns: shown,
-        moved: None,
+        moved: Some(Moved {
+            movable: |column| column != Column::Remove,
+            save: ARRANGING.mover(&controls.tab),
+        }),
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.text(),
         template: Rc::new(move || shown.with(|shown| rows.with(|rows| tracks(shown, &rows.0)))),
@@ -370,24 +330,27 @@ fn boxed(height: f32, last: bool) -> View {
 
 /// A column's title.
 fn title(column: Column) -> View {
-    let name = text(column.title())
+    let name = text(column.label())
         .number_of_lines(1)
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::TEXT_FAINT);
     let cell = boxed(TITLE_HEIGHT, column == Column::Remove)
         .px(px(CELL_PADDING))
         .bg(theme::SURFACE)
-        .test_id(&format!("funding-rates-title-{}", column.title()))
+        .test_id(&format!("funding-rates-title-{}", column.label()))
         .child(name);
     let cell = if column == Column::Remove {
         cell.justify_center()
     } else {
         cell
     };
-    match column.hint() {
-        Some(hint) => cell.tooltip(ui::hint(move || hint.to_owned())),
-        None => cell,
+    if column == Column::Remove {
+        return cell;
     }
+    cell.tooltip(ui::hint(move || match column.hint() {
+        Some(hint) => format!("{hint}. {HOW_TO_MOVE}"),
+        None => HOW_TO_MOVE.to_owned(),
+    }))
 }
 
 /// `row`'s cell of `column`. A press on one
@@ -402,6 +365,15 @@ fn cell(column: Column, row: ReadSignal<Row>, controls: &Controls) -> View {
     sends(cell, Ground::Rows, &controls.tab, move || {
         Some(market.clone())
     })
+}
+
+/// What a rate that reads `sign` is colored.
+fn tone(sign: Option<Sign>) -> AdaptiveColor {
+    match sign {
+        Some(Sign::Positive) => theme::POSITIVE.get(),
+        Some(Sign::Negative) => theme::NEGATIVE.get(),
+        Some(Sign::Zero) | None => theme::TEXT.get(),
+    }
 }
 
 /// What `row`'s cell of `column` holds.
@@ -424,11 +396,7 @@ fn content(column: Column, row: ReadSignal<Row>, controls: &Controls) -> View {
         }
         Column::Rate(period) => {
             let rate = move |row: &Row| row.rate(period).cloned();
-            let tone = move || match row.with(|row| rate(row).map(|rate| rate.sign)) {
-                Some(Sign::Positive) => theme::POSITIVE.get(),
-                Some(Sign::Negative) => theme::NEGATIVE.get(),
-                Some(Sign::Zero) | None => theme::TEXT.get(),
-            };
+            let tone = move || row.with(|row| tone(rate(row).map(|rate| rate.sign)));
             let missing = computed(move || row.with(|row| rate(row).is_none()));
             cell.relative()
                 .px(px(CELL_PADDING))
@@ -447,6 +415,20 @@ fn content(column: Column, row: ReadSignal<Row>, controls: &Controls) -> View {
                         }))
                     })
                 }))
+        }
+        Column::Past(_) => {
+            let sign = move |row: &Row| row.figure(column).and_then(Figure::sign);
+            let shown = move |row: &Row| row.figure(column).map_or(NONE, Figure::text).to_owned();
+            let says = move |row: &Row| {
+                let figure = row.figure(column);
+                figure.map_or_else(String::new, |figure| figure.says.clone())
+            };
+            cell.px(px(CELL_PADDING))
+                .tooltip(ui::hint(move || row.with(says)))
+                .child(
+                    figure(text(move || row.with(shown)))
+                        .text_color(move || row.with(|row| tone(sign(row)))),
+                )
         }
         Column::Interval => cell
             .px(px(CELL_PADDING))
