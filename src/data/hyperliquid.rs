@@ -83,6 +83,7 @@ pub mod signing;
 mod spot;
 mod staking;
 mod stream;
+mod surplus;
 mod trading;
 
 use std::{fmt, rc::Rc, sync::Arc, time::Duration};

@@ -313,6 +313,18 @@ impl Trading {
         Ok(venue.queries().watch(spec))
     }
 
+    /// Watches what the cross margin of `account` can lose before its
+    /// positions are liquidated ([`TradingVenue::surplus_query`]).
+    pub fn watch_surplus(&self, account: &Account) -> Result<Watch<Option<f64>>, Unavailable> {
+        let venue = self
+            .venue(&account.venue)
+            .ok_or(Unavailable::UnknownVenue)?;
+        let spec = venue
+            .surplus_query(&account.address)
+            .ok_or(Unavailable::NotReported)?;
+        Ok(venue.queries().watch(spec))
+    }
+
     /// The price nearest `price` that a limit order for `instrument` may
     /// have on `venue`.
     pub fn nearest_price(&self, venue: &str, instrument: &Instrument, price: f64) -> Option<f64> {

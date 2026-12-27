@@ -167,6 +167,7 @@ impl TradingVenue for Paper {
             max_leverage: None,
             tradable,
             isolated_only: false,
+            tiers: None,
         };
         QuerySpec::new("paper instruments", move || async move {
             Ok(Instruments(vec![
@@ -195,6 +196,10 @@ impl TradingVenue for Paper {
         _address: &str,
         _instrument: &str,
     ) -> Option<QuerySpec<Option<Leverage>>> {
+        None
+    }
+
+    fn surplus_query(&self, _address: &str) -> Option<QuerySpec<Option<f64>>> {
         None
     }
 

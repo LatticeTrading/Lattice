@@ -12,7 +12,8 @@
 //!   at the far edge), how the account trades it (its leverage, typed, the
 //!   margin mode, picked, and the cell that sets both), Buy and Sell as two
 //!   halves, Limit and Market as two halves, the price (with a cell that
-//!   fills in the mid), a limit order's time in force, the size, the take
+//!   fills in the mid), a limit order's time in force, the size, where the
+//!   position it opens would be liquidated (once that can be told), the take
 //!   profit and the stop loss placed with it (each with what it would make
 //!   or lose at its far edge; left out of an order that only reduces), and
 //!   whether it only reduces;
@@ -555,11 +556,64 @@ fn ticket(session: &Rc<TradeSession>, tab: &TabContext<TradePanelSettings>) -> V
         .child(price)
         .child(stands)
         .child(size)
+        .child(liquidation_row(session.liquidation))
         .child(take)
         .child(stop)
         .child(reduce)
         .child(said_strip(session.said))
         .child(send_row(session, tab))
+}
+
+/// Where the position the order opens would be liquidated, once the order is
+/// written far enough to tell; a dash and why where that cannot be said.
+fn liquidation_row(liquidation: Memo<Option<Result<f64, String>>>) -> View {
+    let price = move || {
+        liquidation.with(|at| match at {
+            Some(Ok(price)) => format::price_text(*price),
+            _ => NONE.to_owned(),
+        })
+    };
+    let why = move || {
+        liquidation.with(|at| match at {
+            Some(Err(why)) => why.clone(),
+            _ => String::new(),
+        })
+    };
+    row("Liq. price")
+        .test_id(&format!("{ID}-liquidation"))
+        .style_when(move || liquidation.with(Option::is_none), |s| s.hidden())
+        .tooltip(ui::hint(move || {
+            let why = why();
+            if why.is_empty() {
+                "Of the whole order filled, before fees. Funding and the account's other \
+                 positions move it."
+                    .to_owned()
+            } else {
+                why
+            }
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .child(
+                    text(price)
+                        .flex_none()
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .select_text(),
+                )
+                .child(
+                    text(why)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(theme::TEXT_FAINT),
+                ),
+        )
 }
 
 /// What an exit is called: its field's name, and what it reads while empty.

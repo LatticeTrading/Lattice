@@ -11,6 +11,7 @@ use std::{
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
+    details::Details,
     figures::{Discovery, Held, Quote, Stats, day_of, live_of, stats_of},
     settings::MarketDataSettings,
 };
@@ -21,6 +22,7 @@ use crate::{
             CandleFeed, Capabilities, Ferris, MarketSelection, MarketStatsScope, MarketType,
             StatsFieldName, StatsSnapshot, Timeframe, Venue, stats_scopes, universe::FeedSnap,
         },
+        markets::Markets,
         net::{QueryState, Watch},
         prices::PriceKind,
     },
@@ -75,6 +77,8 @@ pub(crate) struct MarketDataSession {
     pub(super) quote: Signal<Quote>,
     /// The statistics, updated while the widget is visible.
     pub(super) stats: Signal<Stats>,
+    /// The contract's details, where the settings show any.
+    pub(super) details: Details,
 }
 
 impl MarketDataSession {
@@ -83,9 +87,11 @@ impl MarketDataSession {
         scope: SessionScope,
         ferris: Ferris,
         prices: Prices,
+        markets: Markets,
         settings: Signal<MarketDataSettings>,
     ) -> Self {
         let market = computed(move || settings.with(MarketDataSettings::market));
+        let details = Details::new(scope, ferris.clone(), markets, settings, market);
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
 
@@ -272,6 +278,7 @@ impl MarketDataSession {
             market,
             quote,
             stats,
+            details,
         }
     }
 }

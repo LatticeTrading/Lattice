@@ -569,6 +569,10 @@ impl TradingVenue for Hyperliquid {
         Some(query.urgency(Urgency::Trading))
     }
 
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Option<f64>>> {
+        Some(self.surplus_of(address))
+    }
+
     fn nearest_price(&self, instrument: &Instrument, price: f64) -> Option<f64> {
         nearest_price(price, instrument)
     }
@@ -816,6 +820,7 @@ mod tests {
             max_leverage: Some(40),
             tradable: true,
             isolated_only: false,
+            tiers: None,
         }
     }
 

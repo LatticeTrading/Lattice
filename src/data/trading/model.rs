@@ -17,7 +17,10 @@
 //! what would have to be rounded to fit ([`super::TradingVenue::place`]):
 //! an order is never sent for another size or price than was asked.
 
-use crate::data::portfolio::{Direction, Fill};
+use crate::data::{
+    margin::Tiers,
+    portfolio::{Direction, Fill},
+};
 
 /// How far from the mid price an order sent at the market's price may
 /// trade, where whoever sends it has no bound of their own: 5%, what
@@ -239,7 +242,7 @@ pub struct CancelRequest {
 }
 
 /// Something a venue trades.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Instrument {
     /// The venue's name for it (`BTC`), which orders name it by.
     pub symbol: String,
@@ -252,6 +255,9 @@ pub struct Instrument {
     /// Whether it is traded with a position's own margin only, never the
     /// whole account's.
     pub isolated_only: bool,
+    /// What a position in it must keep, by how much it is worth; `None`
+    /// where the venue does not say.
+    pub tiers: Option<Tiers>,
 }
 
 impl Instrument {
@@ -271,7 +277,7 @@ impl Instrument {
 }
 
 /// What a venue trades, in the venue's own order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Instruments(pub Vec<Instrument>);
 
 impl Instruments {
@@ -327,6 +333,7 @@ mod tests {
             max_leverage: None,
             tradable: true,
             isolated_only: false,
+            tiers: None,
         };
         let listed = Instruments(vec![
             instrument("BTC"),
@@ -376,6 +383,7 @@ mod tests {
             max_leverage: None,
             tradable: true,
             isolated_only: false,
+            tiers: None,
         };
         // Down, never up: half of 0.0335 in four places.
         assert_eq!(places(4).cut_size(0.0335 / 2.0), Some(0.0167));

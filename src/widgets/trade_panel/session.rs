@@ -8,6 +8,10 @@
 //! then brought up to date as the market changes them, and each fill is
 //! said under the ticket as it happens ([`fill_line`]).
 //!
+//! What the order is written for is followed too: where the position it opens
+//! would be liquidated ([`liquidation_of`]), by the exchange's own tiers and
+//! the account's margin.
+//!
 //! Besides the order: how the account is set to trade the market (its
 //! leverage and margin mode, watched and set: [`TradeSession::set_leverage`]),
 //! and, when it holds a position in it, that position with the exits typed
@@ -26,6 +30,7 @@ use super::settings::TradePanelSettings;
 use crate::{
     data::{
         Prices, SessionScope, Trading, Wallet,
+        margin::{Opening, Tiers, Unliquidated},
         net::{QueryState, TaskSet, Watch},
         portfolio::{
             Account, Direction, Leverage, MarginAccount, MarginMode, Position, Unavailable,
@@ -39,7 +44,7 @@ use crate::{
     exchanges, format,
     widgets::common::{
         access::Voice,
-        accounts::{Reports, follow_all},
+        accounts::{Reports, Standing, follow_all},
         orders::fill_line,
     },
 };
@@ -144,6 +149,76 @@ pub(super) fn leverage_of(text: &str, mode: MarginMode) -> Result<Leverage, &'st
         .ok_or("Enter leverage as a whole number (20).")
 }
 
+/// What the account's cross margin can lose, as far as it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Surplus {
+    Known(f64),
+    /// Why it is not.
+    Unknown(String),
+}
+
+/// What the ticket's order would open a position with, besides what is
+/// typed.
+pub(super) struct Backing<'a> {
+    /// The market's price now.
+    pub mid: Option<f64>,
+    /// How the account is set to trade the market.
+    pub leverage: Option<Leverage>,
+    pub tiers: Option<&'a Tiers>,
+    /// Whether the account holds a position in the market; why that is not
+    /// known, when it is not.
+    pub held: Result<bool, String>,
+    pub surplus: Surplus,
+}
+
+/// The price at which the position `draft`'s order opens would be
+/// liquidated, or why there is none to say. `None` while there is no such
+/// order yet (no size or price typed, no leverage known), and for one that
+/// only reduces.
+///
+/// It is that of the whole order filled: at the market's price when that is
+/// better than a limit's, since it then trades at once.
+pub(super) fn liquidation_of(draft: &Draft, backing: Backing) -> Option<Result<f64, String>> {
+    let above_zero = |text: &str| typed(text).filter(|number| *number > 0.0);
+    if draft.reduce_only {
+        return None;
+    }
+    let size = above_zero(&draft.size)?;
+    let limit = match draft.market {
+        true => None,
+        false => Some(above_zero(&draft.price)?),
+    };
+    let leverage = backing.leverage?;
+    let price = || {
+        let tiers = backing
+            .tiers
+            .ok_or_else(|| "Not available for this contract".to_owned())?;
+        if backing.held? {
+            return Err("Its order would change the position you hold here.".to_owned());
+        }
+        let mid = backing
+            .mid
+            .ok_or_else(|| "Waiting for the market's price".to_owned())?;
+        let (direction, entry) = match draft.side {
+            Side::Buy => (Direction::Long, limit.map_or(mid, |limit| limit.min(mid))),
+            Side::Sell => (Direction::Short, limit.map_or(mid, |limit| limit.max(mid))),
+        };
+        let opening = Opening {
+            direction,
+            entry,
+            size,
+            leverage: leverage.value,
+        };
+        match (leverage.mode, backing.surplus) {
+            (MarginMode::Isolated, _) => tiers.isolated(opening),
+            (MarginMode::Cross, Surplus::Known(surplus)) => tiers.cross(opening, surplus),
+            (MarginMode::Cross, Surplus::Unknown(why)) => return Err(why),
+        }
+        .map_err(Unliquidated::sentence)
+    };
+    Some(price())
+}
+
 /// `20x Isolated`: a leverage setting.
 pub(super) fn leverage_text(leverage: Leverage) -> String {
     format!(
@@ -205,7 +280,7 @@ pub(super) fn open_order_line(order: &OpenOrder) -> String {
 }
 
 /// Where the instrument the settings name stands on the exchange.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Listing {
     /// The exchange has not said what it trades yet.
     Unknown,
@@ -350,6 +425,9 @@ pub(crate) struct TradeSession {
     pub(super) setting: Signal<bool>,
     /// The position the account holds in the instrument, if it holds one.
     pub(super) position: Memo<Option<Position>>,
+    /// Where the position the ticket's order opens would be liquidated, or
+    /// why that cannot be said ([`liquidation_of`]).
+    pub(super) liquidation: Memo<Option<Result<f64, String>>>,
     /// The exits being typed for that position.
     pub(super) protect_take: Signal<String>,
     pub(super) protect_stop: Signal<String>,
@@ -554,6 +632,70 @@ impl TradeSession {
             let (_, account) = margin.arrived()?.into_iter().next()?;
             position_in(&account, &instrument.symbol)
         });
+        let liquidation = {
+            // What the cross margin can lose is asked for only while an
+            // order is written that it would back.
+            let backed = computed(move || {
+                let cross = leverage
+                    .get()
+                    .is_some_and(|leverage| leverage.mode == MarginMode::Cross);
+                let opens = !ticket.reduce_only.get()
+                    && ticket
+                        .size
+                        .with(|size| typed(size).is_some_and(|size| size > 0.0));
+                trader.get().filter(|_| cross && opens)
+            });
+            let feed = signal(None::<ReadSignal<QueryState<Option<f64>>>>);
+            let held: Rc<RefCell<Option<Watch<Option<f64>>>>> = Rc::default();
+            let trading = trading.clone();
+            effect(move || {
+                let backed = backed.get();
+                untracked(|| {
+                    // Under the session, not this run of the effect.
+                    let made = backed
+                        .and_then(|account| scope.run(|| trading.watch_surplus(&account)).ok());
+                    feed.set(made.as_ref().map(Watch::state));
+                    *held.borrow_mut() = made;
+                });
+            });
+            let surplus = move || {
+                let unknown = |why: &str| Surplus::Unknown(why.to_owned());
+                let Some(state) = feed.get() else {
+                    return unknown("The exchange does not say what backs a cross position.");
+                };
+                state.with(|state| match (&state.error, state.data.as_deref()) {
+                    // An old figure would give an old price.
+                    (Some(error), _) => {
+                        unknown(&format!("Could not read the account: {}", error.message))
+                    }
+                    (None, None) => unknown("Loading the account"),
+                    (None, Some(None)) => unknown("Not known for how this account is margined."),
+                    (None, Some(Some(surplus))) => Surplus::Known(*surplus),
+                })
+            };
+            computed(move || {
+                let Listing::Listed(instrument) = listing.get() else {
+                    return None;
+                };
+                let held = match margin.standing.get() {
+                    Standing::Ready => Ok(position.with(Option::is_some)),
+                    Standing::Failed(why) | Standing::Stale(why) => {
+                        Err(format!("Could not read the account: {why}"))
+                    }
+                    _ => Err("Loading the account".to_owned()),
+                };
+                liquidation_of(
+                    &ticket.draft(),
+                    Backing {
+                        mid: mid.get(),
+                        leverage: leverage.get(),
+                        tiers: instrument.tiers.as_ref(),
+                        held,
+                        surplus: surplus(),
+                    },
+                )
+            })
+        };
         let (protect_take, protect_stop) = (signal(String::new()), signal(String::new()));
 
         Self {
@@ -578,6 +720,7 @@ impl TradeSession {
             mode_draft,
             setting: signal(false),
             position,
+            liquidation,
             protect_take,
             protect_stop,
             protecting: signal(false),

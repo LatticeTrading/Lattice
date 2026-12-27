@@ -535,6 +535,20 @@ impl TradingVenue for Lighter {
         )
     }
 
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Option<f64>>> {
+        let (this, user) = (self.downgrade(), address.to_owned());
+        let query = QuerySpec::paced(format!("surplus {address}"), move |pace| {
+            let (this, user) = (this.clone(), user.clone());
+            async move { Ok(this.upgrade()?.accounts(&user, &pace).await?.surplus()) }
+        });
+        Some(
+            query
+                .refresh_every(MARGIN_REFRESH)
+                .urgency(Urgency::Trading)
+                .subject(subject(&short_address(address), "Free cross margin")),
+        )
+    }
+
     fn nearest_price(&self, instrument: &Instrument, price: f64) -> Option<f64> {
         let markets = self.api.directory.markets()?;
         markets.find(&instrument.symbol)?.nearest_price(price)

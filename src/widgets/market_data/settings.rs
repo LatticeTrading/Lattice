@@ -1,6 +1,8 @@
 //! The Market Data's settings, saved in its tab's record under the names
 //! the Chart saves its own by: `market` (the market shown) and `linkColor`
-//! (the link color whose picks it takes, `""` for none).
+//! (the link color whose picks it takes, `""` for none); and `details`, the
+//! blocks of the contract's details shown, by their ids and in order (none
+//! while left out).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
 //! BTC/USDT perpetual, linked to blue) and read leniently: an unreadable
@@ -10,6 +12,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::details::Detail;
 use crate::{
     data::ferris::MarketSelection,
     link::{LinkColor, WidgetLink},
@@ -25,6 +28,13 @@ pub(crate) struct MarketDataSettings {
     /// The link color whose picks the widget takes.
     #[serde(flatten)]
     link: WidgetLink,
+    /// The contract's details shown under the statistics, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty", serialize_with = "by_id")]
+    details: Vec<Detail>,
+}
+
+fn by_id<S: serde::Serializer>(details: &[Detail], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(details.iter().map(|detail| detail.id()))
 }
 
 impl From<Value> for MarketDataSettings {
@@ -32,7 +42,14 @@ impl From<Value> for MarketDataSettings {
         let Value::Object(members) = value else {
             return Self::default();
         };
+        let details = members.get("details").and_then(Value::as_array);
+        let details = details.into_iter().flatten();
         Self::default()
+            .with_details(
+                details
+                    .filter_map(|detail| Detail::from_id(detail.as_str()?))
+                    .collect(),
+            )
             .with_market(members.get("market").and_then(MarketSelection::from_value))
             .with_link(WidgetLink::read(&members).color)
     }
@@ -59,6 +76,47 @@ impl MarketDataSettings {
             .filter(|market| *market != MarketSelection::bybit_btc_usdt())
             .map(Box::new);
         self
+    }
+
+    /// The contract's details shown, in order.
+    pub fn details(&self) -> &[Detail] {
+        &self.details
+    }
+
+    /// These settings showing `details`, each once.
+    pub fn with_details(mut self, details: Vec<Detail>) -> Self {
+        self.details.clear();
+        for detail in details {
+            if !self.details.contains(&detail) {
+                self.details.push(detail);
+            }
+        }
+        self
+    }
+
+    /// These settings with `detail` shown after the others, or no longer.
+    pub fn toggling(self, detail: Detail) -> Self {
+        let mut details = self.details.clone();
+        match details.iter().position(|shown| *shown == detail) {
+            Some(at) => {
+                details.remove(at);
+            }
+            None => details.push(detail),
+        }
+        self.with_details(details)
+    }
+
+    /// These settings with `detail` a place up, or down.
+    pub fn moving(self, detail: Detail, up: bool) -> Self {
+        let mut details = self.details.clone();
+        let from = details.iter().position(|shown| *shown == detail);
+        let to = from.and_then(|at| if up { at.checked_sub(1) } else { Some(at + 1) });
+        if let (Some(from), Some(to)) = (from, to)
+            && to < details.len()
+        {
+            details.swap(from, to);
+        }
+        self.with_details(details)
     }
 
     /// The link color whose picks the widget takes, if any.

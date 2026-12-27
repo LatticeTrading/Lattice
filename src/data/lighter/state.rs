@@ -336,6 +336,14 @@ impl AccountStates {
             .setting()
     }
 
+    /// What the cross margin of the account orders are placed for can lose
+    /// before its positions are liquidated. Of that account alone: each of
+    /// an address's is liquidated on its own.
+    pub fn surplus(&self) -> Option<f64> {
+        let main = self.main()?;
+        Some(main.cross_asset_value? - main.cross_maintenance_margin_requirement?)
+    }
+
     /// Every market an account of the address has an entry for: its symbol
     /// and its index.
     pub fn markets(&self) -> impl Iterator<Item = (&str, u64)> {
@@ -370,6 +378,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::data::margin::{Opening, Tiers};
 
     fn read(reply: Value) -> AccountStates {
         serde_json::from_value::<AccountsReply>(reply)
@@ -450,10 +459,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cross_position_is_liquidated_where_lighter_says() {
+        // The BTC long above, opened anew at its mark: without it, the
+        // account keeps that much less. Its market keeps 1.2%.
+        let (size, worth) = (105.0, 6_581_473.5);
+        let tiers = Tiers::stepped([(0.0, 50.0, 0.012)]).unwrap();
+        let long = Opening {
+            direction: Direction::Long,
+            entry: worth / size,
+            size,
+            leverage: 50.0,
+        };
+        let surplus = read(reply()).surplus().unwrap() + worth * 0.012;
+        let at = tiers.cross(long, surplus).unwrap();
+        assert!((at / 57_419.480_693_522_266 - 1.0).abs() < 1e-7, "{at}");
+    }
+
+    #[test]
     fn an_account_reads_as_its_standing_its_open_positions_and_its_assets() {
         let states = read(reply());
         // The pool it runs is not its own to count.
         assert_eq!(states.indexes(), [2180, 281_474_976_689_919]);
+
+        // What the main one can lose, whatever the sub-account has.
+        assert!((states.surplus().unwrap() - 545_798.890_853_999_8).abs() < 1e-6);
 
         let main = states.0[0].margin();
         assert_eq!(main.equity, Some(731_199.966_353_999_8));

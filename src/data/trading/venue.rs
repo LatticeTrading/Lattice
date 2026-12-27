@@ -172,6 +172,14 @@ pub trait TradingVenue {
         instrument: &str,
     ) -> Option<QuerySpec<Option<Leverage>>>;
 
+    /// What the cross margin of the account orders at `address` are placed
+    /// for can lose before its positions are liquidated: what it is worth
+    /// less what they must keep. It is what a new cross position is backed
+    /// by ([`Tiers::cross`](crate::data::margin::Tiers::cross)), so
+    /// `Some(None)` where it is not known for certain. `None` for a venue
+    /// that does not say it at all.
+    fn surplus_query(&self, address: &str) -> Option<QuerySpec<Option<f64>>>;
+
     /// The price nearest `price` that a limit order for `instrument` may
     /// have here (its tick, its precision): what a price read off the
     /// market is turned into before it is offered as an order's. `None`

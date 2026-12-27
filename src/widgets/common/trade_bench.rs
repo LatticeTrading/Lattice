@@ -96,6 +96,8 @@ pub(crate) struct Book {
     pub(crate) followed: Option<String>,
     /// What the account is worth.
     pub(crate) equity: String,
+    /// How the account is margined, as Hyperliquid names it.
+    pub(crate) margined: String,
     /// The account's fills so far, oldest first, as a snapshot opens with.
     pub(crate) fills: Vec<Value>,
     /// How the account is set to trade each coin it set: its leverage and
@@ -317,6 +319,7 @@ impl Exchange {
             agent: None,
             followed: None,
             equity: "1234.5".to_owned(),
+            margined: "disabled".to_owned(),
             fills: Vec::new(),
             leverage: HashMap::new(),
             position: None,
@@ -544,8 +547,11 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
     let mut response = StubResponse::default();
     let book = exchange.book.lock().unwrap();
     let answer = match body["type"].as_str().unwrap_or_default() {
-        "meta" => json!({ "universe": [
-            { "szDecimals": 5, "name": "BTC", "maxLeverage": 40 },
+        "meta" => json!({ "marginTables": [[56, { "marginTiers": [
+            { "lowerBound": "0.0", "maxLeverage": 40 },
+            { "lowerBound": "150000000.0", "maxLeverage": 20 },
+        ] }]], "universe": [
+            { "szDecimals": 5, "name": "BTC", "maxLeverage": 40, "marginTableId": 56 },
             { "szDecimals": 4, "name": "ETH", "maxLeverage": 25 },
             { "szDecimals": 1, "name": "MATIC", "maxLeverage": 20, "isDelisted": true },
             { "szDecimals": 0, "name": "kPEPE", "maxLeverage": 10 },
@@ -556,6 +562,8 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
             json!({ "assetPositions": book.beyond.iter().collect::<Vec<_>>() })
         }
         "clearinghouseState" => account_state(&book),
+        "userAbstraction" => json!(book.margined),
+        "spotClearinghouseState" => json!({ "balances": [] }),
         "spotMeta" => json!({
             "tokens": [{ "name": "USDC", "index": 0 }, { "name": "HYPE", "index": 150 }],
             "universe": [{ "tokens": [150, 0], "name": "@107", "index": 107 }],

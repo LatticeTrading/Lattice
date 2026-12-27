@@ -958,6 +958,7 @@ fn only_the_wallets_own_rows_can_be_closed_and_a_half_is_cut_to_the_markets_plac
         max_leverage: None,
         tradable: true,
         isolated_only: false,
+        tiers: None,
     };
     let listed = Instruments(vec![
         instrument("BTC", 5),
