@@ -50,6 +50,7 @@ use crate::{
         access::Voice,
         accounts::{Reports, Standing, follow_all},
         orders::fill_line,
+        request,
     },
 };
 // What an order is typed and said in, and how far a market order may trade,
@@ -189,8 +190,8 @@ const LEVERAGE_EVERY: Duration = Duration::from_secs(60);
 /// How long after a leverage was set another may still be the answer to a
 /// request sent before.
 const SETTLES: Duration = Duration::from_secs(2);
-/// The least time between two askings for a figure that is out of date.
-const ASK_AGAIN: Duration = Duration::from_secs(2);
+/// The least time between two askings for a leverage that is out of date.
+const LEVERAGE_AGAIN: Duration = Duration::from_secs(2);
 /// How much money coming or going makes the account another one, in US dollars:
 /// less is what funding and rounding move.
 const MOVED: f64 = 1.0;
@@ -285,19 +286,30 @@ pub(super) fn leverage_now(
     })
 }
 
-/// Has `ask` ask again while `outdated` says that what is known is, every
-/// [`ASK_AGAIN`] at most.
-fn ask_while(outdated: Memo<bool>, ask: impl Fn() + 'static) {
-    let ask = Rc::new(ask);
+/// Whether a report asked for at `asked`, or, where that is not said, one
+/// that came at `arrived`, tells what an order that traded at `traded` did.
+pub(super) fn tells(asked: Option<f64>, arrived: Option<f64>, traded: f64) -> bool {
+    asked.or(arrived).unwrap_or(0.0) >= traded
+}
+
+/// Has `ask` ask again while `outdated` says that what is known is, at once
+/// and then with `pace` between two askings at least.
+pub(super) fn ask_while(
+    outdated: Memo<bool>,
+    pace: impl Fn() -> Duration + 'static,
+    ask: impl Fn() + 'static,
+) {
+    let (ask, pace) = (Rc::new(ask), Rc::new(pace));
     let asked: Rc<Cell<f64>> = Rc::default();
     let asking: RefCell<Option<TaskHandle>> = RefCell::new(None);
     effect(move || {
         let task = outdated.get().then(|| {
-            let (ask, asked) = (ask.clone(), asked.clone());
+            let (ask, asked, pace) = (ask.clone(), asked.clone(), pace.clone());
             TaskHandle::spawn(async move {
                 loop {
                     let since = (unix_ms() - asked.get()).max(0.0);
-                    timer(ASK_AGAIN.saturating_sub(Duration::from_secs_f64(since / 1_000.0))).await;
+                    let since = Duration::from_secs_f64(since / 1_000.0);
+                    timer(pace().saturating_sub(since)).await;
                     asked.set(unix_ms());
                     ask();
                 }
@@ -563,6 +575,8 @@ pub(crate) struct TradeSession {
     leverage_set: Signal<Option<(Leverage, f64)>>,
     /// When something last happened to the account, in Unix milliseconds.
     changed: Signal<f64>,
+    /// When an order of its own last traded, or was last taken from here.
+    traded_at: Signal<f64>,
     /// The position the account holds in the instrument, if it holds one.
     pub(super) position: Memo<Option<Position>>,
     /// Where the position the ticket's order opens would be liquidated, or
@@ -865,7 +879,11 @@ impl TradeSession {
                     })
                 })
             });
-            ask_while(old, move || {
+            let pace = move || {
+                let said = request::data_of(feed.get_untracked());
+                said.map_or(LEVERAGE_AGAIN, |said| said.again)
+            };
+            ask_while(old, pace, move || {
                 if let Some(watch) = &*held.borrow() {
                     watch.refresh();
                 }
@@ -874,11 +892,15 @@ impl TradeSession {
                 written.with(Option::is_some) && current() == Some(Err(LOADING.to_owned()))
             });
             let watched = leverage_watch.clone();
-            ask_while(unset, move || {
-                if let Some(watch) = &*watched.borrow() {
-                    watch.refresh();
-                }
-            });
+            ask_while(
+                unset,
+                || LEVERAGE_AGAIN,
+                move || {
+                    if let Some(watch) = &*watched.borrow() {
+                        watch.refresh();
+                    }
+                },
+            );
             computed(move || {
                 let Listing::Listed(instrument) = listing.get() else {
                     return None;
@@ -886,9 +908,11 @@ impl TradeSession {
                 let account = trader.get()?;
                 // A report from before an order of the account's traded does
                 // not say what that opened.
-                let read_at = margin.updated_at_ms(&account).unwrap_or(0.0);
+                let arrived = margin.arrived().and_then(|all| all.into_iter().next());
+                let asked = arrived.and_then(|(_, report)| report.asked_at_ms);
+                let told = tells(asked, margin.updated_at_ms(&account), traded_at.get());
                 let held = match margin.standing.get() {
-                    Standing::Ready if read_at < traded_at.get() => Err(LOADING.to_owned()),
+                    Standing::Ready if !told => Err(LOADING.to_owned()),
                     Standing::Ready => Ok(position.with(Option::is_some)),
                     Standing::Failed(why) | Standing::Stale(why) => {
                         Err(format!("Could not read the account: {why}"))
@@ -943,6 +967,7 @@ impl TradeSession {
             setting,
             leverage_set,
             changed,
+            traded_at,
             position,
             liquidation,
             protect_take,
@@ -1001,11 +1026,15 @@ impl TradeSession {
         let placing = self
             .trading
             .place(&self.venue.get_untracked(), order.clone());
-        let (sending, said, changed) = (self.sending, self.said, self.changed);
+        let (sending, said) = (self.sending, self.said);
+        let (changed, traded_at) = (self.changed, self.traded_at);
         self.tasks.spawn(async move {
             let came = match placing.await {
                 Ok(placed) => {
-                    changed.try_set(unix_ms());
+                    // It may have traded, though no fill was heard of yet.
+                    let now = unix_ms();
+                    changed.try_set(now);
+                    traded_at.try_set(now);
                     Said {
                         text: placed_line(&order, &placed),
                         voice: Voice::Passed,

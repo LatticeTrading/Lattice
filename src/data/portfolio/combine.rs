@@ -55,6 +55,10 @@ impl MarginAccount {
                 .iter()
                 .filter_map(|part| part.time_ms)
                 .min_by(f64::total_cmp),
+            asked_at_ms: parts
+                .iter()
+                .filter_map(|part| part.asked_at_ms)
+                .min_by(f64::total_cmp),
             equity: sum(|part| part.equity),
             unrealized_pnl: sum(|part| part.unrealized_pnl),
             position_value: sum(|part| part.position_value),

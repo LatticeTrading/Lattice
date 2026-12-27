@@ -108,6 +108,10 @@ const ORDERS_REFRESH: Duration = Duration::from_secs(30);
 /// widget watches its margin: what it has to trade with moves with the
 /// market, where the portfolio's widgets are content with minutes.
 const MARGIN_REFRESH: Duration = Duration::from_secs(15);
+/// How soon what an account can lose may be asked for again once the account
+/// changed. A busy account changes all the time: these requests are at most
+/// 12 of the minute's, which orders are sent past.
+const SURPLUS_AGAIN: Duration = Duration::from_secs(5);
 /// How often an account's setting for a market is read again while watched:
 /// it changes when the account changes it, here (read a moment after) or
 /// elsewhere.
@@ -546,6 +550,7 @@ impl TradingVenue for Lighter {
                     left: accounts.surplus(),
                     asked_at_ms: accounts.asked_at_ms,
                     every: MARGIN_REFRESH,
+                    again: SURPLUS_AGAIN,
                 })
             }
         });

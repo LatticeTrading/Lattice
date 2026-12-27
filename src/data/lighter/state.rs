@@ -253,6 +253,7 @@ impl AccountState {
         let positions: Vec<Position> = open.into_iter().map(|(_, position)| position).collect();
         MarginAccount {
             time_ms: None,
+            asked_at_ms: None,
             equity: self.total_asset_value,
             unrealized_pnl: Some(
                 positions
@@ -358,7 +359,7 @@ impl AccountStates {
     /// The address's margin trading: its accounts' together.
     pub fn margin(&self) -> MarginAccount {
         let parts: Vec<MarginAccount> = self.accounts.iter().map(AccountState::margin).collect();
-        match parts.is_empty() {
+        let together = match parts.is_empty() {
             // An address with no account has nothing open, and says so.
             true => MarginAccount {
                 unrealized_pnl: Some(0.0),
@@ -367,6 +368,10 @@ impl AccountStates {
                 ..MarginAccount::default()
             },
             false => MarginAccount::combined(&parts),
+        };
+        MarginAccount {
+            asked_at_ms: Some(self.asked_at_ms),
+            ..together
         }
     }
 
@@ -484,6 +489,13 @@ mod tests {
         let states = read(reply());
         // The pool it runs is not its own to count.
         assert_eq!(states.indexes(), [2180, 281_474_976_689_919]);
+
+        // A report read from accounts asked for a while ago says so.
+        let kept = AccountStates {
+            asked_at_ms: 5_000.0,
+            ..read(reply())
+        };
+        assert_eq!(kept.margin().asked_at_ms, Some(5_000.0));
 
         // What the main one can lose, whatever the sub-account has.
         assert!((states.surplus().unwrap() - 545_798.890_853_999_8).abs() < 1e-6);

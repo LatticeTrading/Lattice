@@ -170,6 +170,7 @@ impl From<ClearinghouseState> for MarginAccount {
             .sum();
         Self {
             time_ms: state.time,
+            asked_at_ms: None,
             equity: number(state.margin_summary.account_value),
             unrealized_pnl: Some(unrealized),
             position_value: number(state.margin_summary.total_ntl_pos),

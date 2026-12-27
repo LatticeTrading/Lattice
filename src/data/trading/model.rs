@@ -254,6 +254,9 @@ pub struct Surplus {
     pub asked_at_ms: f64,
     /// How often it is asked again while watched.
     pub every: Duration,
+    /// The least time between two askings while what is known is from before
+    /// the account's last change.
+    pub again: Duration,
 }
 
 /// Something a venue trades.

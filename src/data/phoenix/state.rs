@@ -244,6 +244,7 @@ impl SubAccount {
         };
         Ok(MarginAccount {
             time_ms: None,
+            asked_at_ms: None,
             equity: figure(|margin| margin.portfolio_value),
             unrealized_pnl: figure(|margin| margin.unrealized_pnl),
             position_value: positions.iter().map(|position| position.value).sum(),
