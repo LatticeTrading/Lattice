@@ -6,10 +6,12 @@
 //! of its lines through its value at every bucket of the scene, over the
 //! bucket's middle, as the plot draws a line's points, in its indicator's
 //! color or, for a trend's line, in the bars' (the rising ones' under
-//! them, the falling ones' over them); its columns, one a bucket from the
-//! bottom of where it is drawn, in the color of the bucket's rise or fall.
+//! them, the falling ones' over them), or as a dot at each
+//! ([`Line::dotted`]); its columns ([`Columns`]), one a bucket from nothing
+//! up or down, in the bars' colors.
 //! In a pane, its kind's levels are dashed lines across it ([`levels`]),
-//! under them all.
+//! under them all. The names of lines that have theirs on the plot
+//! ([`Line::tagged`]) are at its right edge ([`tags`]).
 //! A line of an indicator of several may be in a color after its
 //! indicator's ([`Line::color_after`]). A line displaced ahead of its bars
 //! goes on past the newest one, over the middles of the empty slots the
@@ -34,9 +36,8 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{COLORS, Computed, Fill, Line, Placement, grounds};
+use super::{COLORS, Columns, Computed, Fill, Line, Placement, bars_in, grounds};
 use crate::{
-    data::ferris::Candle,
     link::LinkColor,
     theme,
     widgets::{
@@ -61,6 +62,14 @@ const FAR: f64 = 64.0;
 const COLUMN: f32 = 0.5;
 /// How much of its bucket's width a column takes.
 const COLUMN_WIDTH: f64 = 0.7;
+/// How wide a dot is, in points: this much of its bucket, within the two.
+const DOT_WIDTH: f64 = 0.4;
+const DOT: (f64, f64) = (2.0, 3.0);
+/// A line's name at the plot's edge: its text's size, its height, and how
+/// far it is from the edge.
+const TAG_SIZE: f32 = 10.0;
+const TAG: f32 = 12.0;
+const TAG_INSET: f32 = 4.0;
 
 /// The colors lines are painted in: each link color's
 /// ([`LinkColor::index`]), as it is and as a quiet line has it, and the
@@ -194,7 +203,8 @@ pub(crate) fn paint(scene: &Scene, piece: &Stretch, computed: &Computed, ink: &I
     let buckets = buckets(scene, piece, computed.end());
     let mut pen = Pen(Painter::new());
     let mut painted = false;
-    for (indicator, lines, ground) in grounds(computed, scene) {
+    for (indicator, output, ground) in grounds(computed, scene) {
+        let lines = &output.lines;
         let Some(ground) = ground.filter(|ground| ground.values().is_some()) else {
             continue;
         };
@@ -202,8 +212,8 @@ pub(crate) fn paint(scene: &Scene, piece: &Stretch, computed: &Computed, ink: &I
         let (highest, lowest) = (top - FAR * height, top + (FAR + 1.0) * height);
         pen.save();
         pen.clip(0.0, top, f64::from(width), height);
-        if let Some(of) = indicator.kind().columns() {
-            painted |= pillars(&mut pen, scene, piece, &ground, of, ink);
+        if let Some(columns) = &output.columns {
+            painted |= pillars(&mut pen, scene, piece, &ground, columns, ink);
         }
         for Fill { above, below } in indicator.kind().fills() {
             let (Some(above), Some(below)) = (lines.get(*above), lines.get(*below)) else {
@@ -227,6 +237,23 @@ pub(crate) fn paint(scene: &Scene, piece: &Stretch, computed: &Computed, ink: &I
             }
         }
         for line in lines {
+            if line.is_dotted() {
+                pen.fill(ink.of(
+                    after(indicator.color(), line.color_after()),
+                    line.is_quiet(),
+                ));
+                let wide = (scene.pitch() * DOT_WIDTH).clamp(DOT.0, DOT.1);
+                for at in buckets.clone() {
+                    let (x, bar) = scene.end_on(piece, at);
+                    let y = line.at(bar).and_then(|value| ground.y_of(value));
+                    // One off its ground is cut by the clip, and not drawn.
+                    if let Some(y) = y.filter(|y| (top..=top + height).contains(y)) {
+                        pen.rect(x - wide / 2.0, y - wide / 2.0, wide, wide);
+                        painted = true;
+                    }
+                }
+                continue;
+            }
             let strokes = match line.rising_at(0) {
                 _ if line.changes_sides() => {
                     vec![(ink.rising, Some(true)), (ink.falling, Some(false))]
@@ -287,37 +314,84 @@ pub(crate) fn levels(scene: &Scene, computed: &Computed) -> Vec<f32> {
         let below = indicator.placement() == Placement::Below;
         ground
             .filter(|_| below)
-            .map(|ground| (indicator.kind().guides(), ground))
+            .map(|ground| (indicator.kind(), ground))
     });
-    let levels = below.flat_map(|(at, ground)| {
-        at.iter()
-            .filter_map(move |level| Some(ground.y_of(*level)?.round() as f32 + 0.5))
+    let levels = below.flat_map(|(kind, ground)| {
+        let all = kind.guides().iter().chain(kind.lines());
+        all.filter_map(move |level| {
+            let y = ground.y_of(*level)?.round() as f32;
+            ground.holds(y).then_some(y + 0.5)
+        })
     });
     levels.collect()
 }
 
+/// The name of a line at the plot's right edge: what it says, how far down
+/// the plot its line is there, in points, and in what color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tag {
+    pub name: &'static str,
+    pub y: f32,
+    pub color: LinkColor,
+}
+
+/// The names of `computed`'s lines that have theirs on the plot showing
+/// `scene`, where their lines are at the last bar that shows; one that
+/// would touch another before it, or is not whole over its line on the
+/// ground, is left out.
+pub(crate) fn tags(scene: &Scene, computed: &Computed) -> Vec<Tag> {
+    let Some((_, end)) = scene.bars_shown() else {
+        return Vec::new();
+    };
+    let mut tags: Vec<Tag> = Vec::new();
+    for (indicator, output, ground) in grounds(computed, scene) {
+        let Some(ground) = ground else {
+            continue;
+        };
+        for line in &output.lines {
+            let Some(name) = line.tag() else {
+                continue;
+            };
+            let y = line.at(end - 1).and_then(|value| ground.y_of(value));
+            let Some(y) = y.map(|y| y as f32) else {
+                continue;
+            };
+            let whole = y >= ground.top + TAG && y <= ground.top + ground.height;
+            if whole && tags.iter().all(|tag| (tag.y - y).abs() >= TAG) {
+                tags.push(Tag {
+                    name,
+                    y,
+                    color: after(indicator.color(), line.color_after()),
+                });
+            }
+        }
+    }
+    tags
+}
+
 /// The column of each bucket of `scene` any of which is on `piece` of its
-/// bars, on `ground`: from its bottom up to the bucket's value (`of` it),
-/// in the color of the bucket's rise or fall. A bucket with no value has
-/// none. Whether there is any.
+/// bars, on `ground`: from nothing up or down to what `columns` has for it.
+/// A bucket with no value has none. Whether there is any.
 fn pillars(
     pen: &mut Pen,
     scene: &Scene,
     piece: &Stretch,
     ground: &Pane,
-    of: fn(&Candle) -> Option<f64>,
+    columns: &Columns,
     ink: &Ink,
 ) -> bool {
     let width = f64::from(scene.place(piece).1);
     let wide = (scene.pitch() * COLUMN_WIDTH).max(1.0);
-    let bottom = f64::from(ground.top + ground.height);
+    let Some(nothing) = ground.y_of(0.0) else {
+        return false;
+    };
     let mut painted = false;
     let held = (scene.first_bucket..).zip(&scene.buckets);
     let on = scene.buckets_on(piece);
     let before = on.start.saturating_sub(scene.first_bucket);
     for (at, bucket) in held.skip(before).take_while(|(at, _)| *at < on.end) {
-        let value = of(bucket).filter(|value| *value > 0.0);
-        let Some(y) = value.and_then(|value| ground.y_of(value)) else {
+        let value = columns.of(bars_in(scene, at)).filter(|value| *value != 0.0);
+        let Some((value, y)) = value.and_then(|value| Some((value, ground.y_of(value)?))) else {
             continue;
         };
         let (x, _) = scene.end_on(piece, at);
@@ -325,13 +399,14 @@ fn pillars(
             continue;
         }
         // No shorter than a point, so what traded little still shows.
-        let tall = (bottom - y).clamp(1.0, f64::from(ground.height));
-        pen.fill(if bucket.close >= bucket.open {
+        let tall = (nothing - y).abs().clamp(1.0, f64::from(ground.height));
+        let top = if value > 0.0 { nothing - tall } else { nothing };
+        pen.fill(if columns.rises(value, bucket) {
             ink.rose
         } else {
             ink.fell
         });
-        pen.rect(x - wide / 2.0, bottom - tall, wide, tall);
+        pen.rect(x - wide / 2.0, top, wide, tall);
         painted = true;
     }
     painted
@@ -422,6 +497,8 @@ pub(crate) fn layer(session: &Rc<ChartSession>) -> View {
     let levels =
         computed(move || lines.with(|lines| scene.with(|scene| levels(&scene.0, &lines.0))));
     let count = computed(move || levels.with(Vec::len));
+    let tags = computed(move || lines.with(|lines| scene.with(|scene| tags(&scene.0, &lines.0))));
+    let named = computed(move || tags.with(Vec::len));
     view()
         .absolute()
         .size_full()
@@ -431,6 +508,27 @@ pub(crate) fn layer(session: &Rc<ChartSession>) -> View {
             move |at, _| level(at.get_untracked(), levels),
         )))
         .child(plot::on_bars(scene, canvases))
+        .child(plot::area().child(each(
+            move || (0..named.get()).collect::<Vec<_>>(),
+            |at: &usize| *at,
+            move |at, _| tag(at.get_untracked(), tags),
+        )))
+}
+
+/// The name `at` of `tags`, over its line at the plot's right edge.
+fn tag(at: usize, tags: Memo<Vec<Tag>>) -> Text {
+    let tag = computed(move || tags.with(|tags| tags.get(at).copied()));
+    text(move || tag.get().map_or("", |tag| tag.name).to_owned())
+        .absolute()
+        .right(px(TAG_INSET))
+        .top(move || px(tag.get().map_or(0.0, |tag| tag.y) - TAG))
+        .number_of_lines(1)
+        .text_size(px(TAG_SIZE))
+        .text_color(move || {
+            let color = tag.get().map(|tag| tag.color);
+            color.map_or_else(|| theme::TEXT_MUTED.get(), |color| color.role().get())
+        })
+        .test_id(&format!("chart-indicator-tag-{at}"))
 }
 
 /// How tall a level's canvas is, the line in its middle.
