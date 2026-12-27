@@ -13,6 +13,13 @@
 //! ([`funding_rates::session`](super::funding_rates)); a perpetual the API
 //! restates no yearly rate for is left out rather than worked out here.
 //!
+//! - The long leg can be the coin itself (`pairs`): bought on the spot market
+//!   where it is cheapest with its fee, or on the short leg's own exchange
+//!   when that is within five basis points, against the perpetual that pays
+//!   its shorts the most. Spot pays no funding, so its rate is a dash, what
+//!   the pair paid is the short leg's alone, and only a perpetual whose
+//!   shorts are paid is offered. `both` shows the better of the two kinds of
+//!   pair for each asset.
 //! - Spread APR is the short leg's rate less the long leg's.
 //! - Cost is opening and closing both legs once, in basis points of one leg:
 //!   four taker fees, each exchange's own for that market as its catalog has
@@ -56,6 +63,10 @@
 //!   something shown needs it
 //!   ([`funding_paid`](super::common::funding_paid)). The picked pair's days
 //!   are added up from both legs' own settled rates ([`record`]).
+//! - With spot it also watches the exchanges' spot scopes, for `lastPrice` and
+//!   `volume24h`. Hyperliquid's have no last price there (its ticker gives the
+//!   middle of the book), so its spot markets are priced by the mid prices
+//!   its own API answers.
 //! - The books are read through Ferris a market at a time as one falls due
 //!   ([`slippage`]), only while the widget shows.
 //! - A leg's market is found in the app's market directory by the catalog

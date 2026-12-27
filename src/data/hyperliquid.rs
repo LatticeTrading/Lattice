@@ -87,6 +87,7 @@ use std::{fmt, rc::Rc, sync::Arc, time::Duration};
 use nsh_core::websocket::WebSocketTransport;
 
 pub use info::Info;
+pub use meta::Mids;
 pub use signing::Network;
 
 use super::net::{

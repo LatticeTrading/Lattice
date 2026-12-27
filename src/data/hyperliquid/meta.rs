@@ -70,11 +70,11 @@ pub(super) struct AllMids(HashMap<String, Value>);
 /// The mid price of everything Hyperliquid trades, by name: what a market
 /// order is priced from, asked for when one is placed.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Mids(HashMap<String, f64>);
+pub struct Mids(HashMap<String, f64>);
 
 impl Mids {
     /// The mid price of `coin`.
-    pub(super) fn of(&self, coin: &str) -> Option<f64> {
+    pub fn of(&self, coin: &str) -> Option<f64> {
         self.0.get(coin).copied()
     }
 }

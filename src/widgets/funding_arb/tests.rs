@@ -18,11 +18,11 @@ use serde_json::{Value, json};
 
 use super::{
     calc::{
-        Cost, Fee, Fees, Net, Opportunity, Paid, Quote, RankBy, Ranked, Slip, Terms, Total, Window,
-        gap_bps, opportunities, rank,
+        Cost, Fee, Fees, Net, Opportunity, Paid, Pairs, Quote, RankBy, Ranked, Slip, Terms, Total,
+        Window, gap_bps, opportunities, rank,
     },
     record::{DAYS, Record, daily, first_day},
-    session::{self, Board, Costs, Listing, MAX_ROWS, MEASURED, Venues},
+    session::{self, Board, Costs, Listing, MAX_ROWS, MEASURED, OwnShare, Venues},
     settings::{FeeSource, FundingArbSettings, LegSize, MinVolume},
     slippage::{Books, Wanted},
     view::{
@@ -100,13 +100,14 @@ fn settings_save_only_what_differs_and_read_leniently() {
             min_volume_usd: Some(1_000_000),
             max_gap_bps: 500,
             rank_by: RankBy::Net,
+            pairs: Pairs::Perp,
         }
     );
     assert!(defaults.excluded().is_empty() && defaults.assets().is_empty());
     assert_eq!(defaults.selected(), None);
     let written = json!({
         "holdDays": 30, "sizeUsd": "10000", "minVolume": "1000000", "maxGap": 500,
-        "rankBy": "net", "showPaid7d": true, "showPaid30d": true,
+        "pairs": "perp", "rankBy": "net", "showPaid7d": true, "showPaid30d": true,
         "excludedVenues": [], "assets": [],
         "selectedAsset": "", "linkColor": "blue",
     });
@@ -115,7 +116,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
     // Every member, under its saved name, and back.
     let saved = json!({
         "feeBps": 8, "sizeUsd": "50000", "holdDays": 7, "minVolume": "off", "maxGap": 120,
-        "rankBy": "paid30d", "showPaid7d": false, "columnOrder": [
+        "pairs": "both", "rankBy": "paid30d", "showPaid7d": false, "columnOrder": [
             "net", "asset", "longOn", "longApr", "shortOn", "shortApr", "spread", "cost",
             "paid7d", "paid30d", "gap",
         ],
@@ -132,6 +133,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
             min_volume_usd: None,
             max_gap_bps: 120,
             rank_by: RankBy::Paid(Window::Month),
+            pairs: Pairs::Both,
         }
     );
     assert_eq!(settings.excluded(), ["binance", "okx"]);
@@ -157,7 +159,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
         "feeBps": "low", "holdDays": null, "excludedVenues": "binance",
         "assets": 7, "selectedAsset": 3, "linkColor": "teal",
         "sizeUsd": 1, "minVolume": "lots", "maxGap": "wide",
-        "rankBy": "luck", "showPaid7d": "no", "columnOrder": ["gone"],
+        "pairs": 2, "rankBy": "luck", "showPaid7d": "no", "columnOrder": ["gone"],
     }));
     assert_eq!(damaged, defaults);
     assert_eq!(FundingArbSettings::from(json!("arb")), defaults);
@@ -252,7 +254,7 @@ fn quote(
         market_id: leak(format!("{exchange}:perp:{base}{quote}")),
         symbol: leak(format!("{base}/{quote}")),
         base,
-        annualized: Box::leak(Box::new(Decimal(annualized.to_owned()))),
+        annualized: Some(Box::leak(Box::new(Decimal(annualized.to_owned())))),
         apr: annualized.parse().expect("a rate"),
         mark,
         interval_ms: Some(if exchange == "hyperliquid" {
@@ -737,6 +739,185 @@ fn pairs_ranked_by_what_they_paid_leave_the_unknown_last() {
     );
 }
 
+/// `base` on `exchange`'s spot market, at `price` with a taker fee of `fee`.
+fn spot(exchange: &'static str, base: &'static str, price: f64, fee: Fee) -> Quote<'static> {
+    let on = quote(exchange, base, "USDC", "0", Some(price));
+    Quote {
+        market_id: format!("{exchange}:spot:{base}").leak(),
+        annualized: None,
+        interval_ms: None,
+        fee,
+        paid: [Some(0.0); 2],
+        ..on
+    }
+}
+
+/// The best of `pairs` that `quotes` make, by default otherwise.
+fn of_kind(quotes: &[Quote<'_>], kind: Pairs) -> Vec<Opportunity> {
+    let terms = Terms {
+        pairs: kind,
+        ..FundingArbSettings::default().terms()
+    };
+    pairs(quotes, terms)
+}
+
+/// Where the legs of `row` are, the long one first.
+fn legs(row: &Opportunity) -> [(&str, bool); 2] {
+    [&row.long, &row.short].map(|leg| (leg.exchange.as_str(), leg.is_spot()))
+}
+
+#[test]
+fn spot_is_bought_against_the_perpetual_that_pays_the_most() {
+    let perp = |exchange, apr: &str, paid: Paid| Quote {
+        paid,
+        ..quote(exchange, "HYPE", "USDC", apr, Some(69.24))
+    };
+    let quotes = [
+        spot("bybit", "HYPE", 69.24, taker(10.0)),
+        spot("hyperliquid", "HYPE", 69.25, taker(7.0)),
+        perp("bybit", "8", [Some(0.1), None]),
+        perp("hyperliquid", "10.95", [Some(0.2), Some(-0.4)]),
+        perp("binance", "3", [None, None]),
+    ];
+    let found = of_kind(&quotes, Pairs::Spot);
+    let [row] = found.as_slice() else {
+        panic!("one row an asset");
+    };
+    assert_eq!(legs(row), [("hyperliquid", true), ("hyperliquid", false)]);
+    assert_eq!(row.venues, 3);
+    // Spot pays nothing, so the spread is the perpetual's rate, and what the
+    // pair paid is what the short alone did.
+    assert!(close(row.spread, 10.95));
+    assert_eq!(
+        (&row.long.annualized, row.long.interval.as_str()),
+        (&None, "")
+    );
+    assert_eq!(row.paid, [Some(0.2), Some(-0.4)]);
+    // Each leg pays its own market's fee: 7 and 5 both ways.
+    assert_eq!(cost_text(&row.cost), "24.0");
+    let hint = cost_hint(row, "$10k");
+    assert!(
+        hint.starts_with("Fees 24.0: Hyperliquid spot 14.0 + Hyperliquid 10.0"),
+        "{hint}"
+    );
+
+    // Two perpetuals by default, whatever spot there is; and of both, the one
+    // that leaves more.
+    assert_eq!(
+        legs(&of_kind(&quotes, Pairs::Perp)[0]),
+        [("binance", false), ("hyperliquid", false)]
+    );
+    let both = of_kind(&quotes, Pairs::Both);
+    assert_eq!((both.len(), legs(&both[0])), (1, legs(row)));
+    let mut wide = quotes;
+    wide[4] = perp("binance", "-20", [None, None]);
+    assert_eq!(
+        legs(&of_kind(&wide, Pairs::Both)[0]),
+        [("binance", false), ("hyperliquid", false)]
+    );
+}
+
+#[test]
+fn a_spot_leg_is_the_cheapest_with_its_fee_or_the_shorts_own() {
+    let long = |own: f64, own_fee: Fee, other: f64, other_fee: Fee| {
+        let quotes = [
+            spot("bybit", "HYPE", other, other_fee),
+            spot("hyperliquid", "HYPE", own, own_fee),
+            quote("hyperliquid", "HYPE", "USDC", "11", Some(100.0)),
+        ];
+        let found = of_kind(&quotes, Pairs::Spot);
+        found[0].long.exchange.clone()
+    };
+    // Within five basis points one account holds both legs; past them the
+    // cheaper is worth another.
+    assert_eq!(long(100.04, taker(5.0), 100.0, taker(5.0)), "hyperliquid");
+    assert_eq!(long(100.06, taker(5.0), 100.0, taker(5.0)), "bybit");
+    // The fee counts with the price.
+    assert_eq!(long(100.04, taker(7.0), 100.0, taker(5.0)), "bybit");
+    assert_eq!(long(100.06, taker(3.0), 100.0, taker(5.0)), "hyperliquid");
+    // An unknown one is not free.
+    assert_eq!(long(99.0, Fee::Unknown, 100.0, taker(5.0)), "bybit");
+    assert_eq!(
+        long(100.0, Fee::Unknown, 101.0, Fee::Unknown),
+        "hyperliquid"
+    );
+    // Another coin of the name, a market nobody trades, or one priced in
+    // something else is not bought, however cheap.
+    assert_eq!(long(100.0, taker(5.0), 50.0, taker(5.0)), "hyperliquid");
+    let with = |cheap: Quote<'static>| {
+        let quotes = [
+            cheap,
+            spot("hyperliquid", "HYPE", 100.0, taker(5.0)),
+            quote("hyperliquid", "HYPE", "USDC", "11", Some(100.0)),
+        ];
+        of_kind(&quotes, Pairs::Spot)[0].long.exchange.clone()
+    };
+    let cheap = spot("bybit", "HYPE", 98.0, taker(5.0));
+    assert_eq!(with(cheap), "bybit");
+    for out in [
+        Quote {
+            volume: Some(999_999.0),
+            ..cheap
+        },
+        Quote {
+            volume: None,
+            ..cheap
+        },
+        Quote {
+            in_dollars: false,
+            ..cheap
+        },
+        Quote {
+            mark: None,
+            ..cheap
+        },
+    ] {
+        assert_eq!(with(out), "hyperliquid");
+    }
+
+    // Of perpetuals that pay the same, the one beside its spot; and one that
+    // pays the most but has no spot it could be of gives way to the next.
+    let quotes = [
+        quote("bybit", "HYPE", "USDT", "10.95", Some(100.0)),
+        quote("hyperliquid", "HYPE", "USDC", "10.95", Some(100.0)),
+        quote("binance", "HYPE", "USDT", "300", Some(5.0)),
+        spot("hyperliquid", "HYPE", 100.0, taker(7.0)),
+    ];
+    assert_eq!(
+        legs(&of_kind(&quotes, Pairs::Spot)[0]),
+        [("hyperliquid", true), ("hyperliquid", false)]
+    );
+}
+
+#[test]
+fn spot_is_never_the_short_side() {
+    // Every rate from below nothing to above it, each beside a spot market.
+    let quotes: Vec<Quote<'static>> = [("A", "-30"), ("B", "0"), ("C", "-0.1"), ("D", "0.1")]
+        .into_iter()
+        .flat_map(|(asset, apr)| {
+            [
+                spot("bybit", asset, 1.0, taker(1.0)),
+                spot("hyperliquid", asset, 1.0, taker(1.0)),
+                quote("hyperliquid", asset, "USDC", apr, Some(1.0)),
+                quote("bybit", asset, "USDT", apr, Some(1.0)),
+            ]
+        })
+        .collect();
+    let rows = of_kind(&quotes, Pairs::Spot);
+    // Shorts that pay are not offered: the reverse needs borrowed coins.
+    assert_eq!(assets(&rows), ["D"]);
+    let terms = Terms {
+        pairs: Pairs::Spot,
+        ..FundingArbSettings::default().terms()
+    };
+    assert!(opportunities(&quotes, &terms).left_out.is_empty());
+    for kind in [Pairs::Perp, Pairs::Spot, Pairs::Both] {
+        let rows = of_kind(&quotes, kind);
+        assert!(rows.iter().all(|row| !row.short.is_spot()), "{kind:?}");
+        assert!(kind != Pairs::Spot || rows.iter().all(|row| row.long.is_spot()));
+    }
+}
+
 /// Settlements every `hours` from `from` to `until` (Unix seconds, `until`
 /// not included), each of `rate` percent.
 fn settled(from: f64, until: f64, hours: f64, rate: f64) -> Vec<HistoryPoint> {
@@ -1145,7 +1326,8 @@ fn board_over(
 ) -> (Board, Vec<Wanted>) {
     let costs = Costs {
         listing,
-        own_share: None,
+        own_share: OwnShare::default(),
+        mid: &|_| None,
         paid: &unpaid,
         books,
     };
@@ -1172,7 +1354,8 @@ fn board_of(snaps: &[FeedSnap], now: f64, settings: &FundingArbSettings) -> Boar
 fn quotes_of(snaps: &[FeedSnap], now: f64) -> Vec<Quote<'_>> {
     let costs = Costs {
         listing: &listed,
-        own_share: None,
+        own_share: OwnShare::default(),
+        mid: &|_| None,
         paid: &unpaid,
         books: &Books::default(),
     };
@@ -1201,7 +1384,7 @@ fn the_board_pairs_what_the_statistics_restate_a_year() {
         .iter()
         .find(|leg| leg.exchange == "hyperliquid" && leg.base == "ETH")
         .unwrap();
-    assert_eq!(eth.annualized.as_str(), "-21.9");
+    assert_eq!(eth.annualized.unwrap().as_str(), "-21.9");
     assert!(close(eth.apr, -21.9));
     assert_eq!(eth.mark, Some(2_000.0));
     assert_eq!((eth.interval_ms, eth.stale), (Some(HOUR), false));
@@ -1589,16 +1772,30 @@ fn a_server_from_before_costs_is_said_plainly_and_nothing_reads_as_free() {
 #[test]
 fn a_wallets_own_rate_scales_hyperliquids_fees_alone() {
     // 3.6 of 4.5 basis points, as the account's fees say it.
-    assert!(close(session::own_share(0.000_36).unwrap(), 0.8));
+    let shares = |taker, spot_taker| {
+        OwnShare::of(&crate::data::portfolio::Fees {
+            taker: Some(taker),
+            spot_taker,
+            ..Default::default()
+        })
+    };
+    // Spot starts at 7 and has a tier of its own.
+    let own = shares(0.000_36, Some(0.000_56));
+    assert!(close(own.perp.unwrap(), 0.8) && close(own.spot.unwrap(), 0.8));
+    assert_eq!(shares(0.000_36, None).spot, None);
     for no_rate in [0.0, -0.000_1, f64::NAN] {
-        assert_eq!(session::own_share(no_rate), None);
+        assert_eq!(shares(no_rate, Some(no_rate)), OwnShare::default());
     }
     let now = 1_800_000_000_000.0;
     let fresh = snaps(now - 5_000.0, None);
     // A builder's market at a tenth of the rate keeps its tenth.
     let costs = Costs {
         listing: &|exchange, _| Listing::Taker(Some(if exchange == "bybit" { 5.5 } else { 0.45 })),
-        own_share: Some(0.8),
+        own_share: OwnShare {
+            perp: Some(0.8),
+            spot: Some(0.5),
+        },
+        mid: &|_| None,
         paid: &unpaid,
         books: &Books::default(),
     };
@@ -2185,4 +2382,121 @@ fn a_finder_shows_what_pairs_paid_and_the_picked_ones_days() {
     app.wait(WAIT / 50).unwrap();
     let left = |app: &Headless, title: &str| span(app, &format!("funding-arb-title-{title}")).0;
     assert!(left(&app, "Paid 7D") < left(&app, "Asset"));
+}
+
+/// The finder of spot against perpetuals, HYPE picked.
+#[component]
+fn Held() -> impl IntoElement {
+    ferris_bench::workspace_of(
+        WidgetKind::FundingArb,
+        Some(json!({ "pairs": "spot", "selectedAsset": "HYPE" })),
+    )
+}
+
+#[test]
+fn spot_on_hyperliquid_is_priced_by_its_own_mids() {
+    let supported = json!({ "state": "supported" });
+    let exchange = |id: &str, last: &str| {
+        let mut exchange = stub_exchange(id);
+        exchange["marketStats"]["fields"]["spot"] =
+            json!({ "lastPrice": { "state": last }, "volume24h": supported });
+        exchange
+    };
+    let capabilities = json!({ "exchanges": [
+        exchange("hyperliquid", "unsupported"),
+        exchange("bybit", "supported"),
+    ] });
+    let read: Capabilities = serde_json::from_value(capabilities.clone()).unwrap();
+    let scopes = session::spot_scopes(&read);
+    let of: Vec<&str> = scopes.iter().map(|scope| scope.exchange.as_str()).collect();
+    assert_eq!(of, ["hyperliquid", "bybit"]);
+
+    let spot_row = |exchange: &str, quote: &str, native: &str| {
+        let mut row = market_row(exchange, "HYPE", quote, "spot");
+        row["marketId"] = json!(format!("{exchange}:spot:{native}"));
+        row["exchangeMarketId"] = json!(native);
+        row["info"]["exchangeSymbol"] = json!(native);
+        row["fees"] = json!({ "takerBps": 7.0, "makerBps": 4.0 });
+        row
+    };
+    let answer = move |request: HttpRequest, reply: StubReply| {
+        let body = trade_bench::body_of(&request);
+        let exchange = body["exchange"].as_str().unwrap_or_default().to_owned();
+        let (quote, native) = match exchange.as_str() {
+            "bybit" => ("USDT", "HYPEUSDT"),
+            _ => ("USDC", "@107"),
+        };
+        let now = unix_ms();
+        if request.url.ends_with("/v1/fetchMarkets") {
+            let rows = json!([
+                market_row(&exchange, "HYPE", quote, "perp"),
+                spot_row(&exchange, quote, native),
+            ]);
+            return ferris_bench::answer(reply, 200, &rows);
+        }
+        if !request.url.ends_with("/v1/fetchMarketStats") {
+            return stub_ferris(request, reply);
+        }
+        let spot = body["fields"] == json!(["lastPrice", "volume24h"])
+            || body["fields"] == json!(["volume24h"]);
+        let market = if spot {
+            let mut row = spot_row(&exchange, quote, native);
+            let price = if exchange == "bybit" {
+                json!({
+                    "state": "available", "receivedTimestamp": now,
+                    "value": { "amount": "70", "baseAsset": "HYPE", "quoteAsset": quote },
+                })
+            } else {
+                json!({ "state": "unsupported", "value": null })
+            };
+            row["fields"] = json!({
+                "lastPrice": price,
+                "volume24h": {
+                    "state": "available", "receivedTimestamp": now,
+                    "value": { "quoteVolume": 14_000_000.0 },
+                },
+            });
+            row
+        } else {
+            let row = market_row(&exchange, "HYPE", quote, "perp");
+            stub_stats(row, json!("10.95"), HOUR, "69.25", now)
+        };
+        let answer = json!({
+            "timestamp": now, "markets": [market],
+            "coverage": { "returnedMarkets": 1, "enumerationComplete": true },
+        });
+        ferris_bench::answer(reply, 200, &answer);
+    };
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            "POST https://api.hyperliquid.xyz/info".to_owned(),
+            StubRoute::Handler(Arc::new(|_: HttpRequest, reply| {
+                ferris_bench::answer(reply, 200, &json!({ "HYPE": "69.24", "@107": "69.241" }));
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(answer)),
+        ),
+    ];
+    let (mut app, _) = ferris_bench::start(nsh_testing::windowed_root::<Held>(), routes);
+    // Bybit's costs a percent more: Hyperliquid's own, against its perpetual.
+    app.wait_for("id:funding-arb-row-HYPE").unwrap();
+    app.wait_for("label:Pick HYPE: long on Hyperliquid spot, short on Hyperliquid")
+        .unwrap();
+    app.wait_for("SPOT").unwrap();
+    // 14 and 9 of fees, two of slippage a leg.
+    app.wait_for("27.0").unwrap();
+    for shown in ["10.95%", "no funding · price 69.241", "1h · mark 69.250"] {
+        assert!(app.shows(shown), "{shown}");
+    }
+    assert!(matches(&app, "label:Long Hyperliquid HYPE/USDC"));
+    // The strip names the two markets as the directory lists them.
+    assert!(app.shows("PERP USDC-M"));
 }

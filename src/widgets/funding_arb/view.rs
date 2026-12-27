@@ -75,6 +75,8 @@ const ADVANCE: f32 = 0.6;
 pub(super) const NONE: &str = "—";
 /// What stands for what is on its way.
 const WAITING: &str = "…";
+/// The tag of a leg that is the coin itself.
+const SPOT: &str = "SPOT";
 /// How the table draws exchange logos.
 const LOGO: LogoStyle = LogoStyle {
     size: 14.0,
@@ -111,9 +113,11 @@ impl Column {
     /// What its title says on hover.
     fn hint(self) -> &'static str {
         match self {
-            Self::Asset => "The base asset, and how many exchanges list its perpetual",
+            Self::Asset => "The base asset, and how many exchanges list it",
             Self::Venue(Side::Long) => {
-                "Where to be long: of the exchanges, the two that leave the most once fees are paid"
+                "Where to be long: of the exchanges, the two that leave the most once fees are \
+                 paid. SPOT is the coin itself, where it is cheapest with its fee, or on the short \
+                 leg's exchange when that is within 5 bps"
             }
             Self::Venue(Side::Short) => {
                 "Where to be short: of the exchanges, the two that leave the most once fees are paid"
@@ -137,7 +141,8 @@ impl Column {
                  the short leg's settled rates added up, less the long leg's"
             }
             Self::Gap => {
-                "The short exchange's mark price over the long exchange's, in basis points"
+                "The short exchange's mark price over the long exchange's (a spot market's own \
+                 price), in basis points"
             }
         }
     }
@@ -156,12 +161,15 @@ impl Column {
                     + 2.0 * CELL_GAP
                     + text(exchanges::display_name(&leg.exchange), TEXT_SIZE)
                     + tag(&leg.symbol)
+                    + if leg.is_spot() {
+                        CELL_GAP + tag(SPOT)
+                    } else {
+                        0.0
+                    }
             }
             Self::Rate(side) => {
                 let leg = side.of(row);
-                text(&Rate::of(&leg.annualized).text, TEXT_SIZE)
-                    + CELL_GAP
-                    + text(&leg.interval, INTERVAL_SIZE)
+                text(&rate_of(leg).text, TEXT_SIZE) + CELL_GAP + text(&leg.interval, INTERVAL_SIZE)
             }
             Self::Spread => text(&spread_text(row.spread), TEXT_SIZE),
             Self::Cost => text(&cost_text(&row.cost), TEXT_SIZE),
@@ -191,6 +199,27 @@ fn tracks(columns: &[Column], rows: &[Opportunity]) -> String {
         .map(|column| format!("minmax(max-content,{:.1}fr)", column.width(rows)))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `leg`'s funding a year, a dash for spot, which pays none.
+fn rate_of(leg: &Leg) -> Rate {
+    leg.annualized.as_ref().map_or_else(
+        || Rate {
+            text: NONE.to_owned(),
+            sign: Sign::Zero,
+        },
+        Rate::of,
+    )
+}
+
+/// What a leg is on, for people: its exchange, and that it is spot.
+fn place_of(leg: &Leg) -> String {
+    let exchange = exchanges::display_name(&leg.exchange);
+    if leg.is_spot() {
+        format!("{exchange} spot")
+    } else {
+        exchange.to_owned()
+    }
 }
 
 /// `3x`: how many exchanges list an asset.
@@ -321,7 +350,7 @@ pub(super) fn cost_text(cost: &Cost) -> String {
 pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
     let cost = &row.cost;
     let legs = [(&row.long, &cost.long), (&row.short, &cost.short)];
-    let name = |leg: &Leg| exchanges::display_name(&leg.exchange).to_owned();
+    let name = place_of;
     let fees = match cost.fees {
         Fees::Own(bps) => format!("Fees {bps:.1}: your own total"),
         Fees::Taker { long, short } => {
@@ -433,9 +462,14 @@ pub(super) fn arb_view(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> V
             .then(|| "No exchange reports funding statistics for its perpetuals.".to_owned())
     })
     .test_id("funding-arb-unsupported");
+    let pairs = computed(move || saved.with(|settings| settings.pairs()));
     let too_few = note(move || {
         (status.get() == Status::TooFew).then(|| {
-            "A funding spread needs two exchanges: take more in from the settings.".to_owned()
+            if pairs.get().spots() {
+                "A pair needs an exchange: take one in from the settings.".to_owned()
+            } else {
+                "A funding spread needs two exchanges: take more in from the settings.".to_owned()
+            }
         })
     })
     .test_id("funding-arb-too-few");
@@ -465,6 +499,11 @@ pub(super) fn arb_view(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> V
                      The limits are in the settings.",
                     left_out_text(board.left_out)
                 ))
+            } else if pairs.get().spots() {
+                Some(
+                    "No asset has both a spot market and a perpetual that pays its shorts."
+                        .to_owned(),
+                )
             } else if filtered.get() {
                 Some("None of the assets shown is listed on two exchanges.".to_owned())
             } else {
@@ -671,12 +710,8 @@ fn cell(
     let figure = |content: Text| content.number_of_lines(1).tabular_nums();
     match column {
         Column::Asset => {
-            let (long, short) = row.with_untracked(|row| {
-                (
-                    exchanges::display_name(&row.long.exchange).to_owned(),
-                    exchanges::display_name(&row.short.exchange).to_owned(),
-                )
-            });
+            let (long, short) =
+                row.with_untracked(|row| (place_of(&row.long), place_of(&row.short)));
             cell.gap(px(CELL_GAP))
                 .role(AccessibilityRole::Button)
                 .label(format!("Pick {asset}: long on {long}, short on {short}"))
@@ -691,15 +726,18 @@ fn cell(
                 )
         }
         Column::Venue(side) => {
-            let (exchange, symbol) = row
-                .with_untracked(|row| (side.of(row).exchange.clone(), side.of(row).symbol.clone()));
+            let (exchange, symbol, spot) = row.with_untracked(|row| {
+                let leg = side.of(row);
+                (leg.exchange.clone(), leg.symbol.clone(), leg.is_spot())
+            });
             cell.gap(px(CELL_GAP))
                 .child(exchange_logo(&exchange, LOGO))
                 .child(text(exchanges::display_name(&exchange).to_owned()).number_of_lines(1))
                 .child(tag_text(text(symbol)).text_color(theme::TEXT_FAINT))
+                .children(spot.then(|| tag_text(text(SPOT)).text_color(theme::TEXT_MUTED)))
         }
         Column::Rate(side) => {
-            let rate = computed(move || row.with(|row| Rate::of(&side.of(row).annualized)));
+            let rate = computed(move || row.with(|row| rate_of(side.of(row))));
             cell.gap(px(CELL_GAP))
                 .style_when(
                     move || row.with(|row| side.of(row).stale),
@@ -807,6 +845,8 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                             "{asset}: no pair quoted in dollars trades enough and is marked \
                              close enough for the settings."
                         )
+                    } else if saved.with(|settings| settings.pairs().spots()) {
+                        format!("{asset}: no pair on the exchanges taken in pays.")
                     } else {
                         format!("{asset}: no funding spread between the exchanges taken in.")
                     })
@@ -862,11 +902,16 @@ fn record_line(pair: Opportunity, record: Signal<Record>) -> View {
 fn leg_line(side: Side, leg: &Leg, arb: &Arb, tab: &TabContext<FundingArbSettings>) -> View {
     let market = arb.market(leg);
     let exchange = exchanges::display_name(&leg.exchange).to_owned();
-    let rate = Rate::of(&leg.annualized);
+    let rate = rate_of(leg);
     let sign = rate.sign;
+    let (pays, priced) = if leg.is_spot() {
+        ("no funding", "price")
+    } else {
+        (leg.interval.as_str(), "mark")
+    };
     let mark = leg.mark.map_or_else(
-        || "no mark price".to_owned(),
-        |mark| format!("mark {}", format::price_text(mark)),
+        || format!("no {priced} price"),
+        |mark| format!("{priced} {}", format::price_text(mark)),
     );
     let tags = market
         .as_deref()
@@ -900,7 +945,7 @@ fn leg_line(side: Side, leg: &Leg, arb: &Arb, tab: &TabContext<FundingArbSetting
                 .text_color(rate_role(sign)),
         )
         .child(
-            text(format!("{} · {mark}", leg.interval))
+            text(format!("{pays} · {mark}"))
                 .number_of_lines(1)
                 .truncate()
                 .text_color(theme::TEXT_MUTED),

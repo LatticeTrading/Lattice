@@ -5,13 +5,14 @@
 //! listed in, or with a rate missing between two others, is not known, and
 //! neither is the pair's day then. A market's rates are missing where two
 //! settlements are further apart than those around them; an interval that an
-//! exchange changed is not taken for that.
+//! exchange changed is not taken for that. Spot settles nothing: every day of
+//! it is there, and pays nothing.
 
 use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::slippage::Wanted;
+use super::{calc::Leg as PairLeg, slippage::Wanted};
 use crate::{
     data::{
         SessionScope,
@@ -128,9 +129,28 @@ pub(super) fn daily(points: &[HistoryPoint], first: f64) -> Vec<Option<f64>> {
     days
 }
 
+/// What a leg's days are read from: its market's settled rates, or nothing
+/// for a spot market.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Settles {
+    Rates(Wanted),
+    Nothing,
+}
+
+impl Settles {
+    pub fn of(leg: &PairLeg) -> Self {
+        if leg.is_spot() {
+            Self::Nothing
+        } else {
+            Self::Rates(leg.wanted())
+        }
+    }
+}
+
 /// One leg's settled rates: what is asked for, or why nothing is.
 enum Leg {
     Feed(HistoryFeed),
+    Nothing,
     Says(Record),
 }
 
@@ -147,7 +167,7 @@ impl Records {
         session: SessionScope,
         ferris: Ferris,
         found: ReadSignal<QueryState<Capabilities>>,
-        picked: Memo<Option<[Wanted; 2]>>,
+        picked: Memo<Option<[Settles; 2]>>,
     ) -> Rc<Self> {
         let records = Rc::new(Self {
             legs: RefCell::default(),
@@ -169,7 +189,10 @@ impl Records {
         records
     }
 
-    fn leg(&self, ferris: &Ferris, found: &QueryState<Capabilities>, of: &Wanted) -> Leg {
+    fn leg(&self, ferris: &Ferris, found: &QueryState<Capabilities>, of: &Settles) -> Leg {
+        let Settles::Rates(of) = of else {
+            return Leg::Nothing;
+        };
         let name = exchanges::display_name(&of.exchange);
         let Some(capabilities) = &found.data else {
             return Leg::Says(Record::Loading);
@@ -212,6 +235,7 @@ impl Records {
         for leg in self.legs.borrow().iter() {
             match leg {
                 Leg::Says(record) => return record.clone(),
+                Leg::Nothing => days.push(vec![Some(0.0); DAYS]),
                 Leg::Feed(feed) => match feed.past() {
                     Past::Loading => return Record::Loading,
                     Past::Failed => {

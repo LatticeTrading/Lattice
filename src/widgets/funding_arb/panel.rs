@@ -5,6 +5,7 @@
 //!
 //! - Link Color: none or one of the five link colors, the same choice as
 //!   the pane header's link button ([`crate::link`]).
+//! - Pairs: two perpetuals, spot against a perpetual, or both.
 //! - Rank by: what is left after costs, or what the pairs paid over 7 or 30
 //!   days; and whether the columns of the latter show.
 //! - Fees: each exchange's own, or a total of the user's own; that total is
@@ -29,8 +30,8 @@ use super::{
     calc::Window,
     session::Arb,
     settings::{
-        FEE_BPS, FEES, FundingArbSettings, GAP_BPS, HOLD_DAYS, MIN_VOLUME, OWN_FEE_BPS, RANK_BY,
-        SIZE,
+        FEE_BPS, FEES, FundingArbSettings, GAP_BPS, HOLD_DAYS, MIN_VOLUME, OWN_FEE_BPS, PAIRS,
+        RANK_BY, SIZE,
     },
 };
 use crate::{
@@ -63,6 +64,7 @@ pub(super) fn panel(arb: &Rc<Arb>, tab: TabContext<FundingArbSettings>) -> Overl
         .flex_col()
         .py(px(4.0))
         .child(link_row(tab.clone()))
+        .child(choice_row(&tab, &PAIRS))
         .child(choice_row(&tab, &RANK_BY))
         .child(paid_row(tab.clone(), "Show Paid 7D", Window::Week))
         .child(paid_row(tab.clone(), "Show Paid 30D", Window::Month))

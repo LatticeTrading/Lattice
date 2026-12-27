@@ -5,14 +5,15 @@
 //! (the least a leg trades a day, in dollars, or `off`), `maxGap` (how far
 //! apart the two mark prices may be, in basis points), `excludedVenues` (the
 //! exchanges left out), `assets` (the base assets shown; none is every
-//! asset), `selectedAsset` (the row picked), `rankBy` (`net`, `paid7d` or
+//! asset), `pairs` (`perp`, `spot` or `both`: what the long leg can be),
+//! `selectedAsset` (the row picked), `rankBy` (`net`, `paid7d` or
 //! `paid30d`), `showPaid7d` and `showPaid30d` (whether those columns show),
 //! `columnOrder` ([`ColumnOrder`]) and `linkColor` (the link color the pane
 //! header's link button names).
 //!
 //! Each is left out of the saved form while it holds its default (each
 //! exchange's own fees, 10,000 dollars a leg over 30 days, a million traded a
-//! day, 500 basis points, every exchange, every asset, no row picked, ranked
+//! day, 500 basis points, two perpetuals, every exchange, every asset, no row picked, ranked
 //! by net, every column where it starts, linked to the default color), and read leniently: a number outside its range is
 //! the nearest in it, a member of the wrong type its default, an entry of a
 //! list that is no name dropped and a repeated one kept once. The assets
@@ -23,7 +24,7 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::calc::{RankBy, Terms, Window, asset_of};
+use super::calc::{Pairs, RankBy, Terms, Window, asset_of};
 use crate::{
     data::ferris::MarketSelection,
     link::{LinkColor, WidgetLink},
@@ -176,6 +177,26 @@ impl Choice for MinVolume {
     }
 }
 
+impl Choice for Pairs {
+    const ALL: &'static [Self] = &[Self::Perp, Self::Spot, Self::Both];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Perp => "perp",
+            Self::Spot => "spot",
+            Self::Both => "both",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Perp => "Perp and perp",
+            Self::Spot => "Spot and perp",
+            Self::Both => "Both",
+        }
+    }
+}
+
 impl Choice for RankBy {
     const ALL: &'static [Self] = &[
         Self::Net,
@@ -276,6 +297,12 @@ pub(super) const ARRANGING: Arranging<FundingArbSettings, Column> = Arranging {
 };
 
 /// What the panel offers of each.
+pub(super) const PAIRS: Offer<FundingArbSettings, Pairs> = Offer {
+    name: "Pairs",
+    choices: Pairs::ALL,
+    read: FundingArbSettings::pairs,
+    write: FundingArbSettings::with_pairs,
+};
 pub(super) const RANK_BY: Offer<FundingArbSettings, RankBy> = Offer {
     name: "Rank by",
     choices: RankBy::ALL,
@@ -334,6 +361,8 @@ pub(crate) struct FundingArbSettings {
     /// The asset whose row is picked, upper case.
     #[serde(rename = "selectedAsset", skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
+    #[serde(serialize_with = "save", skip_serializing_if = "Option::is_none")]
+    pairs: Option<Pairs>,
     #[serde(
         rename = "rankBy",
         serialize_with = "save",
@@ -379,6 +408,7 @@ impl From<Value> for FundingArbSettings {
         let mut settings = Self::default()
             .with_size(read(&value, "sizeUsd", LegSize::default()))
             .with_min_volume(read(&value, "minVolume", MinVolume::default()))
+            .with_pairs(read(&value, "pairs", Pairs::default()))
             .with_rank_by(read(&value, "rankBy", RankBy::default()));
         let Value::Object(members) = value else {
             return settings;
@@ -454,7 +484,13 @@ impl FundingArbSettings {
             min_volume_usd: self.min_volume().usd(),
             max_gap_bps: self.max_gap_bps(),
             rank_by: self.rank_by(),
+            pairs: self.pairs(),
         }
+    }
+
+    /// What the long leg can be.
+    pub(super) fn pairs(&self) -> Pairs {
+        self.pairs.unwrap_or_default()
     }
 
     pub(super) fn rank_by(&self) -> RankBy {
@@ -555,6 +591,12 @@ impl FundingArbSettings {
     pub fn with_hold_days(mut self, days: u16) -> Self {
         let days = days.clamp(*HOLD_DAYS.start(), *HOLD_DAYS.end());
         self.hold_days = (days != DEFAULT_HOLD_DAYS).then_some(days);
+        self
+    }
+
+    /// These settings with the long legs `pairs` names.
+    pub(super) fn with_pairs(mut self, pairs: Pairs) -> Self {
+        self.pairs = kept(pairs, Pairs::default());
         self
     }
 
