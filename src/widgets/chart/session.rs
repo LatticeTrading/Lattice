@@ -16,7 +16,7 @@ use std::{
     rc::Rc,
 };
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     ChartSettings,
@@ -24,7 +24,8 @@ use super::{
     events::ChartEvents,
     fast::FastBars,
     histories::Histories,
-    indicators::{self, Computed, Over},
+    implied::Follows,
+    indicators::{self, Computed, Outside, Over},
     key_levels::KeyLevels,
     pair::{Legs, Quotes},
     settings::{Charted, Interval},
@@ -47,6 +48,9 @@ const MAX_TICKS: usize = 25_000;
 /// How far left of the plot's left edge the series should reach, as a share
 /// of the slots across it: what is not there is asked for.
 const ROOM: f64 = 0.5;
+/// The share of the plot right of the newest bar that something drawn ahead
+/// of the bars has when it is turned on.
+const AHEAD: f64 = 0.2;
 
 /// What the plot says about its data: in its middle while it has no bar,
 /// above its bars otherwise.
@@ -581,6 +585,16 @@ impl ChartSession {
         });
         let histories =
             Histories::follow(&ferris, markets, market, interval, asking, changed.clone());
+        let options = Follows::new(scope, ferris.clone(), settings, changed.clone());
+        // Whether something is drawn ahead of the bars.
+        let ahead = computed(move || {
+            settings.with(|settings| {
+                let mut shown = settings.indicators().iter().filter(|one| !one.hidden());
+                shown.any(|one| one.options_source().is_some())
+                    && settings.charted().second.is_none()
+                    && settings.interval() != Interval::Tick
+            })
+        });
         {
             let (source, appended, plot) = (source.clone(), appended.clone(), plot.clone());
             let changed = changed.clone();
@@ -599,14 +613,31 @@ impl ChartSession {
                     // it looks when only it changed.
                     let charting = Some((charted, interval));
                     if *looks_at.borrow() != charting {
-                        plot.viewport.set(Viewport::showing(match interval {
+                        let showing = Viewport::showing(match interval {
                             Interval::Tick => DEFAULT_TICKS,
                             Interval::Candles(_) => DEFAULT_CANDLES,
-                        }));
+                        });
+                        plot.viewport.set(if ahead.get() {
+                            showing.ahead(AHEAD)
+                        } else {
+                            showing
+                        });
                         *looks_at.borrow_mut() = charting;
                     }
                 });
                 changed();
+            });
+        }
+
+        // It has room as soon as it is turned on; the plot is where the user
+        // moves it from then on.
+        {
+            let plot = plot.clone();
+            effect(move || {
+                if ahead.get() {
+                    untracked(|| plot.viewport.set(plot.viewport.get().ahead(AHEAD)));
+                    plot.mark();
+                }
             });
         }
 
@@ -642,7 +673,7 @@ impl ChartSession {
                 let (key_levels, compare) = (key_levels.clone(), compare.clone());
                 let events = events.clone();
                 let drawn = plot.clone();
-                let histories = histories.clone();
+                let (histories, options) = (histories.clone(), options.clone());
                 histories.show(true);
                 cleanup({
                     let histories = histories.clone();
@@ -673,7 +704,11 @@ impl ChartSession {
                                     step,
                                     ticks: step.is_none(),
                                     pair: figures.is_some(),
-                                    outside: &histories.outside(),
+                                    outside: &Outside {
+                                        implied: options.implied(),
+                                        now: (!source.of_last_run()).then(|| unix_ms() / 1_000.0),
+                                        ..histories.outside()
+                                    },
                                 };
                                 Shared::new(settings.with_untracked(|settings| {
                                     Computed::of(settings.indicators(), &over)

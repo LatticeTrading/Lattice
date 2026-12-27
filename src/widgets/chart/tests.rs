@@ -5815,3 +5815,131 @@ fn a_chart_says_when_there_are_no_events_to_be_had() {
     app.wait_for("Events unavailable").unwrap();
     assert!(!appears(&app, "chart-dates"));
 }
+
+/// An underlying of an options list.
+fn underlying(coin: &str) -> Value {
+    json!({ "id": coin, "coin": coin, "settle": coin, "quote": "USD" })
+}
+
+/// Bybit's chain of BTC as of now, ten days ahead.
+fn bybit_chain() -> Value {
+    let now = unix_ms();
+    json!({
+        "source": "Bybit", "fetchedAt": now, "stale": false, "venue": "bybit",
+        "underlying": "BTC", "coin": "BTC", "settle": "USDT", "quote": "USDT",
+        "expiries": [{
+            "expiry": now + 10.0 * DAY_MS, "days": 10.0, "forward": 1_110.0, "atmIv": 50.0,
+        }],
+    })
+}
+
+/// The chart saved with `settings` over a Ferris whose options list is
+/// `list`, or which has none.
+fn start_with_options(
+    settings: &Value,
+    list: Option<Value>,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let listed = StubRoute::Handler(Arc::new(move |_, reply| match &list {
+        Some(list) => answer(reply, 200, list),
+        None => {
+            let gone = json!({ "code": "HTTP_ERROR", "message": "404 Not Found" });
+            answer(reply, 404, &gone);
+        }
+    }));
+    let chain = StubRoute::Handler(Arc::new(|_, reply| answer(reply, 200, &bybit_chain())));
+    start_root(
+        nsh_testing::windowed_root::<Refused>(),
+        holding(settings),
+        1280.0,
+        [
+            (
+                format!("POST {FERRIS}/v1/fetchOHLCV"),
+                StubRoute::Handler(Arc::new(stub_candles)),
+            ),
+            (format!("GET {FERRIS}/v1/options/*"), chain),
+            (format!("GET {FERRIS}/v1/options"), listed),
+        ],
+        CacheOptions::off(),
+    )
+}
+
+/// What was asked about options.
+fn options_asked(network: &StubNetwork) -> Vec<String> {
+    let mut asked = ferris_bench::asked(network);
+    asked.retain(|asked| asked.starts_with("/v1/options"));
+    asked
+}
+
+#[test]
+fn an_expected_move_is_added_once_and_opens_room_for_itself() {
+    let list = json!({ "venues": [
+        { "venue": "deribit", "underlyings": [underlying("ETH")] },
+        { "venue": "bybit", "underlyings": [underlying("BTC")] },
+    ] });
+    let market = json!({ "market": listed("perp") });
+    let (mut app, storage, network) = start_with_options(&market, Some(list));
+    app.wait_for("1108.08").unwrap();
+    assert!(options_asked(&network).is_empty());
+    assert!(!appears(&app, "chart-expected-move"));
+    add_indicator(&mut app, "Expected Move (Options)");
+    app.wait_for("id:chart-expected-move").unwrap();
+    app.wait_for("Expected Move \u{b7} Deribit").unwrap();
+    // Deribit has no such coin here: it says whose they are.
+    app.wait_for("Bybit's: Deribit has none").unwrap();
+    assert_eq!(options_asked(&network).len(), 2);
+    assert!(options_asked(&network)[1].starts_with("/v1/options/bybit/BTC?"));
+
+    // Another is the same one again, shown if it was hidden.
+    app.press("Hide Expected Move \u{b7} Deribit").unwrap();
+    app.wait_until("it is gone", WAIT, |screen| {
+        !screen.matches("id:chart-expected-move").unwrap()
+    })
+    .unwrap();
+    add_indicator(&mut app, "Expected Move (Options)");
+    app.wait_for("id:chart-expected-move").unwrap();
+    app.wait(Duration::from_secs(1)).unwrap();
+    assert_eq!(saved_list(&storage, "indicators").len(), 1);
+
+    // Its settings say what it is, and offer no pane.
+    app.press("Expected Move \u{b7} Deribit settings").unwrap();
+    app.wait_for("Range implied by options, assuming a lognormal price")
+        .unwrap();
+    assert!(!app.shows("Placement"));
+}
+
+#[test]
+fn a_chart_says_why_it_has_no_expected_move() {
+    let with = |mut settings: Value| {
+        settings["indicators"] = json!([{ "type": "move" }]);
+        settings
+    };
+    // A server from before it had them.
+    let (mut app, _, _) = start_with_options(&with(json!({})), None);
+    app.wait_for("Lattice's server does not have options yet")
+        .unwrap();
+    // A coin nobody lists.
+    let list = json!({ "venues": [{ "venue": "deribit", "underlyings": [underlying("ETH")] }] });
+    let (mut app, _, _) = start_with_options(&with(json!({})), Some(list.clone()));
+    app.wait_for("No options on BTC").unwrap();
+    // A price in another coin, and two markets, ask for nothing.
+    let mut in_bitcoin = ether();
+    for (name, value) in [("symbol", "ETH/BTC"), ("quote", "BTC")] {
+        in_bitcoin[name] = json!(value);
+    }
+    let (mut app, _, network) =
+        start_with_options(&with(json!({ "market": in_bitcoin })), Some(list.clone()));
+    app.wait_for("Needs a price in dollars").unwrap();
+    assert!(options_asked(&network).is_empty());
+    let two = json!({ "market": listed("perp"), "secondMarket": ether(), "secondAs": "ratio" });
+    let (mut app, _, network) = start_with_options(&with(two), Some(list));
+    app.wait_for("Not on a ratio or spread").unwrap();
+    assert!(options_asked(&network).is_empty());
+}
+
+#[test]
+fn a_view_ahead_leaves_room_and_takes_none_away() {
+    let view = Viewport::showing(200.0);
+    assert_eq!(view.ahead(0.2).pan, -40.0);
+    assert_eq!(view.panned(50.0, 1_000).ahead(0.2).pan, -40.0);
+    assert_eq!(view.panned(-90.0, 1_000).ahead(0.2).pan, -90.0);
+}

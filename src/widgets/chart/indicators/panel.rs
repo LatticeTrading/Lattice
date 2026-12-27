@@ -13,10 +13,12 @@
 //!   ([`COLORS`]), for a kind that is drawn in one of its own
 //!   ([`super::Kind::colored`]).
 //! - Placement: a compact select of where it is drawn ([`Placement`]):
-//!   over the bars, or in a pane of its own below them.
+//!   over the bars, or in a pane of its own below them; for a kind that may
+//!   be in either ([`super::Kind::single`]).
 //! - Order, while another is drawn where it is: Up and Down change its place
 //!   with the one before or after it, which moves its pane or its row, and
 //!   the panel with them ([`Opened`]).
+//! - What it is, for a kind that says so ([`super::Kind::about`]).
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
@@ -84,8 +86,9 @@ pub(super) fn panel(
         .children(inputs.map(|(number, input)| input_row(tab.clone(), at, number, *input)))
         .children(kind.anchored().then(|| anchor_row(tab, at, pick, on_close)))
         .children(kind.colored().then(|| color_row(tab.clone(), at)))
-        .child(placement_row(tab.clone(), at))
-        .child(order_row(tab, at, opened));
+        .children((!kind.single()).then(|| placement_row(tab.clone(), at)))
+        .child(order_row(tab, at, opened))
+        .children(kind.about().map(about));
     Some(ui::settings_panel(
         anchor,
         Side::Left,
@@ -94,6 +97,16 @@ pub(super) fn panel(
         on_close,
         body,
     ))
+}
+
+/// What the indicator is, in a sentence under its settings.
+fn about(says: &'static str) -> Text {
+    text(says)
+        .px(px(10.0))
+        .py(px(4.0))
+        .text_size(px(11.0))
+        .text_color(theme::TEXT_MUTED)
+        .test_id("chart-indicator-about")
 }
 
 /// The row of `input`, the `number`th of the indicator `at`'s kind.

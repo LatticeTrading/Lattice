@@ -129,6 +129,7 @@ mod drawings;
 mod events;
 mod fast;
 mod histories;
+mod implied;
 mod indicators;
 mod key_levels;
 mod marks;

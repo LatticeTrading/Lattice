@@ -244,6 +244,7 @@ impl Histories {
         });
         Outside {
             pasts: pasts.collect(),
+            ..Outside::default()
         }
     }
 }

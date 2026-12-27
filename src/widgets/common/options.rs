@@ -144,10 +144,22 @@ impl OptionsFeed {
         pick: Memo<OptionsPick>,
         contracts: bool,
     ) -> Self {
+        let pick = computed(move || Some(pick.get()));
+        Self::follow_some(scope, ferris, pick, contracts)
+    }
+
+    /// The feed of `pick` as [`Self::follow`] has it, with nothing asked for
+    /// while there is none; its listing is then still loading.
+    pub fn follow_some(
+        scope: SessionScope,
+        ferris: Ferris,
+        pick: Memo<Option<OptionsPick>>,
+        contracts: bool,
+    ) -> Self {
         let listed: Signal<State<OptionsList>> = {
             let ferris = ferris.clone();
-            let always = computed(|| true);
-            request::follow_while(scope, always, move || -> Watch<OptionsList> {
+            let on = computed(move || pick.with(Option::is_some));
+            request::follow_while(scope, on, move || -> Watch<OptionsList> {
                 ferris.queries().watch(ferris.options_list_query())
             })
         };
@@ -162,7 +174,10 @@ impl OptionsFeed {
         let listing = computed(move || {
             list.with(|list| {
                 let list = list.as_ref().map(|list| &*list.0);
-                pick.with(|pick| list_stands.with(|standing| Listing::of(list, standing, pick)))
+                pick.with(|pick| match pick {
+                    Some(pick) => list_stands.with(|standing| Listing::of(list, standing, pick)),
+                    None => Listing::Loading,
+                })
             })
         });
         let named = computed(move || match listing.get() {
