@@ -55,6 +55,7 @@ mod price_delta_monitor;
 mod protocol_tvl;
 mod relative_performance;
 mod risk_monitor;
+mod top_traders;
 mod trade_history;
 mod trade_panel;
 mod trade_stream;
@@ -101,6 +102,7 @@ registry::registry! {
     protocol_tvl::ProtocolTvl,
     relative_performance::RelativePerformance,
     risk_monitor::RiskMonitor,
+    top_traders::TopTraders,
     trade_history::TradeHistory,
     trade_panel::TradePanel,
     trade_stream::TradeStream,
