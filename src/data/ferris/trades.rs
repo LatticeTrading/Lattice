@@ -176,6 +176,21 @@ impl Trade {
         })
     }
 
+    /// What it is placed at on a candle made of prints, when it is: its price,
+    /// unless it is a deleverage (settled off the book) or has none. A
+    /// liquidation is a print like another: its venue's candles count it.
+    /// They do on Extended (its WIF-USD, 2026-12-04 23:09 UTC: the 1m
+    /// candle's low was the liquidation's price and its volume the sum of
+    /// every print of the minute, the two marked `LIQUIDATION` included);
+    /// what a venue's candles do with a deleverage is not checked (none was
+    /// found to check; Lighter's come with no price at all).
+    pub fn candle_price(&self) -> Option<f64> {
+        match self.forced {
+            Some(Forced::Deleverage) => None,
+            Some(Forced::Liquidation) | None => self.price,
+        }
+    }
+
     /// What tells it from every other print of its market.
     fn identity(&self) -> String {
         let kind = self.forced.map_or("trade", Forced::as_str);
@@ -327,6 +342,8 @@ struct State {
     seams: Seams,
     /// The topic streams: the server took it, on the connection there is.
     streaming: bool,
+    /// How often the stream was cut so far.
+    cuts: u64,
     /// The market's exchange publishes no trade history: never asked.
     denied: bool,
     /// No snapshot and no print yet, for at most [`LOADING_FOR`].
@@ -416,6 +433,7 @@ impl Prints {
                 sequence: 0,
                 seams: Seams::default(),
                 streaming: false,
+                cuts: 0,
                 denied: false,
                 loading: true,
                 failed: false,
@@ -624,6 +642,7 @@ fn phase_changed(feed: &Rc<Feed>, phase: TopicPhase) {
             );
         state.streaming = streams || (streamed && !cut);
         if cut {
+            state.cuts += 1;
             let newest = state.rows.back().map(|row| row.trade.timestamp);
             state.seams.cut(newest);
         }
@@ -756,6 +775,17 @@ impl TradeFeed {
     /// The server refused its topic, or it could not be asked for.
     pub fn failed(&self) -> bool {
         self.0.state().state.borrow().failed
+    }
+
+    /// The server streams its topic, on the connection there is.
+    pub fn streaming(&self) -> bool {
+        self.0.state().state.borrow().streaming
+    }
+
+    /// How often its stream was cut so far: prints may be missing between
+    /// what came before and after.
+    pub fn cuts(&self) -> u64 {
+        self.0.state().state.borrow().cuts
     }
 
     /// Live prints per second over the last five seconds.

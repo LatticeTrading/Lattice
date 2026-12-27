@@ -4,6 +4,9 @@
 //! - titles that order the rows by their column on a press, and again the
 //!   other way round (the ordered one in the accent color, with which way
 //!   it runs);
+//! - over a list that comes a page at a time, titles that only name their
+//!   columns ([`Shown::paged`]), and the next page asked for as the last
+//!   row shows;
 //! - a virtualized list of rows. The name's column takes the room the
 //!   others leave; a pane narrower than the columns scrolls sideways, and
 //!   the rows scroll down as the table tells them to ([`RowScroll`]), with
@@ -20,7 +23,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Column, Listed, Rows, Table, TableSettings, Tone,
-    columns::{Arranging, Dragged, HOW_TO_MOVE, Moves, Places, undragged},
+    columns::{Dragged, HOW_TO_MOVE, Moves, Places, undragged},
 };
 use crate::{
     theme,
@@ -94,6 +97,9 @@ pub(crate) struct RowPress<R> {
 /// in.
 type Read<L, C> = Rc<dyn Fn(Listed<'_, L>, C) -> (String, Tone)>;
 
+/// What makes a column's title.
+type Head<C> = Box<dyn Fn(C) -> View>;
+
 /// What the cells of a table are made from.
 struct Cells<L: Rows, C> {
     table: Signal<Shared<Table<L>>>,
@@ -128,6 +134,39 @@ pub(crate) struct Shown<L: Rows> {
 }
 
 impl<L: Rows> Shown<L> {
+    /// The table of a list that comes in its source's order, a page at a
+    /// time: its titles neither order nor move anything, and `end` is called while the last
+    /// of its rows shows, and again when more came and the last of those
+    /// does. It starts at the top again when what `anew` reads changes.
+    pub fn paged<C: Column<Row = L::Row>>(
+        self,
+        anew: impl Fn() + 'static,
+        end: impl Fn() + 'static,
+        read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
+        extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
+    ) -> View {
+        let (id, columns) = (self.id, computed(|| C::ALL.to_vec()));
+        self.laid(
+            columns,
+            anew,
+            move |name_width| {
+                Box::new(move |column: C| {
+                    heading(
+                        id,
+                        column,
+                        columns,
+                        move || column.label().to_owned(),
+                        column.hint().to_owned(),
+                        name_width,
+                    )
+                })
+            },
+            Some(Box::new(end)),
+            read,
+            extra,
+        )
+    }
+
     /// The table, which fills the room its widget's view leaves, ordered
     /// as `tab`'s settings say. Another order starts the rows at the top,
     /// as does a change of whatever else `anew` reads (another category,
@@ -144,6 +183,48 @@ impl<L: Rows> Shown<L> {
         S: TableSettings,
         S::Column: Column<Row = L::Row>,
     {
+        let (id, saved, tab) = (self.id, tab.settings, tab.clone());
+        let sorting =
+            computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
+        let columns = match S::ARRANGING {
+            Some(arranging) => arranging.columns(&tab),
+            None => computed(|| S::Column::ALL.to_vec()),
+        };
+        self.laid(
+            columns,
+            move || {
+                sorting.get();
+                anew();
+            },
+            move |name_width| {
+                let moves = S::ARRANGING.map(|arranging| {
+                    let places = move || {
+                        let columns = columns.get().into_iter();
+                        Places::of(columns.map(|column| (column, laid_out(column, name_width))))
+                    };
+                    Moves::new(places, |_| 0.0, arranging.mover(&tab))
+                });
+                Box::new(move |column| {
+                    title(id, tab.clone(), column, columns, name_width, moves.as_ref())
+                })
+            },
+            None,
+            read,
+            extra,
+        )
+    }
+
+    /// The table of `columns`: `heads` gives what makes a column's title,
+    /// given the name's width.
+    fn laid<C: Column<Row = L::Row>>(
+        self,
+        columns: Memo<Vec<C>>,
+        anew: impl Fn() + 'static,
+        heads: impl FnOnce(Memo<f32>) -> Head<C>,
+        end: Option<Box<dyn Fn()>>,
+        read: impl Fn(Listed<'_, L>, C) -> (String, Tone) + 'static,
+        extra: impl Fn(C, Position) -> Extra<L::Row> + 'static,
+    ) -> View {
         let Self {
             id,
             label,
@@ -153,29 +234,31 @@ impl<L: Rows> Shown<L> {
             says,
             press,
         } = self;
-        let saved = tab.settings;
         let list = element_ref();
         let vertical = RowScroll::new(list, ROW_HEIGHT, move || table.with(|table| table.0.len()));
 
-        let sorting =
-            computed(move || saved.with(|settings| (settings.sort(), settings.descending())));
         let first = Cell::new(true);
         effect(move || {
-            sorting.get();
             anew();
             if !first.replace(false) {
                 vertical.to(0.0);
             }
         });
+        if let Some(end) = end {
+            effect(move || {
+                // Rows that came leave the end where it was in a pane they
+                // do not fill.
+                let some = table.with(|table| table.0.len() > 0);
+                if vertical.at_end() && some {
+                    untracked(&end);
+                }
+            });
+        }
 
         // The pane's size, which the table fills (and scrolls past
         // sideways).
         let viewport = signal(Size::new(px(0.0), px(0.0)));
-        let name = S::Column::NAME;
-        let columns = match S::ARRANGING {
-            Some(arranging) => arranging.columns(tab),
-            None => computed(|| S::Column::ALL.to_vec()),
-        };
+        let name = C::NAME;
         let fixed = computed(move || {
             columns.with(|columns| {
                 let others = columns.iter().filter(|column| **column != name);
@@ -199,7 +282,7 @@ impl<L: Rows> Shown<L> {
             .w(move || px(fixed.get() + name_width.get()))
             .h(move || px(viewport.get().height.0))
             .flex_col()
-            .child(titles(id, tab, columns, name_width))
+            .child(titles(columns, heads(name_width)))
             .child(rows(cells, label, empty, list, vertical));
         pane(body, viewport, vertical, scrollbar, TITLE_HEIGHT)
     }
@@ -256,28 +339,13 @@ fn placed<E: Styled, C: Column>(cell: E, column: C, name_width: Memo<f32>, last:
     if last { cell } else { cell.border_r_1() }
 }
 
-/// The titles, over the rows: a cell a column, as wide as its cells.
-fn titles<S: TableSettings>(
-    id: &'static str,
-    tab: &TabContext<S>,
-    columns: Memo<Vec<S::Column>>,
-    name_width: Memo<f32>,
-) -> View {
-    let moves = S::ARRANGING.map(|arranging: Arranging<S, S::Column>| {
-        let places = move || {
-            let columns = columns.get().into_iter();
-            Places::of(columns.map(|column| (column, laid_out(column, name_width))))
-        };
-        Moves::new(places, |_| 0.0, arranging.mover(tab))
-    });
-    let tab = tab.clone();
+/// The titles, over the rows: a cell a column, made by `head`, as wide as
+/// its cells.
+fn titles<C: Column>(columns: Memo<Vec<C>>, head: Head<C>) -> View {
     let cells = each(
         columns,
         |column| column.id(),
-        move |column, _| {
-            let column = column.get_untracked();
-            title(id, tab.clone(), column, columns, name_width, moves.as_ref())
-        },
+        move |column, _| head(column.get_untracked()),
     );
     view()
         .h(px(TITLE_HEIGHT))
@@ -312,40 +380,15 @@ fn title<S: TableSettings>(
             },
         )
     };
-    let movable = moves.is_some();
-    let cell = view()
-        .flex()
-        .items_center()
-        .px(px(CELL_PADDING))
-        .text_size(px(10.0))
-        .text_color(theme::TEXT_FAINT)
-        .tooltip(ui::hint(move || {
-            let hint = column.hint();
-            if movable {
-                format!("{hint} {HOW_TO_MOVE}")
-            } else {
-                hint.to_owned()
-            }
-        }))
-        .test_id(&format!("{id}-title-{}", column.id()))
-        .child(
-            text(says)
-                .number_of_lines(1)
-                .font_weight(FontWeight::SEMIBOLD)
-                .letter_spacing(px(0.4)),
-        );
-    let last = move || columns.with(|columns| columns.last() == Some(&column));
-    let cell =
-        placed(cell, column, name_width, true).style_when(move || !last(), |s| s.border_r_1());
+    let hint = match moves {
+        Some(_) => format!("{} {HOW_TO_MOVE}", column.hint()),
+        None => column.hint().to_owned(),
+    };
+    let cell = heading(id, column, columns, says, hint, name_width);
     let dragged = Dragged::default();
     let cell = match moves {
         Some(moves) => moves.title(cell, column, &dragged),
         None => cell,
-    };
-    let cell = if column.numeric() {
-        cell.justify_end()
-    } else {
-        cell
     };
     if !column.sorts() {
         return cell;
@@ -363,6 +406,40 @@ fn title<S: TableSettings>(
     undragged(cell, &dragged, move || {
         tab.save(&saved.get_untracked().sorted_by(column));
     })
+}
+
+/// A column's title as a cell that reads `says`, and `hint` on hover, its
+/// test id `{id}-title-{column}`.
+fn heading<C: Column>(
+    id: &'static str,
+    column: C,
+    columns: Memo<Vec<C>>,
+    says: impl Fn() -> String + 'static,
+    hint: String,
+    name_width: Memo<f32>,
+) -> View {
+    let cell = view()
+        .flex()
+        .items_center()
+        .px(px(CELL_PADDING))
+        .text_size(px(10.0))
+        .text_color(theme::TEXT_FAINT)
+        .tooltip(ui::hint(move || hint.clone()))
+        .test_id(&format!("{id}-title-{}", column.id()))
+        .child(
+            text(says)
+                .number_of_lines(1)
+                .font_weight(FontWeight::SEMIBOLD)
+                .letter_spacing(px(0.4)),
+        );
+    let last = move || columns.with(|columns| columns.last() == Some(&column));
+    let cell =
+        placed(cell, column, name_width, true).style_when(move || !last(), |s| s.border_r_1());
+    if column.numeric() {
+        cell.justify_end()
+    } else {
+        cell
+    }
 }
 
 /// The rows, named `label`, virtualized. They scroll vertically only as

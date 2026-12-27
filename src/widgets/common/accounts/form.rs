@@ -3,8 +3,8 @@
 //! (lines between them, no box in a box):
 //!
 //! - a line for each account the widget shows: its exchange's logo and
-//!   name, its address in short (its tooltip has the whole of it), and ×
-//!   which takes it out;
+//!   name and its address in short (its tooltip has the whole of it), which
+//!   open the wallet's card, and × which takes it out;
 //! - "Exchange", filling the row, then the dropdown as wide as what it
 //!   shows at its right, listing the exchanges that report accounts (the
 //!   portfolio's sources);
@@ -33,6 +33,7 @@ use nsh_core::{LineHeight, prelude::*};
 
 use super::{
     AccountSettings,
+    card::opens_card,
     frame::venue_name,
     groups::{AddressGroups, Use, group_manager},
 };
@@ -276,7 +277,8 @@ pub(crate) fn account_rows<S: AccountSettings>(tab: &TabContext<S>, portfolio: &
 
 /// The line of `account`, the `at`th of those `tab`'s widget shows: its
 /// exchange's logo and name, its address in short (its tooltip has the
-/// whole of it), and × which takes it out of them.
+/// whole of it), which open the wallet's card, and × which takes it out of
+/// them.
 fn listed<S: AccountSettings>(
     tab: &TabContext<S>,
     portfolio: &Portfolio,
@@ -287,6 +289,32 @@ fn listed<S: AccountSettings>(
     let exchange = venue_name(portfolio, &account.venue);
     let (short, whole) = (account.short_address(), account.address.clone());
     let logo = exchange_logo(&account.venue, LOGO);
+    let wallet = view()
+        .h_full()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .child(logo)
+        .child(
+            text(exchange.clone())
+                .flex_none()
+                .number_of_lines(1)
+                .text_color(theme::TEXT),
+        )
+        .child(
+            text(short.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .tabular_nums()
+                .text_color(theme::TEXT_MUTED),
+        );
+    let wallet = opens_card(wallet, &account, format!("{exchange} {short}"))
+        .test_id(&format!("{}-wallet-{at}", S::TEST_ID))
+        .tooltip(ui::hint(move || whole.clone()));
     let remove = ui::button("×", ui::Tone::Quiet)
         .flex_none()
         .label(format!("Remove {exchange} {short}"))
@@ -306,26 +334,9 @@ fn listed<S: AccountSettings>(
         .w_full()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .pl(px(10.0))
         .border_b_1()
         .border_color(theme::BORDER)
         .text_size(px(11.0))
-        .child(logo)
-        .child(
-            text(exchange)
-                .flex_none()
-                .number_of_lines(1)
-                .text_color(theme::TEXT),
-        )
-        .child(
-            text(short)
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .tabular_nums()
-                .text_color(theme::TEXT_MUTED)
-                .tooltip(ui::hint(move || whole.clone())),
-        )
+        .child(wallet)
         .child(remove)
 }

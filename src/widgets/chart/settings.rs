@@ -1,7 +1,8 @@
 //! The chart's settings, saved in its tab's record under the old app's
-//! names: `market` (the market charted), `timeframe` (`tick`, `1m`, ...,
-//! `1w`), `showGrid`, `showOhlcOnHover` and `linkColor` (the link color
-//! whose picks the chart takes, `""` for none); and under Lattice's own:
+//! names: `market` (the market charted), `timeframe` (`tick`, `10s`, `1m`,
+//! `45m`, `1M`: [`Timeframe`]), `showGrid`, `showOhlcOnHover` and
+//! `linkColor` (the link color whose picks the chart takes, `""` for none);
+//! and under Lattice's own:
 //! `drawings` (what was drawn on the chart, on whatever market:
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
@@ -27,10 +28,9 @@ use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
     link::{LinkColor, WidgetLink},
-    widgets::common::choice::{Choice, Offer},
 };
 
-/// What a chart's points are: every trade (a tick line), or candles of a
+/// What a chart's points are: every trade (a tick line), or candles of any
 /// timeframe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Interval {
@@ -39,71 +39,56 @@ pub(crate) enum Interval {
 }
 
 impl Interval {
-    /// Every interval, in the order the settings list them (the old
-    /// app's).
-    pub const ALL: [Self; 8] = [
-        Self::Tick,
-        Self::Candles(Timeframe::M1),
-        Self::Candles(Timeframe::M5),
-        Self::Candles(Timeframe::M15),
-        Self::Candles(Timeframe::H1),
-        Self::Candles(Timeframe::H4),
-        Self::Candles(Timeframe::D1),
-        Self::Candles(Timeframe::W1),
-    ];
-
     /// The old app's default.
     const DEFAULT: Self = Self::Candles(Timeframe::M1);
 
     /// What settings save for it (`tick`, `1m`).
-    pub fn id(self) -> &'static str {
+    pub fn id(self) -> String {
         match self {
-            Self::Tick => "tick",
-            Self::Candles(timeframe) => timeframe.as_str(),
+            Self::Tick => "tick".to_owned(),
+            Self::Candles(timeframe) => timeframe.to_string(),
         }
     }
 
     /// Its name (`Tick`, `1m`).
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Tick => "Tick",
-            Self::Candles(timeframe) => timeframe.as_str(),
+            Self::Tick => "Tick".to_owned(),
+            Self::Candles(timeframe) => timeframe.to_string(),
         }
     }
 
-    /// The interval a saved timeframe names, as the old app's
-    /// `normalizeTimeframe` read it: any case, its resolution spellings
-    /// too, and `1m` for one it does not know.
-    fn read(saved: &str) -> Self {
-        let timeframe = match saved.trim().to_ascii_lowercase().as_str() {
-            "tick" | "1t" | "t" | "1s" | "s" => return Self::Tick,
-            "5" | "5m" => Timeframe::M5,
-            "15" | "15m" => Timeframe::M15,
-            "60" | "1h" => Timeframe::H1,
-            "240" | "4h" => Timeframe::H4,
-            "d" | "1d" => Timeframe::D1,
-            "w" | "1w" => Timeframe::W1,
+    /// The interval a saved timeframe names: [`Self::id`]'s, one of the old
+    /// app's resolution spellings (`60`, `D`, `1T`), and `1m` for one that
+    /// is neither. Only a month and a minute are told apart by their case.
+    pub fn read(saved: &str) -> Self {
+        let saved = saved.trim();
+        if let Some(timeframe) = Timeframe::parse(saved) {
+            return Self::Candles(timeframe);
+        }
+        let timeframe = match saved.to_ascii_lowercase().as_str() {
+            "tick" | "1t" | "t" | "s" => return Self::Tick,
+            "5" => Timeframe::M5,
+            "15" => Timeframe::M15,
+            "60" => Timeframe::H1,
+            "240" => Timeframe::H4,
+            "d" => Timeframe::D1,
+            "w" => Timeframe::W1,
             _ => Timeframe::M1,
         };
         Self::Candles(timeframe)
+    }
+
+    /// The bar length a user typed: a number alone is of minutes.
+    pub fn typed(text: &str) -> Option<Timeframe> {
+        let text: String = text.split_whitespace().collect();
+        Timeframe::parse(&text).or_else(|| Timeframe::parse(&format!("{text}m")))
     }
 }
 
 impl Serialize for Interval {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.id())
-    }
-}
-
-impl Choice for Interval {
-    const ALL: &'static [Self] = &Interval::ALL;
-
-    fn id(self) -> &'static str {
-        Interval::id(self)
-    }
-
-    fn label(self) -> &'static str {
-        Interval::label(self)
+        serializer.serialize_str(&self.id())
     }
 }
 
@@ -185,15 +170,6 @@ impl From<Value> for ChartSettings {
             .with_key_levels(members.get("keyLevels").and_then(Value::as_bool) == Some(true))
     }
 }
-
-/// The interval as the settings panel's select and the timeframe badge's
-/// menu pick it.
-pub(super) const TIMEFRAME: Offer<ChartSettings, Interval> = Offer {
-    name: "Timeframe",
-    choices: &Interval::ALL,
-    read: ChartSettings::interval,
-    write: ChartSettings::with_interval,
-};
 
 impl ChartSettings {
     /// The market charted.

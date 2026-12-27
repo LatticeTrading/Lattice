@@ -222,7 +222,7 @@ fn strip<S: AccountSettings>(tab: &TabContext<S>, accounts: Memo<Vec<(String, Ac
 /// ([`said`]), in small text with a line under it, as a warning (the
 /// warning color, on a tint of it, behind a thick left edge) when it is
 /// one; hidden while there is nothing to say.
-fn note(venue: Memo<String>, standing: Memo<Standing>, what: &'static str) -> View {
+pub(super) fn note(venue: Memo<String>, standing: Memo<Standing>, what: &'static str) -> View {
     let notice = computed(move || said(&standing.get(), &venue.get(), what));
     let warns = move || notice.with(|notice| matches!(notice, Some((true, _))));
     view()

@@ -329,7 +329,7 @@ impl Chart {
         if !unavailable.is_empty() {
             said.push(format!(
                 "No {} candles for {} in this range.",
-                self.timeframe.as_str(),
+                self.timeframe,
                 unavailable.join(", ")
             ));
         }
