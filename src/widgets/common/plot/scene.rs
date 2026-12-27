@@ -217,6 +217,18 @@ impl Scene {
         }
     }
 
+    /// The bars merged into each bucket of a plot `width` points wide that
+    /// draws `view` in `mode`.
+    pub(super) fn bucket_of(view: &Viewport, mode: Mode, width: f32) -> usize {
+        let pitch = match mode {
+            Mode::Candles | Mode::Hollow | Mode::Bars => CANDLE_PITCH,
+            Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area => LINE_PITCH,
+        };
+        // By the slots asked for: the difference of the edges is off by a
+        // rounding that changes with the pan.
+        ((pitch * view.visible / f64::from(width.max(1.0))).ceil() as usize).max(1)
+    }
+
     /// What a plot shows of `bars` through `view`, drawn as `onto` says, for
     /// a widget that may draw more than the bars over them, or its bars
     /// another way than they are.
@@ -248,15 +260,11 @@ impl Scene {
         } = onto;
         let (left, right) = view.window(bars.len());
         let (width, height) = (width.max(1.0), height.max(1.0));
-        let (pitch, capacity) = match mode {
-            Mode::Candles | Mode::Hollow | Mode::Bars => (CANDLE_PITCH, CANDLE_CAPACITY),
-            Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area => {
-                (LINE_PITCH, LINE_CAPACITY)
-            }
+        let capacity = match mode {
+            Mode::Candles | Mode::Hollow | Mode::Bars => CANDLE_CAPACITY,
+            Mode::Line | Mode::Signed | Mode::SignedArea | Mode::Area => LINE_CAPACITY,
         };
-        // By the slots asked for: the difference of the edges is off by a
-        // rounding that changes with the pan.
-        let bucket = ((pitch * view.visible / f64::from(width)).ceil() as usize).max(1);
+        let bucket = Self::bucket_of(view, mode, width);
         let (from, to) = (left / bucket as f64, right / bucket as f64);
         let total = bars.len().div_ceil(bucket);
         // The buckets a stretch goes over, by its edges.

@@ -490,6 +490,13 @@ impl CandleFeed {
         self.want.set(goal);
         self.lease.state().aim();
     }
+
+    /// Wants its bars from `since` (Unix seconds) on, as [`Self::want_older`]
+    /// wants slots; `None` for none before its oldest.
+    pub fn want_since(&self, since: Option<f64>) {
+        self.want.set(since.unwrap_or(f64::INFINITY));
+        self.lease.state().aim();
+    }
 }
 
 impl Drop for CandleFeed {

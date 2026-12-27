@@ -15,20 +15,29 @@
 //!   timeframe: live trades for ticks and seconds, candle history and live
 //!   candles (or the trades to make them of) otherwise. With a market
 //!   picked, the picker's Clear goes back to the default one.
+//! - Second Market: a market beside it, none at first, picked and cleared the
+//!   same way; and with one, Shown As: what the chart makes of the two
+//!   ([`super::settings::SecondAs`]).
 //! - Show Grid, Show OHLC on Hover: the old square checkboxes; and Key
 //!   Levels & Sessions ([`super::key_levels`]) as one.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
-use super::{ChartSettings, settings::Interval, timeframe};
+use super::{
+    ChartSettings,
+    settings::{Interval, SECOND_AS},
+    timeframe,
+};
 use crate::{
-    data::ferris::{Channel, Requirement, Unit},
+    data::ferris::{Channel, MarketSelection, Requirement, Unit},
     link::LinkColor,
     ui::{self, Side},
     widgets::{
         TabContext,
-        common::{MarketPicker, market_chooser, market_name},
+        common::{
+            MarketPicker, choice::choice_row, empty_market_chooser, market_chooser, market_name,
+        },
     },
 };
 
@@ -40,11 +49,12 @@ const CHOOSER_WIDTH: f32 = 260.0;
 /// The settings panel of the chart's tab, below the pane's gear.
 pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
     let saved = tab.settings;
-    let picking = signal(false);
+    let picking = signal(None::<Which>);
     let picker = {
         let tab = tab.clone();
-        dynamic(move || picking.get().then(|| picker(&tab, picking)))
+        dynamic(move || picking.get().map(|which| picker(&tab, which, picking)))
     };
+    let paired = computed(move || saved.with(|settings| settings.second_market().is_some()));
     let toggle = |name: &'static str,
                   shown: fn(&ChartSettings) -> bool,
                   set: fn(ChartSettings, bool) -> ChartSettings| {
@@ -66,7 +76,9 @@ pub(super) fn panel(tab: TabContext<ChartSettings>) -> Overlay {
         .py(px(4.0))
         .child(link_row(tab.clone()))
         .child(timeframe::row(&tab))
-        .child(market_row(saved, picking))
+        .child(market_row(saved, Which::First, picking))
+        .child(market_row(saved, Which::Second, picking))
+        .child(choice_row(&tab, &SECOND_AS).style_when(move || !paired.get(), |s| s.hidden()))
         .child(toggle(
             "Show Grid",
             ChartSettings::grid,
@@ -130,31 +142,86 @@ fn link_row(tab: TabContext<ChartSettings>) -> View {
     ui::label_edge_row("Link Color").child(select)
 }
 
-/// "Market": the market charted, in its box, which opens the market
-/// picker.
-fn market_row(saved: Memo<ChartSettings>, picking: Signal<bool>) -> View {
-    let market = computed(move || saved.with(ChartSettings::market));
+/// Which of a chart's markets a row and the market picker are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    First,
+    Second,
+}
+
+impl Which {
+    /// What the row is named.
+    fn name(self) -> &'static str {
+        match self {
+            Self::First => "Market",
+            Self::Second => "Second Market",
+        }
+    }
+
+    /// What its box's test id is.
+    fn id(self) -> &'static str {
+        match self {
+            Self::First => "chart-market",
+            Self::Second => "chart-second-market",
+        }
+    }
+
+    /// The market the settings have there.
+    fn of(self, settings: &ChartSettings) -> Option<MarketSelection> {
+        match self {
+            Self::First => Some(settings.market()),
+            Self::Second => settings.second_market(),
+        }
+    }
+
+    /// `settings` with `market` there.
+    fn set(self, settings: ChartSettings, market: Option<MarketSelection>) -> ChartSettings {
+        match self {
+            Self::First => settings.with_market(market),
+            Self::Second => settings.with_second_market(market),
+        }
+    }
+
+    /// What the picker's Clear says, while there is something to clear.
+    fn clears(self, settings: &ChartSettings) -> Option<&'static str> {
+        match self {
+            Self::First => settings.has_market().then_some("Chart the default market"),
+            Self::Second => settings
+                .second_market()
+                .map(|_| "Chart the first market alone"),
+        }
+    }
+}
+
+/// "Market" and "Second Market": the market there, in its box, which opens
+/// the market picker for it.
+fn market_row(saved: Memo<ChartSettings>, which: Which, picking: Signal<Option<Which>>) -> View {
+    let market = computed(move || saved.with(|settings| which.of(settings)));
     let chooser = dynamic(move || {
-        let market = market.get();
-        market_chooser(&market)
+        let (chooser, named) = match market.get() {
+            Some(market) => (market_chooser(&market), market_name(&market)),
+            None => (empty_market_chooser(), "none".to_owned()),
+        };
+        chooser
             .flex_shrink(1.0)
             .min_w(px(0.0))
             .max_w(px(CHOOSER_WIDTH))
             .role(AccessibilityRole::Button)
-            .label(format!("Market {}", market_name(&market)))
+            .label(format!("{} {named}", which.name()))
             .accessibility_state(move || AccessibilityState {
-                expanded: Some(picking.get()),
+                expanded: Some(picking.get() == Some(which)),
                 has_popup: true,
                 ..Default::default()
             })
-            .test_id("chart-market")
-            .on_press(move || picking.set(true))
+            .test_id(which.id())
+            .on_press(move || picking.set(Some(which)))
     });
-    ui::label_edge_row("Market").child(chooser)
+    ui::label_edge_row(which.name()).child(chooser)
 }
 
-/// The market picker; a pick (or Clear) is saved and closes it.
-fn picker(tab: &TabContext<ChartSettings>, picking: Signal<bool>) -> View {
+/// The market picker for `which` of the chart's markets; a pick (or Clear) is
+/// saved and closes it.
+fn picker(tab: &TabContext<ChartSettings>, which: Which, picking: Signal<Option<Which>>) -> View {
     let saved = tab.settings;
     let settings = saved.get_untracked();
     let requirement = match settings.interval() {
@@ -162,18 +229,16 @@ fn picker(tab: &TabContext<ChartSettings>, picking: Signal<bool>) -> View {
         Interval::Candles(timeframe) if timeframe.unit() != Unit::Second => Requirement::candles(),
         Interval::Tick | Interval::Candles(_) => Requirement::realtime(Channel::Trades),
     };
-    let pick = {
+    let save = {
         let tab = tab.clone();
-        move |picked| tab.save(&saved.get_untracked().with_market(Some(picked)))
+        move |market| tab.save(&which.set(saved.get_untracked(), market))
     };
-    let mut picker = MarketPicker::new(pick)
+    let pick = save.clone();
+    let mut picker = MarketPicker::new(move |picked| pick(Some(picked)))
         .requires(requirement)
-        .current(Some(settings.market()));
-    if settings.has_market() {
-        let tab = tab.clone();
-        picker = picker.on_clear("Chart the default market", move || {
-            tab.save(&saved.get_untracked().with_market(None));
-        });
+        .current(which.of(&settings));
+    if let Some(label) = which.clears(&settings) {
+        picker = picker.on_clear(label, move || save(None));
     }
-    picker.view(move || picking.set(false))
+    picker.view(move || picking.set(None))
 }

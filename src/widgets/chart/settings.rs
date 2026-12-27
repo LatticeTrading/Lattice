@@ -2,7 +2,8 @@
 //! names: `market` (the market charted), `timeframe` (`tick`, `10s`, `1m`,
 //! `45m`, `1M`: [`Timeframe`]), `showGrid`, `showOhlcOnHover` and
 //! `linkColor` (the link color whose picks the chart takes, `""` for none);
-//! and under Lattice's own:
+//! and under Lattice's own: `secondMarket` and `secondAs` (a market beside
+//! the one charted, and what the chart makes of the two: [`SecondAs`]),
 //! `drawings` (what was drawn on the chart, on whatever market:
 //! [`Drawing`]), `showDrawingTools` (whether the drawing toolbar is
 //! open), `indicators` (what the chart computes from its bars and draws
@@ -28,6 +29,7 @@ use super::{drawings::Drawing, indicators::Indicator, style::Style};
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
     link::{LinkColor, WidgetLink},
+    widgets::common::choice::{self, Choice, Offer},
 };
 
 /// What a chart's points are: every trade (a tick line), or candles of any
@@ -92,6 +94,38 @@ impl Serialize for Interval {
     }
 }
 
+/// What a chart makes of its second market.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SecondAs {
+    /// A line over the first one's bars ([`super::compare`]).
+    #[default]
+    Compare,
+}
+
+impl Choice for SecondAs {
+    const ALL: &'static [Self] = &[Self::Compare];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Compare => "compare",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compare => "Compare",
+        }
+    }
+}
+
+/// What the settings panel offers of it.
+pub(super) const SECOND_AS: Offer<ChartSettings, SecondAs> = Offer {
+    name: "Shown As",
+    choices: SecondAs::ALL,
+    read: ChartSettings::second_as,
+    write: ChartSettings::with_second_as,
+};
+
 /// One chart's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct ChartSettings {
@@ -99,6 +133,16 @@ pub(crate) struct ChartSettings {
     /// selection is several times the size of other widgets' settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     market: Option<Box<MarketSelection>>,
+    /// The market beside it, if any, and what the chart makes of it; `None`
+    /// compares it.
+    #[serde(rename = "secondMarket", skip_serializing_if = "Option::is_none")]
+    second: Option<Box<MarketSelection>>,
+    #[serde(
+        rename = "secondAs",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "choice::save"
+    )]
+    second_as: Option<SecondAs>,
     /// `None` is the default interval.
     #[serde(skip_serializing_if = "Option::is_none")]
     timeframe: Option<Interval>,
@@ -136,12 +180,19 @@ pub(crate) struct ChartSettings {
 
 impl From<Value> for ChartSettings {
     fn from(value: Value) -> Self {
+        let second_as = choice::read(&value, "secondAs", SecondAs::default());
         let Value::Object(members) = value else {
             return Self::default();
         };
         let shown = |name: &str| members.get(name).and_then(Value::as_bool).unwrap_or(true);
         Self::default()
             .with_market(members.get("market").and_then(MarketSelection::from_value))
+            .with_second_market(
+                members
+                    .get("secondMarket")
+                    .and_then(MarketSelection::from_value),
+            )
+            .with_second_as(second_as)
             .with_interval(
                 members
                     .get("timeframe")
@@ -183,6 +234,34 @@ impl ChartSettings {
     /// Whether a market was picked (the default one is charted otherwise).
     pub fn has_market(&self) -> bool {
         self.market.is_some()
+    }
+
+    /// The market beside it, if any.
+    pub fn second_market(&self) -> Option<MarketSelection> {
+        self.second.as_deref().cloned()
+    }
+
+    /// These settings with `market` beside the one charted (`None`: none).
+    pub fn with_second_market(mut self, market: Option<MarketSelection>) -> Self {
+        self.second = market.map(Box::new);
+        self
+    }
+
+    /// What the chart makes of the market beside it.
+    pub fn second_as(&self) -> SecondAs {
+        self.second_as.unwrap_or_default()
+    }
+
+    pub fn with_second_as(mut self, second_as: SecondAs) -> Self {
+        self.second_as = choice::kept(second_as, SecondAs::default());
+        self
+    }
+
+    /// The market compared to the one charted, if any.
+    pub fn compared(&self) -> Option<MarketSelection> {
+        match self.second_as() {
+            SecondAs::Compare => self.second_market(),
+        }
     }
 
     pub fn interval(&self) -> Interval {

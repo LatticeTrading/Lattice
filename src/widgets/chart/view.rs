@@ -29,7 +29,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    ChartSettings, badges,
+    ChartSettings, badges, compare,
     drawings::{self, Editor},
     fast, indicators, key_levels, marks,
     session::{ChartSession, Status},
@@ -55,9 +55,13 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let picker = indicators::Picker::new(session, tab, editor.clone());
     let pick = picker.pick();
     let title = computed(move || saved.with(heading));
-    // How far under the header the indicators' rows reach.
-    let legend =
-        computed(move || saved.with(|chart| indicators::legend_height(chart.indicators())));
+    // How far under the header the compared market's row and the indicators'
+    // reach.
+    let legend = computed(move || {
+        saved.with(|chart| {
+            compare::row_height(chart) + indicators::legend_height(chart.indicators())
+        })
+    });
     // A candle is named by its day and time however it is drawn (as a
     // line too), one longer than a day by its date, whose year a chart of
     // them needs; a tick or a bar of seconds by its time of day.
@@ -83,6 +87,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     let over = view()
         .absolute()
         .size_full()
+        .child(compare::layer(session, saved))
         .child(indicators::layer(session))
         .child(marks::layer(key_levels::placed(session, saved)))
         .child(drawings::layer(&editor))
@@ -127,7 +132,12 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
             ),
         )
         .child(not_live(status))
-        .child(indicators::legend(session, tab, pick))
+        .child(indicators::legend(
+            session,
+            tab,
+            pick,
+            compare::row(session, tab),
+        ))
         .child(indicators::pane_legends(session, tab, pick))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
         .child(indicators::badge(tab, pick, move || lefts.get()[1]))

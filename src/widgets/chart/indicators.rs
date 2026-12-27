@@ -118,7 +118,7 @@ pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
     input::Input,
     layer::layer,
-    legend::{legend, legend_height, pane_legends},
+    legend::{ROW, control, legend, legend_height, pane_legends, row_view},
     menu::{BADGE_WIDTH, badge},
     pick::{Pick, Picker},
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},

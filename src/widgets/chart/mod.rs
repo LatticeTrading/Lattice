@@ -93,6 +93,12 @@
 //! Heikin-Ashi. Fast mode's newest candle is drawn in the style as any
 //! other.
 //!
+//! A second market ([`compare`]): its closes as a line over the bars, both
+//! starting together at the plot's left edge, wherever that is, with a row
+//! over the indicators' that says how far each moved since. It leases that
+//! market's candles beside the chart's own; the prices, the drawings and the
+//! indicators stay the first market's.
+//!
 //! The chart can be linked ([`crate::link`]): its pane header's link button
 //! picks a color (blue at first), and a market picked in the Everything
 //! Bar's search while the bar has that color becomes the chart's market
@@ -105,6 +111,7 @@
 //! none yet.
 
 mod badges;
+mod compare;
 mod drawings;
 mod fast;
 mod indicators;

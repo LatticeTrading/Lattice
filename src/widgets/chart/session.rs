@@ -18,6 +18,7 @@ use nsh_core::prelude::*;
 
 use super::{
     ChartSettings,
+    compare::{self, Compare, Compared},
     fast::FastBars,
     indicators::{self, Computed, Outside, Over},
     key_levels::KeyLevels,
@@ -340,6 +341,8 @@ pub(crate) struct ChartSession {
     pub(super) status: Signal<Status>,
     /// The market's last periods' levels, while the settings mark them.
     pub(super) key_levels: Rc<KeyLevels>,
+    /// The market compared to the chart's, while the settings name one.
+    pub(super) compare: Rc<Compare>,
     /// Older candles are on their way.
     pub(super) loading_older: Signal<bool>,
     /// What it charts; nothing before its first lease.
@@ -367,11 +370,13 @@ impl ChartSession {
         let redrawn = Rc::new(Redrawn::default());
         // What a change of either does: the indicators and the redrawn
         // bars are stale, and the plot is marked.
+        let compare = Compare::new(ferris.clone(), settings, plot.marker());
         let changed: Rc<dyn Fn()> = {
             let (stale, mark) = (stale.clone(), plot.marker());
-            let redrawn = redrawn.clone();
+            let (redrawn, compare) = (redrawn.clone(), compare.clone());
             Rc::new(move || {
                 stale.set(true);
+                compare.mark();
                 redrawn.mark();
                 mark();
             })
@@ -440,11 +445,11 @@ impl ChartSession {
 
         {
             let (plot, source) = (plot.clone(), source.clone());
-            let key_levels = key_levels.clone();
+            let (key_levels, compare) = (key_levels.clone(), compare.clone());
             scope.while_visible(move || {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
-                let key_levels = key_levels.clone();
+                let (key_levels, compare) = (key_levels.clone(), compare.clone());
                 let drawn = plot.clone();
                 plot.drive(move || {
                     let plot = &drawn;
@@ -456,48 +461,71 @@ impl ChartSession {
                     let added = now.saturating_sub(appended.replace(now));
                     let style = settings.with_untracked(ChartSettings::style);
                     let mode = source.mode(style);
-                    let ((held, next), computed, wants, said) = source.with_bars(|bars| {
-                        // Computed again only over other bars or for other
-                        // indicators: a pan or a zoom draws the same ones.
-                        let fresh = stale.replace(false).then(|| {
-                            let step = source.step();
-                            let over = Over {
+                    let ((held, next), computed, wants, said, compared) =
+                        source.with_bars(|bars| {
+                            // Computed again only over other bars or for other
+                            // indicators: a pan or a zoom draws the same ones.
+                            let fresh = stale.replace(false).then(|| {
+                                let step = source.step();
+                                let over = Over {
+                                    bars,
+                                    step,
+                                    ticks: step.is_none(),
+                                    pair: false,
+                                    outside: &Outside::default(),
+                                };
+                                Shared::new(settings.with_untracked(|settings| {
+                                    Computed::of(settings.indicators(), &over)
+                                }))
+                            });
+                            let computed =
+                                fresh.clone().unwrap_or_else(|| indicators.get_untracked());
+                            // What the style draws instead of the bars, if it
+                            // does (a tick chart has no style, and keeps none).
+                            let redrawn = redrawn.of(source.candles().map(|_| style), bars);
+                            // The fitted prices make room for their lines, and
+                            // for those displaced ahead in the empty slots the
+                            // plot shows right of the newest bar; and for the
+                            // market compared, which starts where the plot does.
+                            let closes = compare.closes(bars);
+                            let bucket = plot.bucket(mode);
+                            let mut compared = None;
+                            let frame = plot.frame_with(
                                 bars,
-                                step,
-                                ticks: step.is_none(),
-                                pair: false,
-                                outside: &Outside::default(),
+                                redrawn.as_deref(),
+                                added,
+                                mode,
+                                |from, to, shown| {
+                                    compared = closes.map(|closes| {
+                                        Compared::over(closes, bars, bucket, from, to)
+                                    });
+                                    let line = compared
+                                        .as_ref()
+                                        .and_then(|compared| compared.reach(from, to));
+                                    let lines = computed.0.room(bars.len(), from, to, shown);
+                                    line.into_iter().chain(lines).reduce(|(low, high), more| {
+                                        (low.min(more.0), high.max(more.1))
+                                    })
+                                },
+                            );
+                            // Each pane shows what fits its indicator there.
+                            let (held, scene) = frame;
+                            let scene = if source.of_last_run() {
+                                scene.without_newest()
+                            } else {
+                                scene
                             };
-                            Shared::new(settings.with_untracked(|settings| {
-                                Computed::of(settings.indicators(), &over)
-                            }))
+                            let scales = indicators::scales(&computed.0, &scene);
+                            let frame = (held, plot.paned(scene, scales));
+                            let wants = computed.0.wants();
+                            (
+                                frame,
+                                fresh,
+                                wants,
+                                source.status(bars.is_empty()),
+                                compared,
+                            )
                         });
-                        let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
-                        // What the style draws instead of the bars, if it
-                        // does (a tick chart has no style, and keeps none).
-                        let redrawn = redrawn.of(source.candles().map(|_| style), bars);
-                        // The fitted prices make room for their lines, and
-                        // for those displaced ahead in the empty slots the
-                        // plot shows right of the newest bar.
-                        let frame = plot.frame_with(
-                            bars,
-                            redrawn.as_deref(),
-                            added,
-                            mode,
-                            |from, to, shown| computed.0.room(bars.len(), from, to, shown),
-                        );
-                        // Each pane shows what fits its indicator there.
-                        let (held, scene) = frame;
-                        let scene = if source.of_last_run() {
-                            scene.without_newest()
-                        } else {
-                            scene
-                        };
-                        let scales = indicators::scales(&computed.0, &scene);
-                        let frame = (held, plot.paned(scene, scales));
-                        let wants = computed.0.wants();
-                        (frame, fresh, wants, source.status(bars.is_empty()))
-                    });
                     // A chart without indicators stays without, untold.
                     let computed = computed.filter(|computed| {
                         let had = indicators.with_untracked(|shown| !shown.0.is_empty());
@@ -505,11 +533,16 @@ impl ChartSession {
                     });
                     if let Some(feed) = source.candles() {
                         // The slots it has no bars for, and some beyond
-                        // them, or what its indicators need. Told at each frame: those it does not need
-                        // any more are not asked for any further.
+                        // them, or what its indicators need. Told at each
+                        // frame: those it does not need any more are not
+                        // asked for any further.
                         let slots = (next.right - next.left) * ROOM - next.left;
                         feed.want_older((slots.ceil().max(0.0) as usize).max(wants));
                     }
+                    compare.want_since(source.with_bars(|bars| {
+                        let room = (next.right - next.left) * ROOM;
+                        compare::since(Timeline::new(bars, source.step()), next.left, room)
+                    }));
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
                     let newest = source.with_bars(|bars| bars.last().map(|bar| bar.time));
                     batch(|| {
@@ -520,6 +553,7 @@ impl ChartSession {
                         status.try_set(said);
                         loading_older.try_set(older);
                         key_levels.follow(newest);
+                        compare.show(compared);
                     });
                 });
             });
@@ -530,6 +564,7 @@ impl ChartSession {
             indicators,
             status,
             key_levels,
+            compare,
             loading_older,
             source,
         }

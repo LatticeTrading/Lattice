@@ -205,6 +205,13 @@ impl Plot {
         self.frame_with(bars, None, added, mode, |_, _, _| None)
     }
 
+    /// The bars [`Self::frame_with`] merges into each bucket in `mode` as the
+    /// plot looks now.
+    pub fn bucket(&self, mode: Mode) -> usize {
+        let (width, _) = self.size.get_untracked();
+        Scene::bucket_of(&self.viewport.get_untracked(), mode, width)
+    }
+
     /// [`Self::frame`] for a widget that draws more than the bars over
     /// them, or draws its bars another way than they are: `drawn`, when
     /// given, is a bar for each of `bars` as it is drawn, and `also` says
