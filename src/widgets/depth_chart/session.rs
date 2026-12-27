@@ -142,7 +142,7 @@ impl DepthChartSession {
             effect(move || {
                 let next = config.get();
                 untracked(|| {
-                    feeds.follow(&next.layers, next.depth);
+                    feeds.follow(&next.layers, next.depth, next.grouping);
                     let refitted = drawn
                         .borrow()
                         .as_ref()

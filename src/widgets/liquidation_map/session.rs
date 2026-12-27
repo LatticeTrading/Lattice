@@ -25,7 +25,7 @@ use crate::{
     exchanges, format,
     widgets::common::{
         accounts::{Reports, follow_all},
-        books::BookFeeds,
+        books::{BookFeeds, past_a_move},
         request::{Standing, Words, data_of},
         search_picker::Line,
     },
@@ -495,6 +495,16 @@ impl MapSession {
                     feeds.follow_markets(books, DEPTH);
                 });
                 feeds.mark();
+            });
+        }
+        // As far as what the pinned move sets off may go.
+        {
+            let feeds = feeds.clone();
+            effect(move || {
+                if let Some(pin) = pin.get() {
+                    feeds.reach(past_a_move(pin.moved));
+                    feeds.mark();
+                }
             });
         }
         let books = signal(Shared::new(Vec::<(&'static str, Read)>::new()));

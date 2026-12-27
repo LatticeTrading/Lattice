@@ -135,7 +135,7 @@ impl OrderBookSession {
             effect(move || {
                 let next = config.get();
                 untracked(|| {
-                    feeds.follow(&next.layers, next.depth);
+                    feeds.follow(&next.layers, next.depth, next.grouping);
                     let relaid = laid_out
                         .borrow()
                         .as_ref()

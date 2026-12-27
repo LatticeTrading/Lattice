@@ -5,11 +5,18 @@
 //! lease only marks the widget dirty there. While the widget shows, it
 //! draws at most once a frame ([`BookFeeds::each_frame`]).
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::Layer;
+use super::{
+    Layer,
+    reach::{Coarser, Wants, fine_alone, grouped_by},
+};
 use crate::data::{
     Keyed,
     ferris::{BookTraits, Ferris, MarketSelection, OrderBook, OrderBookFeed},
@@ -25,6 +32,10 @@ pub(crate) struct BookFeeds {
     /// Bumped when `dirty` is set, so a visible widget schedules a frame.
     wake: Signal<u64>,
     mark: Rc<dyn Fn()>,
+    /// The grouped books beside those that reach no further than their few
+    /// levels, and which of them the widget needs.
+    coarser: Coarser,
+    wants: RefCell<Wants>,
     /// What each book's newest state says of its amounts and liquidity, by
     /// its layer's key, as last taken.
     traits: Signal<Vec<(String, BookTraits)>>,
@@ -46,6 +57,8 @@ impl BookFeeds {
             })
         };
         Rc::new(Self {
+            coarser: Coarser::new(ferris.clone(), mark.clone()),
+            wants: RefCell::new(fine_alone()),
             ferris,
             feeds: Keyed::default(),
             dirty,
@@ -58,8 +71,11 @@ impl BookFeeds {
     /// Keeps one lease per layer, in their order: a book already streamed
     /// at the levels `depth` asks for keeps its lease, a new one gets a
     /// lease that marks the widget dirty on each change, and the rest are
-    /// let go.
-    pub fn follow(&self, layers: &[Layer], depth: usize) {
+    /// let go. Its levels are shown merged into groups of `grouping` (zero:
+    /// raw prices), so a book too short for that many goes on in one its
+    /// exchange groups itself, no coarser ([`grouped_by`]).
+    pub fn follow(&self, layers: &[Layer], depth: usize, grouping: f64) {
+        self.reach(grouped_by(grouping, depth));
         let books = layers
             .iter()
             .map(|layer| (layer.key.clone(), &*layer.market));
@@ -86,6 +102,11 @@ impl BookFeeds {
         );
     }
 
+    /// Has the books [`Self::take`] gives reach as far as `wants` says.
+    pub fn reach(&self, wants: Wants) {
+        self.wants.replace(wants);
+    }
+
     /// Says something changed that the widget has not drawn.
     pub fn mark(&self) {
         (self.mark)();
@@ -93,7 +114,8 @@ impl BookFeeds {
 
     /// Each book's newest state and whether its topic was refused, in the
     /// order they are followed, taken to be drawn: nothing is new until the
-    /// next change. [`Self::traits`] follows what they say.
+    /// next change. Each goes on past its own levels as far as the widget
+    /// needs ([`Self::reach`]) and its exchange can. [`Self::traits`] follows what they say.
     pub fn take(&self) -> (Vec<Option<Rc<OrderBook>>>, Vec<bool>) {
         self.dirty.set(false);
         self.feeds.with(|feeds| {
@@ -101,6 +123,9 @@ impl BookFeeds {
                 .iter()
                 .map(|(_, feed)| (feed.book(), feed.failed()))
                 .unzip();
+            let markets = feeds.iter().map(|(_, feed)| feed.market());
+            let wants = self.wants.borrow().clone();
+            let books = self.coarser.continued(markets.zip(books).collect(), &wants);
             let said = || {
                 feeds
                     .iter()
