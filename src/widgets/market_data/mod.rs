@@ -23,8 +23,8 @@
 //!   hourly candles, whose history is asked for only then
 //!   ([`Ferris::candles`](crate::data::ferris::Ferris::candles), the feed a
 //!   1h chart of the market shares): all three on a backend or a venue
-//!   without the statistic (Variational, Phoenix, TxFlow), the high and
-//!   the low on Hyperliquid and Nado, the change on Bybit's
+//!   without the statistic (Variational, TxFlow), the high and
+//!   the low on Hyperliquid, Phoenix and Nado, the change on Bybit's
 //!   options. That window starts with the candle that holds the moment 24
 //!   hours ago, so it is exact to the hour.
 //! - The statistics are the market's row in its exchange's statistics
@@ -32,8 +32,9 @@
 //!   one shared request per scope of the exchange's product, asked for
 //!   every field, as the Market Screener asks: a screener in the workspace
 //!   and this widget poll once between them. A statistic the exchange does
-//!   not publish (open interest in bulk on Binance), did not send or marks
-//!   unavailable reads as absent, with why in its tooltip; never as zero.
+//!   not publish, did not send or marks unavailable (Binance's open
+//!   interest, until Ferris has read this market's) reads as absent, with
+//!   why in its tooltip; never as zero.
 //! - A hidden widget keeps its candles and its statistics, so showing it
 //!   again is instant; while it shows, the figures are made again a frame
 //!   after a price arrives and once a second ([`figures`], which is where

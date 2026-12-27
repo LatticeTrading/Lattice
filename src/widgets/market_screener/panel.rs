@@ -1,8 +1,7 @@
 //! The screener's settings panel (the old app's `MarketScreenerSettings`):
 //! which exchange scope it shows, which products, which classes of markets,
-//! and which columns. The
-//! pane's gear opens it for the active tab; every change is saved in the
-//! tab record at once.
+//! and which columns. The pane's gear opens it for the active tab; every
+//! change is saved in the tab record at once.
 
 use std::rc::Rc;
 
@@ -16,7 +15,10 @@ use crate::{
     ui::{self, Side, Tone},
     widgets::{
         TabContext,
-        common::{choice::Choice, table::columns::ColumnChoice},
+        common::{
+            choice::Choice,
+            table::columns::{ColumnChoice, column_list},
+        },
     },
 };
 
@@ -226,11 +228,11 @@ fn products_row(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> Vi
 /// unchecked.
 fn columns_list(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> View {
     let saved = tab.settings;
-    let rows = ColumnChoice::<Column>::offered().map(move |column| {
-        let checked = move || saved.with(|s| s.metrics().contains(&column));
-        let last = move || saved.with(|s| s.metrics() == [column]);
-        let (tab, screener) = (tab.clone(), screener.clone());
-        ui::check_row(column.label(), checked, last, move || {
+    column_list(
+        ColumnChoice::<Column>::offered(),
+        move |column| saved.with(|s| s.metrics().contains(&column)),
+        move |column| saved.with(|s| s.metrics() == [column]),
+        move |column| {
             let settings = saved.get_untracked();
             let Some(next) = settings.toggled(column) else {
                 return;
@@ -246,25 +248,6 @@ fn columns_list(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -> Vi
                 screener.sort.set(None);
             }
             tab.save(&next);
-        })
-    });
-    view()
-        .flex_col()
-        .child(
-            view()
-                .h(px(28.0))
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .text_size(px(11.0))
-                .text_color(theme::TEXT_MUTED)
-                .role(AccessibilityRole::Header)
-                .child(text("Columns")),
-        )
-        .child(
-            scroll()
-                .max_h(px(360.0))
-                .label("Columns")
-                .child(view().flex_col().pb(px(4.0)).children(rows)),
-        )
+        },
+    )
 }

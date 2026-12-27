@@ -1,7 +1,7 @@
 use std::{
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -10,6 +10,7 @@ use std::{
 use nsh_core::{
     platform::{Idiom, Os},
     prelude::*,
+    time::unix_ms,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute, WAIT};
@@ -1087,7 +1088,7 @@ fn no_row_has_a_leg_under_a_million_a_day_by_default() {
 /// What the stubbed Ferris says of `markets`' books, received at `at`: a
 /// basis point each way at every size, and nothing past 25,000 dollars.
 fn books_of(books: &mut Books, markets: &[Wanted], at: f64) {
-    let reply = stub_impact(markets.iter().map(|market| market.exchange.as_str()));
+    let reply = stub_impact(markets.iter().map(|market| market.exchange.as_str()), at);
     let targets: Vec<_> = markets
         .iter()
         .map(|market| crate::data::ferris::RestTarget {
@@ -1104,11 +1105,14 @@ fn books_of(books: &mut Books, markets: &[Wanted], at: f64) {
     );
 }
 
-fn stub_impact<'a>(exchanges: impl Iterator<Item = &'a str>) -> Value {
+fn stub_impact<'a>(exchanges: impl Iterator<Item = &'a str>, at: f64) -> Value {
     let markets: Vec<Value> = exchanges
         .map(|exchange| {
             let bps = json!([1.0, 1.0, 1.0, 1.0, null, null]);
-            json!({ "exchange": exchange, "mid": 1.0, "buyBps": bps, "sellBps": bps })
+            json!({
+                "exchange": exchange, "mid": 1.0, "buyBps": bps, "sellBps": bps,
+                "fetchedAt": at, "stale": false,
+            })
         })
         .collect();
     json!({ "sizesUsd": [1000, 5000, 10000, 25000, 50000, 100000], "markets": markets })
@@ -1167,6 +1171,95 @@ fn the_books_of_the_best_pairs_are_read_and_the_rest_show_their_fees() {
         (cost_text(&last.cost).as_str(), last.net),
         ("too thin", Net::Unknown)
     );
+}
+
+#[test]
+fn a_book_is_as_old_as_ferris_read_it_however_new_the_reply() {
+    let now = 1_800_000_000_000.0;
+    let minutes = |count: f64| now + count * 60_000.0;
+    let market = Wanted {
+        exchange: "bybit".to_owned(),
+        market_id: "ETH".to_owned(),
+    };
+    let target = crate::data::ferris::RestTarget {
+        exchange: market.exchange.clone(),
+        symbol: "ETH/USDT".to_owned(),
+        params: serde_json::Map::new(),
+    };
+    // Bybit is down: every two minutes Ferris answers with the same book.
+    let mut reply = stub_impact(["bybit"].into_iter(), now);
+    reply["markets"][0]["stale"] = json!(true);
+    let mut books = Books::default();
+    let mut answered = |reply: &Value, at: f64| {
+        let impacts = impact::read(reply, std::slice::from_ref(&target)).unwrap();
+        books.take_in(std::slice::from_ref(&market), &impacts, at, at);
+        assert!(books.due(std::slice::from_ref(&market), at).is_empty());
+        books.slip("bybit", "ETH", 10_000, true, at)
+    };
+    let old = Slip::Bps {
+        bps: 2.0,
+        stale: true,
+    };
+    assert_eq!(answered(&reply, minutes(2.0)), old);
+    assert_eq!(answered(&reply, minutes(4.0)), old);
+    for late in [6.0, 8.0, 180.0] {
+        let slip = answered(&reply, minutes(late));
+        assert!(
+            matches!(&slip, Slip::NoBook(why) if why.contains("too old")),
+            "{slip:?}"
+        );
+    }
+    // Nor does one go by that does not say when it was read.
+    reply["markets"][0]["fetchedAt"] = Value::Null;
+    assert!(matches!(answered(&reply, minutes(2.0)), Slip::NoBook(_)));
+    // Without a book the reason stays the server's.
+    reply["markets"][0]["buyBps"] = Value::Null;
+    reply["markets"][0]["error"] = json!("Order book unavailable");
+    assert_eq!(
+        answered(&reply, minutes(2.0)),
+        Slip::NoBook("Order book unavailable".into())
+    );
+    assert_eq!(
+        answered(
+            &stub_impact(["bybit"].into_iter(), minutes(9.0)),
+            minutes(9.0)
+        ),
+        slips(2.0)
+    );
+}
+
+#[test]
+fn a_volume_said_in_coins_counts_at_the_markets_price() {
+    let now = 1_800_000_000_000.0;
+    let snap = snaps(now, None).remove(0);
+    let of = |exchange: &str, settle: &str, volume: Value| {
+        let mut market = stub_stats(
+            market_row(exchange, "BTC", "USD", "perp"),
+            json!("8"),
+            HOUR,
+            "50000",
+            now,
+        );
+        market["settle"] = json!(settle);
+        market["fields"]["volume24h"]["value"] = volume;
+        let market = serde_json::from_value(market).unwrap();
+        snap.dollar_volume(&market, now)
+    };
+    let said = |base: Value, quote: Value| json!({ "baseVolume": base, "quoteVolume": quote });
+    // Bitfinex and Binance's COIN-M say coins alone.
+    let coins = said(json!(574.0), Value::Null);
+    assert_eq!(of("bitfinex", "USD", coins.clone()), Some(28_700_000.0));
+    assert_eq!(of("binance", "BTC", coins.clone()), Some(28_700_000.0));
+    // What is said in dollars is taken over what is not.
+    let both = said(json!(574.0), json!(1_000.0));
+    assert_eq!(of("bitfinex", "USD", both), Some(1_000.0));
+    // KuCoin's coin-margined markets count contracts of a dollar, and say
+    // what those came to in the coin.
+    let contracts = said(json!(3_000_000.0), json!(60.0));
+    assert_eq!(of("kucoin", "BTC", contracts), Some(3_000_000.0));
+    assert_eq!(of("kucoin", "BTC", coins), None);
+    assert_eq!(of("bitfinex", "USD", said(Value::Null, Value::Null)), None);
+    assert_eq!(of("bitfinex", "USD", said(json!(-1.0), Value::Null)), None);
 }
 
 #[test]
@@ -1314,11 +1407,10 @@ fn stub_ferris(request: HttpRequest, reply: StubReply) {
         stub_snapshot(exchange, now - 5_000.0)
     } else if request.url.ends_with("/v1/fetchImpact") {
         let asked = body["markets"].as_array().cloned().unwrap_or_default();
-        stub_impact(
-            asked
-                .iter()
-                .filter_map(|market| market["exchange"].as_str()),
-        )
+        let exchanges = asked
+            .iter()
+            .filter_map(|market| market["exchange"].as_str());
+        stub_impact(exchanges, unix_ms())
     } else {
         json!([])
     };
@@ -1671,4 +1763,50 @@ fn a_long_table_on_a_desktop_makes_the_rows_near_the_ones_in_view_and_picks_the_
     app.press("label:Pick C099: long on Hyperliquid, short on Bybit")
         .unwrap();
     app.wait_for("label:Short Bybit C099/USDT").unwrap();
+}
+
+/// The finder's tab behind another.
+#[component]
+fn Tabbed() -> impl IntoElement {
+    ferris_bench::tabbed(WidgetKind::FundingArb, WidgetKind::FundingRates)
+}
+
+#[test]
+fn a_finder_hidden_while_books_are_read_asks_for_no_more() {
+    let capabilities = stub_capabilities();
+    // The books are never answered.
+    let held = Mutex::new(Vec::new());
+    let routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/fetchImpact"),
+            StubRoute::Handler(Arc::new(move |_: HttpRequest, reply| {
+                held.lock().unwrap().push(reply);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ];
+    let (mut app, network) =
+        ferris_bench::start_manual(nsh_testing::windowed_root::<Tabbed>(), routes);
+    app.wait_for("id:pane-tab-1-1").unwrap();
+    app.press("id:pane-tab-1-1").unwrap();
+    app.wait_for("20.0 …").unwrap();
+    app.run_for(Duration::from_secs(1)).unwrap();
+    let asked = || ferris_bench::asked_times(&network, "/v1/fetchImpact");
+    assert_eq!(asked(), 1);
+    app.press("id:pane-tab-1-2").unwrap();
+    app.run_for(Duration::from_secs(600)).unwrap();
+    assert_eq!(asked(), 1);
+    // Shown again, it asks at once.
+    app.press("id:pane-tab-1-1").unwrap();
+    app.run_for(Duration::from_secs(6)).unwrap();
+    assert_eq!(asked(), 2);
 }

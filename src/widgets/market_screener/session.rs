@@ -773,7 +773,11 @@ mod tests {
             of("ODD", Value::Null, "1"),
             of("ETF", "fund".into(), "1"),
         ];
-        let feed = FeedSnap::new(scope("hyperliquid:linear-perp"), Some(snapshot(markets)), None);
+        let feed = FeedSnap::new(
+            scope("hyperliquid:linear-perp"),
+            Some(snapshot(markets)),
+            None,
+        );
         let close = UsClose::read(&serde_json::json!({
             "closedAt": RECEIVED, "columns": ["marketId", "price"],
             "prices": [

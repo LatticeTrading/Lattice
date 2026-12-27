@@ -12,12 +12,14 @@
 //! - A market's cell opens the market picker to change it (its Clear
 //!   removes it), × removes it, and "Add market" opens the picker to add
 //!   one. The picker offers the perpetuals and futures of the exchanges
-//!   that report open interest for all their markets. A change that cannot
+//!   that report open interest. A change that cannot
 //!   be made says why in a warning strip.
 //! - Nothing is left blank without a word: a change whose window the
 //!   samples do not span yet reads "warming up" (its hint says for how
 //!   long, and a strip says why); a row whose exchange serves no open
-//!   interest says so where the figure would be, and a strip says it whole.
+//!   interest says so where the figure would be, and a strip says it whole;
+//!   one whose open interest is not read yet shows a dash, and a quiet strip
+//!   says that it comes.
 //!
 //! A row is made once per market and its cells follow its row's values, so
 //! a tick's new figures rewrite text and make no view.
@@ -65,8 +67,8 @@ const BUTTON_GAP: f32 = 6.0;
 const LINKED: &str = "LINKED";
 /// What the widget says while a window warms up.
 const WARMING_UP: &str = "Lattice has no open interest history: a change is measured from the \
-                          samples taken, one a minute, since this widget began watching the \
-                          market, and reads \"warming up\" until they span its window.";
+                          samples taken, at most one a minute, since this widget began watching \
+                          the market, and reads \"warming up\" until they span its window.";
 
 /// A column of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,24 +336,26 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
         _ => None,
     });
     let unsupported = warning(move || {
-        (status.get() == Status::Unsupported).then(|| {
-            "No exchange reports open interest for all its markets: there is nothing to track."
-                .to_owned()
-        })
+        (status.get() == Status::Unsupported)
+            .then(|| "No exchange reports open interest: there is nothing to track.".to_owned())
     });
     let rows = tracker.rows;
-    // Why rows show no open interest, each reason once.
-    let troubles = warning(move || {
+    // Why rows show no open interest, each reason once: what is wrong, and
+    // what only has to be waited for.
+    let why = move |passing: bool| {
         rows.with(|rows| {
             let mut said: Vec<&str> = Vec::new();
-            for trouble in rows.0.iter().filter_map(|row| row.trouble.as_ref()) {
+            let troubles = rows.0.iter().filter_map(|row| row.trouble.as_ref());
+            for trouble in troubles.filter(|trouble| trouble.passing == passing) {
                 if !said.contains(&trouble.why.as_str()) {
                     said.push(&trouble.why);
                 }
             }
             (!said.is_empty()).then(|| said.join(" "))
         })
-    });
+    };
+    let troubles = warning(move || why(false));
+    let awaited = note(move || why(true));
     let warming = note(move || {
         let warming = rows.with(|rows| {
             rows.0.iter().any(|row| {
@@ -416,6 +420,7 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
         .text_size(px(TEXT_SIZE))
         .child(refused)
         .child(troubles)
+        .child(awaited)
         .child(warming)
         .child(empty)
         .child(area)
@@ -709,7 +714,7 @@ fn add_market(controls: &Controls) -> View {
 /// The market picker, open for `target`: a pick is saved (or refused, which
 /// the widget then says), and Clear removes the market being changed. It
 /// offers the perpetuals and futures of the exchanges that report open
-/// interest for all their markets.
+/// interest.
 fn picker(target: Picking, controls: &Controls) -> View {
     let current = match &target {
         Picking::Add => None,

@@ -13,6 +13,8 @@ use super::super::{
 pub(crate) const RECEIVED: f64 = 1_700_000_000_000.0;
 /// How long they stay fresh.
 pub(crate) const STALE_AFTER: f64 = 60_000.0;
+/// How long the open interest of a [`swept`] scope does.
+pub(crate) const SWEPT_STALE_AFTER: f64 = 660_000.0;
 
 /// The capabilities of `exchange` alone, which serves every field of its
 /// perpetuals and futures, polled every five seconds.
@@ -37,12 +39,28 @@ pub(crate) fn capabilities(exchange: &str) -> Value {
 /// The scope with the partition id `id` (`bybit:linear-perp`), its exchange
 /// serving every field.
 pub(crate) fn scope(id: &str) -> Rc<MarketStatsScope> {
-    let exchange = id.split(':').next().unwrap_or_default();
-    let capabilities: Capabilities =
-        serde_json::from_value(capabilities(exchange)).expect("the capabilities");
+    scope_in(capabilities(exchange_of(id)), id)
+}
+
+/// As [`scope`], of an exchange whose open interest Ferris reads market by
+/// market, and which has options too.
+pub(crate) fn swept(id: &str) -> Rc<MarketStatsScope> {
+    let mut document = capabilities(exchange_of(id));
+    let stats = &mut document["exchanges"][0]["marketStats"];
+    stats["fieldStaleAfterMs"] = json!({ "openInterest": SWEPT_STALE_AFTER as u64 });
+    stats["fields"]["option"] = stats["fields"]["perp"].clone();
+    scope_in(document, id)
+}
+
+fn exchange_of(id: &str) -> &str {
+    id.split(':').next().unwrap_or_default()
+}
+
+fn scope_in(document: Value, id: &str) -> Rc<MarketStatsScope> {
+    let capabilities: Capabilities = serde_json::from_value(document).expect("the capabilities");
     stats_scopes(
         &capabilities,
-        &[Product::Perp, Product::Future],
+        &[Product::Perp, Product::Future, Product::Option],
         &StatsFieldName::ALL,
     )
     .into_iter()

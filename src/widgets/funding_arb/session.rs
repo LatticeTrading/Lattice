@@ -535,7 +535,7 @@ fn quote_of<'a>(
     costs: &Costs<'_>,
 ) -> Option<Quote<'a>> {
     let field = market.fields.funding.as_ref()?;
-    let state = snap.effective(Some(field.meta()), now);
+    let state = snap.effective(market, StatsFieldName::Funding, now);
     if !matches!(state, FieldState::Available | FieldState::Stale) {
         return None;
     }

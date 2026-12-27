@@ -27,7 +27,7 @@ use crate::{
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, MarketType, Product,
             StatsFieldName, StatsSnapshot,
-            market_stats::{FieldMeta, FieldState, StatsMarket},
+            market_stats::{FieldState, StatsMarket},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -575,12 +575,12 @@ pub(super) fn quoted(
     let Some((snap, stats)) = statistics(snaps, market) else {
         return (None, None);
     };
-    let fresh = |meta: FieldMeta<'_>| snap.effective(Some(meta), now_ms) == FieldState::Available;
+    let fresh = |field| snap.effective(stats, field, now_ms) == FieldState::Available;
     let price = [StatsFieldName::LastPrice, StatsFieldName::MarkPrice]
         .into_iter()
         .find_map(|name| {
             let field = stats.fields.price(name)?;
-            let price = field.value.as_ref().filter(|_| fresh(field.meta()))?;
+            let price = field.value.as_ref().filter(|_| fresh(name))?;
             price.amount.as_str().parse::<f64>().ok()
         })
         .filter(|price| price.is_finite() && *price > 0.0);
@@ -588,7 +588,8 @@ pub(super) fn quoted(
         .fields
         .funding
         .as_ref()
-        .and_then(|field| field.value.as_ref().filter(|_| fresh(field.meta())))
+        .and_then(|field| field.value.as_ref())
+        .filter(|_| fresh(StatsFieldName::Funding))
         .and_then(|funding| funding.equivalents.as_ref()?.eight_hour_percent.as_ref())
         .and_then(|percent| percent.as_str().parse::<f64>().ok())
         .filter(|percent| percent.is_finite());

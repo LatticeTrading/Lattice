@@ -4,7 +4,7 @@
 //! Where Ferris's statistics carry a 24h price change, a tile's color is
 //! read from them ([`super::board`]) and nothing here is asked for. Where
 //! they do not (a backend from before 2026-12-10, or a venue that
-//! publishes none: Variational, Phoenix, TxFlow), it is worked out here:
+//! publishes none: Variational, TxFlow), it is worked out here:
 //! the market's hourly candles of the last day and a little more
 //! (`fetchOHLCV`, which the Chart's history asks too) say what it traded
 //! at 24 hours ago ([`day_ago`]), and its statistics say what it trades at

@@ -23,7 +23,7 @@ use crate::{
         ferris::{
             Candle, CandleFeed, Capabilities, Ferris, MarketKey, MarketSelection, MarketStatsScope,
             MarketType, Product, StatsFieldName, StatsSnapshot, Timeframe,
-            market_stats::{FieldState, OpenInterest, StatsField, StatsMarket, bulk_unsupported},
+            market_stats::{FieldState, OpenInterest, StatsMarket},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -67,9 +67,10 @@ pub(super) const TIMEFRAME: Timeframe = Timeframe::M5;
 
 /// How much older than `window` a sample may be and still be what the
 /// change is measured from, in milliseconds: a twentieth of the window, and
-/// no less than three samples' time. Sampling stops while the statistics
-/// do (the app asleep, the exchange unreachable), and a change measured
-/// across such a gap would not be the window's.
+/// no less than three samples' time (or than the figure sampled counted as
+/// fresh for: [`Sample::lasts`]). Sampling stops while the statistics do
+/// (the app asleep, the exchange unreachable), and a change measured across
+/// such a gap would not be the window's.
 pub(super) fn slack(window: Window) -> f64 {
     (window.millis() / 20.0).max(3.0 * CADENCE)
 }
@@ -94,6 +95,9 @@ pub(super) struct Sample {
     pub interest: f64,
     /// What the market traded at, when the statistics said.
     pub price: Option<f64>,
+    /// How long its open interest counted as fresh, in milliseconds: where
+    /// that is read every five minutes, the next sample is as far off.
+    pub lasts: f64,
 }
 
 /// What the samples hold for a moment in the past.
@@ -161,7 +165,9 @@ impl Samples {
         let after = self.kept.partition_point(|sample| sample.at <= target);
         let before = after.checked_sub(1).and_then(|at| self.kept.get(at));
         match (before, self.kept.get(after)) {
-            (Some(sample), _) if target - sample.at <= slack(window) => Then::At(*sample),
+            (Some(sample), _) if target - sample.at <= slack(window).max(sample.lasts) => {
+                Then::At(*sample)
+            }
             (_, Some(next)) => Then::Warming(next.at - target),
             (_, None) => Then::Warming(window.millis()),
         }
@@ -403,6 +409,8 @@ pub(super) struct Trouble {
     pub short: &'static str,
     /// The whole of it.
     pub why: String,
+    /// It only has to be waited for: nothing to warn of.
+    pub passing: bool,
 }
 
 /// A market's open interest, as its statistics give it.
@@ -421,6 +429,8 @@ pub(super) struct Interest {
     pub value: Option<f64>,
     /// Whether it is within its exchange's freshness window.
     pub fresh: bool,
+    /// How long that window is, in milliseconds.
+    pub lasts: f64,
     /// When the backend received it (Unix milliseconds), if it says.
     pub received: Option<f64>,
 }
@@ -461,6 +471,7 @@ impl Reading {
                 at,
                 interest: measure,
                 price: self.price,
+                lasts: interest.lasts,
             },
         ))
     }
@@ -547,7 +558,7 @@ fn interest_of(
     stats: &StatsMarket,
     reported: &OpenInterest,
     price: Option<f64>,
-    fresh: bool,
+    (fresh, lasts): (bool, f64),
     received: Option<f64>,
 ) -> Option<Interest> {
     let amount = figure(reported.open_interest_amount);
@@ -567,15 +578,15 @@ fn interest_of(
         contracts: amount.is_some() && settled_in(&stats.base),
         value: value.or_else(|| Some(amount? * price?)),
         fresh,
+        lasts,
         received,
     })
 }
 
 /// What the statistics `polled` say of `market` as of `now` (Unix
 /// milliseconds), and why when they hold no open interest for it: the
-/// exchange serves it one market at a time
-/// ([`bulk_unsupported`]: Binance), or not at all; its statistics failed,
-/// do not list the market, or mark the figure unavailable.
+/// exchange does not publish it; its statistics failed, do not list the
+/// market, or mark the figure unavailable, or not read yet.
 pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Reading {
     let exchange = exchanges::display_name(&market.exchange);
     let product = market.kind.product();
@@ -593,17 +604,12 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
     let absent = |short: &'static str, why: String| Reading {
         interest: None,
         price,
-        trouble: Some(Trouble { short, why }),
+        trouble: Some(Trouble {
+            short,
+            why,
+            passing: false,
+        }),
     };
-    if bulk_unsupported(&market.exchange, StatsFieldName::OpenInterest) {
-        return absent(
-            "one at a time",
-            format!(
-                "{exchange} reports open interest one market at a time, not for all of them at \
-                 once, so it cannot be tracked here: its rows show the price alone."
-            ),
-        );
-    }
     if !polled
         .exchanges
         .iter()
@@ -644,13 +650,14 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
         };
     };
     let listed = stats.fields.open_interest.as_ref();
-    let fresh = snap.effective(listed.map(StatsField::meta), now) == FieldState::Available;
+    let fresh = snap.effective(stats, field, now) == FieldState::Available;
+    let lasts = snap.scope.capability.stale_after(product, field);
     let interest = listed.and_then(|field| {
         interest_of(
             stats,
             field.usable()?,
             price,
-            fresh,
+            (fresh, lasts),
             field.received_timestamp,
         )
     });
@@ -660,8 +667,21 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
             price,
             trouble: None,
         },
+        // Said of the exchange, so several such rows say it once.
+        None if listed.is_some_and(|field| field.meta().not_read_yet()) => Reading {
+            interest: None,
+            price,
+            trouble: Some(Trouble {
+                short: NONE,
+                why: format!(
+                    "Not read yet: {exchange}'s open interest comes in the first minutes, the \
+                     largest markets first."
+                ),
+                passing: true,
+            }),
+        },
         None => {
-            let reason = listed.and_then(|field| field.reason.as_deref());
+            let reason = listed.and_then(|field| field.meta().why());
             absent(
                 "unavailable",
                 match reason {
@@ -812,7 +832,7 @@ pub(super) enum Status {
     Loading,
     /// They could not be read, and why.
     Failed(String),
-    /// No exchange serves open interest statistics for all its markets.
+    /// No exchange serves open interest statistics.
     Unsupported,
     Ready,
 }
@@ -882,7 +902,7 @@ impl Tracker {
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
         let polling = signal(Polling::default());
-        // Whether any exchange serves open interest for all its markets;
+        // Whether any exchange serves open interest;
         // `None` until the capabilities are known.
         let offered = signal(None::<bool>);
         let watched = computed(move || settings.with(ordered));
@@ -1037,8 +1057,8 @@ impl Tracker {
 /// Rates follows its funding scopes: an exchange with no watched market is
 /// not polled, a scope no longer needed is let go (the shared query keeps
 /// its value for a while, so watching it again soon is instant), and a kept
-/// scope keeps its watch and its data. An exchange that serves open
-/// interest one market at a time keeps its scopes for their prices
+/// scope keeps its watch and its data. An exchange that publishes no open
+/// interest keeps its scopes for their prices
 /// ([`stats_scopes`] leaves the field out of what they ask for). `offered`
 /// says whether the capabilities offer open interest in any scope at all.
 /// Runs under the session, so the watches live as long as it does.
