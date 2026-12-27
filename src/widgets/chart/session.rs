@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings,
     fast::FastBars,
-    indicators::{self, Computed},
+    indicators::{self, Computed, Outside, Over},
     settings::Interval,
     style::{Redrawn, Style},
 };
@@ -435,13 +435,20 @@ impl ChartSession {
                     let added = now.saturating_sub(appended.replace(now));
                     let style = settings.with_untracked(ChartSettings::style);
                     let mode = source.mode(style);
-                    let ((held, next), computed, said) = source.with_bars(|bars| {
+                    let ((held, next), computed, wants, said) = source.with_bars(|bars| {
                         // Computed again only over other bars or for other
                         // indicators: a pan or a zoom draws the same ones.
                         let fresh = stale.replace(false).then(|| {
-                            Shared::new(settings.with_untracked(|settings| match source {
-                                Source::Ticks(_) => Computed::of_ticks(settings.indicators(), bars),
-                                _ => Computed::of(settings.indicators(), bars),
+                            let step = source.step();
+                            let over = Over {
+                                bars,
+                                step,
+                                ticks: step.is_none(),
+                                pair: false,
+                                outside: &Outside::default(),
+                            };
+                            Shared::new(settings.with_untracked(|settings| {
+                                Computed::of(settings.indicators(), &over)
                             }))
                         });
                         let computed = fresh.clone().unwrap_or_else(|| indicators.get_untracked());
@@ -467,7 +474,8 @@ impl ChartSession {
                         };
                         let scales = indicators::scales(&computed.0, &scene);
                         let frame = (held, plot.paned(scene, scales));
-                        (frame, fresh, source.status(bars.is_empty()))
+                        let wants = computed.0.wants();
+                        (frame, fresh, wants, source.status(bars.is_empty()))
                     });
                     // A chart without indicators stays without, untold.
                     let computed = computed.filter(|computed| {
@@ -476,10 +484,10 @@ impl ChartSession {
                     });
                     if let Some(feed) = source.candles() {
                         // The slots it has no bars for, and some beyond
-                        // them. Told at each frame: those it does not need
+                        // them, or what its indicators need. Told at each frame: those it does not need
                         // any more are not asked for any further.
                         let slots = (next.right - next.left) * ROOM - next.left;
-                        feed.want_older(slots.ceil().max(0.0) as usize);
+                        feed.want_older((slots.ceil().max(0.0) as usize).max(wants));
                     }
                     let older = source.candles().is_some_and(CandleFeed::loading_older);
                     batch(|| {

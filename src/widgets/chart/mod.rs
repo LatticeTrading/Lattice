@@ -48,12 +48,9 @@
 //! without the settings panel.
 //!
 //! Indicators ([`indicators`]): the badge right of the timeframe's, which
-//! says `INDICATORS`, opens the menu of them (a simple moving average,
-//! an exponential one, a triple exponential one, Bollinger Bands,
-//! Donchian Channels, a volume-weighted average price, Supertrend,
-//! Keltner Channels, a Hull moving average, the Ichimoku Cloud, a
-//! volume-weighted average price anchored to a moment, Volume, the
-//! relative strength index). Each one added is computed from the bars
+//! says `INDICATORS`, opens the menu of them: overlays, oscillators, and
+//! what shows volume and volatility ([`indicators::Kind`]), under a search
+//! field. Each one added is computed from the bars
 //! charted, whatever the market, and drawn over them in its color (a
 //! trend's line in the bars' colors, by the side of them it is on) or in a
 //! pane of its own under them, as its settings say; the prices fitted to

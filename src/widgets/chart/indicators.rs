@@ -1,10 +1,7 @@
 //! What the chart computes from its bars and draws over them or in a pane
-//! under them ([`Indicator`]): a simple moving average, an exponential
-//! one, a triple exponential one, Bollinger Bands, Donchian Channels, a
-//! volume-weighted average price, Supertrend, Keltner Channels, a Hull
-//! moving average, the Ichimoku Cloud, a volume-weighted average price
-//! anchored to a moment, Volume and the relative strength index, each
-//! added from the menu that the badge beside the plot's header opens.
+//! under them ([`Indicator`]): the kinds of [`Kind`], in three groups
+//! ([`Group`]), each added from the menu that the badge beside the plot's
+//! header opens.
 //!
 //! An indicator is a kind ([`Kind`]), the numbers it is computed with (its
 //! kind's [`Input`]s: a length, a multiplier, a period), a color, whether
@@ -19,28 +16,31 @@
 //! them in (later ones over earlier ones).
 //!
 //! Where one is drawn ([`Placement`]) starts as its kind's
-//! ([`Kind::placement`]: over the bars, but for the relative strength
-//! index) and is changed in its settings. Over the bars, one whose values
-//! are prices is on the bars' scale, which makes room for it; another
-//! (Volume, the index) stands along the bottom fifth of the plot's area on
-//! a scale of its own. Below, each has a pane of its own under the plot
+//! ([`Kind::placement`]: over the bars for those on prices and for Volume)
+//! and is changed in its settings. Over the bars, one whose values
+//! are prices is on the bars' scale, which makes room for it (but for
+//! lines that may be far from the bars: [`Line::aside`]); another
+//! (Volume, an oscillator) stands along the bottom fifth of the plot's area
+//! on a scale of its own. Below, each has a pane of its own under the plot
 //! ([`crate::widgets::common::plot`]'s panes, top to bottom in the order
 //! added) with its own scale: an index's bounds, else what fits what shows
-//! of it. Each pane has its indicator's row of the legend in its top left
+//! of it and the levels it is read against. Each pane has its indicator's row of the legend in its top left
 //! corner, and its divider is dragged to make it taller or shorter. What
 //! is not its kind's placement, and a pane's height once dragged, are
 //! saved with the indicator (`placement`, `height`).
 //!
 //! Its parts:
 //!
-//! - [`series`]: an indicator's lines over a series ([`Line`], which may
-//!   be displaced in time) and every indicator's ([`Computed`]), which the
-//!   chart's session computes when a bar or an indicator changes, the
-//!   areas between lines a kind has filled ([`Fill`]) and what one says
-//!   about its lines ([`Note`]);
-//! - one module a kind ([`sma`], [`ema`], [`tema`], [`bands`],
-//!   [`donchian`], [`vwap`], [`supertrend`], [`keltner`], [`hull`],
-//!   [`ichimoku`], [`avwap`], [`volume`], [`rsi`]): what it computes;
+//! - [`series`]: what an indicator is computed over ([`Over`]: the bars,
+//!   how long one lasts, and what does not come from them) and is there
+//!   ([`Output`]): its lines ([`Line`], which may be displaced in time),
+//!   its columns ([`Columns`]) and what it says about them ([`Note`]);
+//!   every indicator's ([`Computed`]), which the chart's session computes
+//!   when a bar or an indicator changes; and the areas between lines a kind
+//!   has filled ([`Fill`]);
+//! - [`input`]: the numbers one is computed with;
+//! - one module a kind ([`sma`], [`macd`], [`pivots`] and so on): what it
+//!   computes; and [`window`], sums over runs of bars that several share;
 //! - [`layer`]: the canvas over the plot and its panes the fills, the
 //!   lines and the columns are painted on;
 //! - [`legend`]: a row an indicator, under the plot's header or in its
@@ -58,56 +58,78 @@
 //! and its place in [`Kind::ALL`] (which the menu lists and a saved id is
 //! looked up in), and an arm in each of the per-kind functions. The
 //! compiler asks for one in [`Kind::id`], [`Kind::label`], [`Kind::name`],
-//! [`Kind::inputs`] and [`Indicator::over`] (its lines and what it says).
+//! [`Kind::group`], [`Kind::inputs`] and [`Indicator::over`] (what it is
+//! over the bars).
 //! The rest answer for most kinds with a default arm or a `matches!`, so a
 //! kind left out of them still compiles: [`Kind::fills`],
 //! [`Kind::anchored`], [`Kind::colored`], [`Kind::placement`],
-//! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`],
-//! [`Kind::columns`] and [`Kind::text`]. Nothing checks [`Kind::ALL`]
-//! either. The menu, the legend, the settings, the layer and the chart's
+//! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`], [`Kind::lines`]
+//! and [`Indicator::text`]. Nothing checks [`Kind::ALL`] either. The menu, the legend, the settings, the layer and the chart's
 //! settings take it from there.
 
+mod adx;
+mod atr;
 mod avwap;
 mod bands;
+mod bbw;
+mod cci;
+mod cmf;
 mod donchian;
 mod ema;
 mod hull;
 mod ichimoku;
+mod input;
 mod keltner;
 mod layer;
 mod legend;
+mod macd;
 mod menu;
+mod mfi;
+mod obv;
 mod panel;
 mod pick;
+mod pivots;
+mod psar;
+mod roc;
 mod rsi;
+mod rv;
 mod series;
 mod sma;
+mod stoch;
+mod stochrsi;
 mod supertrend;
 mod tema;
 mod volume;
 mod vwap;
+mod vwma;
+mod window;
+mod wma;
+
+use std::ops::Range;
 
 use nsh_core::{element::ImageSrc, prelude::*};
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 #[cfg(test)]
+use self::layer::tags;
+#[cfg(test)]
 pub(crate) use self::layer::{Ink, Laid, levels, paint};
 pub(crate) use self::{
+    input::Input,
     layer::layer,
     legend::{legend, legend_height, pane_legends},
     menu::{BADGE_WIDTH, badge},
     pick::{Pick, Picker},
-    series::{Computed, Fill, Line, Note},
+    series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
 };
 use super::ChartSettings;
 use crate::{
-    data::ferris::Candle,
     format::price_text,
     link::LinkColor,
     widgets::{
         TabContext,
-        common::plot::{self, Pane, Prices, Scale, Scene},
+        common::plot::{self, FIT_ROOM, Pane, Prices, Scale, Scene},
     },
 };
 
@@ -161,198 +183,6 @@ pub(crate) const COLORS: [LinkColor; 5] = [
     LinkColor::Red,
 ];
 
-/// A number an indicator is computed with (its length, a multiplier): what
-/// it is called, what it starts as, and the values it takes, every `step`
-/// from `least` to `most`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Input {
-    /// What settings save it as, and what its field's test id ends with.
-    pub id: &'static str,
-    pub label: &'static str,
-    pub default: f64,
-    pub least: f64,
-    pub most: f64,
-    pub step: f64,
-    /// What its values are called, the least first, where they are choices
-    /// and not amounts (a period): none for an amount.
-    pub names: &'static [&'static str],
-}
-
-impl Input {
-    /// How many bars a value is computed from.
-    const LENGTH: Self = Self {
-        id: "length",
-        label: "Length",
-        default: 20.0,
-        least: 1.0,
-        most: 500.0,
-        step: 1.0,
-        names: &[],
-    };
-
-    /// How many standard deviations a band is from its basis.
-    const DEVIATIONS: Self = Self {
-        id: "mult",
-        label: "StdDev",
-        default: 2.0,
-        least: 0.5,
-        most: 5.0,
-        step: 0.5,
-        names: &[],
-    };
-
-    /// How many bars a trend's average true range is taken over.
-    const RANGE_LENGTH: Self = Self {
-        id: "length",
-        label: "ATR Length",
-        default: 10.0,
-        least: 1.0,
-        most: 500.0,
-        step: 1.0,
-        names: &[],
-    };
-
-    /// How many average true ranges a trend's line is from its bars'
-    /// middle.
-    const FACTOR: Self = Self {
-        id: "factor",
-        label: "Factor",
-        default: 3.0,
-        least: 0.5,
-        most: 10.0,
-        step: 0.5,
-        names: &[],
-    };
-
-    /// How many changes between closes a strength index is taken over.
-    const INDEX_LENGTH: Self = Self {
-        id: "length",
-        label: "Length",
-        default: 14.0,
-        least: 2.0,
-        most: 500.0,
-        step: 1.0,
-        names: &[],
-    };
-
-    /// The period a volume-weighted average starts over with: one of
-    /// [`vwap::PERIODS`], by its number.
-    const ANCHOR: Self = Self {
-        id: "anchor",
-        label: "Anchor",
-        default: 0.0,
-        least: 0.0,
-        most: (vwap::PERIODS.len() - 1) as f64,
-        step: 1.0,
-        names: &vwap::PERIODS,
-    };
-
-    /// How many bars a Hull moving average is over.
-    const HULL_LENGTH: Self = Self {
-        default: 9.0,
-        ..Self::LENGTH
-    };
-
-    /// How many average true ranges a channel's band is from its basis.
-    const RANGES: Self = Self {
-        id: "mult",
-        label: "Multiplier",
-        default: 2.0,
-        least: 0.5,
-        most: 10.0,
-        step: 0.5,
-        names: &[],
-    };
-
-    /// How many bars a channel's average true range is taken over, where
-    /// its basis has a length of its own.
-    const BAND_RANGE_LENGTH: Self = Self {
-        id: "atr",
-        ..Self::RANGE_LENGTH
-    };
-
-    /// How many bars the Ichimoku Cloud's conversion line, its base line
-    /// and its leading span B are each midway of, and how many its spans
-    /// are displaced by.
-    const CONVERSION: Self = Self {
-        id: "conversion",
-        label: "Conversion",
-        default: 9.0,
-        ..Self::LENGTH
-    };
-    const BASE: Self = Self {
-        id: "base",
-        label: "Base",
-        default: 26.0,
-        ..Self::LENGTH
-    };
-    const SPAN: Self = Self {
-        id: "span",
-        label: "Span B",
-        default: 52.0,
-        ..Self::LENGTH
-    };
-    const DISPLACEMENT: Self = Self {
-        id: "displacement",
-        label: "Displacement",
-        default: 26.0,
-        most: 200.0,
-        ..Self::LENGTH
-    };
-
-    /// `value` as one it takes: the nearest of its steps within its range,
-    /// and what it starts as for what is no number.
-    pub fn fit(&self, value: f64) -> f64 {
-        if !value.is_finite() {
-            return self.default;
-        }
-        let steps = ((value.clamp(self.least, self.most) - self.least) / self.step).round();
-        (self.least + steps * self.step).min(self.most)
-    }
-
-    /// Whether its values are whole amounts: typed in a number field, where
-    /// another's (and a choice's) are picked from a list.
-    pub fn whole(&self) -> bool {
-        self.names.is_empty() && self.least.fract() == 0.0 && self.step.fract() == 0.0
-    }
-
-    /// Every value it takes, the least first.
-    pub fn values(&self) -> impl Iterator<Item = f64> {
-        let (least, step) = (self.least, self.step);
-        let steps = ((self.most - least) / step).floor() as usize;
-        (0..=steps).map(move |at| least + at as f64 * step)
-    }
-
-    /// A value of it as it is written (`20`, `2.5`), a choice by its name
-    /// (`Week`).
-    pub fn text(&self, value: f64) -> String {
-        if let Some(name) = self.names.get(value as usize) {
-            return (*name).to_owned();
-        }
-        let written = format!("{value:.2}");
-        let written = written.trim_end_matches('0').trim_end_matches('.');
-        written.to_owned()
-    }
-
-    /// What settings save `value` as where it is a choice: its name in
-    /// lower case (`week`); none for an amount.
-    fn saved(&self, value: f64) -> Option<String> {
-        let name = self.names.get(value as usize)?;
-        Some(name.to_ascii_lowercase())
-    }
-
-    /// The value saved as `saved`: a choice by its name, in either case,
-    /// and otherwise a number; none for what is neither.
-    fn read(&self, saved: &Value) -> Option<f64> {
-        let named = saved.as_str().and_then(|name| {
-            let known = self.names.iter();
-            let mut known = known.map(|known| known.eq_ignore_ascii_case(name));
-            Some(known.position(|same| same)? as f64)
-        });
-        named.or_else(|| saved.as_f64())
-    }
-}
-
 /// The kinds of indicator, in the order the menu lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -393,23 +223,103 @@ pub(crate) enum Kind {
     /// The relative strength index: how much of the closes' recent
     /// movement was upward, from 0 to 100.
     Rsi,
+    /// The moving average convergence divergence: how far a fast average of
+    /// the closes is above a slow one, that one's average, and how far
+    /// apart those are as columns.
+    Macd,
+    /// The average true range: how far a bar goes.
+    Atr,
+    /// The average directional index: how much of the bars' ranges goes one
+    /// way, and how much goes up and down.
+    Adx,
+    /// The stochastic oscillator: where the close is within the last bars,
+    /// from 0 to 100.
+    Stoch,
+    /// The same of the relative strength index within its last readings.
+    StochRsi,
+    /// The commodity channel index: how far the price is from its mean,
+    /// against how far it usually is.
+    Cci,
+    /// The rate of change: the close against the one some bars before.
+    Roc,
+    /// The money flow index: how much of what was paid was in bars that
+    /// rose, from 0 to 100.
+    Mfi,
+    /// The on-balance volume: what traded in bars that rose less what did
+    /// in those that fell, added up.
+    Obv,
+    /// The Chaikin money flow: how much traded in bars that closed near
+    /// their highs rather than their lows, from -1 to 1.
+    Cmf,
+    /// The realized volatility: the closes' changes' deviation, a year's.
+    Rv,
+    /// The Bollinger bandwidth: how far apart the bands are.
+    Bbw,
+    /// The closes' weighted moving average.
+    Wma,
+    /// Their moving average weighted by what traded.
+    Vwma,
+    /// Wilder's parabolic stop and reverse: a dot a bar that follows the
+    /// bars and turns when they reach it.
+    Psar,
+    /// Pivot points: levels about the last day's, week's or month's middle.
+    Pivots,
+}
+
+/// The groups the menu lists the kinds in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Group {
+    /// On the bars' prices.
+    Overlays,
+    /// How strongly the price moves, and which way.
+    Oscillators,
+    /// What traded, and how far the price moves.
+    Activity,
+}
+
+impl Group {
+    pub const ALL: [Self; 3] = [Self::Overlays, Self::Oscillators, Self::Activity];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Overlays => "Overlays",
+            Self::Oscillators => "Oscillators",
+            Self::Activity => "Volume and volatility",
+        }
+    }
 }
 
 impl Kind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 29] = [
         Self::Sma,
         Self::Ema,
+        Self::Wma,
         Self::Tema,
+        Self::Hull,
+        Self::Vwma,
+        Self::Vwap,
+        Self::Avwap,
         Self::Bands,
         Self::Donchian,
-        Self::Vwap,
-        Self::Supertrend,
         Self::Keltner,
-        Self::Hull,
+        Self::Supertrend,
+        Self::Psar,
         Self::Ichimoku,
-        Self::Avwap,
-        Self::Volume,
+        Self::Pivots,
         Self::Rsi,
+        Self::Macd,
+        Self::Stoch,
+        Self::StochRsi,
+        Self::Adx,
+        Self::Cci,
+        Self::Roc,
+        Self::Volume,
+        Self::Obv,
+        Self::Mfi,
+        Self::Cmf,
+        Self::Atr,
+        Self::Rv,
+        Self::Bbw,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -429,6 +339,22 @@ impl Kind {
             Self::Avwap => "avwap",
             Self::Volume => "volume",
             Self::Rsi => "rsi",
+            Self::Macd => "macd",
+            Self::Atr => "atr",
+            Self::Adx => "adx",
+            Self::Stoch => "stoch",
+            Self::StochRsi => "stochrsi",
+            Self::Cci => "cci",
+            Self::Roc => "roc",
+            Self::Mfi => "mfi",
+            Self::Obv => "obv",
+            Self::Cmf => "cmf",
+            Self::Rv => "rv",
+            Self::Bbw => "bbw",
+            Self::Wma => "wma",
+            Self::Vwma => "vwma",
+            Self::Psar => "psar",
+            Self::Pivots => "pivots",
         }
     }
 
@@ -452,6 +378,22 @@ impl Kind {
             Self::Avwap => "AVWAP",
             Self::Volume => "Vol",
             Self::Rsi => "RSI",
+            Self::Macd => "MACD",
+            Self::Atr => "ATR",
+            Self::Adx => "ADX",
+            Self::Stoch => "Stoch",
+            Self::StochRsi => "StochRSI",
+            Self::Cci => "CCI",
+            Self::Roc => "ROC",
+            Self::Mfi => "MFI",
+            Self::Obv => "OBV",
+            Self::Cmf => "CMF",
+            Self::Rv => "RV",
+            Self::Bbw => "BBW",
+            Self::Wma => "WMA",
+            Self::Vwma => "VWMA",
+            Self::Psar => "SAR",
+            Self::Pivots => "Pivots",
         }
     }
 
@@ -471,6 +413,53 @@ impl Kind {
             Self::Avwap => "Anchored VWAP",
             Self::Volume => "Volume",
             Self::Rsi => "Relative Strength Index",
+            Self::Macd => "Moving Average Convergence Divergence",
+            Self::Atr => "Average True Range",
+            Self::Adx => "Average Directional Index",
+            Self::Stoch => "Stochastic Oscillator",
+            Self::StochRsi => "Stochastic RSI",
+            Self::Cci => "Commodity Channel Index",
+            Self::Roc => "Rate of Change",
+            Self::Mfi => "Money Flow Index",
+            Self::Obv => "On-Balance Volume",
+            Self::Cmf => "Chaikin Money Flow",
+            Self::Rv => "Realized Volatility",
+            Self::Bbw => "Bollinger Bandwidth",
+            Self::Wma => "Weighted Moving Average",
+            Self::Vwma => "Volume Weighted Moving Average",
+            Self::Psar => "Parabolic SAR",
+            Self::Pivots => "Pivot Points",
+        }
+    }
+
+    /// The group the menu lists it in.
+    pub fn group(self) -> Group {
+        match self {
+            Self::Sma
+            | Self::Ema
+            | Self::Wma
+            | Self::Tema
+            | Self::Hull
+            | Self::Vwma
+            | Self::Vwap
+            | Self::Avwap
+            | Self::Bands
+            | Self::Donchian
+            | Self::Keltner
+            | Self::Supertrend
+            | Self::Psar
+            | Self::Ichimoku
+            | Self::Pivots => Group::Overlays,
+            Self::Rsi
+            | Self::Macd
+            | Self::Stoch
+            | Self::StochRsi
+            | Self::Adx
+            | Self::Cci
+            | Self::Roc => Group::Oscillators,
+            Self::Volume | Self::Obv | Self::Mfi | Self::Cmf | Self::Atr | Self::Rv | Self::Bbw => {
+                Group::Activity
+            }
         }
     }
 
@@ -479,8 +468,15 @@ impl Kind {
     /// nothing, or with its anchor alone.
     pub fn inputs(self) -> &'static [Input] {
         match self {
-            Self::Sma | Self::Ema | Self::Tema | Self::Donchian => &[Input::LENGTH],
-            Self::Bands => &[Input::LENGTH, Input::DEVIATIONS],
+            Self::Sma
+            | Self::Ema
+            | Self::Tema
+            | Self::Donchian
+            | Self::Cci
+            | Self::Cmf
+            | Self::Wma
+            | Self::Vwma => &[Input::LENGTH],
+            Self::Bands | Self::Bbw => &[Input::LENGTH, Input::DEVIATIONS],
             Self::Vwap => &[Input::ANCHOR],
             Self::Supertrend => &[Input::RANGE_LENGTH, Input::FACTOR],
             Self::Keltner => &[Input::LENGTH, Input::RANGES, Input::BAND_RANGE_LENGTH],
@@ -491,9 +487,25 @@ impl Kind {
                 Input::SPAN,
                 Input::DISPLACEMENT,
             ],
-            Self::Avwap => &[],
-            Self::Volume => &[],
+            Self::Avwap | Self::Volume | Self::Obv => &[],
             Self::Rsi => &[Input::INDEX_LENGTH],
+            Self::Macd => &[Input::FAST, Input::SLOW, Input::SIGNAL],
+            Self::Atr | Self::Adx | Self::Mfi => &[Input::WILDER_LENGTH],
+            Self::Stoch => &[
+                Input::STOCHASTIC_LENGTH,
+                Input::SMOOTHING,
+                Input::SLOW_SMOOTHING,
+            ],
+            Self::StochRsi => &[
+                Input::INDEX,
+                Input::STOCHASTIC_LENGTH,
+                Input::INDEX_SMOOTHING,
+                Input::SLOW_SMOOTHING,
+            ],
+            Self::Roc => &[Input::CHANGE_LENGTH],
+            Self::Rv => &[Input::SAMPLE_LENGTH],
+            Self::Psar => &[Input::START, Input::STEP, Input::MOST],
+            Self::Pivots => &[Input::PERIOD, Input::METHOD],
         }
     }
 
@@ -521,46 +533,52 @@ impl Kind {
 
     /// Where one is drawn until its settings say otherwise.
     pub fn placement(self) -> Placement {
-        match self {
-            Self::Rsi => Placement::Below,
-            _ => Placement::Over,
+        if self.priced() || self == Self::Volume {
+            Placement::Over
+        } else {
+            Placement::Below
         }
     }
 
     /// Whether its values are prices, which over the bars are on the
     /// bars' scale; another's are on a scale of its own wherever it is.
     pub fn priced(self) -> bool {
-        !matches!(self, Self::Volume | Self::Rsi)
+        self.group() == Group::Overlays
     }
 
     /// The lowest and highest value one takes, where it has bounds that
     /// are its scale; none for one whose scale fits what shows of it.
     pub fn bounds(self) -> Option<(f64, f64)> {
-        matches!(self, Self::Rsi).then_some(rsi::RANGE)
+        match self {
+            Self::Rsi => Some(rsi::RANGE),
+            Self::Stoch | Self::StochRsi => Some(stoch::RANGE),
+            Self::Mfi => Some(mfi::RANGE),
+            _ => None,
+        }
     }
 
-    /// The values marked across its scale (levels it is read against).
+    /// The levels one with bounds is read against: dashed across its pane,
+    /// whose axis names them and nothing else.
     pub fn guides(self) -> &'static [f64] {
         match self {
             Self::Rsi => &rsi::GUIDES,
+            Self::Stoch | Self::StochRsi => &stoch::GUIDES,
+            Self::Mfi => &mfi::GUIDES,
             _ => &[],
         }
     }
 
-    /// The value of a bucket of the plot one draws as the bucket's column
-    /// (none where the bucket has none), where it draws a column a bucket
-    /// and no line.
-    pub fn columns(self) -> Option<fn(&Candle) -> Option<f64>> {
-        matches!(self, Self::Volume).then_some(volume::of)
-    }
-
-    /// How one of its values is written, in the legend and on a pane's
-    /// axis.
-    pub fn text(self) -> fn(f64) -> String {
+    /// The levels one without bounds is read against: dashed across its
+    /// pane, whose scale takes them in and whose axis names the values it
+    /// shows.
+    pub fn lines(self) -> &'static [f64] {
         match self {
-            Self::Volume => volume::text,
-            Self::Rsi => rsi::text,
-            _ => price_text,
+            Self::Macd => &macd::LINES,
+            Self::Adx => &adx::LINES,
+            Self::Cci => &cci::LINES,
+            Self::Roc => &roc::LINES,
+            Self::Cmf => &cmf::LINES,
+            _ => &[],
         }
     }
 }
@@ -668,6 +686,37 @@ impl Indicator {
         self
     }
 
+    /// How one of its values is written, in the legend and on a pane's
+    /// axis.
+    pub fn text(&self) -> fn(f64) -> String {
+        match self.kind {
+            Kind::Volume | Kind::Obv => volume::text,
+            Kind::Rsi | Kind::Adx | Kind::Stoch | Kind::StochRsi | Kind::Cci | Kind::Mfi => {
+                rsi::text
+            }
+            Kind::Macd | Kind::Atr => macd::text,
+            Kind::Roc | Kind::Rv | Kind::Bbw => percent,
+            Kind::Cmf => |value| fixed(value, 3),
+            _ => price_text,
+        }
+    }
+
+    /// What its row says of its values at one bar: `lines`' and `column`,
+    /// each after its name where it has one, a dash for none.
+    fn values(&self, output: &Output, bar: usize, column: Option<f64>) -> String {
+        const NO_VALUE: &str = "--";
+        let text = self.text();
+        let lines = output.lines.iter();
+        let lines = lines.map(|line| (line.name(), line.at(bar)));
+        let columns = output.columns.iter();
+        let columns = columns.map(|columns| (columns.name(), column));
+        let said = lines.chain(columns).map(|(name, value)| {
+            let value = value.map_or_else(|| NO_VALUE.to_owned(), text);
+            name.map_or_else(|| value.clone(), |name| format!("{name} {value}"))
+        });
+        said.collect::<Vec<_>>().join("  ")
+    }
+
     /// What the legend calls it: its kind and its inputs (`EMA 20`,
     /// `BB 20 2`).
     pub fn title(&self) -> String {
@@ -696,52 +745,58 @@ impl Indicator {
         self
     }
 
-    /// Its lines over `bars` (oldest first), and what it says about them
-    /// beside their values: why it shows nothing (`ticks` says the bars
-    /// are a tick chart's points, of which some show nothing), or where
-    /// its lines start. No line and nothing said while it is hidden; most
-    /// say nothing.
-    pub fn over(&self, bars: &[Candle], ticks: bool) -> (Vec<Line>, Option<Note>) {
+    /// What it is over `over`'s bars: its lines, its columns and what it
+    /// says about them (why it shows nothing, or where they start; most say
+    /// nothing). Nothing at all while it is hidden.
+    pub fn over(&self, over: &Over) -> Output {
         if self.hidden {
-            return (Vec::new(), None);
+            return Output::default();
         }
+        let bars = over.bars;
         let closes = || bars.iter().map(|bar| bar.close).collect::<Vec<f64>>();
         // One value an input, whole where the input is: `new`, `read` and
-        // `with_input` make no other. The first is a length, but for the
-        // kind that has a period; a kind with none computes with none.
+        // `with_input` make no other. The first is mostly a length, or a
+        // period; a kind with none computes with none.
         let whole = |at: usize| self.inputs.get(at).map_or(1, |value| *value as usize);
         let first = self.inputs.first().copied().unwrap_or_default();
         let length = whole(0);
-        let lines = match self.kind {
-            Kind::Sma => vec![sma::line(&closes(), length)],
-            Kind::Ema => vec![ema::line(&closes(), length)],
-            Kind::Tema => vec![tema::line(&closes(), length)],
-            Kind::Bands => bands::lines(&closes(), length, self.inputs[1]),
-            Kind::Donchian => donchian::lines(bars, length),
-            Kind::Vwap => vec![vwap::line(bars, vwap::Period::of(first))],
-            Kind::Supertrend => vec![supertrend::line(bars, length, self.inputs[1])],
-            Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]),
-            Kind::Hull => vec![hull::line(&closes(), length)],
-            Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)),
-            Kind::Avwap => return avwap::over(bars, self.anchor),
-            // Read from the plot's buckets, not computed.
-            Kind::Volume => return (Vec::new(), volume::note(bars, ticks)),
-            Kind::Rsi => vec![rsi::line(&closes(), length)],
-        };
-        (lines, None)
-    }
-
-    /// Its lines over `bars` (oldest first), a series of bars.
-    #[cfg(test)]
-    pub fn lines(&self, bars: &[Candle]) -> Vec<Line> {
-        self.over(bars, false).0
-    }
-
-    /// What it says about its lines over `bars` (oldest first), a series
-    /// of bars.
-    #[cfg(test)]
-    pub fn note(&self, bars: &[Candle]) -> Option<Note> {
-        self.over(bars, false).1
+        match self.kind {
+            Kind::Sma => sma::line(&closes(), length).into(),
+            Kind::Ema => ema::line(&closes(), length).into(),
+            Kind::Tema => tema::line(&closes(), length).into(),
+            Kind::Bands => bands::lines(&closes(), length, self.inputs[1]).into(),
+            Kind::Donchian => donchian::lines(bars, length).into(),
+            Kind::Vwap => vwap::line(bars, vwap::Period::of(first)).into(),
+            Kind::Supertrend => supertrend::line(bars, length, self.inputs[1]).into(),
+            Kind::Keltner => keltner::lines(bars, length, whole(2), self.inputs[1]).into(),
+            Kind::Hull => hull::line(&closes(), length).into(),
+            Kind::Ichimoku => ichimoku::lines(bars, length, whole(1), whole(2), whole(3)).into(),
+            Kind::Avwap => avwap::over(bars, self.anchor),
+            Kind::Volume => volume::over(over),
+            Kind::Rsi => rsi::line(&closes(), length).into(),
+            Kind::Macd => macd::over(&closes(), length, whole(1), whole(2)),
+            Kind::Atr => atr::line(bars, length).into(),
+            Kind::Adx => adx::lines(bars, length).into(),
+            Kind::Stoch => stoch::lines(bars, length, whole(1), whole(2)).into(),
+            Kind::StochRsi => {
+                stochrsi::lines(&closes(), length, whole(1), whole(2), whole(3)).into()
+            }
+            Kind::Cci => cci::line(bars, length).into(),
+            Kind::Roc => roc::line(&closes(), length).into(),
+            Kind::Mfi => mfi::over(over, length),
+            Kind::Obv => obv::over(over),
+            Kind::Cmf => cmf::over(over, length),
+            Kind::Rv => rv::over(over, length),
+            Kind::Bbw => bbw::line(&closes(), length, self.inputs[1]).into(),
+            Kind::Wma => wma::line(&closes(), length).into(),
+            Kind::Vwma => vwma::over(over, length),
+            Kind::Psar => psar::line(bars, first, self.inputs[1], self.inputs[2]).into(),
+            Kind::Pivots => pivots::over(
+                over,
+                vwap::Period::of(first),
+                pivots::Method::of(self.inputs[1]),
+            ),
+        }
     }
 
     /// The indicator saved as `saved`; none for a kind Lattice does not
@@ -823,52 +878,71 @@ impl Serialize for Indicator {
     }
 }
 
+/// The number of each bar bucket `at` of `scene` holds.
+fn bars_in(scene: &Scene, at: usize) -> Range<usize> {
+    at * scene.bucket..((at + 1) * scene.bucket).min(scene.bars)
+}
+
+/// The lowest and the highest of `reaches`; none without one.
+fn both(reaches: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    reaches.reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))
+}
+
 /// The values `indicator` shows on a scale of its own on `scene`'s plot
-/// (`lines` being its, and `note` what it says about them): its kind's
-/// bounds, else what fits what shows of it, columns from nothing up, and
-/// lines with what they reach displaced into the empty slots the plot
-/// shows past the newest bar; none while nothing of it shows (it is
-/// hidden, or says why it shows nothing).
-fn range(
-    indicator: &Indicator,
-    lines: &[Line],
-    scene: &Scene,
-    note: Option<Note>,
-) -> Option<Prices> {
-    if indicator.hidden() || matches!(note, Some(Note::Says(_))) {
+/// (`output` being what it is): its kind's bounds, else what fits what
+/// shows of it, columns from nothing up or down, and lines with what they
+/// reach displaced into the empty slots the plot shows past the newest bar,
+/// in a pane with the levels it is read against; none while nothing of it
+/// shows (it is hidden, or says why it shows nothing).
+fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices> {
+    if indicator.hidden() || matches!(output.note, Some(Note::Says(_))) {
         return None;
     }
     let kind = indicator.kind();
     if let Some((low, high)) = kind.bounds() {
         return Some(Prices { low, high });
     }
-    if let Some(of) = kind.columns() {
-        let (first, last) = scene.shown()?;
-        let shown = &scene.buckets[first - scene.first_bucket..=last - scene.first_bucket];
-        let most = shown.iter().filter_map(of).reduce(f64::max)?;
-        // The tallest a little under the top.
-        let high = if most > 0.0 { most * 1.08 } else { 1.0 };
-        return Some(Prices { low: 0.0, high });
-    }
     let (from, to) = scene.bars_shown()?;
     let to = to.max(scene.right.ceil() as usize);
-    let reaches = lines.iter().filter_map(|line| line.reach(from, to));
-    let (low, high) =
-        reaches.reduce(|(low, high), (lowest, highest)| (low.min(lowest), high.max(highest)))?;
+    let lines = both(output.lines.iter().filter_map(|line| line.reach(from, to)));
+    let columns = output.columns.as_ref().and_then(|columns| {
+        let (first, last) = scene.shown()?;
+        let shown = (first..=last).filter_map(|at| columns.of(bars_in(scene, at)));
+        both(shown.map(|value| (value, value)))
+    });
+    let (low, high) = both(lines.into_iter().chain(columns))?;
+    if columns.is_some() {
+        // They stand on nothing, which is the scale's edge where they are
+        // all on one side of it; the furthest is a little within the other.
+        let (low, high) = (low.min(0.0), high.max(0.0));
+        let room = (high - low) * FIT_ROOM;
+        return Some(match (low < 0.0, high > 0.0) {
+            (false, false) => Prices {
+                low: 0.0,
+                high: 1.0,
+            },
+            (under, over) => Prices {
+                low: if under { low - room } else { 0.0 },
+                high: if over { high + room } else { 0.0 },
+            },
+        });
+    }
+    let levels = match indicator.placement() {
+        Placement::Below => kind.lines(),
+        Placement::Over => &[],
+    };
+    let (low, high) = levels.iter().fold((low, high), |(low, high), level| {
+        (low.min(*level), high.max(*level))
+    });
     Some(Prices::fitting(low, high))
 }
 
 /// `indicator`'s scale of its own on `scene`'s plot, as a pane shows it.
-fn scale(
-    indicator: &Indicator,
-    lines: &[Line],
-    scene: &Scene,
-    note: Option<Note>,
-) -> Option<Scale> {
+fn scale(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Scale> {
     Some(Scale {
-        values: range(indicator, lines, scene, note)?,
+        values: range(indicator, output, scene)?,
         marks: indicator.kind().guides(),
-        text: indicator.kind().text(),
+        text: indicator.text(),
     })
 }
 
@@ -878,9 +952,9 @@ fn scale(
 pub(crate) fn scales(computed: &Computed, scene: &Scene) -> Vec<Option<Scale>> {
     let below = computed
         .each()
-        .filter(|(indicator, _, _)| indicator.placement() == Placement::Below);
+        .filter(|(indicator, _)| indicator.placement() == Placement::Below);
     below
-        .map(|(indicator, lines, note)| scale(indicator, lines, scene, note))
+        .map(|(indicator, output)| scale(indicator, output, scene))
         .collect()
 }
 
@@ -910,9 +984,9 @@ pub(crate) fn placed(indicators: &[Indicator], placement: Placement) -> Vec<usiz
 fn grounds<'a>(
     computed: &'a Computed,
     scene: &'a Scene,
-) -> impl Iterator<Item = (&'a Indicator, &'a [Line], Option<Pane>)> {
+) -> impl Iterator<Item = (&'a Indicator, &'a Output, Option<Pane>)> {
     let mut panes = scene.panes.iter();
-    computed.each().map(move |(indicator, lines, note)| {
+    computed.each().map(move |(indicator, output)| {
         let ground = match indicator.placement() {
             Placement::Below => panes.next().cloned(),
             Placement::Over if indicator.kind().priced() => Some(Pane {
@@ -929,11 +1003,11 @@ fn grounds<'a>(
                 Some(Pane {
                     top: scene.height - height,
                     height,
-                    scale: scale(indicator, lines, scene, note),
+                    scale: scale(indicator, output, scene),
                 })
             }
         };
-        (indicator, lines, ground)
+        (indicator, output, ground)
     })
 }
 
@@ -949,10 +1023,10 @@ pub(crate) struct Said {
 /// What the row of `indicator` (the settings' number `at`) says on
 /// `scene`'s plot with the pointer `x` points from its left edge, or off
 /// it: each of its lines' values at the bar under the pointer, else at the
-/// newest; for one with columns the bucket's there. None while it is
-/// hidden or not computed yet, for one with columns while it says why it
-/// shows nothing, and off the plot while the newest bar is not the market's
-/// now ([`Scene::without_newest`]).
+/// newest, and for one with columns the bucket's there. None while it is
+/// hidden or not computed yet, or says why it shows nothing, and off the
+/// plot while the newest bar is not the market's now
+/// ([`Scene::without_newest`]).
 pub(crate) fn said(
     computed: &Computed,
     at: usize,
@@ -960,36 +1034,38 @@ pub(crate) fn said(
     scene: &Scene,
     x: Option<f32>,
 ) -> Option<Said> {
-    const NO_VALUE: &str = "--";
-    let lines = computed.lines_of(at, indicator)?;
-    if indicator.hidden() {
+    let output = computed.output_of(at, indicator)?;
+    if indicator.hidden() || matches!(output.note, Some(Note::Says(_))) {
         return None;
     }
-    let text = indicator.kind().text();
     // Bars that are not the market now have a value under the pointer alone.
     let newest = scene.last.and(computed.bars().checked_sub(1));
-    if let Some(of) = indicator.kind().columns() {
-        if computed.note_of(at, indicator).is_some() {
-            return None;
-        }
-        let under = x.and_then(|x| scene.bucket_near(x));
-        let bucket = match under {
-            Some((_, bucket)) => bucket,
-            None => *scene.bucket_holding(newest?)?,
-        };
-        return Some(Said {
-            text: of(&bucket).map_or_else(|| NO_VALUE.to_owned(), text),
-            rising: Some(bucket.close >= bucket.open),
-        });
-    }
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
-    let values = lines
-        .iter()
-        .map(|line| line.at(bar).map_or_else(|| NO_VALUE.to_owned(), text));
+    let column = (output.columns.as_ref())
+        .and_then(|columns| columns.of(bars_in(scene, bar / scene.bucket)));
+    // A trend's side of the bars, or how a bar of what traded went.
+    let rising = match (output.lines.first(), &output.columns) {
+        (Some(line), _) => line.rising_at(bar),
+        (None, Some(columns)) => scene
+            .bucket_holding(bar)
+            .map(|bucket| columns.rises(column.unwrap_or(0.0), bucket)),
+        (None, None) => None,
+    };
     Some(Said {
-        text: values.collect::<Vec<_>>().join("  "),
-        rising: lines.first().and_then(|line| line.rising_at(bar)),
+        text: indicator.values(output, bar, column),
+        rising,
     })
+}
+
+/// `value` with `places` decimals, and no sign on what rounds to nothing.
+fn fixed(value: f64, places: usize) -> String {
+    let scale = 10f64.powi(places as i32);
+    format!("{:.places$}", (value * scale).round() / scale + 0.0)
+}
+
+/// A share in hundredths as it is written.
+fn percent(value: f64) -> String {
+    format!("{}%", fixed(value, 2))
 }
 
 /// Saves the chart of `tab` with its indicator `at` as `change` makes it,
@@ -1032,3 +1108,6 @@ fn icon(markup: impl Fn() -> &'static str + 'static, side: f32) -> View {
         .flex_none()
         .child(svg(move || ImageSrc::svg_markup(markup())).size_full())
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

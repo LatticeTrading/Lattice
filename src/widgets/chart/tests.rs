@@ -24,7 +24,10 @@ use super::{
         paint,
     },
     fast::{Forming, print_price},
-    indicators::{self, COLORS, Computed, Indicator},
+    indicators::{
+        self, COLORS, Computed, Indicator,
+        tests::{charted, ticked},
+    },
     settings::{ChartSettings, Interval},
     style::{Redrawn, Style, heikin_ashi},
 };
@@ -533,6 +536,17 @@ fn saved_list(storage: &MemoryStorage, name: &str) -> Vec<Value> {
     listed
         .and_then(|listed| listed.as_array().cloned())
         .unwrap_or_default()
+}
+
+/// Adds the indicator named `name` from the chart's menu, searched for by
+/// its name.
+fn add_indicator(app: &mut Headless, name: &str) {
+    app.press("Indicators").unwrap();
+    app.wait_for("id:chart-indicator-search").unwrap();
+    app.type_text("id:chart-indicator-search", name).unwrap();
+    let add = format!("Add {name}");
+    app.wait_for(&add).unwrap();
+    app.press(&add).unwrap();
 }
 
 /// The texts on screen that start with `prefix`.
@@ -1858,7 +1872,7 @@ fn indicators_are_saved_with_their_inputs_and_read_leniently() {
         "indicators": [
             { "type": "ema", "length": "9", "color": "purple" },
             { "type": "tema", "length": 9000.4, "color": "red", "hidden": "yes" },
-            { "type": "macd", "length": 14 },
+            { "type": "zigzag", "length": 14 },
             { "type": "bb", "length": 0, "mult": 2.2, "hidden": true },
             "ema",
         ],
@@ -2051,20 +2065,20 @@ fn indicators_are_computed_from_the_closes() {
     // All of a chart's: how far they reach over some bars (what the
     // fitted prices make room for), and each one's lines while it is as
     // it was computed.
-    let computed = Computed::of(&[three.clone(), hidden.clone()], &rising);
+    let computed = charted(&[three.clone(), hidden.clone()], &rising);
     assert_eq!(computed.bars(), 7);
     assert_eq!(computed.reach(0, 7), Some((2.0, 6.0)));
     assert_eq!(computed.reach(3, 5), Some((3.0, 4.0)));
     assert_eq!(computed.reach(0, 2), None);
     assert!(
         computed
-            .lines_of(0, &three)
-            .is_some_and(|lines| lines.len() == 1)
+            .output_of(0, &three)
+            .is_some_and(|output| output.lines.len() == 1)
     );
-    assert!(computed.lines_of(0, &hidden).is_none());
-    assert!(computed.lines_of(2, &three).is_none());
+    assert!(computed.output_of(0, &hidden).is_none());
+    assert!(computed.output_of(2, &three).is_none());
     assert!(!computed.is_empty() && !computed.is_blank());
-    let unseen = Computed::of(&[hidden], &rising);
+    let unseen = charted(&[hidden], &rising);
     assert!(!unseen.is_empty() && unseen.is_blank());
     assert!(Computed::default().is_empty());
 }
@@ -2081,7 +2095,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
     let scene = Scene::build(&bars, &Viewport::showing(50.0), Mode::Candles, 500.0, 116.0);
     let ink = indicator_ink();
     let painted = |listed: &[Indicator], scene: &Scene| {
-        let computed = Computed::of(listed, &bars);
+        let computed = charted(listed, &bars);
         Record::of(&indicators::paint(scene, &scene.whole(), &computed, &ink).finish())
     };
     let starts_at =
@@ -2146,7 +2160,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         candle.time = 86_400.0 + (bar as f64 - 75.0) * 60.0;
         candle.volume = Some(1.0);
     }
-    let computed = Computed::of(&[indicator(Kind::Vwap, &[])], &traded);
+    let computed = charted(&[indicator(Kind::Vwap, &[])], &traded);
     let cut = Record::of(&indicators::paint(&scene, &scene.whole(), &computed, &ink).finish());
     assert_eq!(cut.lines.len(), 49);
 
@@ -2164,7 +2178,7 @@ fn indicator_lines_are_painted_through_their_buckets() {
         };
         (candle.open, candle.high, candle.low, candle.close) = (price, price, price, price);
     }
-    let computed = Computed::of(&[indicator(Kind::Supertrend, &[])], &turning);
+    let computed = charted(&[indicator(Kind::Supertrend, &[])], &turning);
     let sided = Record::of(&indicators::paint(&scene, &scene.whole(), &computed, &ink).finish());
     assert_eq!(sided.ruled(ink.rising).len(), 25);
     assert_eq!(sided.ruled(ink.falling).len(), 24);
@@ -2395,13 +2409,13 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     // The bars from `from` on go from `shown`'s low to its high.
     let room = |closes: &[f64], from: usize, to: usize, shown: (f64, f64)| {
         let bars = closing(closes);
-        Computed::of(std::slice::from_ref(&cloud), &bars).room(bars.len(), from, to, shown)
+        charted(std::slice::from_ref(&cloud), &bars).room(bars.len(), from, to, shown)
     };
     let spiked = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 30.0, 50.0, 10.0, 14.0];
     // Over the bars alone it is what the lines reach there, as before.
     assert_eq!(room(&spiked, 5, 10, (10.0, 50.0)), Some((10.0, 50.0)));
     assert_eq!(room(&spiked, 8, 10, (10.0, 14.0)), Some((10.0, 14.0)));
-    let computed = Computed::of(std::slice::from_ref(&cloud), &closing(&spiked));
+    let computed = charted(std::slice::from_ref(&cloud), &closing(&spiked));
     assert_eq!(computed.reach(8, 10), Some((10.0, 14.0)));
     assert_eq!(computed.end(), 14);
     // With the slots past the newest bar under the plot, the cloud there
@@ -2417,7 +2431,7 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
     for bar in &mut wide[8..] {
         (bar.low, bar.high) = (2.0, 22.0);
     }
-    let computed = Computed::of(std::slice::from_ref(&cloud), &wide);
+    let computed = charted(std::slice::from_ref(&cloud), &wide);
     assert_eq!(
         computed.room(wide.len(), 8, 14, (2.0, 22.0)),
         Some((2.0, 32.0))
@@ -2439,7 +2453,7 @@ fn the_fitted_prices_make_room_for_a_cloud_ahead_without_squeezing_the_bars() {
         ..Viewport::showing(50.0)
     };
     let ahead = indicator(Kind::Ichimoku, &[1.0, 1.0, 1.0, 61.0]);
-    let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
+    let computed = charted(std::slice::from_ref(&ahead), &bars);
     assert_eq!(computed.reach(100, 110), Some((550.0, 550.0)));
     let alone = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((alone.left, alone.right), (60.0, 110.0));
@@ -2492,7 +2506,7 @@ fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
         ..Viewport::showing(50.0)
     };
     let moved = ahead.clone().with_placement(Placement::Below);
-    let computed = Computed::of(std::slice::from_ref(&moved), &bars);
+    let computed = charted(std::slice::from_ref(&moved), &bars);
     let scene = Scene::build(&bars, &view, Mode::Candles, 500.0, 116.0);
     assert_eq!((scene.right, scene.bars_shown()), (110.0, Some((60, 100))));
     let scales = indicators::scales(&computed, &scene);
@@ -2507,7 +2521,7 @@ fn a_cloud_ahead_fits_the_bars_as_drawn_and_its_pane() {
     // half the span of the bars as the plot draws them. The venue's are
     // all at 100, which gives none; the Heikin-Ashi bar of the first of
     // them opens at the 150 before it, which gives 25.
-    let computed = Computed::of(std::slice::from_ref(&ahead), &bars);
+    let computed = charted(std::slice::from_ref(&ahead), &bars);
     let view = Viewport {
         pan: -10.0,
         ..Viewport::showing(14.0)
@@ -2684,7 +2698,7 @@ fn an_anchored_average_starts_at_its_anchors_bar_and_says_where() {
     let hidden = third.clone().with_hidden(true);
     assert!(hidden.lines(&bars).is_empty() && hidden.note(&bars).is_none());
     let listed = [indicator(Kind::Ema, &[2.0]), early.clone(), third.clone()];
-    let computed = Computed::of(&listed, &bars);
+    let computed = charted(&listed, &bars);
     assert_eq!(computed.note_of(0, &listed[0]), None);
     assert_eq!(
         computed.note_of(1, &early),
@@ -2707,7 +2721,7 @@ fn displaced_lines_and_fills_are_painted_past_the_newest_bar() {
     }
     let ink = indicator_ink();
     let painted = |listed: &[Indicator], bars: &[Candle], scene: &Scene| {
-        let computed = Computed::of(listed, bars);
+        let computed = charted(listed, bars);
         Record::of(&indicators::paint(scene, &scene.whole(), &computed, &ink).finish())
     };
     let near = |left: f32, right: f32| (left - right).abs() < 1e-3;
@@ -2913,14 +2927,26 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
     );
     assert!(app.shows("INDICATORS"));
 
-    // Its menu lists the kinds; a press on one adds it to the chart as it
-    // starts, and closes the menu.
+    // Its menu lists the kinds in their groups, under a search field that
+    // has the focus. What is typed narrows them to those whose names, whole
+    // or short, have it, each still under its group.
     app.press("Indicators").unwrap();
     app.wait_for("id:chart-indicator-menu").unwrap();
-    for kind in indicators::Kind::ALL {
-        assert!(app.shows(kind.name()), "{}", kind.name());
-    }
-    app.press("Add Exponential Moving Average").unwrap();
+    assert!(app.shows("Overlays") && app.shows("Simple Moving Average"));
+    app.type_text("id:chart-indicator-search", "rsi").unwrap();
+    app.wait_for_gone("Overlays", WAIT).unwrap();
+    assert!(app.shows("Oscillators") && app.shows("Stochastic RSI"));
+    assert!(app.shows("Relative Strength Index") && !app.shows("Rate of Change"));
+    app.type_text("id:chart-indicator-search", "zzz").unwrap();
+    app.wait_for("No indicators match.").unwrap();
+    // Escape closes it with nothing added, and it opens with nothing typed.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:chart-indicator-menu", WAIT).unwrap();
+    app.press("Indicators").unwrap();
+    app.wait_for("Overlays").unwrap();
+    // Enter adds the first kind found, as it starts, and closes the menu.
+    app.type_text("id:chart-indicator-search", "average exp\n")
+        .unwrap();
     app.wait_for_gone("id:chart-indicator-menu", WAIT).unwrap();
     app.wait_until("the average", WAIT, |_| saved().len() == 1)
         .unwrap();
@@ -3001,8 +3027,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
     // Another takes the first color that is free, and the row under the
     // first. Bands are three lines, and reach past the bars where the
     // stub's prices fall back: the fitted prices make room for them.
-    app.press("Indicators").unwrap();
-    app.press("Add Bollinger Bands").unwrap();
+    add_indicator(&mut app, "Bollinger Bands");
     app.wait_for("BB 20 2").unwrap();
     assert_eq!(
         saved()[1],
@@ -3022,8 +3047,7 @@ fn indicators_are_added_hidden_set_and_removed_on_the_plot() {
 
     // A trend's line is in the bars' colors: its settings have its range's
     // length and its factor, and no color to pick.
-    app.press("Indicators").unwrap();
-    app.press("Add Supertrend").unwrap();
+    add_indicator(&mut app, "Supertrend");
     app.wait_for("ST 10 3").unwrap();
     assert_eq!(
         saved()[1],
@@ -3216,7 +3240,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // under the strip's top, each seven tenths of its slot wide and in
     // the color of its bar's rise or fall.
     let volume = Indicator::new(Kind::Volume, &[]);
-    let computed = Computed::of(std::slice::from_ref(&volume), &bars);
+    let computed = charted(std::slice::from_ref(&volume), &bars);
     assert!(!computed.is_blank());
     let over = Record::of(&indicators::paint(&scene(), &scene().whole(), &computed, &ink).finish());
     assert!(over.lines.is_empty() && over.texts.is_empty());
@@ -3263,7 +3287,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // Large amounts in thousands to trillions, one that rounds to a
     // thousand of its size in the next; below that, the decimals of what
     // an amount rounds to.
-    let text = indicators::Kind::Volume.text();
+    let text = Indicator::new(Kind::Volume, &[]).text();
     let written = [
         0.999_94,
         0.999_96,
@@ -3293,7 +3317,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // In a pane it fills the pane, under the plot, on a scale from
     // nothing to a little over the most that shows.
     let below = volume.clone().with_placement(Placement::Below);
-    let computed = Computed::of(std::slice::from_ref(&below), &bars);
+    let computed = charted(std::slice::from_ref(&below), &bars);
     let scene_below = paned(&computed, 50.0);
     let scale = scene_below.panes[0]
         .scale
@@ -3326,14 +3350,14 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
         116.0,
     );
     assert_eq!(merged.bucket, 4);
-    let computed = Computed::of(std::slice::from_ref(&volume), &many);
+    let computed = charted(std::slice::from_ref(&volume), &many);
     assert_eq!(said(&computed, &volume, &merged, None).text, "6.00");
     let record = Record::of(&indicators::paint(&merged, &merged.whole(), &computed, &ink).finish());
     assert!(near(record.boxes[0].0[3], 23.0 / 1.08));
 
     // Hidden, it paints nothing and says nothing.
     let hidden = volume.clone().with_hidden(true);
-    let computed = Computed::of(std::slice::from_ref(&hidden), &bars);
+    let computed = charted(std::slice::from_ref(&hidden), &bars);
     assert!(computed.is_blank());
     assert!(indicators::said(&computed, 0, &hidden, &scene(), None).is_none());
 
@@ -3341,7 +3365,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // shows, under the plot, with 70 and 30 dashed across the pane and
     // named on its axis.
     let rsi = Indicator::new(Kind::Rsi, &[]);
-    let computed = Computed::of(std::slice::from_ref(&rsi), &bars);
+    let computed = charted(std::slice::from_ref(&rsi), &bars);
     let scene_below = paned(&computed, 50.0);
     let pane = &scene_below.panes[0];
     assert_eq!(
@@ -3368,7 +3392,7 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // Over the bars it is in the strip along the bottom, without its
     // levels, and still off the bars' prices.
     let over = rsi.clone().with_placement(Placement::Over);
-    let computed = Computed::of(std::slice::from_ref(&over), &bars);
+    let computed = charted(std::slice::from_ref(&over), &bars);
     assert!(indicators::levels(&scene(), &computed).is_empty());
     let record =
         Record::of(&indicators::paint(&scene(), &scene().whole(), &computed, &ink).finish());
@@ -3385,10 +3409,10 @@ fn indicators_on_their_own_scale_are_painted_in_a_strip_or_a_pane() {
     // An average moved to a pane is on a scale fitted to what shows of
     // it, and no longer asks the bars' prices for room.
     let ema = indicator(Kind::Ema, &[3.0]);
-    let computed = Computed::of(std::slice::from_ref(&ema), &bars);
+    let computed = charted(std::slice::from_ref(&ema), &bars);
     assert!(computed.reach(0, 100).is_some());
     let moved = ema.with_placement(Placement::Below);
-    let computed = Computed::of(std::slice::from_ref(&moved), &bars);
+    let computed = charted(std::slice::from_ref(&moved), &bars);
     assert_eq!(computed.reach(0, 100), None);
     let scene_below = paned(&computed, 50.0);
     let range = scene_below.panes[0].values().expect("a fitted range");
@@ -3438,7 +3462,7 @@ fn indicators_are_painted_a_piece_of_the_bars_at_a_time() {
         indicator(Kind::Ema, &[5.0]),
         Indicator::new(Kind::Volume, &[]),
     ];
-    let computed = Computed::of(&listed, &bars);
+    let computed = charted(&listed, &bars);
     // Fifty slots of ten points from bar 200, prices that do not follow
     // the bars.
     let view = |pan: f64| Viewport {
@@ -3486,7 +3510,7 @@ fn indicators_are_painted_a_piece_of_the_bars_at_a_time() {
     let mut moved = bars.clone();
     moved[399].close += 0.7;
     let next = Scene::build(&moved, &view(0.0), Mode::Candles, 500.0, 116.0);
-    let after = pieces(&next, &Computed::of(&listed, &moved));
+    let after = pieces(&next, &charted(&listed, &moved));
     let changed: Vec<i64> = (before.iter().zip(&after))
         .filter(|(before, after)| before != after)
         .map(|(before, _)| before.0)
@@ -3495,7 +3519,7 @@ fn indicators_are_painted_a_piece_of_the_bars_at_a_time() {
     assert_eq!(changed, [1]);
 
     // Where nothing shows, a piece is painted with nothing at all.
-    let late = Computed::of(&[indicator(Kind::Ema, &[380.0])], &bars);
+    let late = charted(&[indicator(Kind::Ema, &[380.0])], &bars);
     let first = &pieces(&scene, &late)[0];
     assert!(first.1.ops.is_empty(), "{:?}", first.1);
 }
@@ -3536,7 +3560,7 @@ fn a_piece_is_painted_again_only_when_a_scale_moves_and_always_then() {
         (900.0, &steady, false),
         (73.3, &fitted, true),
     ] {
-        let computed = Computed::of(listed, &bars);
+        let computed = charted(listed, &bars);
         let (root, ()) = create_root(|| {
             let plot = Plot::new(Mode::Candles, visible);
             plot.size.set((500.0, 116.0));
@@ -3612,7 +3636,7 @@ fn volume_says_plainly_where_there_is_none() {
         // says why, wherever the pointer is.
         let (bars, scene) = plotted();
         assert!(bars.iter().all(|bar| bar.volume.is_none()));
-        let computed = Computed::of(listed, &bars);
+        let computed = charted(listed, &bars);
         assert_eq!(
             computed.note_of(0, &volume),
             Some(Note::Says("This market reports no volume"))
@@ -3635,7 +3659,7 @@ fn volume_says_plainly_where_there_is_none() {
                 ..*bar
             })
             .collect();
-        let computed = Computed::of_ticks(listed, &ticks);
+        let computed = ticked(listed, &ticks);
         let scene = Scene::build(&ticks, &view, Mode::Line, 500.0, 116.0);
         assert_eq!(
             computed.note_of(0, &volume),
@@ -3650,7 +3674,7 @@ fn volume_says_plainly_where_there_is_none() {
         for bar in &mut some[..75] {
             bar.volume = None;
         }
-        let computed = Computed::of(listed, &some);
+        let computed = charted(listed, &some);
         let scene = Scene::build(&some, &view, Mode::Candles, 500.0, 116.0);
         let said = |x| indicators::said(&computed, 0, &volume, &scene, x).unwrap();
         assert_eq!(computed.note_of(0, &volume), None);
@@ -3661,7 +3685,7 @@ fn volume_says_plainly_where_there_is_none() {
         assert_eq!(boxes(&computed, scene), 25);
 
         // Before any bar there is nothing to say yet.
-        let computed = Computed::of(listed, &[]);
+        let computed = charted(listed, &[]);
         let scene = Scene::build(&[], &view, Mode::Candles, 500.0, 116.0);
         assert!(indicators::said(&computed, 0, &volume, &scene, None).is_none());
         assert_eq!(computed.note_of(0, &volume), None);
@@ -3669,7 +3693,7 @@ fn volume_says_plainly_where_there_is_none() {
     // The other kinds chart ticks as they do bars.
     let ema = indicator(Kind::Ema, &[3.0]);
     let (bars, scene) = plotted();
-    let computed = Computed::of_ticks(std::slice::from_ref(&ema), &bars);
+    let computed = ticked(std::slice::from_ref(&ema), &bars);
     let said = indicators::said(&computed, 0, &ema, &scene, None).unwrap();
     assert!(computed.note_of(0, &ema).is_none() && said.text == "200.000");
 }
@@ -3702,8 +3726,11 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
     // Volume is not on a chart until it is added. It starts over the
     // bars: a column each of the 220 slots that show, no pane,
     // its row under the header with what traded in the newest.
+    // Typed in full it is the row Enter adds, though others with the word
+    // are over it.
     app.press("Indicators").unwrap();
-    app.press("Add Volume").unwrap();
+    app.type_text("id:chart-indicator-search", "volume\n")
+        .unwrap();
     app.wait_until("volume", WAIT, |_| saved().len() == 1)
         .unwrap();
     assert_eq!(saved(), [json!({ "type": "volume", "color": "yellow" })]);
@@ -3742,8 +3769,7 @@ fn indicators_move_between_the_bars_and_panes_of_their_own() {
 
     // The strength index starts in a pane: under the first, with its
     // line, its two levels dashed across it and named on its axis.
-    app.press("Indicators").unwrap();
-    app.press("Add Relative Strength Index").unwrap();
+    add_indicator(&mut app, "Relative Strength Index");
     app.wait_for("RSI 14").unwrap();
     assert_eq!(
         saved()[1],
@@ -3869,8 +3895,7 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
 
     // Added from the menu it has no anchor yet, draws nothing, and its
     // row says what the next click on the plot does.
-    app.press("Indicators").unwrap();
-    app.press("Add Anchored VWAP").unwrap();
+    add_indicator(&mut app, "Anchored VWAP");
     app.wait_for("AVWAP").unwrap();
     app.wait_for("Click a bar to anchor it").unwrap();
     assert_eq!(saved(), [json!({ "type": "avwap", "color": "yellow" })]);
@@ -3963,8 +3988,7 @@ fn an_anchored_average_is_anchored_by_a_click_and_not_a_drag_on_the_plot() {
     // A cloud has its four lengths in its settings, five lines and its
     // filled area on the plot, more of them once the plot is panned past
     // the newest bar.
-    app.press("Indicators").unwrap();
-    app.press("Add Ichimoku Cloud").unwrap();
+    add_indicator(&mut app, "Ichimoku Cloud");
     app.wait_for("Ichimoku 9 26 52 26").unwrap();
     app.wait_until("its lines and its cloud", WAIT, |screen| {
         let (lines, areas) = layer(screen);
