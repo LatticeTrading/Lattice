@@ -2,7 +2,7 @@
 //! for the active tab; every change is saved in the tab record at once.
 //!
 //! - The markets compared, as flush blocks at its top: a line each (its
-//!   link button, a stroke of its line's color, its exchange's logo, its
+//!   link button, a brick of its line's color, its exchange's logo, its
 //!   name, its tags, and × to take it out, which takes no press while only
 //!   as few as can be are compared), then the row that adds one, which
 //!   says how many of the most are set and takes no press once it is full.
@@ -46,6 +46,8 @@ const PANEL_WIDTH: Points = px(340.0);
 /// A market's line, and its link button's width.
 const LINE_HEIGHT: Points = px(28.0);
 const LINK_WIDTH: Points = px(28.0);
+/// The brick of its line's color: a square with the line at its right.
+const BRICK_WIDTH: Points = px(28.0);
 /// How a market's line draws its exchange's logo.
 const LOGO: LogoStyle = LogoStyle {
     size: 14.0,
@@ -116,7 +118,7 @@ pub(super) fn panel(
     )
 }
 
-/// One market compared: its link button, a stroke of its line's color,
+/// One market compared: its link button, a brick of its line's color,
 /// what it is (which opens the market picker to change it), then × at the
 /// line's far edge, which takes it out.
 fn line(
@@ -158,7 +160,7 @@ fn line(
         .border_color(theme::BORDER)
         .test_id(&format!("relative-performance-link-{id}"))
     };
-    let stroke = {
+    let brick = {
         let key = key.clone();
         let tint = computed(move || {
             tints.with(|tints| {
@@ -169,9 +171,11 @@ fn line(
             })
         });
         view()
-            .w(px(12.0))
-            .h(px(2.0))
+            .w(BRICK_WIDTH)
+            .h_full()
             .flex_none()
+            .border_r_1()
+            .border_color(theme::BORDER)
             .bg(move || match tint.get() {
                 Some(tint) => tint.role().get(),
                 None => theme::TEXT_FAINT.get(),
@@ -196,7 +200,6 @@ fn line(
             .hover(|s| s.bg(theme::SURFACE))
             .test_id(&format!("relative-performance-market-{id}"))
             .on_press(move || controls.open(Picking::Change(key.clone())))
-            .child(stroke)
             .child(exchange_logo(&market.exchange, LOGO))
             .child(
                 text(format!(
@@ -224,6 +227,7 @@ fn line(
         .border_color(theme::BORDER)
         .text_size(px(11.0))
         .child(link)
+        .child(brick)
         .child(what)
         .child(
             ui::button("×", Tone::Quiet)

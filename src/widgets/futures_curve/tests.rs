@@ -321,7 +321,7 @@ fn a_contract_is_on_its_line_while_it_has_the_days_and_a_basis() {
     assert_eq!(read("BTCUSDT-26MAR27", Column::Basis).0, NONE);
     assert_eq!(read("BTCUSDT-26MAR27", Column::Annualised).0, NONE);
     let march = |column| read("BTCUSDT_270326", column);
-    assert_eq!(march(Column::Contract).0, "Binance BTCUSDT_270326");
+    assert_eq!(march(Column::Contract).0, "BTCUSDT_270326");
     assert_eq!(march(Column::Expiry).0, "Mar 26 2027");
     assert_eq!(march(Column::Days).0, "90");
     assert_eq!(march(Column::Basis), ("+0.95%".to_owned(), Tone::Up));
@@ -471,13 +471,9 @@ fn the_widget_shows_a_coins_contracts_and_sends_the_one_pressed() {
     let mut app = open(&asks, false);
     app.wait_until("three exchanges", WAIT, |screen| {
         let texts = screen.texts();
-        [
-            "Binance BTCUSDT_270326",
-            "Bybit BTCUSDT-02JAN27",
-            "KuCoin XBTMH27",
-        ]
-        .iter()
-        .all(|name| texts.contains(name))
+        ["BTCUSDT_270326", "BTCUSDT-02JAN27", "XBTMH27"]
+            .iter()
+            .all(|name| texts.contains(name))
     })
     .unwrap();
     assert!(app.shows("+3.85%"));
@@ -499,7 +495,7 @@ fn the_widget_shows_a_coins_contracts_and_sends_the_one_pressed() {
     // started. A press sends the contract to the blue chart: KuCoin's, routed by the
     // day the server says.
     app.run_for(Duration::from_secs(5)).unwrap();
-    app.press("text:KuCoin XBTMH27").unwrap();
+    app.press("text:XBTMH27").unwrap();
     app.wait_until("the chart's market", WAIT, |screen| {
         screen
             .texts()
@@ -513,14 +509,14 @@ fn the_widget_shows_a_coins_contracts_and_sends_the_one_pressed() {
     app.wait_for("id:futures-curve-pick-ETH").unwrap();
     assert!(app.shows("7 contracts"));
     app.press("id:futures-curve-pick-ETH").unwrap();
-    app.wait_for("Binance ETHUSDT_270326").unwrap();
-    assert!(!app.shows("KuCoin XBTMH27"));
+    app.wait_for("ETHUSDT_270326").unwrap();
+    assert!(!app.shows("XBTMH27"));
 }
 
 #[test]
 fn an_exchange_that_does_not_answer_is_said_and_holds_up_no_other() {
     let mut app = open(&Asks::default(), true);
-    app.wait_for("Binance BTCUSDT_270326").unwrap();
+    app.wait_for("BTCUSDT_270326").unwrap();
     app.wait_until("the warning", WAIT, |screen| {
         let texts = screen.texts();
         texts
@@ -528,7 +524,7 @@ fn an_exchange_that_does_not_answer_is_said_and_holds_up_no_other() {
             .any(|text| text.contains("Could not load KuCoin's futures: KuCoin is down"))
     })
     .unwrap();
-    assert!(!app.shows("KuCoin XBTMH27"));
+    assert!(!app.shows("XBTMH27"));
 }
 
 #[test]

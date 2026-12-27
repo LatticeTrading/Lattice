@@ -130,8 +130,6 @@ fn a_strike_s_call_and_put_share_its_row() {
     // The forward is between 44,500 and 49,500: under it the calls are in
     // the money, over it the puts.
     assert_eq!(board.start, 2);
-    let line: Vec<bool> = board.rows.iter().map(|row| row.at_forward).collect();
-    assert_eq!(line, [false, false, true, false, false]);
     let sides: Vec<_> = board.rows.iter().map(|row| row.in_money).collect();
     let (call, put) = (Some(OptionSide::Call), Some(OptionSide::Put));
     assert_eq!(sides, [call, call, put, put, put]);

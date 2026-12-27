@@ -8,7 +8,8 @@
 //!   which opens the picker ([`super::picker`]);
 //! - a strip: each line's stroke and name, with what the coin's perpetual
 //!   pays there in funding a year;
-//! - the table ([`Shown`]): a row a contract, its line's color at its left.
+//! - the table ([`Shown`]): a row a contract, its exchange's logo before its
+//!   name.
 //!
 //! A press on a dot or on a row sends the contract to the widget's link
 //! color.
@@ -31,8 +32,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Shared,
+            LogoStyle, Shared,
             access::{Voice, strip_when, warning},
+            bound_exchange_logo,
             choice::Choice,
             figures::{NONE, Sign},
             foot_strip,
@@ -57,9 +59,15 @@ const WIDTH: f32 = 1.5;
 const DOT: f64 = 3.5;
 /// How opaque what nothing is traded of is.
 const FAINT: f32 = 0.35;
-/// A line's color at the left of its rows, and its stroke in the strip.
-const EDGE: f32 = 3.0;
+/// A line's stroke in the strip.
 const STROKE: f32 = 14.0;
+/// How a row draws its exchange's logo.
+const LOGO: LogoStyle = LogoStyle {
+    size: 12.0,
+    color: theme::TEXT,
+    initials_size: 6.0,
+    boxed: true,
+};
 /// Why a line has no funding beside it.
 const UNKNOWN: &str = "The coin has no perpetual of this margin type here, or the server does not \
                        say what it pays a year";
@@ -95,7 +103,7 @@ fn days_text(days: f64) -> String {
 /// What `row`'s cell of `column` reads.
 pub(super) fn cell_of(row: &Contract, column: Column) -> (String, Tone) {
     let (said, tone) = match column {
-        Column::Contract => (row.title(), Tone::Plain),
+        Column::Contract => (row.name.clone(), Tone::Plain),
         Column::Expiry => (day_text(row.expiry), Tone::Plain),
         Column::Days => (days_text(row.days), Tone::Plain),
         Column::Basis => change(row.basis),
@@ -407,22 +415,16 @@ fn funding(session: &Rc<CurveSession>) -> View {
 
 /// The table of the contracts.
 fn rows(session: &Rc<CurveSession>, tab: &TabContext<CurveSettings>) -> View {
-    let (saved, table, curve) = (tab.settings, session.table, session.curve);
+    let (saved, table) = (tab.settings, session.table);
     let asset = computed(move || saved.with(|settings| settings.asset().to_owned()));
     let (finds, sends) = (session.clone(), session.clone());
     let (link, send) = (tab.clone(), tab.clone());
-    let edge = move |at: Position| {
-        let ink = computed(move || {
-            let line = table.with(|table| Some(table.0.row(at.index())?.row.line))?;
-            curve.with(|curve| curve.0.lines.get(line).map(ink_of))
+    let logo = move |at: Position| {
+        let exchange = computed(move || {
+            table.with(|table| Some(table.0.row(at.index())?.row.exchange.clone()))
         });
-        view()
-            .absolute()
-            .left(px(0.0))
-            .top(px(0.0))
-            .bottom(px(0.0))
-            .w(px(EDGE))
-            .bg(move || ink.get().unwrap_or(theme::BORDER).get())
+        let (logo, initials) = bound_exchange_logo(move || exchange.get(), LOGO);
+        view().flex_none().pl(px(8.0)).child(logo).child(initials)
     };
     Shown {
         id: ID,
@@ -449,7 +451,8 @@ fn rows(session: &Rc<CurveSession>, tab: &TabContext<CurveSettings>) -> View {
         |listed, column| cell_of(listed.row, column),
         move |column, at| {
             if column == Column::Contract {
-                Extra::Mark(edge(at))
+                // The logo says the exchange, and the tooltip its name.
+                Extra::LeadSays(logo(at), Box::new(Contract::title))
             } else {
                 Extra::None
             }
