@@ -151,7 +151,9 @@ pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Me
 pub use market_stats::{
     AssetClass, Filed, MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes,
 };
-pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
+pub use order_book::{
+    AmountUnit, BookLevel, BookTraits, Figures, Liquidity, OrderBook, OrderBookFeed,
+};
 pub use price_pair::{PairSample, PricePairFeed};
 pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;

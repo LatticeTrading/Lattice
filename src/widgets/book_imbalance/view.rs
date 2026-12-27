@@ -17,7 +17,8 @@
 //!
 //! A figure with `+` after it is a floor: the loaded book ends before the
 //! band's edge on that side ([`SideDepth::reached`](super::imbalance::SideDepth::reached)).
-//! The cell's tooltip says so, with the whole reading.
+//! The cell's tooltip says so, with the whole reading, and that a band's edge
+//! is estimated where it falls within levels grouped by price.
 //!
 //! A pane too narrow for every column keeps the settings' band alone, then
 //! drops the quote depth and the markets' tags ([`Tier`]); narrower than
@@ -258,6 +259,12 @@ pub(super) fn band_text(row: &Row, band: Band) -> String {
             row.market.quote
         )),
     }
+    if depth.estimated() {
+        said.push_str(
+            " The band's edge is estimated: past the exchange's finest levels the book comes \
+             grouped by price, and the group the edge falls in counts in proportion.",
+        );
+    }
     if let Some(sides) = short_sides(depth) {
         said.push_str(&format!(
             " The loaded book ends before the band's edge on {sides}: a figure with + is at \
@@ -334,6 +341,9 @@ pub(super) fn imbalance_view(
     // Unmeasured counts as wide, so the first frame is the full layout.
     let width = signal(f32::INFINITY);
     let tier = computed(move || Tier::of(width.get()));
+    let wide = session.wide;
+    // Unmeasured, every band would be followed for a moment.
+    effect(move || wide.set(width.get().is_finite() && tier.get() == Tier::Wide));
     let layout = computed(move || Layout {
         tier: tier.get(),
         band: band.get(),

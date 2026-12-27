@@ -24,6 +24,11 @@
 //! 50, 200 and 1000 levels, KuCoin's and Bitfinex's hold at most 100 a
 //! side. Two depths that stream the same levels share one feed.
 //!
+//! A venue that streams few levels may also stream them grouped to some
+//! significant figures ([`Figures`], [`Ferris::grouped_order_book`]): each
+//! grouping is a feed of its own, and a book goes on in one where its levels
+//! end ([`OrderBook::continued`]).
+//!
 //! Each lease's `on_change` hears every change; it runs in the socket's
 //! callback, so a consumer marks itself dirty there and does its work once
 //! a frame.
@@ -63,6 +68,39 @@ pub struct BookLevel {
     pub total: f64,
     /// The amounts from the best price of its side through this one.
     pub cumulative: f64,
+    /// How far it holds prices from its own toward the best one: a bid level
+    /// holds [`Self::price`] up to that much above it, an ask level down to
+    /// that much below. Zero for a price as the venue quotes it; more in a
+    /// book grouped by price ([`Figures`]).
+    pub width: f64,
+}
+
+/// The significant figures a venue groups its book's prices to
+/// ([`Venue::book_figures`]), bids down and asks up. It then streams as many
+/// groups as it streams levels otherwise, so they reach that much further.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Figures {
+    Four,
+    Three,
+    Two,
+}
+
+impl Figures {
+    /// The finest first.
+    pub const ALL: [Self; 3] = [Self::Four, Self::Three, Self::Two];
+
+    const fn count(self) -> i32 {
+        match self {
+            Self::Four => 4,
+            Self::Three => 3,
+            Self::Two => 2,
+        }
+    }
+
+    /// How wide a group is in a book about `mid`.
+    pub fn step(self, mid: f64) -> f64 {
+        10_f64.powi(mid.log10().floor() as i32 + 1 - self.count())
+    }
 }
 
 /// What a book's amounts are in, as Ferris says (`amountUnit`).
@@ -170,6 +208,22 @@ impl OrderBook {
         })
     }
 
+    /// This book, going on in `coarse` where its levels end: the same
+    /// market's in groups of `figures`. The group its last level is in is
+    /// split there, less what it has of it already.
+    #[must_use]
+    pub fn continued(&self, coarse: &Self, figures: Figures) -> Self {
+        let Some(step) = coarse.midpoint().map(|mid| figures.step(mid)) else {
+            return self.clone();
+        };
+        Self {
+            bids: past(&self.bids, &coarse.bids, step, true),
+            asks: past(&self.asks, &coarse.asks, step, false),
+            timestamp: self.timestamp,
+            traits: self.traits.clone(),
+        }
+    }
+
     /// The price halfway between the best bid and the best ask; none while
     /// either side is empty (the old `deriveOrderBookStats`' midpoint).
     pub fn midpoint(&self) -> Option<f64> {
@@ -234,6 +288,43 @@ fn level(value: &Value) -> Option<(f64, f64)> {
     (price > 0.0 && amount > 0.0).then_some((price, amount))
 }
 
+/// The levels of a side, then what `coarse`, the same side in groups of
+/// `step`, has past the last of them.
+fn past(fine: &[BookLevel], coarse: &[BookLevel], step: f64, bids: bool) -> Vec<BookLevel> {
+    let mut levels = fine.to_vec();
+    let Some(last) = fine.last() else {
+        return levels;
+    };
+    // As if both sides were asks: outward is up.
+    let out = |price: f64| if bids { -price } else { price };
+    let end = out(last.price);
+    // What rounding takes off a price on a group's edge.
+    let same = step * 1e-6;
+    let mut cumulative = last.cumulative;
+    for group in coarse {
+        let far = out(group.price);
+        if far <= end + same {
+            continue;
+        }
+        let near = far - step;
+        let known = fine.iter().rev();
+        let known = known.take_while(|level| out(level.price) > near + same);
+        let amount = group.amount - known.map(|level| level.amount).sum::<f64>();
+        if amount <= 0.0 {
+            continue;
+        }
+        cumulative += amount;
+        levels.push(BookLevel {
+            price: group.price,
+            amount,
+            total: group.price * amount,
+            cumulative,
+            width: far - near.max(end),
+        });
+    }
+    levels
+}
+
 /// One side from its best price outward (`bids`: highest first), each
 /// level with its total and the running amount through it.
 fn side(mut levels: Vec<(f64, f64)>, bids: bool) -> Vec<BookLevel> {
@@ -258,6 +349,7 @@ fn summed(levels: Vec<(f64, f64)>) -> Vec<BookLevel> {
                 amount,
                 total: price * amount,
                 cumulative,
+                width: 0.0,
             }
         })
         .collect()
@@ -291,12 +383,24 @@ const BASE_AMOUNTS: (&str, &str) = ("amountUnit", "base");
 /// sends it.
 const UNCONVERTED: &str = "AMOUNT_NORMALIZATION_UNAVAILABLE";
 
-/// `market`'s `orderbook` topic at `levels`, its amounts in the base asset
-/// unless `native`.
-fn topic(market: &MarketSelection, levels: u32, native: bool) -> Result<FerrisTopic, ApiError> {
+/// What asks for a book grouped to some significant figures, in a topic and
+/// in a request.
+const FIGURES: &str = "nSigFigs";
+
+/// `market`'s `orderbook` topic at `levels`, grouped to `figures` if any, its
+/// amounts in the base asset unless `native`.
+fn topic(
+    market: &MarketSelection,
+    levels: u32,
+    figures: Option<Figures>,
+    native: bool,
+) -> Result<FerrisTopic, ApiError> {
     let mut topic = market.topic(Channel::OrderBook)?;
     if let FerrisTopic::Market { params, .. } = &mut topic {
         params.insert("levels".to_owned(), json!(levels));
+        if let Some(figures) = figures {
+            params.insert(FIGURES.to_owned(), json!(figures.count()));
+        }
         if !native {
             params.insert(BASE_AMOUNTS.0.to_owned(), json!(BASE_AMOUNTS.1));
         }
@@ -309,7 +413,7 @@ fn topic(market: &MarketSelection, levels: u32, native: bool) -> Result<FerrisTo
 /// selections saved differently that stream one topic are one book. `None`
 /// for a selection that has no topic.
 pub fn stream_key(market: &MarketSelection, depth: u32) -> Option<String> {
-    topic(market, stream_levels(&market.exchange, depth), false)
+    topic(market, stream_levels(&market.exchange, depth), None, false)
         .ok()
         .map(|topic| topic.key())
 }
@@ -342,14 +446,19 @@ struct State {
     behind: Option<Duration>,
 }
 
+/// What tells feeds apart: the market, the levels a side, and what they are
+/// grouped to.
+type Key = (MarketKey, u32, Option<Figures>);
+
 /// A market's feed at one depth, shared by its leases.
-type Feed = FeedNode<(MarketKey, u32), Book>;
+type Feed = FeedNode<Key, Book>;
 
 /// What a feed keeps: its market and levels, its book and status, and what
 /// streams into them.
 struct Book {
     market: MarketSelection,
     levels: u32,
+    figures: Option<Figures>,
     /// Ferris cannot give this market's amounts in the base asset: the
     /// feed asks for them as the venue sends them.
     native: Cell<bool>,
@@ -359,10 +468,11 @@ struct Book {
 }
 
 impl Book {
-    fn new(market: &MarketSelection, levels: u32) -> Self {
+    fn new(market: &MarketSelection, levels: u32, figures: Option<Figures>) -> Self {
         Self {
             market: market.clone(),
             levels,
+            figures,
             native: Cell::new(false),
             state: RefCell::new(State {
                 book: None,
@@ -381,8 +491,11 @@ impl Book {
     }
 
     fn label(&self) -> String {
+        let grouped = self.figures.map_or_else(String::new, |figures| {
+            format!(" of {} figures", figures.count())
+        });
         format!(
-            "{} {} ({} levels)",
+            "{} {} ({} levels{grouped})",
             self.market.exchange, self.market.request_symbol, self.levels
         )
     }
@@ -397,9 +510,9 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
     let book = feed.state();
     let label = book.label();
     let (ferris, weak) = (ferris.clone(), Rc::downgrade(feed));
-    let (market, levels) = (book.market.clone(), book.levels);
+    let (market, cut) = (book.market.clone(), (book.levels, book.figures));
     let task = TaskHandle::spawn(async move {
-        let payload = match snapshot(&ferris, &market, levels, false, &label).await {
+        let payload = match snapshot(&ferris, &market, cut, false, &label).await {
             Snapshot::Book(payload) => payload,
             Snapshot::None => return,
             Snapshot::Unconverted => {
@@ -410,7 +523,7 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
                 feed.state().native.set(true);
                 subscribe(&ferris, &feed);
                 drop(feed);
-                match snapshot(&ferris, &market, levels, true, &label).await {
+                match snapshot(&ferris, &market, cut, true, &label).await {
                     Snapshot::Book(payload) => payload,
                     Snapshot::None | Snapshot::Unconverted => return,
                 }
@@ -428,7 +541,7 @@ fn start(ferris: &Ferris, feed: &Rc<Feed>) {
 fn subscribe(ferris: &Ferris, feed: &Rc<Feed>) {
     let book = feed.state();
     let label = book.label();
-    match topic(&book.market, book.levels, book.native.get()) {
+    match topic(&book.market, book.levels, book.figures, book.native.get()) {
         Ok(topic) => {
             {
                 let mut state = book.state.borrow_mut();
@@ -627,14 +740,14 @@ enum Snapshot {
     Unconverted,
 }
 
-/// `market`'s book as it stands, `levels` a side or the most its venue
+/// `market`'s book as it stands, `levels` a side (grouped to `figures`) or the most its venue
 /// serves over REST ([`Venue::rest_book_level_cap`]), its amounts in the
 /// base asset unless `native`, unless its venue serves no book over REST. A
 /// failure is logged and the feed goes on live only, as the old app's did.
 async fn snapshot(
     ferris: &Ferris,
     market: &MarketSelection,
-    levels: u32,
+    (levels, figures): (u32, Option<Figures>),
     native: bool,
     label: &str,
 ) -> Snapshot {
@@ -657,6 +770,9 @@ async fn snapshot(
         .map_or(levels, |cap| levels.min(cap));
     if !venue.book_depth_by_limit {
         params.insert("levels".to_owned(), json!(levels));
+    }
+    if let Some(figures) = figures {
+        params.insert(FIGURES.to_owned(), json!(figures.count()));
     }
     if !native {
         params.insert(BASE_AMOUNTS.0.to_owned(), json!(BASE_AMOUNTS.1));
@@ -696,10 +812,31 @@ impl Ferris {
         depth: u32,
         on_change: impl Fn() + 'static,
     ) -> OrderBookFeed {
+        self.book_cut_to(market, depth, None, on_change)
+    }
+
+    /// [`Self::order_book`] in groups of `figures`, as many a side as its
+    /// venue streams: a feed of its own, beside the market's others.
+    pub fn grouped_order_book(
+        &self,
+        market: &MarketSelection,
+        figures: Figures,
+        on_change: impl Fn() + 'static,
+    ) -> OrderBookFeed {
+        self.book_cut_to(market, u32::MAX, Some(figures), on_change)
+    }
+
+    fn book_cut_to(
+        &self,
+        market: &MarketSelection,
+        depth: u32,
+        figures: Option<Figures>,
+        on_change: impl Fn() + 'static,
+    ) -> OrderBookFeed {
         let levels = stream_levels(&market.exchange, depth);
-        let lease = self.feeds.hub::<(MarketKey, u32), Book>().lease(
-            (market.identity(), levels),
-            || Book::new(market, levels),
+        let lease = self.feeds.hub::<Key, Book>().lease(
+            (market.identity(), levels, figures),
+            || Book::new(market, levels, figures),
             |feed| start(self, feed),
             on_change,
         );
@@ -710,7 +847,7 @@ impl Ferris {
 /// One consumer's lease on a market's book (see [`Ferris::order_book`]).
 /// Dropping it stops its `on_change`, and the last lease ends the feed.
 #[must_use = "dropping an order book feed releases it"]
-pub struct OrderBookFeed(FeedLease<(MarketKey, u32), Book>);
+pub struct OrderBookFeed(FeedLease<Key, Book>);
 
 impl OrderBookFeed {
     /// The market, as the first lease selected it.
@@ -845,7 +982,7 @@ mod tests {
         // more, and the widgets ask for 200 and 1,000.
         for (exchange, most) in [
             ("hyperliquid", 20),
-            ("aster", 20),
+            ("aster", 1_000),
             ("kucoin", 100),
             ("bitfinex", 100),
             ("nado", 100),
@@ -883,5 +1020,77 @@ mod tests {
             ..market
         };
         assert_ne!(stream_key(&elsewhere, 200).as_ref(), Some(&key));
+    }
+
+    #[test]
+    fn a_book_goes_on_where_its_levels_end() {
+        // Ten wide groups: the fine book ends inside the second bid group and
+        // at the far edge of the first ask group.
+        let fine = OrderBook::of(
+            &[(10_008.0, 1.0), (9_999.0, 2.0), (9_996.0, 3.0)],
+            &[(10_009.0, 1.0), (10_010.0, 4.0)],
+            7.0,
+        );
+        let coarse = OrderBook::of(
+            &[(10_000.0, 1.5), (9_990.0, 9.0), (9_980.0, 6.0)],
+            &[(10_010.0, 5.5), (10_020.0, 8.0)],
+            9.0,
+        );
+        // About 10,000 a group of four figures is ten wide.
+        assert_eq!(Figures::Four.step(10_005.0), 10.0);
+        assert_eq!(Figures::Two.step(1_598.0), 100.0);
+        assert_eq!(Figures::Three.step(0.011_1), 0.000_1);
+        let book = fine.continued(&coarse, Figures::Four);
+        let rows = |levels: &[BookLevel]| -> Vec<[f64; 4]> {
+            let row =
+                |level: &BookLevel| [level.price, level.amount, level.cumulative, level.width];
+            levels.iter().map(row).collect()
+        };
+        assert_eq!(
+            rows(&book.bids),
+            [
+                [10_008.0, 1.0, 1.0, 0.0],
+                [9_999.0, 2.0, 3.0, 0.0],
+                [9_996.0, 3.0, 6.0, 0.0],
+                // What the group has besides the five above it, from 9,996
+                // down.
+                [9_990.0, 4.0, 10.0, 6.0],
+                [9_980.0, 6.0, 16.0, 10.0],
+            ]
+        );
+        assert_eq!(rows(&book.asks)[2..], [[10_020.0, 8.0, 13.0, 10.0]]);
+        // What it says itself is as exact as it was.
+        assert_eq!(book.midpoint(), fine.midpoint());
+        assert_eq!(book.timestamp, 7.0);
+        // One moment later the group may hold less than the fine book did.
+        let moved = OrderBook::of(&[(10_000.0, 1.0), (9_990.0, 2.0)], &[(10_010.0, 1.0)], 9.0);
+        assert_eq!(fine.continued(&moved, Figures::Four).bids, fine.bids);
+        // It goes on in a coarser one again.
+        let coarser = OrderBook::of(
+            &[(10_000.0, 2.0), (9_900.0, 30.0)],
+            &[(10_100.0, 20.0)],
+            9.0,
+        );
+        let further = book.continued(&coarser, Figures::Three);
+        assert_eq!(
+            rows(&further.bids)[5..],
+            // 15 of the 30 are known: all from 9,999 down.
+            [[9_900.0, 15.0, 31.0, 80.0]]
+        );
+        assert_eq!(rows(&further.asks)[3..], [[10_100.0, 7.0, 20.0, 80.0]]);
+    }
+
+    #[test]
+    fn each_grouping_is_a_topic_of_its_own() {
+        let market = MarketSelection {
+            exchange: "hyperliquid".into(),
+            ..MarketSelection::bybit_btc_usdt()
+        };
+        let key = |figures| topic(&market, 20, figures, false).unwrap().key();
+        assert!(!key(None).contains("nSigFigs"));
+        assert!(key(Some(Figures::Four)).contains(r#""levels":20,"nSigFigs":4"#));
+        assert_ne!(key(Some(Figures::Four)), key(Some(Figures::Three)));
+        // The one Lattice shares with every other book of the market.
+        assert_eq!(stream_key(&market, 200), Some(key(None)));
     }
 }

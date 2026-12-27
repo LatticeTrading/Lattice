@@ -132,6 +132,9 @@ pub struct Venue {
     /// The most levels a side its live book comes in, when there is one:
     /// Ferris refuses a topic that asks for more.
     pub book_level_cap: Option<u32>,
+    /// Its book also comes grouped to four, three or two significant figures
+    /// ([`Figures`](super::Figures)), as many groups a side as levels.
+    pub book_figures: bool,
     /// The most levels a side its REST book comes in, when fewer than its
     /// live one: Ferris refuses a request that asks for more.
     pub rest_book_level_cap: Option<u32>,
@@ -200,6 +203,7 @@ const DEFAULT: Venue = Venue {
     candles_per_reply: 1_000,
     book_levels: &[],
     book_level_cap: None,
+    book_figures: false,
     rest_book_level_cap: None,
     liquidates: None,
     book_depth_by_limit: false,
@@ -305,6 +309,7 @@ pub static VENUES: &[Venue] = &[
         stats_typed_scopes_large: true,
         stats_large_timeout: secs(30),
         book_level_cap: Some(20),
+        book_figures: true,
         liquidates: Some(
             "Hyperliquid sends 20% of a position over $100,000 first, and hands what the book \
              can't take to its liquidator vault. It liquidates by mark price, not the last trade.",
@@ -332,7 +337,7 @@ pub static VENUES: &[Venue] = &[
         catalog_profiles: &[(None, &[Product::Perp]), (Some("spot"), &[Product::Spot])],
         candles_by_type: true,
         stats_profiles: PERP_SPOT,
-        book_level_cap: Some(20),
+        book_level_cap: Some(1_000),
         ..DEFAULT
     },
     Venue {

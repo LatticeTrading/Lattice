@@ -34,6 +34,7 @@ pub(crate) fn side(rows: &[(f64, f64)]) -> Vec<BookLevel> {
                 amount,
                 total: price * amount,
                 cumulative,
+                width: 0.0,
             }
         })
         .collect()

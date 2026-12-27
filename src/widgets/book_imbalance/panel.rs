@@ -26,7 +26,8 @@ const PANEL_WIDTH: Points = px(340.0);
 /// What the panel says of the depths.
 const FLOORS: &str = "A book is loaded to a number of levels, not out to a price. Where it ends \
                       before a band's edge, the depth shown is a floor and has + after it. More \
-                      levels reach further, and stream more.";
+                      levels reach further, and stream more. Hyperliquid's few levels go \
+                      on in ones it groups by price.";
 
 /// The settings panel of the widget's tab, below the pane's gear.
 pub(super) fn panel(tab: TabContext<BookImbalanceSettings>) -> Overlay {

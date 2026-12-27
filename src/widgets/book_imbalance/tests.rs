@@ -21,8 +21,8 @@ use crate::{
     data::{
         DataServices,
         ferris::{
-            AmountUnit, BookTraits, Capabilities, FerrisConfig, MarketSelection, MarketType,
-            OrderBook,
+            AmountUnit, BookTraits, Capabilities, FerrisConfig, Figures, MarketSelection,
+            MarketType, OrderBook,
         },
     },
     layout,
@@ -428,7 +428,8 @@ fn a_book_that_ends_before_a_band_gives_a_floor() {
         SideDepth {
             amount: 0.0,
             quote: Some(0.0),
-            reached: false
+            reached: false,
+            estimated: false,
         }
     );
     // A level with no price or no positive amount adds nothing.
@@ -1012,7 +1013,7 @@ fn the_table_measures_its_markets_and_follows_its_settings() {
     assert!(app.shows(
         "A book is loaded to a number of levels, not out to a price. Where it ends before a \
          band's edge, the depth shown is a floor and has + after it. More levels reach further, \
-         and stream more."
+         and stream more. Hyperliquid's few levels go on in ones it groups by price."
     ));
     app.press_key("Escape").unwrap();
     app.wait_for_gone("id:book-imbalance-settings", WAIT)
@@ -1077,4 +1078,113 @@ fn a_roomy_table_has_every_band_and_the_quote_depth() {
     // The columns fill the pane: nothing scrolls sideways.
     let table = bounds(&app, "book-imbalance-table");
     assert!((table[0] - left).abs() < 0.5 && (table[2] - width).abs() < 0.5);
+}
+
+/// Hyperliquid's BTC at 50,030 with a coin at every dollar: its bids and asks
+/// in 20 groups of `step` a side, as a book of so many figures has them.
+fn a_coin_a_dollar(step: f64) -> [Vec<(f64, f64)>; 2] {
+    const MID: f64 = 50_030.0;
+    let bid = |at: i32| {
+        let price = ((MID - 1.0) / step).floor() * step - step * f64::from(at);
+        (price, (MID - price).min(step))
+    };
+    let ask = |at: i32| {
+        let price = ((MID + 1.0) / step).ceil() * step + step * f64::from(at);
+        (price, (price - MID).min(step))
+    };
+    [(0..20).map(bid).collect(), (0..20).map(ask).collect()]
+}
+
+#[test]
+fn a_band_past_the_finest_levels_is_estimated_from_groups() {
+    let book = |step: f64| {
+        let [bids, asks] = a_coin_a_dollar(step);
+        OrderBook::of(&bids, &asks, 0.0)
+    };
+    let fine = book(1.0);
+    // The 20 dollars it has, of 500 a side.
+    let short = Reading::of(&fine).unwrap();
+    assert_eq!(short.band(Band::One).bid.amount_text(), "20.00+");
+
+    let reading = Reading::of(&fine.continued(&book(100.0), Figures::Three)).unwrap();
+    assert_eq!(
+        (reading.mid, reading.spread_bps),
+        (short.mid, short.spread_bps)
+    );
+    let band = reading.band(Band::One);
+    // The edge is 30 cents past 500 dollars away, within a group each side.
+    assert!(close(band.bid.amount, 500.3) && close(band.ask.amount, 500.3));
+    assert!(band.reached() && band.estimated());
+    let row = Row {
+        key: bybit().identity(),
+        market: Rc::new(bybit()),
+        state: State::Ready(Box::new(reading)),
+    };
+    let said = band_text(&row, Band::One);
+    assert!(said.contains("The band's edge is estimated"), "{said}");
+    assert!(
+        !said.contains('+') && !said.contains("ends before"),
+        "{said}"
+    );
+    // One that ends within the finest levels is no estimate.
+    let near = side_depth(&fine.bids, 50_020.0, true, Unit::Base);
+    assert!(near.reached && !near.estimated);
+}
+
+/// Answers `fetchOrderBook` with that book in the groups asked for.
+fn stub_grouped(request: HttpRequest, reply: StubReply) {
+    let step = match body(&request)["params"]["nSigFigs"].as_u64() {
+        None => 1.0,
+        Some(4) => 10.0,
+        Some(3) => 100.0,
+        other => panic!("no such grouping: {other:?}"),
+    };
+    let [bids, asks] = a_coin_a_dollar(step);
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = serde_json::to_vec(&json!({
+        "bids": bids, "asks": asks, "timestamp": 1_700_000_000_000_i64, "amountUnit": "base",
+    }))
+    .unwrap();
+    reply.send(response);
+}
+
+/// A Book Imbalance of Hyperliquid's BTC alone.
+#[component]
+fn OfHyperliquid() -> impl IntoElement {
+    let market = MarketSelection {
+        exchange: "hyperliquid".to_owned(),
+        symbol: "BTC/USDC".to_owned(),
+        quote: "USDC".to_owned(),
+        request_symbol: "BTC/USDC:USDC".to_owned(),
+        exchange_symbol: "BTC".to_owned(),
+        category: None,
+        ..MarketSelection::bybit_btc_usdt()
+    };
+    crate::widgets::common::ferris_bench::workspace_of(
+        crate::widgets::WidgetKind::BookImbalance,
+        Some(json!({ "markets": [market] })),
+    )
+}
+
+#[test]
+fn a_book_of_few_levels_reaches_a_band_by_its_groups() {
+    let (mut app, network) = crate::widgets::common::ferris_bench::start(
+        nsh_testing::windowed_root::<OfHyperliquid>(),
+        vec![(
+            format!("POST {FERRIS}/v1/fetchOrderBook"),
+            StubRoute::Handler(Arc::new(stub_grouped)),
+        )],
+    );
+    app.wait_for("500.3").unwrap();
+    assert!(!app.shows("20.00+"));
+    // The fine book, and the one grouping the band on screen takes.
+    let mut asked: Vec<Value> = network
+        .requests()
+        .iter()
+        .filter(|request| request.url.ends_with("/v1/fetchOrderBook"))
+        .map(|request| body(request)["params"]["nSigFigs"].clone())
+        .collect();
+    asked.dedup();
+    assert_eq!(asked, [Value::Null, json!(3)]);
 }

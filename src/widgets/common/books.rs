@@ -9,6 +9,8 @@
 //!   price groups ([`pack`]);
 //! - [`feeds`]: a feed lease per book, and drawing what they bring at most
 //!   once a frame ([`BookFeeds`]);
+//! - [`reach`]: how a book of few levels goes on in ones its exchange groups
+//!   by price, as far as the widget needs ([`Coarser`]);
 //! - [`bar`], [`panel`]: the top bar (a segment per book, the Group and
 //!   Depth selects, the notices of indicative books) and the settings
 //!   panel's rows for the same, with the market picker both open;
@@ -25,6 +27,7 @@ mod drawn;
 mod feeds;
 mod levels;
 mod panel;
+mod reach;
 mod settings;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -41,6 +44,7 @@ pub(crate) use self::{
     feeds::BookFeeds,
     levels::{Side, pack, round},
     panel::{depth_row, grouping_row, market_row},
+    reach::{Coarser, within},
     settings::{
         BookLayout, BookSettings, Books, DEPTH_PRESETS, Grouping, Layer, MAX_DEPTH, MIN_DEPTH, Pair,
     },
