@@ -22,7 +22,7 @@
 
 use std::rc::Rc;
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     Hue, Indicator, Note, Opened, Pick, Placement, Said, change, icon, panel, placed, said,
@@ -192,6 +192,16 @@ fn row(
                     Some(from) if said.is_empty() => from,
                     Some(from) => format!("{said} · {from}"),
                     None => said,
+                }
+            }
+            Some(Note::Over { from, to, said }) => {
+                let prefs = clock.map(Clock::get).unwrap_or_default();
+                let (to, now) = (to.map(|to| to as i64), (unix_ms() / 1_000.0) as i64);
+                let stretch = clock::format_stretch(from as i64, to, now, prefs);
+                if said.is_empty() {
+                    stretch
+                } else {
+                    format!("{stretch} \u{b7} {said}")
                 }
             }
             Some(Note::From(time)) => {

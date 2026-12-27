@@ -15,8 +15,8 @@
 
 use std::{ops::Range, rc::Rc};
 
-use super::{Cone, Implied, Indicator, Placement, both};
-use crate::data::ferris::{Candle, Metric, Past};
+use super::{Cone, Implied, Indicator, Interest, Placement, both};
+use crate::data::ferris::{Candle, Metric, Past, oi_profile::Profile};
 
 /// What indicators are computed over: a chart's bars, and what else is
 /// known of them.
@@ -46,6 +46,9 @@ pub(crate) struct Outside {
     /// What options say of the coin charted; none while no indicator reads
     /// it.
     pub implied: Option<Implied>,
+    /// The market's open interest by price; none while no indicator shows
+    /// it.
+    pub interest: Option<Interest>,
     /// The time now (Unix seconds); none while the newest bar is not the
     /// market's now.
     pub now: Option<f64>,
@@ -67,6 +70,8 @@ pub(crate) struct Output {
     pub columns: Option<Columns>,
     /// The range ahead of the bars, for the one kind that has it.
     pub cone: Option<Cone>,
+    /// The open interest at each price, for the one kind that has it.
+    pub profile: Option<Rc<Profile>>,
     /// How far its level moved in each bar, where its row says so: not
     /// drawn.
     pub moves: Option<Line>,
@@ -283,6 +288,14 @@ pub(crate) enum Note {
     /// anything (how it was measured, that older points are on their way),
     /// and when it begins, which is said where that is on the plot.
     Past { said: String, from: Option<f64> },
+    /// The stretch of time (Unix seconds) what it shows adds up over, which
+    /// is up to now where it has no end, and what else is to be known of it,
+    /// if anything.
+    Over {
+        from: f64,
+        to: Option<f64>,
+        said: String,
+    },
 }
 
 impl Note {

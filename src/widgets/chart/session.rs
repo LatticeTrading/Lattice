@@ -27,6 +27,7 @@ use super::{
     implied::Follows,
     indicators::{self, Computed, Outside, Over},
     key_levels::KeyLevels,
+    oi_profile::{Traded, stretch},
     pair::{Legs, Quotes},
     settings::{Charted, Interval},
     style::{Redrawn, Style},
@@ -586,6 +587,7 @@ impl ChartSession {
         let histories =
             Histories::follow(&ferris, markets, market, interval, asking, changed.clone());
         let options = Follows::new(scope, ferris.clone(), settings, changed.clone());
+        let traded = Traded::new(scope, ferris.clone(), markets, settings, changed.clone());
         // Whether something is drawn ahead of the bars.
         let ahead = computed(move || {
             settings.with(|settings| {
@@ -674,6 +676,7 @@ impl ChartSession {
                 let events = events.clone();
                 let drawn = plot.clone();
                 let (histories, options) = (histories.clone(), options.clone());
+                let traded = traded.clone();
                 histories.show(true);
                 cleanup({
                     let histories = histories.clone();
@@ -706,6 +709,7 @@ impl ChartSession {
                                     pair: figures.is_some(),
                                     outside: &Outside {
                                         implied: options.implied(),
+                                        interest: traded.interest(),
                                         now: (!source.of_last_run()).then(|| unix_ms() / 1_000.0),
                                         ..histories.outside()
                                     },
@@ -783,10 +787,11 @@ impl ChartSession {
                         compare::since(Timeline::new(bars, source.step()), next.left, room)
                     }));
                     let older = source.any(CandleFeed::loading_older);
-                    let (newest, view) = source.with_bars(|bars| {
+                    let (newest, view, stretch) = source.with_bars(|bars| {
                         let times = Timeline::new(bars, source.step());
                         let view = times.time_at(next.left).zip(times.time_at(next.right));
-                        (bars.last().map(|bar| bar.time), view)
+                        let stretch = stretch(bars, next.left, next.right);
+                        (bars.last().map(|bar| bar.time), view, stretch)
                     });
                     batch(|| {
                         plot.show(held, next);
@@ -797,6 +802,7 @@ impl ChartSession {
                         loading_older.try_set(older);
                         key_levels.follow(newest);
                         events.look(view);
+                        traded.look(stretch);
                         compare.show(compared);
                     });
                 });

@@ -46,8 +46,8 @@
 //!   computes; [`window`], sums over runs of bars that several share; and
 //!   [`history`], which puts a market's past on the bars;
 //! - [`layer`]: the canvas over the plot and its panes the fills, the
-//!   lines and the columns are painted on, and [`cone`] what is ahead of
-//!   the bars;
+//!   lines and the columns are painted on, [`cone`] what is ahead of the
+//!   bars, and [`profile`] what is at each price;
 //! - [`legend`]: a row an indicator, under the plot's header or in its
 //!   pane (its name, its values at the bar under the pointer, what it
 //!   says about them, and its controls: hiding it, its settings, removing
@@ -102,6 +102,7 @@ mod panel;
 mod pick;
 mod pivots;
 mod premium;
+mod profile;
 mod psar;
 mod ratio;
 mod roc;
@@ -137,6 +138,7 @@ pub(crate) use self::{
     menu::{badge, badge_width},
     panel::Opened,
     pick::{Pick, Picker},
+    profile::Interest,
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
     vwap::{DAY, Period},
 };
@@ -289,6 +291,9 @@ pub(crate) enum Kind {
     Funding,
     /// The contracts open on it, or how many came and went.
     Interest,
+    /// How much of what is open on it came and went at each price, over the
+    /// stretch on the plot.
+    Profile,
     /// How far its mark price is over its index.
     Premium,
     /// How many of its accounts are long.
@@ -331,7 +336,7 @@ impl Group {
 }
 
 impl Kind {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Sma,
         Self::Ema,
         Self::Wma,
@@ -364,6 +369,7 @@ impl Kind {
         Self::Bbw,
         Self::Funding,
         Self::Interest,
+        Self::Profile,
         Self::Premium,
         Self::Ratio,
         Self::Margin,
@@ -406,6 +412,7 @@ impl Kind {
             Self::Move => "move",
             Self::Funding => "funding",
             Self::Interest => "oi",
+            Self::Profile => "oip",
             Self::Premium => "premium",
             Self::Ratio => "lsr",
             Self::Margin => "margin",
@@ -452,6 +459,7 @@ impl Kind {
             Self::Move => "Expected Move",
             Self::Funding => "Funding",
             Self::Interest => "OI",
+            Self::Profile => "OIP",
             Self::Premium => "Premium",
             Self::Ratio => "L/S",
             Self::Margin => "Margin",
@@ -494,6 +502,7 @@ impl Kind {
             Self::Move => "Expected Move (Options)",
             Self::Funding => "Funding Rate",
             Self::Interest => "Open Interest",
+            Self::Profile => "Open Interest Profile",
             Self::Premium => "Premium",
             Self::Ratio => "Long/Short Ratio",
             Self::Margin => "Margin Positions",
@@ -532,6 +541,7 @@ impl Kind {
             }
             Self::Funding
             | Self::Interest
+            | Self::Profile
             | Self::Premium
             | Self::Ratio
             | Self::Margin
@@ -589,6 +599,7 @@ impl Kind {
             Self::Pivots => &[Input::PERIOD, Input::METHOD],
             Self::Move => &[Input::SOURCE, Input::WIDTH],
             Self::Interest => &[Input::UNIT, Input::SHOW],
+            Self::Profile => &[Input::ROWS],
             Self::Ratio => &[Input::OF],
             Self::Margin => &[Input::SIDE],
         }
@@ -610,21 +621,28 @@ impl Kind {
     }
 
     /// Whether a chart has one at most, which is always over the bars: it is
-    /// of what is ahead of them.
+    /// of what is ahead of them, or of their prices.
     pub fn single(self) -> bool {
-        matches!(self, Self::Move)
+        matches!(self, Self::Move | Self::Profile)
     }
 
     /// What its settings say it is, where its name and its inputs do not.
     pub fn about(self) -> Option<&'static str> {
-        matches!(self, Self::Move).then_some(cone::ABOUT)
+        match self {
+            Self::Move => Some(cone::ABOUT),
+            Self::Profile => Some(profile::ABOUT),
+            _ => None,
+        }
     }
 
     /// Whether one is drawn in a color of its own, which its settings
-    /// pick: a trend's line, what traded and what was closed by force are
+    /// pick: a trend's line, what traded, came or was closed by force are
     /// in the bars' colors instead.
     pub fn colored(self) -> bool {
-        !matches!(self, Self::Supertrend | Self::Volume | Self::Liquidations)
+        !matches!(
+            self,
+            Self::Supertrend | Self::Volume | Self::Liquidations | Self::Profile
+        )
     }
 
     /// Where one is drawn until its settings say otherwise.
@@ -639,7 +657,7 @@ impl Kind {
     /// Whether its values are prices, which over the bars are on the
     /// bars' scale; another's are on a scale of its own wherever it is.
     pub fn priced(self) -> bool {
-        self.group() == Group::Overlays
+        self.group() == Group::Overlays || self == Self::Profile
     }
 
     /// The lowest and highest value one takes, where it has bounds that
@@ -794,6 +812,12 @@ impl Indicator {
         (self.kind == Kind::Move).then(|| self.inputs[0] as usize)
     }
 
+    /// How many price ranges it shows open interest at, for a kind that
+    /// does.
+    pub fn profile_rows(&self) -> Option<u32> {
+        (self.kind == Kind::Profile).then(|| self.inputs[0] as u32)
+    }
+
     /// What it shows the past of, for a kind that shows one: what the
     /// chart's session asks for.
     pub fn metric(&self) -> Option<Metric> {
@@ -855,6 +879,11 @@ impl Indicator {
         bucket: Option<&Candle>,
         text: fn(f64) -> String,
     ) -> Said {
+        if let Some(profile) = &output.profile {
+            let rises = profile.net.map_or(Hue::Muted, |net| Hue::Rises(net >= 0.0));
+            let net = |net| profile::said(profile, net);
+            return Said::default().and(None, profile.net, net, rises);
+        }
         let text = |value: f64| match (self.kind, &output.moves) {
             (Kind::Ratio, _) => ratio::said(value),
             (Kind::Interest, Some(moves)) => {
@@ -976,6 +1005,7 @@ impl Indicator {
             ),
             Kind::Move => cone::over(over, whole(1)),
             Kind::Funding => funding::over(over),
+            Kind::Profile => profile::over(over),
             Kind::Interest => interest::over(over, first, self.is_change()),
             Kind::Premium => premium::over(over),
             Kind::Ratio => ratio::over(over, first),

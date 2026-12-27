@@ -291,6 +291,15 @@ impl Input {
         names: &cone::SOURCES,
         ..Self::OF
     };
+    /// How many price ranges open interest is shown at.
+    pub const ROWS: Self = Self {
+        id: "rows",
+        label: "Rows",
+        default: 60.0,
+        least: 20.0,
+        most: 120.0,
+        ..Self::LENGTH
+    };
     /// How many standard deviations that range goes to.
     pub const WIDTH: Self = Self {
         id: "deviations",

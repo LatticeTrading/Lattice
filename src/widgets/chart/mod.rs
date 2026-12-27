@@ -133,6 +133,7 @@ mod implied;
 mod indicators;
 mod key_levels;
 mod marks;
+mod oi_profile;
 mod pair;
 mod panel;
 mod session;
