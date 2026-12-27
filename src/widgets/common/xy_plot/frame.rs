@@ -20,6 +20,8 @@ const UP: f64 = 60.0;
 pub(super) const SMALL: f64 = 10.0;
 /// The height of a line of them.
 pub(super) const LINE: f64 = 14.0;
+/// How far a corner's name is from the plot's edges.
+const INSET: f64 = 8.0;
 /// How far a dot's name is from its edge.
 const BESIDE: f64 = 4.0;
 /// The closest a plot is zoomed: this much of all there is.
@@ -57,6 +59,15 @@ pub(super) struct Tick {
     /// Where its text starts across, for one along the bottom.
     pub start: f64,
     pub text: String,
+}
+
+/// A corner's name, where it is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Corner {
+    pub text: &'static str,
+    pub left: f64,
+    pub middle: f64,
+    pub width: f64,
 }
 
 /// A dot's name, where it is written.
@@ -272,8 +283,30 @@ impl Frame {
         ticks
     }
 
+    /// Where the corners' names go, in the figure's order.
+    pub fn corners(&self, figure: &Figure) -> Vec<Corner> {
+        let places = [(false, false), (true, false), (true, true), (false, true)];
+        let names = figure.corners.iter().flatten().zip(places);
+        names
+            .map(|(text, (right, low))| {
+                let width = width_of(text, SMALL);
+                let within = INSET + LINE / 2.0;
+                Corner {
+                    text,
+                    left: if right {
+                        self.width - INSET - width
+                    } else {
+                        INSET
+                    },
+                    middle: if low { self.height - within } else { within },
+                    width,
+                }
+            })
+            .collect()
+    }
+
     /// Where each dot's name goes: beside it, else where it touches neither
-    /// another name nor another named dot.
+    /// another name, a corner's among them, nor another named dot.
     pub fn names(&self, figure: &Figure) -> Vec<Name> {
         let named: Vec<(&Hit, f64)> = self
             .spots
@@ -286,6 +319,7 @@ impl Frame {
                 Some((spot, width_of(name, SMALL)))
             })
             .collect();
+        let corners = self.corners(figure);
         let mut names: Vec<Name> = Vec::new();
         for (spot, width) in &named {
             let (spot, width) = (*spot, *width);
@@ -312,7 +346,11 @@ impl Frame {
                         && middle - LINE / 2.0 < bottom
                         && middle + LINE / 2.0 > top
                 };
-                on && !names.iter().any(|name| {
+                on && !corners.iter().any(|corner| {
+                    let half = LINE / 2.0;
+                    let (top, bottom) = (corner.middle - half, corner.middle + half);
+                    touches(corner.left, top, corner.left + corner.width, bottom)
+                }) && !names.iter().any(|name| {
                     let half = LINE / 2.0;
                     let right = name.left + name.width;
                     touches(name.left, name.middle - half, right, name.middle + half)

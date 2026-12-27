@@ -233,6 +233,34 @@ fn a_line_leaves_a_gap_for_a_missing_value() {
 }
 
 #[test]
+fn a_name_keeps_off_the_corners() {
+    let ends = || linear(Ends::Fixed(-1.0, 1.0));
+    let named = |x: f64, y: f64| Dot {
+        name: Some("Market".to_owned()),
+        ..dot(x, y)
+    };
+    let dots = [(0.9, 0.93), (-0.9, 0.93), (0.9, -0.93), (-0.9, -0.93)];
+    let dots = dots.map(|(x, y)| named(x, y)).to_vec();
+    let figure = Figure {
+        corners: Some(["Top left", "Top right", "Low right", "Low left"]),
+        ..figure(ends(), ends(), vec![Layer::Dots(dots)])
+    };
+    let frame = Frame::of(&figure, SIZE, None);
+    let (names, corners) = (frame.names(&figure), frame.corners(&figure));
+    assert_eq!((names.len(), corners.len()), (4, 4));
+    for name in &names {
+        for corner in &corners {
+            let beside =
+                name.left >= corner.left + corner.width || corner.left >= name.left + name.width;
+            assert!(
+                beside || (name.middle - corner.middle).abs() >= 14.0,
+                "{name:?} is on {corner:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn names_keep_off_each_other() {
     let close = |at: f64| Dot {
         name: Some(format!("Market {at}")),

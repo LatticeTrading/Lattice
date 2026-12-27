@@ -11,7 +11,10 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::settings::{OpenInterestSettings, Window};
+use super::{
+    quadrant::{self, Board, Standing, Wanted},
+    settings::{OpenInterestSettings, Shown, Window},
+};
 use crate::{
     data::{
         SessionScope,
@@ -23,6 +26,7 @@ use crate::{
             stats_scopes,
             universe::FeedSnap,
         },
+        markets::{Finder, MarketId},
         net::{QueryState, Watch},
     },
     exchanges, format,
@@ -714,46 +718,73 @@ impl Polling {
     }
 }
 
-/// What is known of the recorded markets of the exchanges watched.
+/// The exchanges whose recorded markets are asked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Asked {
+    /// Which of those wanted Ferris serves is not known yet.
+    #[default]
+    Awaited,
+    /// These, which may be none.
+    Of(Vec<String>),
+    /// Every one.
+    All,
+}
+
+impl Asked {
+    fn covers(&self, exchange: &str) -> bool {
+        match self {
+            Self::Awaited => false,
+            Self::Of(exchanges) => exchanges.iter().any(|known| same(known, exchange)),
+            Self::All => true,
+        }
+    }
+}
+
+/// What is known of the recorded markets of the exchanges wanted.
 #[derive(Clone, Default, PartialEq)]
 struct Recording {
-    /// The exchanges asked about; `None` until it is known which of them
-    /// Ferris serves.
-    exchanges: Option<Vec<String>>,
+    asked: Asked,
     /// The request of them, unless there are none.
     state: Option<ReadSignal<QueryState<Recorded>>>,
     /// What the request before it held: what shows of its exchanges until
     /// this one answers, so that adding a market of another exchange does
     /// not take away what is known of the rest.
-    before: Option<(Vec<String>, QueryState<Recorded>)>,
+    before: Option<(Asked, QueryState<Recorded>)>,
 }
 
 impl Recording {
     /// The recorded markets of `exchange` as of `now` (tracked).
     fn of(&self, exchange: &str, now: f64) -> Result<Option<Rc<Recorded>>, Missing> {
-        let among = |exchanges: &[String]| exchanges.iter().any(|known| same(known, exchange));
-        let Some(exchanges) = &self.exchanges else {
+        if self.asked == Asked::Awaited {
             return Ok(None);
-        };
-        let Some(state) = self.state.filter(|_| among(exchanges)) else {
+        }
+        let Some(state) = self.state.filter(|_| self.asked.covers(exchange)) else {
             return Err(Missing::Unlisted);
         };
         let answered = state.with(|state| recorder::answer(state, now));
         match (&answered, &self.before) {
-            (Ok(None), Some((exchanges, before))) if among(exchanges) => {
+            (Ok(None), Some((asked, before))) if asked.covers(exchange) => {
                 recorder::answer(before, now)
             }
             _ => answered,
         }
     }
 
+    /// The recorded markets of `exchange`, or of every one, as of `now`
+    /// (tracked): on their way while it is others that were asked for.
+    fn all_of(&self, exchange: Option<&str>, now: f64) -> Result<Option<Rc<Recorded>>, Missing> {
+        match (exchange, &self.asked, self.state) {
+            (Some(exchange), Asked::Of(_), _) => self.of(exchange, now),
+            (None, Asked::All, Some(state)) => state.with(|state| recorder::answer(state, now)),
+            _ => Ok(None),
+        }
+    }
+
     /// What it holds, for the request after it: its own once it answered.
-    fn held(&self) -> Option<(Vec<String>, QueryState<Recorded>)> {
+    fn held(&self) -> Option<(Asked, QueryState<Recorded>)> {
         let state = self.state.map(|state| state.get_untracked());
-        match (&self.exchanges, state) {
-            (Some(exchanges), Some(state)) if state.data.is_some() => {
-                Some((exchanges.clone(), state))
-            }
+        match state {
+            Some(state) if state.data.is_some() => Some((self.asked.clone(), state)),
             _ => self.before.clone(),
         }
     }
@@ -773,6 +804,13 @@ pub(crate) struct Tracker {
     pub(super) status: Memo<Status>,
     /// The rows, in the table's order, updated while the widget is visible.
     pub(super) rows: Signal<Shared<Vec<Row>>>,
+    /// What the quadrant shows, updated while it is on screen.
+    pub(super) board: Signal<Shared<Board>>,
+    /// The exchanges that report open interest, by name, for the panel to
+    /// offer.
+    pub(super) exchanges: Memo<Vec<String>>,
+    /// Finds the market a dot is of.
+    pub(super) finder: Finder,
 }
 
 impl Tracker {
@@ -780,6 +818,7 @@ impl Tracker {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        finder: Finder,
         settings: Signal<OpenInterestSettings>,
     ) -> Self {
         let discovery = ferris.watch_capabilities();
@@ -788,7 +827,13 @@ impl Tracker {
         // Whether any exchange serves open interest;
         // `None` until the capabilities are known.
         let offered = signal(None::<bool>);
-        let watched = computed(move || settings.with(ordered));
+        let view = computed(move || settings.with(OpenInterestSettings::view));
+        // The quadrant has all it shows from the recorder: it holds no
+        // statistics and no candles.
+        let watched = computed(move || match view.get() {
+            Shown::Table => settings.with(ordered),
+            Shown::Quadrant => Vec::new(),
+        });
         let tag_window = computed(move || settings.with(OpenInterestSettings::tag_window));
         let exchanges = computed(move || {
             let mut exchanges: Vec<String> = watched.with(|watched| {
@@ -803,7 +848,29 @@ impl Tracker {
         });
         follow_exchanges(scope, ferris.clone(), found, exchanges, polling, offered);
         let recording = signal(Recording::default());
-        follow_recorder(scope, ferris.clone(), found, exchanges, recording);
+        let picked =
+            computed(move || settings.with(|settings| settings.exchange().map(str::to_owned)));
+        let asked = computed(move || {
+            let wanted = match (view.get(), picked.get()) {
+                (Shown::Table, _) => exchanges.get(),
+                (Shown::Quadrant, None) => return Asked::All,
+                (Shown::Quadrant, Some(exchange)) => vec![exchange],
+            };
+            let Some(capabilities) = found.with(|state| state.data.clone()) else {
+                return Asked::Awaited;
+            };
+            let served = wanted.into_iter();
+            Asked::Of(
+                served
+                    .filter(|exchange| capabilities.exchange(exchange).is_some())
+                    .collect(),
+            )
+        });
+        follow_recorder(scope, ferris.clone(), asked, recording);
+        let served = computed(move || {
+            let capabilities = found.with(|state| state.data.clone());
+            capabilities.map_or_else(Vec::new, |capabilities| reporting(&capabilities))
+        });
 
         let status = computed(move || {
             let failed = found.with(|state| match (&state.data, &state.error) {
@@ -843,10 +910,12 @@ impl Tracker {
         }
 
         let rows = signal(Shared::new(Vec::new()));
+        let board = signal(Shared::new(Board::default()));
+        let own = finder.clone();
         scope.while_visible(move || {
             // Bumped every tick while there are rows to make again.
             let tick = signal(0_u64);
-            let candles = candles.clone();
+            let (candles, own) = (candles.clone(), own.clone());
             effect(move || {
                 tick.get();
                 leased.get();
@@ -882,11 +951,49 @@ impl Tracker {
                     rows.set(Shared::new(next));
                 }
             });
+            effect(move || {
+                if view.get() != Shown::Quadrant {
+                    return;
+                }
+                tick.get();
+                let now = unix_ms();
+                let (wanted, markets) = settings.with(|settings| {
+                    let wanted = Wanted {
+                        window: settings.tag_window(),
+                        exchange: settings.exchange().map(str::to_owned),
+                        least: settings.least_oi(),
+                        own: Vec::new(),
+                        served: served.get(),
+                    };
+                    (wanted, settings.markets())
+                });
+                let ids = markets
+                    .iter()
+                    .filter_map(|market| match own.market_id(market) {
+                        MarketId::Known(id) => Some(id),
+                        _ => None,
+                    });
+                let wanted = Wanted {
+                    own: ids.collect(),
+                    ..wanted
+                };
+                let recorded =
+                    recording.with(|recording| recording.all_of(wanted.exchange.as_deref(), now));
+                let next = match recorded {
+                    Ok(Some(recorded)) => quadrant::board(&recorded, &wanted, now),
+                    Ok(None) => Board::unread(Standing::Loading, &wanted),
+                    Err(missing) => Board::unread(Standing::Missing(missing), &wanted),
+                };
+                if board.with_untracked(|board| *board.0 != next) {
+                    board.set(Shared::new(next));
+                }
+            });
             spawn(async move {
                 let mut ticks = 0_u64;
                 loop {
                     timer(TICK).await;
-                    if watched.with_untracked(Vec::is_empty) {
+                    let shows = view.get_untracked() == Shown::Quadrant;
+                    if !shows && watched.with_untracked(Vec::is_empty) {
                         continue;
                     }
                     ticks = ticks.wrapping_add(1);
@@ -899,8 +1006,20 @@ impl Tracker {
             _discovery: discovery,
             status,
             rows,
+            board,
+            exchanges: served,
+            finder,
         }
     }
+}
+
+/// The exchanges that report open interest, in the order of their names.
+fn reporting(capabilities: &Capabilities) -> Vec<String> {
+    let scopes = stats_scopes(capabilities, &PRODUCTS, &[StatsFieldName::OpenInterest]);
+    let mut exchanges: Vec<String> = scopes.into_iter().map(|scope| scope.exchange).collect();
+    exchanges.sort_by_key(|exchange| exchanges::display_name(exchange).to_lowercase());
+    exchanges.dedup();
+    exchanges
 }
 
 /// Keeps one statistics watch per open interest scope of the exchanges
@@ -990,38 +1109,35 @@ fn follow_exchanges(
 }
 
 /// Keeps `recording` the request of what Ferris recorded of the exchanges
-/// watched: one for all of them together, of those that its capabilities
+/// `asked`: one for all of them together, which are ones its capabilities
 /// have (it answers for none when one is not its own). The same exchanges
 /// keep their request. Runs under the session, so the watch lives as long as
 /// it does.
 fn follow_recorder(
     session: SessionScope,
     ferris: Ferris,
-    discovery: ReadSignal<QueryState<Capabilities>>,
-    exchanges: Memo<Vec<String>>,
+    asked: Memo<Asked>,
     recording: Signal<Recording>,
 ) {
-    let served = computed(move || {
-        let capabilities = discovery.with(|state| state.data.clone())?;
-        let mut served = exchanges.get();
-        served.retain(|exchange| capabilities.exchange(exchange).is_some());
-        Some(served)
-    });
     let watch: RefCell<Option<Watch<Recorded>>> = RefCell::new(None);
     effect(move || {
-        let Some(served) = served.get() else {
-            return;
-        };
+        let asked = asked.get();
         untracked(|| {
             let before = recording.with_untracked(Recording::held);
-            let asked = (!served.is_empty())
-                .then(|| session.run(|| ferris.queries().watch(ferris.recorder_query(&served))));
+            let exchanges = match &asked {
+                Asked::Awaited => return,
+                Asked::Of(exchanges) => (!exchanges.is_empty()).then_some(exchanges.as_slice()),
+                Asked::All => Some(&[][..]),
+            };
+            let made = exchanges.map(|exchanges| {
+                session.run(|| ferris.queries().watch(ferris.recorder_query(exchanges)))
+            });
             recording.set(Recording {
-                exchanges: Some(served),
-                state: asked.as_ref().map(Watch::state),
+                state: made.as_ref().map(Watch::state),
+                asked,
                 before,
             });
-            *watch.borrow_mut() = asked;
+            *watch.borrow_mut() = made;
         });
     });
 }
