@@ -2,7 +2,7 @@
 # Raise pkgver with each release, then `updpkgsums` and `makepkg -si`.
 # Installed under /opt, the app cannot update itself: pacman updates it.
 pkgname=lattice-terminal-bin
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="A native trading terminal for crypto exchanges"
 arch=('x86_64')

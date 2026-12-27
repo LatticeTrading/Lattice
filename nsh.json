@@ -1,8 +1,8 @@
 {
   "name": "Lattice",
   "id": "com.latticetrading.lattice",
-  "version": "0.2.0",
-  "build": 1,
+  "version": "0.2.1",
+  "build": 2,
   "icon": "icon.svg",
   "rust": ".",
   "root": "App",

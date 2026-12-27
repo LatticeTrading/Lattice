@@ -1,8 +1,5 @@
-The first desktop release of Lattice, for Windows and Linux.
+Live order books are back on Hyperliquid and Aster.
 
-- The whole terminal as a native app: charts, order books, screeners and nearly 40 widgets, tiled over as many pages as you need
-- Live data from 14 exchanges, and trading on Hyperliquid and Lighter through your own browser wallet
-- Quick to open: the last candles are on screen right away, marked until they are live, and a lost connection comes back within seconds
-- Light with a lot on screen: dragging a chart draws only the part that is new, and with many accounts, positions and the newest trades show first
-- Updates: Lattice checks for a new version when it starts, shows what changed, and installs it when you say so or when you quit. Settings has how often it checks, and whether it waits for your word
-- Layouts move between the web and the desktop with a layout code (Layout > Generate layout code)
+- Order Book, Depth Chart and Book Imbalance: Hyperliquid's books stayed empty, and Aster's stood still as if they were live. Both move again, 20 levels a side for now
+- Book Imbalance shows Apex again
+- A market whose live book cannot be had now says so, where it could show an old copy before
