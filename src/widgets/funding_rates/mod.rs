@@ -23,6 +23,10 @@
 //! - What the markets have paid is one shared request per exchange watched
 //!   ([`funding_history`](crate::data::ferris::funding_history)), asked only
 //!   while a column shows it. A figure there is none of says why.
+//! - What the markets' coins pay on every exchange together is one shared
+//!   request for all of them
+//!   ([`market_totals`](crate::data::ferris::market_totals)), asked only
+//!   while its column shows, which it does not until switched on.
 //!
 //! Settings ([`FundingRatesSettings`]: the markets, a switch per column and
 //! the columns' order, which dragging a title changes) are saved in its tab record; the session keeps a copy the host

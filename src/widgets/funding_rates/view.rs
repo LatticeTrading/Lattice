@@ -105,7 +105,9 @@ impl Column {
             Self::Rate(period) => {
                 2.0 * CELL_PADDING + text(row.rate(period).map_or(NONE, |rate| &rate.text))
             }
-            Self::Past(_) => 2.0 * CELL_PADDING + text(row.figure(self).map_or(NONE, Figure::text)),
+            Self::Coin | Self::Past(_) => {
+                2.0 * CELL_PADDING + text(row.figure(self).map_or(NONE, Figure::text))
+            }
             Self::Interval => 2.0 * CELL_PADDING + text(&row.interval),
             Self::Age => 2.0 * CELL_PADDING + text(&row.age),
             Self::Remove => REMOVE_WIDTH,
@@ -416,7 +418,7 @@ fn content(column: Column, row: ReadSignal<Row>, controls: &Controls) -> View {
                     })
                 }))
         }
-        Column::Past(_) => {
+        Column::Coin | Column::Past(_) => {
             let sign = move |row: &Row| row.figure(column).and_then(Figure::sign);
             let shown = move |row: &Row| row.figure(column).map_or(NONE, Figure::text).to_owned();
             let says = move |row: &Row| {

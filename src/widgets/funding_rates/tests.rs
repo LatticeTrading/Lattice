@@ -25,7 +25,8 @@ use crate::{
         DataServices,
         ferris::{
             Capabilities, FerrisConfig, MarketSelection, Product, StatsFieldName, StatsSnapshot,
-            funding_history::FundingSummary, stats_scopes, universe::FeedSnap,
+            funding_history::FundingSummary, market_totals::CoinTotals, stats_scopes,
+            universe::FeedSnap,
         },
         net::{ApiError, QueryState},
     },
@@ -369,6 +370,16 @@ fn Harness() -> impl IntoElement {
     ])
 }
 
+/// One watching PEPE's perpetuals, which Bybit sells by the thousand and
+/// Hyperliquid by the kilo.
+#[component]
+fn Pepes() -> impl IntoElement {
+    watching(&[
+        perp("bybit", "1000PEPE", "USDT"),
+        perp("hyperliquid", "kPEPE", "USDC"),
+    ])
+}
+
 /// One watching sixty of Bybit's perpetuals, once it is opened.
 #[component]
 fn Crowded() -> impl IntoElement {
@@ -467,6 +478,21 @@ fn stub_summary(exchange: &str) -> Value {
     })
 }
 
+/// The stubbed Ferris's totals of the coins of a table with PEPE's two
+/// perpetuals and one of a coin no exchange has open interest of.
+fn stub_totals() -> Value {
+    json!({
+        "source": "ferris", "stale": false, "by": "coin",
+        "rows": [
+            { "key": "PEPE", "fundingApr": 6.12,
+              "members": [["bybit", 58.9, 6.6], ["hyperliquid", 41.1, -2.1]],
+              "marketIds": ["bybit:perp:1000PEPEUSDT", "hyperliquid:perp:kPEPEUSDC"] },
+            { "key": "SOL", "fundingApr": null, "members": [],
+              "marketIds": ["bybit:perp:SOLUSDT"] },
+        ],
+    })
+}
+
 /// Answers the stubbed Ferris's `POST`s: catalogs, and statistics received
 /// five seconds ago.
 fn stub_ferris(request: HttpRequest, reply: StubReply) {
@@ -536,6 +562,12 @@ fn start_holding(
             StubRoute::Handler(Arc::new(|request: HttpRequest, reply: StubReply| {
                 let exchange = request.url.rsplit('/').next().unwrap_or_default();
                 ferris_bench::answer(reply, 200, &stub_summary(exchange));
+            })),
+        ),
+        (
+            format!("GET {FERRIS}/v1/market-totals?*"),
+            StubRoute::Handler(Arc::new(|_: HttpRequest, reply: StubReply| {
+                ferris_bench::answer(reply, 200, &stub_totals());
             })),
         ),
         (
@@ -748,7 +780,10 @@ fn what_a_market_has_paid_is_shown_or_said_why_not() {
             .into_iter()
             .map(|(id, state)| (id.to_owned(), state))
             .collect();
-        let besides = Besides { past };
+        let besides = Besides {
+            past,
+            ..Besides::default()
+        };
         session::rows_of(&session::ordered(&markets), &[], &besides, now)
     };
     let of = |row: &Row| Past::ALL.map(|past| of_past(row, past).text().to_owned());
@@ -848,4 +883,81 @@ fn a_moved_column_stays_moved_after_a_restart() {
     let (mut app, _, _) = start_holding(nsh_testing::windowed_root::<Reopened>(), saved);
     app.wait_for("0.142%").unwrap();
     assert_eq!(titles(&app), moved);
+}
+
+#[test]
+fn a_coins_funding_is_that_of_every_market_of_it() {
+    let markets = [
+        perp("bybit", "1000PEPE", "USDT"),
+        perp("bybit", "SOL", "USDT"),
+        perp("bybit", "XRP", "USDT"),
+        perp("hyperliquid", "kPEPE", "USDC"),
+    ];
+    let ids: Vec<String> = markets
+        .iter()
+        .filter_map(|market| market.market_id.clone())
+        .collect();
+    let read = |state: QueryState<CoinTotals>| {
+        let besides = Besides {
+            coins: vec![(ids.clone(), state)],
+            ..Besides::default()
+        };
+        let rows = session::rows_of(&session::ordered(&markets), &[], &besides, unix_ms());
+        let coin = |row: &Row| row.figure(Column::Coin).unwrap().clone();
+        rows.iter().map(coin).collect::<Vec<_>>()
+    };
+    let mut state = QueryState::default();
+    assert!(read(state.clone())[0].says.contains("loading"));
+    state.data = Some(Rc::new(CoinTotals::read(&stub_totals()).unwrap()));
+    let [bybit, sol, xrp, hyperliquid] = &read(state)[..] else {
+        panic!("a row per market");
+    };
+    assert_eq!(
+        (bybit.text(), bybit.sign()),
+        ("6.12%", Some(Sign::Positive))
+    );
+    assert_eq!(bybit, hyperliquid);
+    for part in [
+        "PEPE's",
+        "Bybit  58.9% of it at 6.6%",
+        "Hyperliquid  41.1% of it at -2.1%",
+    ] {
+        assert!(bybit.says.contains(part), "{}", bybit.says);
+    }
+    assert_eq!((sol.text(), xrp.text()), ("—", "—"));
+    assert!(sol.says.contains("open interest of SOL"));
+    assert!(xrp.says.contains("not recorded"));
+}
+
+#[test]
+fn the_coins_average_is_asked_once_and_only_while_it_shows() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Pepes>());
+    app.wait_for("1000PEPE/USDT").unwrap();
+    app.wait_for("Paid 7D").unwrap();
+    let asked = |network: &StubNetwork| {
+        let requests = network.requests().into_iter();
+        requests
+            .map(|request| request.url)
+            .filter(|url| url.contains("/v1/market-totals"))
+            .collect::<Vec<_>>()
+    };
+    assert!(!app.shows("Coin 1Y") && asked(&network).is_empty());
+
+    app.press("Widget settings").unwrap();
+    app.press("label:Show Coin Average").unwrap();
+    app.wait_until("both show PEPE's", WAIT, |screen| {
+        screen.count("6.12%") == Ok(2)
+    })
+    .unwrap();
+    // Right of the market's own yearly rate, for every market at once.
+    let shown = titles(&app);
+    let at = shown.iter().position(|title| title == "Coin 1Y").unwrap();
+    assert_eq!(shown[at - 1], "1Y");
+    let urls = asked(&network);
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    let ids = "%5B%22bybit%3Aperp%3A1000PEPEUSDT%22%2C%22hyperliquid%3Aperp%3AkPEPEUSDC%22%5D";
+    assert!(
+        urls[0].ends_with(&format!("?by=coin&marketIds={ids}")),
+        "{urls:?}"
+    );
 }

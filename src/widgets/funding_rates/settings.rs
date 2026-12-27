@@ -3,11 +3,11 @@
 //! (`showExchange`, `showFundingRate`, `showHourlyRate`, `showEightHourRate`,
 //! `showDailyRate`, `showAnnualizedRate`, `showPaymentInterval`, `showAge`)
 //! and `linkColor` (the link color its markets are sent to); and Lattice's
-//! own: the switches `showPaid7d`, `showPaid30d`, `showPaid90d` and
+//! own: the switches `showCoinAverage`, `showPaid7d`, `showPaid30d`, `showPaid90d` and
 //! `showPercentile90d`, and `columnOrder` ([`ColumnOrder`]).
 //!
 //! Each is left out of the saved form while it holds its default (no
-//! market; every column but 8H, 1D, Paid 30D and
+//! market; every column but 8H, 1D, Coin 1Y, Paid 30D and
 //! Paid 90D; blue), and read leniently: a switch of the
 //! wrong type reads as its default, and a market that is not a perpetual
 //! with a catalog id is dropped and counted ([`FundingRatesSettings::rejected`]),
@@ -139,6 +139,8 @@ pub(super) enum Column {
     Exchange,
     Pair,
     Rate(Period),
+    /// What the market's coin pays a year on every exchange.
+    Coin,
     Past(Past),
     Interval,
     Age,
@@ -154,6 +156,7 @@ impl Choice for Column {
         Self::Rate(Period::EightHours),
         Self::Rate(Period::Day),
         Self::Rate(Period::Year),
+        Self::Coin,
         Self::Past(Past::Week),
         Self::Past(Past::Month),
         Self::Past(Past::Quarter),
@@ -170,6 +173,7 @@ impl Choice for Column {
             Self::Rate(Period::EightHours) => "eightHour",
             Self::Rate(Period::Day) => "daily",
             Self::Rate(Period::Year) => "annualized",
+            Self::Coin => "coinAverage",
             Self::Past(Past::Week) => "paid7d",
             Self::Past(Past::Month) => "paid30d",
             Self::Past(Past::Quarter) => "paid90d",
@@ -186,6 +190,7 @@ impl Choice for Column {
             Self::Exchange => "Exchange",
             Self::Pair => "Pair",
             Self::Rate(period) => period.label(),
+            Self::Coin => "Coin 1Y",
             Self::Past(Past::Week) => "Paid 7D",
             Self::Past(Past::Month) => "Paid 30D",
             Self::Past(Past::Quarter) => "Paid 90D",
@@ -205,6 +210,9 @@ impl Column {
                 Some("API-supplied annualized funding rate (simple APR, not compounded APY)")
             }
             Self::Rate(_) => Some("API-supplied funding percentage for this period"),
+            Self::Coin => {
+                Some("The coin's funding a year across all exchanges, weighted by open interest")
+            }
             Self::Past(Past::Percentile) => Some(
                 "How many of the last 90 days' settled rates were at or below the last one, \
                  in percent, each restated per year",
@@ -235,6 +243,7 @@ pub(crate) enum Toggle {
     EightHour,
     Daily,
     Annualized,
+    CoinAverage,
     PaidWeek,
     PaidMonth,
     PaidQuarter,
@@ -246,13 +255,14 @@ pub(crate) enum Toggle {
 impl Toggle {
     /// Every switch, in the order the settings panel lists them: the old
     /// schema's, with what a market has paid after its rates.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Exchange,
         Self::Rates,
         Self::Hourly,
         Self::EightHour,
         Self::Daily,
         Self::Annualized,
+        Self::CoinAverage,
         Self::PaidWeek,
         Self::PaidMonth,
         Self::PaidQuarter,
@@ -270,6 +280,7 @@ impl Toggle {
             Self::EightHour => "Show 8H",
             Self::Daily => "Show 1D",
             Self::Annualized => "Show 1Y",
+            Self::CoinAverage => "Show Coin Average",
             Self::PaidWeek => "Show Paid 7D",
             Self::PaidMonth => "Show Paid 30D",
             Self::PaidQuarter => "Show Paid 90D",
@@ -288,6 +299,7 @@ impl Toggle {
             Self::EightHour => "showEightHourRate",
             Self::Daily => "showDailyRate",
             Self::Annualized => "showAnnualizedRate",
+            Self::CoinAverage => "showCoinAverage",
             Self::PaidWeek => "showPaid7d",
             Self::PaidMonth => "showPaid30d",
             Self::PaidQuarter => "showPaid90d",
@@ -297,11 +309,12 @@ impl Toggle {
         }
     }
 
-    /// Whether it is on until told otherwise: all but 8H, 1D and what was paid over the longer windows are.
+    /// Whether it is on until told otherwise: all but 8H, 1D, the coin's
+    /// average and what was paid over the longer windows are.
     const fn default(self) -> bool {
         !matches!(
             self,
-            Self::EightHour | Self::Daily | Self::PaidMonth | Self::PaidQuarter
+            Self::EightHour | Self::Daily | Self::CoinAverage | Self::PaidMonth | Self::PaidQuarter
         )
     }
 }
@@ -328,6 +341,8 @@ pub(crate) struct FundingRatesSettings {
     daily: Option<bool>,
     #[serde(rename = "showAnnualizedRate", skip_serializing_if = "Option::is_none")]
     annualized: Option<bool>,
+    #[serde(rename = "showCoinAverage", skip_serializing_if = "Option::is_none")]
+    coin_average: Option<bool>,
     #[serde(rename = "showPaid7d", skip_serializing_if = "Option::is_none")]
     paid_week: Option<bool>,
     #[serde(rename = "showPaid30d", skip_serializing_if = "Option::is_none")]
@@ -465,6 +480,7 @@ impl FundingRatesSettings {
             Toggle::EightHour => self.eight_hour,
             Toggle::Daily => self.daily,
             Toggle::Annualized => self.annualized,
+            Toggle::CoinAverage => self.coin_average,
             Toggle::PaidWeek => self.paid_week,
             Toggle::PaidMonth => self.paid_month,
             Toggle::PaidQuarter => self.paid_quarter,
@@ -489,6 +505,7 @@ impl FundingRatesSettings {
             Toggle::EightHour => self.eight_hour = saved,
             Toggle::Daily => self.daily = saved,
             Toggle::Annualized => self.annualized = saved,
+            Toggle::CoinAverage => self.coin_average = saved,
             Toggle::PaidWeek => self.paid_week = saved,
             Toggle::PaidMonth => self.paid_month = saved,
             Toggle::PaidQuarter => self.paid_quarter = saved,
@@ -518,6 +535,7 @@ impl FundingRatesSettings {
         self.order.arranged(|column| match column {
             Column::Exchange => self.shows(Toggle::Exchange),
             Column::Rate(period) => periods.contains(&period),
+            Column::Coin => self.shows(Toggle::CoinAverage),
             Column::Past(past) => self.shows(past.toggle()),
             Column::Interval => self.shows(Toggle::Interval),
             Column::Age => self.shows(Toggle::Age),

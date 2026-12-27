@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::settings::{Column, FundingRatesSettings, PairKey, Past, Period};
+use super::settings::{Column, FundingRatesSettings, PairKey, Past, Period, Toggle};
 use crate::{
     data::{
         SessionScope,
@@ -15,6 +15,7 @@ use crate::{
             StatsSnapshot,
             funding_history::{FundingSummary, Settled, WINDOWS},
             market_stats::{Decimal, FieldState, Funding as FundingValue, StatsMarket},
+            market_totals::{CoinTotals, MOST},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -107,6 +108,8 @@ pub(super) struct Row {
     pub rates: [Option<Rate>; 4],
     /// What it has paid, in [`Past::ALL`]'s order.
     past: [Figure; 4],
+    /// What its coin pays a year on every exchange.
+    coin: Figure,
     /// How often funding is paid (`8h`).
     pub interval: String,
     /// How long ago the backend received the funding (`12s`).
@@ -125,6 +128,7 @@ impl Row {
     /// What `column` shows of it that is worked out from many rates.
     pub fn figure(&self, column: Column) -> Option<&Figure> {
         match column {
+            Column::Coin => Some(&self.coin),
             Column::Past(past) => Some(&self.past[past as usize]),
             _ => None,
         }
@@ -169,11 +173,16 @@ type Summary = QueryState<FundingSummary>;
 /// The summaries watched, by exchange.
 type Summaries = Signal<Vec<(String, ReadSignal<Summary>)>>;
 
+/// Some coins' totals as asked for.
+type Totals = QueryState<CoinTotals>;
+
 /// What the rows show besides their own statistics.
 #[derive(Default)]
 pub(super) struct Besides {
     /// The summaries, by exchange.
     pub past: Vec<(String, Summary)>,
+    /// The totals, each request's with the markets it named.
+    pub coins: Vec<(Vec<String>, Totals)>,
 }
 
 /// One shared statistics watch per scope, by query key, with the scope it
@@ -218,6 +227,7 @@ impl Funding {
             exchanges
         });
         let summaries = follow_summaries(scope, ferris.clone(), settings, exchanges);
+        let totals = follow_totals(scope, ferris.clone(), settings, watched);
         follow_exchanges(scope, ferris, found, exchanges, feeds, offered);
 
         let status = computed(move || {
@@ -260,7 +270,13 @@ impl Funding {
                     };
                     summaries.iter().map(read).collect()
                 });
-                let besides = Besides { past };
+                let coins = totals.with(|totals| {
+                    let read = |(ids, state): &(Vec<String>, ReadSignal<Totals>)| {
+                        (ids.clone(), state.get())
+                    };
+                    totals.iter().map(read).collect()
+                });
+                let besides = Besides { past, coins };
                 let next = watched.with(|watched| rows_of(watched, &snaps, &besides, now));
                 rows.set(Shared::new(next));
             });
@@ -344,6 +360,98 @@ fn follow_summaries(
         });
     });
     summaries
+}
+
+/// Watches the totals of the coins of `watched` while their column shows:
+/// a request for each [`MOST`] of the markets, in the order of their ids, so
+/// widgets of the same markets share it. Other markets are another request.
+fn follow_totals(
+    session: SessionScope,
+    ferris: Ferris,
+    settings: Signal<FundingRatesSettings>,
+    watched: Memo<Vec<Watched>>,
+) -> Signal<Vec<(Vec<String>, ReadSignal<Totals>)>> {
+    let wanted = computed(move || {
+        if !settings.with(|settings| settings.shows(Toggle::CoinAverage)) {
+            return Vec::new();
+        }
+        let mut ids: Vec<String> = watched.with(|watched| {
+            let ids = watched.iter();
+            ids.filter_map(|watched| watched.market.market_id.clone())
+                .collect()
+        });
+        ids.sort();
+        ids.dedup();
+        ids.chunks(MOST).map(<[String]>::to_vec).collect::<Vec<_>>()
+    });
+    let watches = Keyed::<Vec<String>, Watch<CoinTotals>>::default();
+    let totals = signal(Vec::new());
+    effect(move || {
+        let wanted = wanted.get();
+        untracked(|| {
+            watches.follow(
+                wanted.into_iter().map(|ids| (ids.clone(), ids)),
+                |_, _| true,
+                |ids| {
+                    let query = ferris.coin_totals_query(ids);
+                    session.run(|| ferris.queries().watch(query))
+                },
+            );
+            totals.set(watches.with(|held| {
+                let state =
+                    |(ids, watch): &(Vec<String>, Watch<CoinTotals>)| (ids.clone(), watch.state());
+                held.iter().map(state).collect()
+            }));
+        });
+    });
+    totals
+}
+
+/// What the coin of `market` pays a year on every exchange, by the totals it
+/// was asked in.
+fn coin_of(market: &MarketSelection, totals: &[(Vec<String>, Totals)]) -> Figure {
+    let id = market.market_id.as_deref().unwrap_or_default();
+    let asked = totals
+        .iter()
+        .find(|(ids, _)| ids.iter().any(|asked| asked == id));
+    let Some((_, state)) = asked.filter(|(_, state)| !state.is_loading()) else {
+        return Figure::none("The coin's funding is loading.");
+    };
+    let Some(totals) = &state.data else {
+        let says = state
+            .error
+            .as_ref()
+            .map(|error| unread("coin funding", error));
+        return Figure::none(says.unwrap_or_default());
+    };
+    let Some(coin) = totals.of(id) else {
+        return Figure::none("This market is not recorded, so its coin is not known.");
+    };
+    let Some(apr) = coin.funding_apr else {
+        return Figure::none(format!(
+            "No exchange has both a funding rate and an open interest of {}.",
+            coin.coin
+        ));
+    };
+    let mut says = format!(
+        "{}'s funding a year across all exchanges, weighted by open interest:",
+        coin.coin
+    );
+    for member in &coin.members {
+        says.push_str(&format!(
+            "\n{}  {:.1}% of it at {}",
+            exchanges::display_name(&member.exchange),
+            member.weight,
+            Rate::written(&member.apr.to_string()).text,
+        ));
+    }
+    if totals.stale || state.error.is_some() {
+        says.push_str("\nNot up to date: the latest refresh failed.");
+    }
+    Figure {
+        rate: Some(Rate::written(&apr.to_string())),
+        says,
+    }
 }
 
 /// What `market` has paid, in [`Past::ALL`]'s order, by its exchange's
@@ -575,6 +683,7 @@ fn row(watched: &Watched, snaps: &[FeedSnap], besides: &Besides, now: f64) -> Ro
         market: watched.market.clone(),
         rates,
         past: past_of(&watched.market, summary.map(|(_, summary)| summary), now),
+        coin: coin_of(&watched.market, &besides.coins),
         interval: value.map_or_else(|| NONE.to_owned(), payment_interval),
         age: received.map_or_else(
             || NONE.to_owned(),
