@@ -7,10 +7,12 @@
 //! - What an exchange does not publish is `None`; what it publishes and could
 //!   not be read this time is `None` too, and named ([`Contract::failed`]).
 //! - Rates are fractions. A tier's bounds are worths in the quote currency,
-//!   or sizes in the base of an inverse contract ([`TierUnit`]): only the
-//!   former say where a position is liquidated ([`Contract::margin`]).
+//!   or sizes in the base ([`TierUnit`]); where a position is liquidated is
+//!   told of linear contracts alone ([`Contract::margin`]).
+//! - An older Ferris leaves out what a contract counts and how KuCoin tells a
+//!   tier: nothing is made of what it does not say.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use serde_json::Value;
 
@@ -19,7 +21,7 @@ use super::{
     reply::{number, stale, string},
 };
 use crate::data::{
-    margin::{Tier, Tiers},
+    margin::{Measure, Tier, Tiers},
     net::{ApiError, QuerySpec, Subject, Watch},
 };
 
@@ -43,6 +45,15 @@ pub enum TierUnit {
     Quote,
     /// The base: how large it is.
     Base,
+}
+
+/// What a contract is an amount of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContractUnit {
+    /// The base: a linear contract's.
+    Base,
+    /// The quote currency: a coin-margined contract's.
+    Quote,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,12 +85,14 @@ pub struct Insured {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contract {
-    /// Its source did not answer: this is Ferris's last copy.
+    /// One of its sources did not answer: this is Ferris's last copy.
     pub stale: bool,
     pub tick_size: Option<f64>,
+    /// In contracts.
     pub min_order_size: Option<f64>,
-    /// How much of the base one contract is.
+    /// How much one contract is, in [`Self::contract_unit`].
     pub contract_size: Option<f64>,
+    pub contract_unit: Option<ContractUnit>,
     pub funding_interval_ms: Option<f64>,
     /// The most funding an interval can be, as a fraction.
     pub funding_cap: Option<f64>,
@@ -87,12 +100,20 @@ pub struct Contract {
     pub delists_at: Option<f64>,
     pub tiers: Option<Vec<ContractTier>>,
     pub tier_unit: Option<TierUnit>,
+    /// What the exchange adds to the maintenance rate where it works out a
+    /// liquidation price, as a fraction.
+    pub liquidation_fee_rate: Option<f64>,
+    /// Whether a position stays in the tier of its opening worth; `None` when
+    /// that is not known.
+    tier_stays: Option<bool>,
     pub index: Option<Vec<IndexPart>>,
     /// The exchange's fund, or the pool's this contract is in: never this
     /// contract's alone.
     pub insurance: Option<Vec<Insured>>,
     /// The parts that could not be read, by Ferris's names of them.
     failed: Vec<String>,
+    /// Why a part is missing, or stops where it does, by the same names.
+    reasons: HashMap<String, String>,
 }
 
 /// The entries of the list `value` holds as `name`; `None` when it has none,
@@ -105,9 +126,21 @@ fn list<T>(value: &Value, name: &str, read: impl Fn(&Value) -> Option<T>) -> Opt
 
 impl Contract {
     pub(crate) fn read(reply: &Value) -> Result<Self, ApiError> {
-        if reply.get("exchange").and_then(Value::as_str).is_none() {
-            return Err(ApiError::invalid_response("the reply is no contract"));
-        }
+        let exchange = reply.get("exchange").and_then(Value::as_str);
+        let exchange =
+            exchange.ok_or_else(|| ApiError::invalid_response("the reply is no contract"))?;
+        let said = |name: &str| reply.get(name).filter(|value| !value.is_null());
+        let fee = number(reply, "liquidationFeeRate").filter(|fee| *fee >= 0.0);
+        let tier_stays = match said("tierBy").map(Value::as_str) {
+            // What is not read is not known.
+            _ if said("liquidationFeeRate").is_some() != fee.is_some() => None,
+            // KuCoin's formula has both; an older Ferris does not say so.
+            Some(Some("entry")) if fee.is_some() || exchange != "kucoin" => Some(true),
+            Some(Some("value")) if fee.is_some() || exchange != "kucoin" => Some(false),
+            None if exchange != "kucoin" => Some(false),
+            _ => None,
+        };
+        let reasons = reply.get("reasons").and_then(Value::as_object);
         let above_zero = |name| number(reply, name).filter(|number| *number > 0.0);
         let tier = |tier: &Value| {
             Some(ContractTier {
@@ -140,6 +173,11 @@ impl Contract {
             tick_size: above_zero("tickSize"),
             min_order_size: above_zero("minOrderSize"),
             contract_size: above_zero("contractSize"),
+            contract_unit: match said("contractUnit").and_then(Value::as_str) {
+                Some("base") => Some(ContractUnit::Base),
+                Some("quote") => Some(ContractUnit::Quote),
+                _ => None,
+            },
             funding_interval_ms: above_zero("fundingIntervalMs"),
             funding_cap: above_zero("fundingCap"),
             listed_at: above_zero("listedAt"),
@@ -150,6 +188,8 @@ impl Contract {
                 Some("base") => Some(TierUnit::Base),
                 _ => None,
             },
+            liquidation_fee_rate: fee,
+            tier_stays,
             index: list(reply, "index", part),
             insurance: reply
                 .get("insuranceFund")
@@ -159,6 +199,11 @@ impl Contract {
                 .flatten()
                 .filter_map(|part| Some(part.as_str()?.to_owned()))
                 .collect(),
+            reasons: reasons
+                .into_iter()
+                .flatten()
+                .filter_map(|(part, why)| Some((part.clone(), why.as_str()?.to_owned())))
+                .collect(),
         })
     }
 
@@ -167,27 +212,42 @@ impl Contract {
         self.failed.iter().any(|failed| failed == part)
     }
 
+    /// Why there is none of the part Ferris calls `part`, or no more of it,
+    /// where that is said: a sentence without its period.
+    pub fn reason(&self, part: &str) -> Option<&str> {
+        self.reasons.get(part).map(String::as_str)
+    }
+
     /// Its tiers as they say where a position is liquidated: those of a
     /// linear contract whose every maintenance rate is known, each up to
-    /// where the next begins.
+    /// where the next begins, with what the exchange adds to the rate. A
+    /// contract with bounds in its base may be a coin-margined one: it is
+    /// taken for linear only where it is said to be.
     pub fn margin(&self) -> Option<Tiers> {
         let tiers = self.tiers.as_ref()?;
         let joined = tiers
             .windows(2)
             .all(|pair| pair[0].to.is_none_or(|to| to == pair[1].from));
-        if self.tier_unit != Some(TierUnit::Quote) || !joined {
+        let measure = match (self.tier_unit?, self.contract_unit, self.tier_stays?) {
+            (_, Some(ContractUnit::Quote), _) | (TierUnit::Base, None, _) => return None,
+            (TierUnit::Base, Some(ContractUnit::Base), _) => Measure::Size,
+            (TierUnit::Quote, _, true) => Measure::Opened,
+            (TierUnit::Quote, _, false) => Measure::Worth,
+        };
+        if !joined {
             return None;
         }
+        let fee = self.liquidation_fee_rate.unwrap_or(0.0);
         let read = |tier: &ContractTier| {
             Some(Tier {
                 from: tier.from,
                 max_leverage: tier.max_leverage,
-                maintenance_rate: tier.maintenance_rate?,
+                maintenance_rate: tier.maintenance_rate? + fee,
                 deduction: tier.deduction?,
             })
         };
         let listed: Option<Vec<Tier>> = tiers.iter().map(read).collect();
-        Tiers::new(listed?, tiers.last()?.to)
+        Tiers::new(listed?, tiers.last()?.to).map(|tiers| tiers.by(measure))
     }
 }
 
@@ -219,7 +279,10 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::data::{margin::Opening, portfolio::Direction};
+    use crate::data::{
+        margin::{Opening, Unliquidated},
+        portfolio::Direction,
+    };
 
     /// `CONTRACT.md`'s example.
     pub(crate) fn example() -> Value {
@@ -264,7 +327,8 @@ pub(crate) mod tests {
             change(&mut reply);
             Contract::read(&reply).unwrap().margin()
         };
-        let changes: [fn(&mut Value); 7] = [
+        let changes: [fn(&mut Value); 8] = [
+            |reply| reply["contractUnit"] = json!("quote"),
             // An inverse contract, a unit nobody said, no tiers.
             |reply| reply["tierUnit"] = json!("base"),
             |reply| reply["tierUnit"] = Value::Null,
@@ -278,6 +342,81 @@ pub(crate) mod tests {
         for (at, change) in changes.into_iter().enumerate() {
             assert_eq!(without(change), None, "{at}");
         }
+    }
+
+    fn long(entry: f64, size: f64, leverage: f64) -> Opening {
+        Opening {
+            direction: Direction::Long,
+            entry,
+            size,
+            leverage,
+        }
+    }
+
+    #[test]
+    fn kucoins_own_example_is_liquidated_where_it_says() {
+        let mut reply = example();
+        for (member, value) in [
+            ("exchange", json!("kucoin")),
+            ("contractUnit", json!("base")),
+            ("liquidationFeeRate", json!(0.0006)),
+            ("tierBy", json!("entry")),
+            (
+                "tiers",
+                json!([
+                    { "from": 0, "to": 250_000, "maxLeverage": 125, "maintenanceRate": 0.004,
+                      "deduction": 0 },
+                    { "from": 250_000, "to": 600_000, "maxLeverage": 100,
+                      "maintenanceRate": 0.005, "deduction": 0 },
+                ]),
+            ),
+        ] {
+            reply[member] = value;
+        }
+        let at = |reply: &Value, opening| {
+            let tiers = Contract::read(reply).unwrap().margin()?;
+            Some((tiers.isolated(opening).unwrap() * 10.0).round() / 10.0)
+        };
+        assert_eq!(at(&reply, long(30_000.0, 1.0, 50.0)), Some(29_535.9));
+        // Opened at 252,000 in the second tier, it is out of it at 249,000 and
+        // still of it.
+        let second = (30_000.0 - 600.0) / (1.0 - 0.005 - 0.0006);
+        assert_eq!(
+            at(&reply, long(30_000.0, 8.4, 50.0)),
+            Some((second * 10.0_f64).round() / 10.0)
+        );
+        // An older Ferris says neither; one of the two is no better, nor is
+        // what does not read.
+        for (member, value) in [
+            ("liquidationFeeRate", Value::Null),
+            ("liquidationFeeRate", json!("0.0006")),
+            ("tierBy", Value::Null),
+            ("tierBy", json!("moon")),
+        ] {
+            let mut older = reply.clone();
+            older[member] = value;
+            assert_eq!(at(&older, long(30_000.0, 1.0, 50.0)), None, "{member}");
+        }
+    }
+
+    #[test]
+    fn tiers_of_a_size_are_a_linear_contracts_or_nobodys() {
+        // Phoenix's BTC: 40x up to 1,065.8936 BTC, and no more known.
+        let mut reply = example();
+        reply["tierUnit"] = json!("base");
+        reply["tiers"] = json!([{ "from": 0, "to": 1_065.893_6, "maxLeverage": 40,
+                                  "maintenanceRate": 0.0125, "deduction": 0 }]);
+        assert_eq!(Contract::read(&reply).unwrap().margin(), None);
+        reply["contractUnit"] = json!("quote");
+        assert_eq!(Contract::read(&reply).unwrap().margin(), None);
+        reply["contractUnit"] = json!("base");
+        let tiers = Contract::read(&reply).unwrap().margin().unwrap();
+        let at = tiers.isolated(long(49_000.0, 1.0, 20.0)).unwrap();
+        assert!((at - 47_139.24).abs() < 0.005, "{at}");
+        assert_eq!(
+            tiers.isolated(long(49_000.0, 1_066.0, 20.0)),
+            Err(Unliquidated::PastTiers(1_065.893_6, Measure::Size))
+        );
     }
 
     #[test]
