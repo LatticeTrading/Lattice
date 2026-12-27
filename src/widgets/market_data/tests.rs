@@ -1561,6 +1561,46 @@ fn a_fact_reads_with_its_unit_or_says_who_does_not_publish_it() {
     assert_eq!(line("Smallest order").1.as_deref(), Some("1"));
     assert_eq!(line("Contract size").1.as_deref(), Some("0.001 BTC"));
     assert_eq!(line("Insurance fund").2, "Could not be read from Bybit.");
+
+    // Why a part is missing, where that is said.
+    let mut told = whole_contract();
+    told["fundingCap"] = Value::Null;
+    told["reasons"] = json!({ "fundingCap": "Bybit pays it by the moon" });
+    let cap = read(&told).into_iter().find(|line| line.0 == "Funding cap");
+    assert_eq!(
+        cap.unwrap().2,
+        "Not published by Bybit. Bybit pays it by the moon."
+    );
+}
+
+#[test]
+fn a_coin_margined_contract_counts_dollars_or_nothing_that_is_named() {
+    // Bybit's BTCUSD: a contract is 1 USD.
+    let mut row = catalog_row("bybit", "BTC", "USD", "perp");
+    row["category"] = json!("inverse");
+    row["settle"] = json!("BTC");
+    let inverse = MarketSelection::from_catalog(&row, "bybit").unwrap();
+    let read = |unit: Value, size: f64, market: &MarketSelection| {
+        let mut reply = whole_contract();
+        reply["tierUnit"] = json!("base");
+        reply["contractUnit"] = unit;
+        reply["contractSize"] = json!(size);
+        reply["minOrderSize"] = json!(1);
+        let lines = facts(&contract(&reply), market);
+        let value = |name: &str| {
+            let line = lines.iter().find(|line| line.name == name);
+            line.and_then(|line| line.value.clone()).unwrap_or_default()
+        };
+        [value("Smallest order"), value("Contract size")]
+    };
+    assert_eq!(read(json!("quote"), 1.0, &inverse), ["1 USD", ""]);
+    assert_eq!(read(json!("quote"), 100.0, &inverse), ["1", "100 USD"]);
+    // An older Ferris does not say what it counts.
+    assert_eq!(read(Value::Null, 1.0, &inverse), ["1", "1"]);
+    assert_eq!(read(Value::Null, 100.0, &inverse), ["1", "100"]);
+    let linear = MarketSelection::bybit_btc_usdt();
+    assert_eq!(read(Value::Null, 1.0, &linear), ["1 BTC", ""]);
+    assert_eq!(read(json!("base"), 1.0, &linear), ["1 BTC", ""]);
 }
 
 #[test]
@@ -1585,6 +1625,24 @@ fn a_position_is_liquidated_as_the_exchanges_tiers_say_or_not_at_all() {
     assert_eq!(
         above,
         Err("At this size the most leverage is 40x.".to_owned())
+    );
+
+    // Past where the tiers end, with why they do.
+    let mut cut = whole_contract();
+    cut["contractUnit"] = json!("base");
+    cut["tierUnit"] = json!("base");
+    cut["tiers"] = json!([{ "from": 0, "to": 150, "maxLeverage": 100,
+                            "maintenanceRate": 0.005, "deduction": 0 }]);
+    cut["reasons"] = json!({ "tiers": "Beyond it Bitfinex's rates rise by a rule of its own" });
+    let cut = contract(&cut);
+    assert!(at(&cut, perp, Direction::Long, written).is_ok());
+    assert_eq!(
+        at(&cut, perp, Direction::Long, ["49000", "151", "20"]),
+        Err(
+            "Its tiers end at a size of 150. Beyond it Bitfinex's rates \
+             rise by a rule of its own."
+                .to_owned()
+        )
     );
 
     // An option, an inverse contract, and a rate nobody publishes.
@@ -1733,4 +1791,16 @@ fn an_older_server_has_no_details_and_says_so() {
     assert!(!app.shows("Leverage tiers"));
     // The rest of the tile is as it was.
     app.wait_for("61,234.5").unwrap();
+}
+
+#[test]
+fn details_whose_source_is_silent_say_that_they_are_the_last_there_are() {
+    let mut stale = whole_contract();
+    stale["stale"] = json!(true);
+    let (mut app, _network) = start_detailed(200, stale);
+    app.wait_for(
+        "Bybit is not answering: these are the last contract details Lattice's backend has.",
+    )
+    .unwrap();
+    assert!(app.shows("0.1 USDT") && app.shows("40x"));
 }

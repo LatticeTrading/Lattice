@@ -18,6 +18,9 @@
 //!   price goes against it, to the first price that liquidates it. A
 //!   deduction an exchange does not have (its rate is the whole position's)
 //!   makes a step, which liquidates a short right where a tier begins.
+//! - Some exchanges keep a position in the tier it was opened in, by its worth
+//!   then or by its size, whatever its price does ([`Measure`]).
+//! - Where an exchange's tiers end, nothing is known of a larger position.
 //! - A cross position's margin is what the account's cross margin is worth
 //!   less what its other positions must keep: what it can lose.
 //! - Checked on 2026-12-27 against the exchanges' own figures of live
@@ -33,10 +36,10 @@
 
 use crate::data::portfolio::Direction;
 
-/// What a position worth from [`Self::from`] on must keep.
+/// What a position of [`Self::from`] on ([`Measure`]) must keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tier {
-    /// The worth it begins at, in the quote currency.
+    /// Where it begins: a worth in the quote currency, or a size.
     pub from: f64,
     /// The most leverage a position in it may be opened with.
     pub max_leverage: Option<f64>,
@@ -46,12 +49,25 @@ pub struct Tier {
     pub deduction: f64,
 }
 
+/// What of a position says which tier it is in: what a tier's bounds are of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Measure {
+    /// Its worth at the price asked about.
+    #[default]
+    Worth,
+    /// Its worth when it was opened.
+    Opened,
+    /// Its size.
+    Size,
+}
+
 /// A contract's tiers, each up to where the next begins. Never empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tiers {
     tiers: Vec<Tier>,
-    /// The most a position may be worth, where the exchange says it.
+    /// Where the last one ends, beyond which nothing is known.
     to: Option<f64>,
+    measure: Measure,
 }
 
 /// Why there is no liquidation price.
@@ -62,8 +78,9 @@ pub enum Unliquidated {
     /// A position worth this much may be opened with this much leverage at
     /// most.
     TooMuchLeverage(f64),
-    /// A position may not be worth this much: the most it may be.
-    TooLarge(f64),
+    /// It is, or would come to be, larger than the tiers are known for: up to
+    /// where they are.
+    PastTiers(f64, Measure),
     /// The account has less free than the position asks for.
     TooLittleMargin,
     /// It would be liquidated as it is opened.
@@ -82,7 +99,11 @@ impl Unliquidated {
                 "At this size the most leverage is {}x.",
                 crate::format::quantity(most)
             ),
-            Self::TooLarge(most) => format!("A position may be worth {} at most.", whole(most)),
+            Self::PastTiers(to, Measure::Size) => format!(
+                "Its tiers end at a size of {}.",
+                crate::format::quantity(to)
+            ),
+            Self::PastTiers(to, _) => format!("Its tiers end at a value of {}.", whole(to)),
             Self::TooLittleMargin => "The account has too little free margin for this.".to_owned(),
             Self::AtOnce => "It would be liquidated as it is opened.".to_owned(),
             Self::Never => "None: its margin covers it at any price.".to_owned(),
@@ -102,13 +123,13 @@ pub struct Opening {
 }
 
 impl Tiers {
-    /// The tiers `listed`, whose positions may be worth `to` at most.
+    /// The tiers `listed`, by what a position is worth, known up to `to`.
     /// `None` when they are not tiers: none at all, not from 0 up, or a rate
     /// that is no share of a position's worth.
     pub fn new(listed: Vec<Tier>, to: Option<f64>) -> Option<Self> {
         let sound = |tier: &Tier| {
             tier.maintenance_rate > 0.0
-                && tier.maintenance_rate < 1.0
+                && tier.maintenance_rate <= 1.0
                 && tier.deduction.is_finite()
                 && tier.deduction >= 0.0
                 && tier.max_leverage.is_none_or(|most| most >= 1.0)
@@ -116,7 +137,17 @@ impl Tiers {
         let rises = listed.windows(2).all(|pair| pair[0].from < pair[1].from);
         let starts = listed.first().is_some_and(|tier| tier.from == 0.0);
         let ends = to.is_none_or(|to| listed.last().is_some_and(|last| to > last.from));
-        (starts && rises && ends && listed.iter().all(sound)).then_some(Self { tiers: listed, to })
+        (starts && rises && ends && listed.iter().all(sound)).then_some(Self {
+            tiers: listed,
+            to,
+            measure: Measure::Worth,
+        })
+    }
+
+    /// These tiers, a position's being told by `measure`.
+    pub fn by(mut self, measure: Measure) -> Self {
+        self.measure = measure;
+        self
     }
 
     /// Tiers that begin at the worths, with the most leverage and the
@@ -137,9 +168,9 @@ impl Tiers {
         Self::new(tiers, None)
     }
 
-    /// The place of the tier a position worth `worth` is in.
-    fn place(&self, worth: f64) -> usize {
-        let after = self.tiers.iter().rposition(|tier| tier.from <= worth);
+    /// The place of the tier a position that measures `measured` is in.
+    fn place(&self, measured: f64) -> usize {
+        let after = self.tiers.iter().rposition(|tier| tier.from <= measured);
         after.unwrap_or(0)
     }
 
@@ -160,6 +191,14 @@ impl Tiers {
         self.liquidated(&opening, surplus)
     }
 
+    /// What says the tier `opening` begins in.
+    fn measured(&self, opening: &Opening) -> f64 {
+        match self.measure {
+            Measure::Worth | Measure::Opened => opening.entry * opening.size,
+            Measure::Size => opening.size,
+        }
+    }
+
     /// The margin `opening` asks for, if it may be opened.
     fn margin_of(&self, opening: &Opening) -> Result<f64, Unliquidated> {
         let Opening {
@@ -173,10 +212,11 @@ impl Tiers {
             return Err(Unliquidated::Unreadable);
         }
         let worth = entry * size;
-        if let Some(most) = self.to.filter(|most| worth > *most) {
-            return Err(Unliquidated::TooLarge(most));
+        let measured = self.measured(opening);
+        if let Some(to) = self.to.filter(|to| measured > *to) {
+            return Err(Unliquidated::PastTiers(to, self.measure));
         }
-        let most = self.tiers[self.place(worth)].max_leverage;
+        let most = self.tiers[self.place(measured)].max_leverage;
         // A leverage is rarely the float it is written as.
         match most.filter(|most| leverage > most * (1.0 + 1e-9)) {
             Some(most) => Err(Unliquidated::TooMuchLeverage(most)),
@@ -194,15 +234,29 @@ impl Tiers {
             ..
         } = *opening;
         let worth = entry * size;
-        let start = self.place(worth);
+        let start = self.place(self.measured(opening));
         let kept = |tier: &Tier, worth: f64| worth * tier.maintenance_rate - tier.deduction;
         if margin <= kept(&self.tiers[start], worth) {
             return Err(Unliquidated::AtOnce);
         }
+        // Where it is worth no more than it must keep by `tier` alone.
+        let ends = |tier: &Tier| match direction {
+            Direction::Long => (worth - margin - tier.deduction) / (1.0 - tier.maintenance_rate),
+            Direction::Short => (worth + margin + tier.deduction) / (1.0 + tier.maintenance_rate),
+        };
+        if self.measure != Measure::Worth {
+            // Its price takes it into no other tier.
+            let at = ends(&self.tiers[start]);
+            return if at > 0.0 {
+                Ok(at / size)
+            } else {
+                Err(Unliquidated::Never)
+            };
+        }
         match direction {
             Direction::Long => {
                 for tier in self.tiers[..=start].iter().rev() {
-                    let at = (worth - margin - tier.deduction) / (1.0 - tier.maintenance_rate);
+                    let at = ends(tier);
                     if at > tier.from {
                         return Ok(at / size);
                     }
@@ -216,13 +270,16 @@ impl Tiers {
                     if place > start && margin + worth - tier.from <= kept(tier, tier.from) {
                         return Ok(tier.from / size);
                     }
-                    let at = (worth + margin + tier.deduction) / (1.0 + tier.maintenance_rate);
-                    let end = self.tiers.get(place + 1).map(|next| next.from);
+                    let at = ends(tier);
+                    let next = self.tiers.get(place + 1).map(|next| next.from);
+                    let end = next.or(self.to);
                     if end.is_none_or(|end| at < end) {
                         return Ok(at / size);
                     }
                 }
-                unreachable!("the last tier has no end")
+                // Only a last tier with an end is walked past.
+                let to = self.to.unwrap_or(f64::INFINITY);
+                Err(Unliquidated::PastTiers(to, self.measure))
             }
         }
     }
@@ -327,6 +384,78 @@ mod tests {
     }
 
     #[test]
+    fn a_position_that_would_grow_past_the_last_tier_has_no_price() {
+        let one = |to| {
+            let tier = Tier {
+                from: 0.0,
+                max_leverage: Some(100.0),
+                maintenance_rate: 0.01,
+                deduction: 0.0,
+            };
+            Tiers::new(vec![tier], Some(to)).unwrap()
+        };
+        // Opened at 900: a short is gone at 980.2, a long at 818.2.
+        let of = |direction, to| one(to).isolated(opening(direction, 90.0, 10.0, 10.0));
+        assert_eq!(cents(of(Direction::Short, 1_000.0)), 98.02);
+        let past = Unliquidated::PastTiers(950.0, Measure::Worth);
+        assert_eq!(of(Direction::Short, 950.0), Err(past));
+        assert_eq!(past.sentence(), "Its tiers end at a value of 950.");
+        assert_eq!(cents(of(Direction::Long, 950.0)), 81.82);
+    }
+
+    #[test]
+    fn a_tier_by_size_or_by_the_opening_stays_the_positions() {
+        let tier = |from, maintenance_rate| Tier {
+            from,
+            max_leverage: None,
+            maintenance_rate,
+            deduction: 0.0,
+        };
+        let listed = || Tiers::new(vec![tier(0.0, 0.01), tier(100.0, 0.05)], Some(1_000.0));
+        // 50 of size worth 5,000, which only a worth would find too large.
+        let short = opening(Direction::Short, 100.0, 50.0, 10.0);
+        let by_size = listed().unwrap().by(Measure::Size);
+        assert_eq!(cents(by_size.isolated(short)), 108.91);
+        let past = Unliquidated::PastTiers(1_000.0, Measure::Size);
+        let large = Opening {
+            size: 1_000.5,
+            ..short
+        };
+        assert_eq!(by_size.isolated(large), Err(past));
+        // Opened at 95 in the first tier, it goes past 100 and stays in it.
+        let small = Opening {
+            size: 0.95,
+            ..short
+        };
+        let opened = listed().unwrap().by(Measure::Opened);
+        assert_eq!(cents(opened.isolated(small)), 108.91);
+        assert!(cents(listed().unwrap().isolated(small)) < 108.0);
+        let long = Opening {
+            direction: Direction::Long,
+            leverage: 1.0,
+            ..small
+        };
+        assert_eq!(opened.isolated(long), Err(Unliquidated::Never));
+    }
+
+    #[test]
+    fn a_last_tier_that_asks_for_everything_takes_none_of_the_others_away() {
+        // As Extended writes the end of its schedule.
+        let tier = |from, maintenance_rate| Tier {
+            from,
+            max_leverage: None,
+            maintenance_rate,
+            deduction: 0.0,
+        };
+        let tiers = Tiers::new(vec![tier(0.0, 0.01), tier(1_000.0, 1.0)], None).unwrap();
+        let of = |direction, size| tiers.isolated(opening(direction, 90.0, size, 10.0));
+        assert_eq!(cents(of(Direction::Long, 10.0)), 81.82);
+        assert_eq!(cents(of(Direction::Short, 10.0)), 98.02);
+        assert_eq!(cents(of(Direction::Short, 11.0)), 90.91);
+        assert_eq!(of(Direction::Long, 12.0), Err(Unliquidated::AtOnce));
+    }
+
+    #[test]
     fn where_there_is_no_price_there_is_why() {
         let tiers = hyperliquid();
         let long =
@@ -373,7 +502,10 @@ mod tests {
             Tiers::new(vec![tier], to)
         };
         let small = flat(Some(1_000.0), 0.1).unwrap();
-        assert_eq!(small.isolated(long), Err(Unliquidated::TooLarge(1_000.0)));
+        assert_eq!(
+            small.isolated(long),
+            Err(Unliquidated::PastTiers(1_000.0, Measure::Worth))
+        );
         // Without a listed most leverage, 20x on a rate of 10% is gone at
         // once.
         assert_eq!(
@@ -387,7 +519,7 @@ mod tests {
         assert_eq!(Tiers::stepped([]), None);
         assert_eq!(Tiers::stepped([(5.0, 20.0, 0.01)]), None);
         assert_eq!(Tiers::stepped([(0.0, 20.0, 0.0)]), None);
-        assert_eq!(Tiers::stepped([(0.0, 20.0, 1.0)]), None);
+        assert_eq!(Tiers::stepped([(0.0, 20.0, 1.1)]), None);
         assert_eq!(
             Tiers::stepped([(0.0, 20.0, 0.01), (9.0, 10.0, 0.02), (9.0, 5.0, 0.04)]),
             None

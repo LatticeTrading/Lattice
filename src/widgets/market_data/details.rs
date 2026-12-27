@@ -28,7 +28,7 @@ use crate::{
         SessionScope,
         ferris::{
             Ferris, MarketSelection, MarketType,
-            contract::{Contract, ContractOf, ContractTier, IndexPart, TierUnit},
+            contract::{Contract, ContractOf, ContractTier, ContractUnit, IndexPart, TierUnit},
         },
         margin::{Opening, Unliquidated},
         markets::{Finder, MarketId, Markets},
@@ -141,6 +141,21 @@ fn lacking(exchange: &str, contract: &Contract, part: &str) -> String {
     }
 }
 
+/// Why `part` is missing, or stops where it does, in the words of who knows;
+/// nothing where nobody says.
+fn because(contract: &Contract, part: &str) -> String {
+    let why = contract.reason(part);
+    why.map_or_else(String::new, |why| format!(" {why}."))
+}
+
+/// Whether `market` is settled in its own coin, as its catalog says.
+fn coin_margined(market: &MarketSelection) -> bool {
+    let settled = market.settle.as_deref();
+    market.category.as_deref() == Some("inverse")
+        || settled.is_some_and(|settle| settle.eq_ignore_ascii_case(&market.base))
+        || matches!(market.detail().as_deref(), Some("COIN-M" | "INVERSE"))
+}
+
 /// The Contract block's lines.
 pub(super) fn facts(contract: &Contract, market: &MarketSelection) -> Vec<Line> {
     let exchange = exchanges::display_name(&market.exchange);
@@ -148,7 +163,11 @@ pub(super) fn facts(contract: &Contract, market: &MarketSelection) -> Vec<Line> 
         name: name.to_owned(),
         hint: match &value {
             Some(_) => said.to_owned(),
-            None => format!("{}.", lacking(exchange, contract, part)),
+            None => format!(
+                "{}.{}",
+                lacking(exchange, contract, part),
+                because(contract, part)
+            ),
         },
         value,
     };
@@ -156,8 +175,22 @@ pub(super) fn facts(contract: &Contract, market: &MarketSelection) -> Vec<Line> 
         let hours = ms / 3_600_000.0;
         format!("{}h", format::quantity(hours))
     });
-    // An order is counted in contracts where one is not one of the base.
-    let lots = contract.contract_size.filter(|size| *size != 1.0);
+    // What one contract counts. An older Ferris does not say, and of a
+    // coin-margined contract it is not the base: it is left unnamed.
+    let unit = match contract.contract_unit {
+        Some(ContractUnit::Base) => Some(&market.base),
+        Some(ContractUnit::Quote) => Some(&market.quote),
+        None => (!coin_margined(market)).then_some(&market.base),
+    };
+    let counted = |amount: f64| match unit {
+        Some(unit) => format!("{amount} {unit}"),
+        None => format!("{amount}"),
+    };
+    // An order is counted in contracts, which are said where one is not one
+    // of what it counts.
+    let lots = contract
+        .contract_size
+        .filter(|size| *size != 1.0 || unit.is_none());
     let mut lines = vec![
         line(
             "Tick",
@@ -172,7 +205,7 @@ pub(super) fn facts(contract: &Contract, market: &MarketSelection) -> Vec<Line> 
             "minOrderSize",
             contract.min_order_size.map(|least| match lots {
                 Some(_) => format!("{least}"),
-                None => format!("{least} {}", market.base),
+                None => counted(least),
             }),
             "The least an order may be for.",
         ),
@@ -181,7 +214,7 @@ pub(super) fn facts(contract: &Contract, market: &MarketSelection) -> Vec<Line> 
         lines.push(line(
             "Contract size",
             "contractSize",
-            Some(format!("{size} {}", market.base)),
+            Some(counted(size)),
             "How much one contract is.",
         ));
     }
@@ -268,7 +301,10 @@ pub(super) fn liquidation(
         size,
         leverage,
     };
-    tiers.isolated(opening).map_err(Unliquidated::sentence)
+    tiers.isolated(opening).map_err(|why| match why {
+        Unliquidated::PastTiers(..) => format!("{}{}", why.sentence(), because(contract, "tiers")),
+        _ => why.sentence(),
+    })
 }
 
 /// What there is to ask about the market shown.
@@ -525,6 +561,20 @@ fn nothing(why: String) -> Vec<View> {
     ])]
 }
 
+/// The one line of a block whose `part` there is none of, with why where that
+/// is said.
+fn missing(exchange: &str, contract: &Contract, part: &str) -> Vec<View> {
+    let lacks = lacking(exchange, contract, part);
+    let hint = format!("{lacks}.{}", because(contract, part));
+    let lines = nothing(lacks).into_iter();
+    lines
+        .map(|line| {
+            let hint = hint.clone();
+            line.tooltip(ui::hint(move || hint.clone()))
+        })
+        .collect()
+}
+
 fn fact_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
     let facts = facts(contract, market);
     if facts.iter().all(|fact| fact.value.is_none()) {
@@ -556,7 +606,7 @@ fn fact_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
 fn tier_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
     let Some(tiers) = &contract.tiers else {
         let exchange = exchanges::display_name(&market.exchange);
-        return nothing(lacking(exchange, contract, "tiers"));
+        return missing(exchange, contract, "tiers");
     };
     let unit = match contract.tier_unit {
         Some(TierUnit::Quote) => market.quote.as_str(),
@@ -564,6 +614,10 @@ fn tier_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
         None => "",
     };
     let exchange = exchanges::display_name(&market.exchange).to_owned();
+    let fee = contract.liquidation_fee_rate.filter(|fee| *fee > 0.0);
+    let added = fee.map_or_else(String::new, |fee| {
+        format!(" {exchange} adds {} for closing it.", percent(fee))
+    });
     tiers
         .iter()
         .map(|tier| {
@@ -575,7 +629,7 @@ fn tier_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
             let hint = match &kept {
                 Some(kept) => format!(
                     "A position of this size may be opened with {leverage} at most and is \
-                     liquidated at a maintenance rate of {kept}."
+                     liquidated at a maintenance rate of {kept}.{added}"
                 ),
                 None => format!("{exchange} does not publish the maintenance rate."),
             };
@@ -602,7 +656,7 @@ fn part_name(part: &IndexPart) -> String {
 fn index_lines(contract: &Contract, market: &MarketSelection) -> Vec<View> {
     let exchange = exchanges::display_name(&market.exchange).to_owned();
     let Some(parts) = &contract.index else {
-        return nothing(lacking(&exchange, contract, "index"));
+        return missing(&exchange, contract, "index");
     };
     parts
         .iter()
@@ -634,7 +688,8 @@ fn calculator(contract: &Rc<Contract>, market: &MarketSelection, writing: Writin
         let exchange = exchanges::display_name(&market.exchange);
         let hint = format!(
             "It takes the maintenance rate of every tier of a contract settled in what it is \
-             quoted in, as {exchange} publishes it."
+             quoted in, as {exchange} publishes it.{}",
+            because(contract, "tiers")
         );
         return view()
             .children(nothing(NOT_AVAILABLE.to_owned()))
