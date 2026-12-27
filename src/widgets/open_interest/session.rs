@@ -1,18 +1,13 @@
 //! The Open Interest Tracker's session ([`Tracker`]): the statistics
-//! watches and candle feeds its markets need, the open interest it has
-//! sampled from them ([`Samples`]), and the rows its view shows (the
-//! widget's data, described in the parent module).
+//! watches and candle feeds its markets need, what Ferris recorded of their
+//! exchanges ([`Recording`]), and the rows its view shows (the widget's
+//! data, described in the parent module).
 //!
 //! Everything a row says is worked out by functions of what was read and
-//! when ([`reading`], [`Samples::change`], [`bars_change`], [`Tag::of`],
-//! [`row`]); the session only keeps them fed.
+//! when ([`reading`], [`past`], [`bars_change`], [`Tag::of`], [`row`]); the
+//! session only keeps them fed.
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, VecDeque},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -24,6 +19,7 @@ use crate::{
             Candle, CandleFeed, Capabilities, Ferris, MarketKey, MarketSelection, MarketStatsScope,
             MarketType, Product, StatsFieldName, StatsSnapshot, Timeframe,
             market_stats::{FieldState, OpenInterest, StatsField, StatsMarket, bulk_unsupported},
+            recorder::{self, Missing, Recorded, RecordedMarket},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -47,150 +43,17 @@ pub(super) const FIELDS: [StatsFieldName; 3] = [
 const PRICES: [StatsFieldName; 2] = [StatsFieldName::MarkPrice, StatsFieldName::LastPrice];
 /// Quote assets taken for a dollar, as the app's other figures take them.
 const DOLLARS: [&str; 4] = ["USD", "USDT", "USDC", "USDT0"];
-/// How often the rows are made again while shown: a window warms up, a
-/// value turns stale and a price moves without new statistics.
+/// How often the rows are made again while shown: a value turns stale and a
+/// price moves without new statistics.
 const TICK: Duration = Duration::from_secs(2);
 /// What a cell with nothing to show reads.
 pub(super) const NONE: &str = "—";
-/// What a change reads until its window is spanned.
-pub(super) const WARMING: &str = "warming up";
+/// What a change on its way reads.
+const LOADING: &str = "loading…";
 
-/// The least time between two samples of a market, in milliseconds: a
-/// minute, which a day of is 1,440 samples.
-pub(super) const CADENCE: f64 = 60_000.0;
-/// The samples kept of a market at most: a day at [`CADENCE`], and what
-/// [`slack`] allows before it.
-pub(super) const MAX_SAMPLES: usize = 1_600;
 /// The candles a price's change is measured from: five-minute bars, whose
 /// history reaches five days back.
 pub(super) const TIMEFRAME: Timeframe = Timeframe::M5;
-
-/// How much older than `window` a sample may be and still be what the
-/// change is measured from, in milliseconds: a twentieth of the window, and
-/// no less than three samples' time. Sampling stops while the statistics
-/// do (the app asleep, the exchange unreachable), and a change measured
-/// across such a gap would not be the window's.
-pub(super) fn slack(window: Window) -> f64 {
-    (window.millis() / 20.0).max(3.0 * CADENCE)
-}
-
-/// What a sampled figure counts: one is never measured against the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Basis {
-    /// The base asset (or contracts): what the venue reports, or its value
-    /// at the market's own price.
-    Amount,
-    /// The quote asset: all there is where the venue reports a value that
-    /// cannot be turned into an amount.
-    Value,
-}
-
-/// A market's open interest and price at one moment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Sample {
-    /// When the backend received the open interest (Unix milliseconds).
-    pub at: f64,
-    /// The open interest, in the samples' [`Basis`].
-    pub interest: f64,
-    /// What the market traded at, when the statistics said.
-    pub price: Option<f64>,
-}
-
-/// What the samples hold for a moment in the past.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Then {
-    /// The sample to measure from.
-    At(Sample),
-    /// None yet: the milliseconds until one is old enough.
-    Warming(f64),
-}
-
-/// One market's samples, oldest first: a ring of at most [`MAX_SAMPLES`],
-/// no two closer than [`CADENCE`], none older than the longest window and
-/// its [`slack`]. Ferris serves no open interest history, so these are all
-/// a change can be measured from: they start when the session starts
-/// watching the market, and end with it.
-#[derive(Debug, Default)]
-pub(super) struct Samples {
-    basis: Option<Basis>,
-    kept: VecDeque<Sample>,
-}
-
-impl Samples {
-    /// Keeps `sample` when it is at least [`CADENCE`] after the newest
-    /// kept, and drops what is too old to measure the longest window from.
-    /// A sample counted in another `basis` starts the ring again. Says
-    /// whether it was kept.
-    pub fn record(&mut self, basis: Basis, sample: Sample) -> bool {
-        if !(sample.at.is_finite() && sample.interest.is_finite()) {
-            return false;
-        }
-        if self.basis != Some(basis) {
-            self.kept.clear();
-            self.basis = Some(basis);
-        }
-        if self
-            .kept
-            .back()
-            .is_some_and(|newest| sample.at < newest.at + CADENCE)
-        {
-            return false;
-        }
-        self.kept.push_back(sample);
-        let oldest = sample.at - Window::LONGEST.millis() - slack(Window::LONGEST);
-        while self.kept.len() > MAX_SAMPLES
-            || self.kept.front().is_some_and(|kept| kept.at < oldest)
-        {
-            self.kept.pop_front();
-        }
-        true
-    }
-
-    /// How many samples are kept.
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.kept.len()
-    }
-
-    /// The sample to measure `window`'s change from as of `now`: the newest
-    /// taken a window ago or earlier, unless it is older than [`slack`]
-    /// allows. Without one, how long until the oldest sample after it is a
-    /// window old: the whole window when there is none.
-    fn then(&self, window: Window, now: f64) -> Then {
-        let target = now - window.millis();
-        let after = self.kept.partition_point(|sample| sample.at <= target);
-        let before = after.checked_sub(1).and_then(|at| self.kept.get(at));
-        match (before, self.kept.get(after)) {
-            (Some(sample), _) if target - sample.at <= slack(window) => Then::At(*sample),
-            (_, Some(next)) => Then::Warming(next.at - target),
-            (_, None) => Then::Warming(window.millis()),
-        }
-    }
-
-    /// How far the open interest, `current` now in `basis`, moved over
-    /// `window`: warming up until the samples span the window.
-    pub fn change(&self, basis: Basis, window: Window, now: f64, current: f64) -> Change {
-        if self.basis.is_some_and(|kept| kept != basis) {
-            return Change::warming(window.millis());
-        }
-        match self.then(window, now) {
-            Then::At(sample) => Change::between(sample.interest, current),
-            Then::Warming(left) => Change::warming(left),
-        }
-    }
-
-    /// How far the price, `current` now, moved over `window`, from the
-    /// prices sampled with the open interest: what is shown of a market
-    /// whose candles do not reach.
-    pub fn price_change(&self, window: Window, now: f64, current: f64) -> Change {
-        match self.then(window, now) {
-            Then::At(sample) => sample
-                .price
-                .map_or(Change::Unknown, |then| Change::between(then, current)),
-            Then::Warming(left) => Change::warming(left),
-        }
-    }
-}
 
 /// Which way a figure moved, to the hundredth of a percent shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,61 +77,32 @@ impl Direction {
 }
 
 /// A figure's change over a window, as its cell shows it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Change {
     /// The fraction it moved by.
     Moved(f64),
-    /// Not known until the samples span the window: in about this many
-    /// minutes.
-    Warming(u32),
-    /// Its candles are on their way.
+    /// It is on its way.
     Loading,
-    /// There is nothing to measure.
-    Unknown,
+    /// It is not known, and why.
+    Unknown(Missing),
 }
 
 impl Change {
-    /// The change from `then` to `now`; unknown from nothing.
-    fn between(then: f64, now: f64) -> Self {
-        let fraction = now / then - 1.0;
-        if then > 0.0 && fraction.is_finite() {
-            Self::Moved(fraction)
-        } else {
-            Self::Unknown
-        }
-    }
-
-    /// Warming up for `left` more milliseconds.
-    fn warming(left: f64) -> Self {
-        // `as` saturates.
-        Self::Warming((left / 60_000.0).ceil().max(1.0) as u32)
-    }
-
     /// Which way it moved, when it is known.
-    pub fn direction(self) -> Option<Direction> {
+    pub fn direction(&self) -> Option<Direction> {
         match self {
-            Self::Moved(fraction) => Some(Direction::of(fraction)),
+            Self::Moved(fraction) => Some(Direction::of(*fraction)),
             _ => None,
         }
     }
 
-    /// What its cell reads: `+1.25%`, `warming up`, `—`.
-    pub fn text(self) -> String {
+    /// What its cell reads: `+1.25%`, `loading…`, `—`.
+    pub fn text(&self) -> String {
         match self {
-            Self::Moved(fraction) => format::signed_percent(fraction),
-            Self::Warming(_) => WARMING.to_owned(),
-            Self::Loading => "loading…".to_owned(),
-            Self::Unknown => NONE.to_owned(),
+            Self::Moved(fraction) => format::signed_percent(*fraction),
+            Self::Loading => LOADING.to_owned(),
+            Self::Unknown(_) => NONE.to_owned(),
         }
-    }
-}
-
-/// A span of minutes as a hint says it: `42m`, `23h 5m`.
-pub(super) fn minutes_text(minutes: u32) -> String {
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, minutes) => format!("{hours}h {minutes}m"),
     }
 }
 
@@ -315,39 +149,37 @@ impl Quadrant {
 }
 
 /// A row's positioning tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Tag {
     Is(Quadrant),
     /// The price or the open interest is where it was.
     Flat,
-    /// One of the changes is warming up: for about this many minutes.
-    Warming(u32),
-    /// One of the changes is not known.
-    Unknown,
+    /// One of the changes is on its way.
+    Loading,
+    /// One of the changes is not known, and why.
+    Unknown(Missing),
 }
 
 impl Tag {
     /// The tag of a window's price change and open interest change.
-    pub fn of(price: Change, interest: Change) -> Self {
-        match (price, interest) {
-            (Change::Moved(price), Change::Moved(interest)) => {
-                Quadrant::of(Direction::of(price), Direction::of(interest))
+    pub fn of(price: &Change, interest: &Change) -> Self {
+        match (interest, price) {
+            (Change::Unknown(why), _) | (_, Change::Unknown(why)) => Self::Unknown(why.clone()),
+            (Change::Loading, _) | (_, Change::Loading) => Self::Loading,
+            (Change::Moved(interest), Change::Moved(price)) => {
+                Quadrant::of(Direction::of(*price), Direction::of(*interest))
                     .map_or(Self::Flat, Self::Is)
             }
-            (Change::Warming(a), Change::Warming(b)) => Self::Warming(a.max(b)),
-            (Change::Warming(left), Change::Moved(_))
-            | (Change::Moved(_), Change::Warming(left)) => Self::Warming(left),
-            _ => Self::Unknown,
         }
     }
 
     /// What its cell reads.
-    pub const fn text(self) -> &'static str {
+    pub const fn text(&self) -> &'static str {
         match self {
             Self::Is(quadrant) => quadrant.label(),
             Self::Flat => "Flat",
-            Self::Warming(_) => WARMING,
-            Self::Unknown => NONE,
+            Self::Loading => LOADING,
+            Self::Unknown(_) => NONE,
         }
     }
 }
@@ -421,18 +253,6 @@ pub(super) struct Interest {
     pub value: Option<f64>,
     /// Whether it is within its exchange's freshness window.
     pub fresh: bool,
-    /// When the backend received it (Unix milliseconds), if it says.
-    pub received: Option<f64>,
-}
-
-impl Interest {
-    /// The figure sampled, and what it counts: the amount where there is
-    /// one, so a price moving does not read as positions opening.
-    pub fn measure(&self) -> Option<(Basis, f64)> {
-        self.amount
-            .map(|amount| (Basis::Amount, amount))
-            .or(self.value.map(|value| (Basis::Value, value)))
-    }
 }
 
 /// What a market's statistics say of it at one moment.
@@ -445,27 +265,6 @@ pub(super) struct Reading {
     pub trouble: Option<Trouble>,
 }
 
-impl Reading {
-    /// The sample this reading makes at `now`: none without open interest,
-    /// or of one that is stale (it was sampled when it was received).
-    pub fn sample(&self, now: f64) -> Option<(Basis, Sample)> {
-        let interest = self.interest.as_ref().filter(|interest| interest.fresh)?;
-        let (basis, measure) = interest.measure()?;
-        let at = interest
-            .received
-            .filter(|at| at.is_finite())
-            .map_or(now, |at| at.min(now));
-        Some((
-            basis,
-            Sample {
-                at,
-                interest: measure,
-                price: self.price,
-            },
-        ))
-    }
-}
-
 /// The statistics polled, as of one moment.
 pub(super) struct Polled {
     /// The exchanges whose scopes were looked for: one of them with no
@@ -473,6 +272,27 @@ pub(super) struct Polled {
     /// yet.
     pub exchanges: Vec<String>,
     pub snaps: Vec<FeedSnap>,
+}
+
+impl Polled {
+    /// Whether `exchange`'s scopes were looked for.
+    fn looked_for(&self, exchange: &str) -> bool {
+        self.exchanges.iter().any(|known| same(known, exchange))
+    }
+
+    /// The statistics `market` would be among: its exchange's, of its
+    /// product.
+    fn of(&self, market: &MarketSelection) -> Vec<&FeedSnap> {
+        let product = market.kind.product();
+        self.snaps
+            .iter()
+            .filter(|snap| {
+                same(&snap.scope.exchange, &market.exchange)
+                    && snap.scope.partition.product == product
+                    && !snap.absent()
+            })
+            .collect()
+    }
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -548,7 +368,6 @@ fn interest_of(
     reported: &OpenInterest,
     price: Option<f64>,
     fresh: bool,
-    received: Option<f64>,
 ) -> Option<Interest> {
     let amount = figure(reported.open_interest_amount);
     let value = figure(reported.open_interest_value);
@@ -567,7 +386,6 @@ fn interest_of(
         contracts: amount.is_some() && settled_in(&stats.base),
         value: value.or_else(|| Some(amount? * price?)),
         fresh,
-        received,
     })
 }
 
@@ -579,15 +397,7 @@ fn interest_of(
 pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Reading {
     let exchange = exchanges::display_name(&market.exchange);
     let product = market.kind.product();
-    let mine: Vec<&FeedSnap> = polled
-        .snaps
-        .iter()
-        .filter(|snap| {
-            same(&snap.scope.exchange, &market.exchange)
-                && snap.scope.partition.product == product
-                && !snap.absent()
-        })
-        .collect();
+    let mine = polled.of(market);
     let found = statistics(&mine, market);
     let price = found.and_then(|(_, stats)| price(stats));
     let absent = |short: &'static str, why: String| Reading {
@@ -604,11 +414,7 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
             ),
         );
     }
-    if !polled
-        .exchanges
-        .iter()
-        .any(|known| same(known, &market.exchange))
-    {
+    if !polled.looked_for(&market.exchange) {
         // Its exchange's scopes are not known yet.
         return Reading::default();
     }
@@ -645,15 +451,7 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
     };
     let listed = stats.fields.open_interest.as_ref();
     let fresh = snap.effective(listed.map(StatsField::meta), now) == FieldState::Available;
-    let interest = listed.and_then(|field| {
-        interest_of(
-            stats,
-            field.usable()?,
-            price,
-            fresh,
-            field.received_timestamp,
-        )
-    });
+    let interest = listed.and_then(|field| interest_of(stats, field.usable()?, price, fresh));
     match interest {
         Some(interest) => Reading {
             interest: Some(interest),
@@ -677,6 +475,46 @@ pub(super) fn reading(market: &MarketSelection, polled: &Polled, now: f64) -> Re
             )
         }
     }
+}
+
+/// What is known of a market's past: its row of the recorder, or why there
+/// is none, or neither while it is on its way.
+pub(super) type Past<'a> = Result<Option<(&'a Recorded, &'a RecordedMarket)>, Missing>;
+
+/// `market` among the recorded ones: by its catalog id, or by the one its
+/// statistics have where it has none (the default market, a selection saved
+/// by an old build).
+pub(super) fn past<'a>(
+    market: &MarketSelection,
+    polled: &Polled,
+    recorded: &'a Result<Option<Rc<Recorded>>, Missing>,
+) -> Past<'a> {
+    let recorded = match recorded {
+        Ok(Some(recorded)) => recorded,
+        Ok(None) => return Ok(None),
+        Err(missing) => return Err(missing.clone()),
+    };
+    let found = match market.market_id.as_deref() {
+        Some(id) => recorded.market(id),
+        None => {
+            let mine = polled.of(market);
+            match statistics(&mine, market) {
+                Some((_, stats)) => recorded.market(&stats.market_id),
+                // Its statistics are on their way, and its id with them.
+                None if !polled.looked_for(&market.exchange) || mine.iter().any(waits) => {
+                    return Ok(None);
+                }
+                None => None,
+            }
+        }
+    };
+    let market = found.ok_or(Missing::Unlisted)?;
+    Ok(Some((recorded, market)))
+}
+
+/// Whether `snap` has neither statistics nor a failure yet.
+fn waits(snap: &&FeedSnap) -> bool {
+    snap.snapshot.is_none() && snap.error.is_none()
 }
 
 /// A figure in a short form: `532.4`, `19.30K`, `1.204B`.
@@ -740,36 +578,40 @@ pub(super) struct Row {
 }
 
 /// `watched`'s row as of `now` (Unix milliseconds): its open interest from
-/// the statistics `polled`, its changes from its `samples`, its price's
-/// from its `bars` (and from the samples where they do not reach), and its
-/// tag over `tag_window`.
+/// the statistics `polled`, its changes from its `past`, its price's from
+/// its `bars` (and from its past while they do not reach), and its tag over
+/// `tag_window`.
 pub(super) fn row(
     watched: &Watched,
     polled: &Polled,
-    samples: Option<&Samples>,
+    past: &Past<'_>,
     bars: Bars<'_>,
     tag_window: Window,
     now: f64,
 ) -> Row {
     let market = &watched.market;
     let reading = reading(market, polled, now);
-    let none = Samples::default();
-    let samples = samples.unwrap_or(&none);
-    let measure = reading.interest.as_ref().and_then(Interest::measure);
-    let interest = Window::ALL.map(|window| match measure {
-        Some((basis, current)) => samples.change(basis, window, now, current),
-        None => Change::Unknown,
-    });
+    let recorded = |window: Window, of: fn(&RecordedMarket) -> [Option<f64>; 4]| {
+        let span = window.span();
+        match past {
+            Ok(Some((recorded, market))) => recorded
+                .change(of(market)[span as usize], span, now)
+                .map_or_else(Change::Unknown, Change::Moved),
+            Ok(None) => Change::Loading,
+            Err(missing) => Change::Unknown(missing.clone()),
+        }
+    };
+    let interest = Window::ALL.map(|window| recorded(window, |market| market.interest));
     let price = Window::ALL.map(|window| {
         let charted = match bars {
             Bars::Known(bars) => bars_change(bars, window, now),
             Bars::Loading | Bars::Missing => None,
         };
-        match (charted, reading.price) {
+        match (charted, recorded(window, |market| market.price)) {
             (Some(fraction), _) => Change::Moved(fraction),
+            (None, moved @ Change::Moved(_)) => moved,
             (None, _) if matches!(bars, Bars::Loading) => Change::Loading,
-            (None, Some(current)) => samples.price_change(window, now, current),
-            (None, None) => Change::Unknown,
+            (None, change) => change,
         }
     });
     let at = tag_window.index();
@@ -797,9 +639,9 @@ pub(super) fn row(
         linked: watched.linked,
         coins: coins.unwrap_or_else(|| NONE.to_owned()),
         worth: worth.unwrap_or_else(|| NONE.to_owned()),
+        tag: Tag::of(&price[at], &interest[at]),
         interest,
         price,
-        tag: Tag::of(price[at], interest[at]),
         stale: shown.is_some_and(|interest| !interest.fresh),
         trouble: reading.trouble,
     }
@@ -856,12 +698,57 @@ impl Polling {
     }
 }
 
+/// What is known of the recorded markets of the exchanges watched.
+#[derive(Clone, Default, PartialEq)]
+struct Recording {
+    /// The exchanges asked about; `None` until it is known which of them
+    /// Ferris serves.
+    exchanges: Option<Vec<String>>,
+    /// The request of them, unless there are none.
+    state: Option<ReadSignal<QueryState<Recorded>>>,
+    /// What the request before it held: what shows of its exchanges until
+    /// this one answers, so that adding a market of another exchange does
+    /// not take away what is known of the rest.
+    before: Option<(Vec<String>, QueryState<Recorded>)>,
+}
+
+impl Recording {
+    /// The recorded markets of `exchange` as of `now` (tracked).
+    fn of(&self, exchange: &str, now: f64) -> Result<Option<Rc<Recorded>>, Missing> {
+        let among = |exchanges: &[String]| exchanges.iter().any(|known| same(known, exchange));
+        let Some(exchanges) = &self.exchanges else {
+            return Ok(None);
+        };
+        let Some(state) = self.state.filter(|_| among(exchanges)) else {
+            return Err(Missing::Unlisted);
+        };
+        let answered = state.with(|state| recorder::answer(state, now));
+        match (&answered, &self.before) {
+            (Ok(None), Some((exchanges, before))) if among(exchanges) => {
+                recorder::answer(before, now)
+            }
+            _ => answered,
+        }
+    }
+
+    /// What it holds, for the request after it: its own once it answered.
+    fn held(&self) -> Option<(Vec<String>, QueryState<Recorded>)> {
+        let state = self.state.map(|state| state.get_untracked());
+        match (&self.exchanges, state) {
+            (Some(exchanges), Some(state)) if state.data.is_some() => {
+                Some((exchanges.clone(), state))
+            }
+            _ => self.before.clone(),
+        }
+    }
+}
+
 /// One shared statistics watch per scope, by query key, with the scope it
 /// was made for.
 type Watches = Rc<Keyed<String, (Rc<MarketStatsScope>, Watch<StatsSnapshot>)>>;
 
 /// An Open Interest Tracker's session state: what its view shows (its
-/// watches, candle feeds and samples live in the effects `new` starts).
+/// watches and candle feeds live in the effects `new` starts).
 pub(crate) struct Tracker {
     /// Held so the capabilities stay watched, and refreshed, for as long as
     /// the session lives.
@@ -899,6 +786,8 @@ impl Tracker {
             exchanges
         });
         follow_exchanges(scope, ferris.clone(), found, exchanges, polling, offered);
+        let recording = signal(Recording::default());
+        follow_recorder(scope, ferris.clone(), found, exchanges, recording);
 
         let status = computed(move || {
             let failed = found.with(|state| match (&state.data, &state.error) {
@@ -937,70 +826,36 @@ impl Tracker {
             });
         }
 
-        // The samples: taken whenever statistics arrive, hidden or not, so
-        // the windows warm up while the widget is anywhere in the
-        // workspace. A market no longer watched loses its samples.
-        let history: Rc<RefCell<HashMap<MarketKey, Samples>>> = Rc::default();
-        {
-            let history = history.clone();
-            effect(move || {
-                let polled = polling.with(Polling::polled);
-                let now = unix_ms();
-                watched.with(|watched| {
-                    let mut history = history.borrow_mut();
-                    history.retain(|key, _| watched.iter().any(|watched| watched.key == *key));
-                    for watched in watched {
-                        if let Some((basis, sample)) =
-                            reading(&watched.market, &polled, now).sample(now)
-                        {
-                            history
-                                .entry(watched.key.clone())
-                                .or_default()
-                                .record(basis, sample);
-                        }
-                    }
-                });
-            });
-        }
-
         let rows = signal(Shared::new(Vec::new()));
         scope.while_visible(move || {
             // Bumped every tick while there are rows to make again.
             let tick = signal(0_u64);
-            let (candles, history) = (candles.clone(), history.clone());
+            let candles = candles.clone();
             effect(move || {
                 tick.get();
                 leased.get();
                 let now = unix_ms();
                 let polled = polling.with(Polling::polled);
                 let window = tag_window.get();
+                let recording = recording.get();
                 let next: Vec<Row> = watched.with(|watched| {
-                    let history = history.borrow();
                     candles.with(|held| {
                         watched
                             .iter()
                             .map(|watched| {
-                                let samples = history.get(&watched.key);
+                                let market = &watched.market;
+                                let recorded = recording.of(&market.exchange, now);
+                                let past = past(market, &polled, &recorded);
+                                let made = |bars: Bars<'_>| {
+                                    row(watched, &polled, &past, bars, window, now)
+                                };
                                 let feed = held
                                     .iter()
                                     .find_map(|(key, feed)| (*key == watched.key).then_some(feed));
                                 match feed {
-                                    Some(feed) if feed.loading() => {
-                                        row(watched, &polled, samples, Bars::Loading, window, now)
-                                    }
-                                    Some(feed) => feed.with_candles(|bars| {
-                                        row(
-                                            watched,
-                                            &polled,
-                                            samples,
-                                            Bars::Known(bars),
-                                            window,
-                                            now,
-                                        )
-                                    }),
-                                    None => {
-                                        row(watched, &polled, samples, Bars::Missing, window, now)
-                                    }
+                                    Some(feed) if feed.loading() => made(Bars::Loading),
+                                    Some(feed) => feed.with_candles(|bars| made(Bars::Known(bars))),
+                                    None => made(Bars::Missing),
                                 }
                             })
                             .collect()
@@ -1114,6 +969,43 @@ fn follow_exchanges(
                     feeds,
                 });
             });
+        });
+    });
+}
+
+/// Keeps `recording` the request of what Ferris recorded of the exchanges
+/// watched: one for all of them together, of those that its capabilities
+/// have (it answers for none when one is not its own). The same exchanges
+/// keep their request. Runs under the session, so the watch lives as long as
+/// it does.
+fn follow_recorder(
+    session: SessionScope,
+    ferris: Ferris,
+    discovery: ReadSignal<QueryState<Capabilities>>,
+    exchanges: Memo<Vec<String>>,
+    recording: Signal<Recording>,
+) {
+    let served = computed(move || {
+        let capabilities = discovery.with(|state| state.data.clone())?;
+        let mut served = exchanges.get();
+        served.retain(|exchange| capabilities.exchange(exchange).is_some());
+        Some(served)
+    });
+    let watch: RefCell<Option<Watch<Recorded>>> = RefCell::new(None);
+    effect(move || {
+        let Some(served) = served.get() else {
+            return;
+        };
+        untracked(|| {
+            let before = recording.with_untracked(Recording::held);
+            let asked = (!served.is_empty())
+                .then(|| session.run(|| ferris.queries().watch(ferris.recorder_query(&served))));
+            recording.set(Recording {
+                exchanges: Some(served),
+                state: asked.as_ref().map(Watch::state),
+                before,
+            });
+            *watch.borrow_mut() = asked;
         });
     });
 }

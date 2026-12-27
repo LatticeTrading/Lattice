@@ -1,6 +1,6 @@
 use std::{
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,8 +14,8 @@ use serde_json::{Map, Value, json};
 
 use super::{
     session::{
-        self, Bars, Basis, CADENCE, Change, Direction, FIELDS, MAX_SAMPLES, PRODUCTS, Polled,
-        Quadrant, Row, Sample, Samples, TIMEFRAME, Tag, bars_change, minutes_text, reading, slack,
+        self, Bars, Change, Direction, FIELDS, PRODUCTS, Polled, Quadrant, Row, TIMEFRAME, Tag,
+        bars_change, past, reading,
     },
     settings::{MAX_MARKETS, OpenInterestSettings, Refused, Toggle, Window},
 };
@@ -24,7 +24,9 @@ use crate::{
         DataServices,
         ferris::{
             Candle, Capabilities, FerrisConfig, MarketSelection, MarketType, StatsSnapshot,
-            stats_scopes, universe::FeedSnap,
+            recorder::{Missing, Recorded},
+            stats_scopes,
+            universe::FeedSnap,
         },
         net::ApiError,
     },
@@ -32,7 +34,11 @@ use crate::{
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
-    widgets::{Category, WidgetKind, WidgetSettings, picker::Picker},
+    widgets::{
+        Category, WidgetKind, WidgetSettings,
+        common::ferris_bench::{self, FERRIS, Routes},
+        picker::Picker,
+    },
 };
 
 /// A moment, in Unix milliseconds.
@@ -284,140 +290,6 @@ fn a_linked_market_shows_first_in_place_of_the_one_sent_before() {
     assert_eq!(again.without(&eth.identity()).markets(), [btc]);
 }
 
-fn sample(at: f64, interest: f64) -> Sample {
-    Sample {
-        at,
-        interest,
-        price: Some(100.0),
-    }
-}
-
-#[test]
-fn a_window_warms_up_until_the_samples_span_it() {
-    // A sample a minute at most.
-    let mut samples = Samples::default();
-    assert!(samples.record(Basis::Amount, sample(AT, 1_000.0)));
-    assert!(!samples.record(Basis::Amount, sample(AT + CADENCE / 2.0, 1_001.0)));
-    assert!(!samples.record(Basis::Amount, sample(AT - MINUTE, 999.0)));
-    assert!(!samples.record(Basis::Amount, sample(f64::NAN, 999.0)));
-    assert!(samples.record(Basis::Amount, sample(AT + MINUTE, 1_000.0)));
-    assert_eq!(samples.len(), 2);
-
-    // Two minutes in, an hour's change needs 58 more and a day's 1,438.
-    let now = AT + 2.0 * MINUTE;
-    let change = |samples: &Samples, window, now, current| {
-        samples.change(Basis::Amount, window, now, current)
-    };
-    assert_eq!(
-        change(&samples, Window::Hour, now, 1_050.0),
-        Change::Warming(58)
-    );
-    assert_eq!(
-        change(&samples, Window::Day, now, 1_050.0),
-        Change::Warming(24 * 60 - 2)
-    );
-    assert_eq!(Change::Warming(58).text(), "warming up");
-    assert_eq!(Change::Warming(58).direction(), None);
-    assert_eq!(
-        (minutes_text(58), minutes_text(120), minutes_text(1_438)),
-        ("58m".to_owned(), "2h".to_owned(), "23h 58m".to_owned())
-    );
-    // With no sample at all the whole window is ahead.
-    assert_eq!(
-        change(&Samples::default(), Window::Hour, now, 1_050.0),
-        Change::Warming(60)
-    );
-
-    // An hour of samples: the hour's change is measured from the sample
-    // taken an hour ago, and the day's still warms up.
-    for minute in 2..=61 {
-        let at = AT + f64::from(minute) * MINUTE;
-        assert!(samples.record(Basis::Amount, sample(at, 1_000.0 + f64::from(minute))));
-    }
-    let now = AT + 61.0 * MINUTE;
-    let hour = change(&samples, Window::Hour, now, 1_050.0);
-    assert_eq!(hour.text(), "+5.00%");
-    assert_eq!(hour.direction(), Some(Direction::Up));
-    assert_eq!(change(&samples, Window::Hour, now, 950.0).text(), "-5.00%");
-    assert_eq!(
-        change(&samples, Window::Hour, now, 1_000.0).direction(),
-        Some(Direction::Flat)
-    );
-    assert_eq!(
-        change(&samples, Window::Day, now, 1_050.0),
-        Change::Warming(24 * 60 - 61)
-    );
-    // Between two samples the older one is measured from.
-    let between = change(&samples, Window::Hour, now + 90_000.0, 1_102.2);
-    assert_eq!(between.text(), "+10.00%");
-    // The prices sampled with it measure the price's change the same way.
-    assert_eq!(
-        samples.price_change(Window::Hour, now, 101.0).text(),
-        "+1.00%"
-    );
-    assert_eq!(
-        samples.price_change(Window::Day, now, 101.0),
-        Change::Warming(24 * 60 - 61)
-    );
-    // A figure counted otherwise is not measured against these.
-    assert_eq!(
-        samples.change(Basis::Value, Window::Hour, now, 1_050.0),
-        Change::Warming(60)
-    );
-    // Nothing is measured from nothing.
-    let mut zero = Samples::default();
-    zero.record(Basis::Amount, sample(AT, 0.0));
-    assert_eq!(
-        change(&zero, Window::Hour, AT + HOUR, 10.0),
-        Change::Unknown
-    );
-    assert_eq!(Change::Unknown.text(), "—");
-}
-
-#[test]
-fn a_gap_in_the_samples_warms_up_again_and_the_ring_keeps_a_day() {
-    // A sample may be a little older than the window, and no more.
-    assert_eq!(slack(Window::Hour), 3.0 * MINUTE);
-    assert_eq!(slack(Window::Day), 72.0 * MINUTE);
-    let mut samples = Samples::default();
-    samples.record(Basis::Amount, sample(AT, 1_000.0));
-    let change = |samples: &Samples, now| samples.change(Basis::Amount, Window::Hour, now, 1_100.0);
-    assert_eq!(change(&samples, AT + 62.0 * MINUTE).text(), "+10.00%");
-    assert_eq!(change(&samples, AT + 64.0 * MINUTE), Change::Warming(60));
-    // Sampling stopped for three hours: the hour's change waits for the
-    // samples after the gap to be an hour old.
-    samples.record(Basis::Amount, sample(AT + 3.0 * HOUR, 1_050.0));
-    assert_eq!(
-        change(&samples, AT + 3.0 * HOUR + MINUTE),
-        Change::Warming(59)
-    );
-    assert_eq!(
-        change(&samples, AT + 4.0 * HOUR + MINUTE).direction(),
-        Some(Direction::Up)
-    );
-
-    // A sample in another basis starts again.
-    samples.record(Basis::Value, sample(AT + 5.0 * HOUR, 5e7));
-    assert_eq!(samples.len(), 1);
-
-    // Twenty-six hours of samples: a day and its slack are kept, and the
-    // day's change is measured from the sample of a day ago.
-    let mut samples = Samples::default();
-    let last = 26 * 60;
-    for minute in 0..=last {
-        let at = AT + f64::from(minute) * MINUTE;
-        samples.record(Basis::Amount, sample(at, 1_000.0 + f64::from(minute)));
-    }
-    assert_eq!(samples.len(), 24 * 60 + 72 + 1);
-    assert!(samples.len() <= MAX_SAMPLES);
-    let now = AT + f64::from(last) * MINUTE;
-    // A day ago it was 1,120.
-    let day = samples.change(Basis::Amount, Window::Day, now, 1_232.0);
-    assert_eq!(day.text(), "+10.00%");
-    let hour = samples.change(Basis::Amount, Window::Hour, now, 2_500.0);
-    assert_eq!(hour.text(), "0.00%");
-}
-
 #[test]
 fn the_tag_is_read_from_the_signs_of_the_price_and_the_open_interest() {
     use Direction::{Down, Flat, Up};
@@ -457,39 +329,43 @@ fn the_tag_is_read_from_the_signs_of_the_price_and_the_open_interest() {
     // A tag of a window's two changes: (price, open interest).
     let moved = Change::Moved;
     assert_eq!(
-        Tag::of(moved(0.01), moved(0.03)),
+        Tag::of(&moved(0.01), &moved(0.03)),
         Tag::Is(Quadrant::LongsOpening)
     );
     assert_eq!(
-        Tag::of(moved(-0.01), moved(0.03)),
+        Tag::of(&moved(-0.01), &moved(0.03)),
         Tag::Is(Quadrant::ShortsOpening)
     );
     assert_eq!(
-        Tag::of(moved(-0.01), moved(-0.03)),
+        Tag::of(&moved(-0.01), &moved(-0.03)),
         Tag::Is(Quadrant::LongsClosing)
     );
     assert_eq!(
-        Tag::of(moved(0.01), moved(-0.03)),
+        Tag::of(&moved(0.01), &moved(-0.03)),
         Tag::Is(Quadrant::ShortsCovering)
     );
-    assert_eq!(Tag::of(moved(0.01), moved(0.0)), Tag::Flat);
-    assert_eq!(Tag::of(moved(0.00001), moved(0.5)), Tag::Flat);
-    // It warms up with either change, for as long as the longer one.
-    assert_eq!(Tag::of(moved(0.01), Change::Warming(12)), Tag::Warming(12));
+    assert_eq!(Tag::of(&moved(0.01), &moved(0.0)), Tag::Flat);
+    assert_eq!(Tag::of(&moved(0.00001), &moved(0.5)), Tag::Flat);
+    // Either change on its way or not known is none of these, and says why.
+    let of = |price: Change, interest: Change| Tag::of(&price, &interest);
+    let unknown = || Change::Unknown(Missing::Until(AT));
+    assert_eq!(of(moved(0.01), Change::Loading), Tag::Loading);
     assert_eq!(
-        Tag::of(Change::Warming(40), Change::Warming(12)),
-        Tag::Warming(40)
+        of(Change::Loading, unknown()),
+        Tag::Unknown(Missing::Until(AT))
     );
-    assert_eq!(Tag::of(Change::Unknown, moved(0.03)), Tag::Unknown);
-    assert_eq!(Tag::of(Change::Loading, Change::Warming(5)), Tag::Unknown);
+    assert_eq!(
+        of(Change::Unknown(Missing::Off), moved(0.03)),
+        Tag::Unknown(Missing::Off)
+    );
     assert_eq!(
         (
             Tag::Is(Quadrant::LongsClosing).text(),
             Tag::Flat.text(),
-            Tag::Warming(3).text(),
-            Tag::Unknown.text()
+            Tag::Loading.text(),
+            Tag::Unknown(Missing::Off).text()
         ),
-        ("Longs closing", "Flat", "warming up", "—")
+        ("Longs closing", "Flat", "loading…", "—")
     );
 }
 
@@ -681,16 +557,54 @@ fn polled(received: f64) -> Polled {
     }
 }
 
-fn row_of(
+/// What the stubbed Ferris recorded as of [`AT`] of `exchanges`' BTC/USDT and
+/// ETH/USDT: BTC's open interest a quarter more than an hour ago and a tenth
+/// less than a day ago, ETH's from an hour ago alone. It has run for two
+/// hours.
+fn recorded_reply(exchanges: &str) -> Value {
+    let mut rows = Vec::new();
+    for exchange in exchanges.split(',') {
+        let id = |base: &str| catalog_row(exchange, base, "USDT", "perp")["marketId"].clone();
+        rows.push(json!([exchange, id("BTC"), 25.0, -10.0, 1.01, 2.0]));
+        rows.push(json!([exchange, id("ETH"), -4.0, null, 0.5, null]));
+    }
+    json!({
+        "source": "ferris", "recordedAt": AT, "stale": false,
+        "readyAt": { "1h": AT - HOUR, "24h": AT + 22.0 * HOUR },
+        "columns": ["exchange", "marketId", "oi1h", "oi24h", "price1h", "price24h"],
+        "rows": rows,
+    })
+}
+
+type Answer = Result<Option<Rc<Recorded>>, Missing>;
+
+fn recorded() -> Answer {
+    let reply = recorded_reply("bybit,binance");
+    Ok(Some(Rc::new(Recorded::read(&reply).unwrap())))
+}
+
+fn row_over(
     market: &MarketSelection,
     polled: &Polled,
-    samples: Option<&Samples>,
+    recorded: &Answer,
     bars: Bars<'_>,
+    window: Window,
     now: f64,
 ) -> Row {
     let settings = OpenInterestSettings::default().with_markets(vec![market.clone()]);
     let watched = session::ordered(&settings);
-    session::row(&watched[0], polled, samples, bars, Window::Hour, now)
+    let past = past(market, polled, recorded);
+    session::row(&watched[0], polled, &past, bars, window, now)
+}
+
+fn row_of(
+    market: &MarketSelection,
+    polled: &Polled,
+    recorded: &Answer,
+    bars: Bars<'_>,
+    now: f64,
+) -> Row {
+    row_over(market, polled, recorded, bars, Window::Hour, now)
 }
 
 #[test]
@@ -717,22 +631,9 @@ fn a_reading_gives_the_open_interest_or_says_why_there_is_none() {
     let default = read(&MarketSelection::bybit_btc_usdt());
     assert_eq!(default.interest, Some(interest));
 
-    // A fresh reading is a sample, in the amount where there is one.
-    let (basis, taken) = btc.sample(now).expect("a sample");
-    assert_eq!(basis, Basis::Amount);
-    assert_eq!(
-        taken,
-        Sample {
-            at: AT,
-            interest: 50_000.0,
-            price: Some(60_000.0)
-        }
-    );
-    // Past its exchange's freshness window it still shows, and is not
-    // sampled.
+    // Past its exchange's freshness window it still shows, as an old one.
     let old = reading(&perp("bybit", "BTC"), &polled, AT + 120_000.0);
     assert!(old.interest.is_some_and(|interest| !interest.fresh));
-    assert_eq!(old.sample(AT + 120_000.0), None);
 
     // No open interest, and why: the field is missing, the market is not
     // listed, the exchange serves it one market at a time (its price still
@@ -764,7 +665,6 @@ fn a_reading_gives_the_open_interest_or_says_why_there_is_none() {
         "{said}"
     );
     assert_eq!(read(&perp("binance", "BTC")).price, Some(60_000.0));
-    assert_eq!(read(&perp("binance", "BTC")).sample(now), None);
     assert_eq!(
         why(&perp("kucoin", "BTC")),
         (
@@ -802,105 +702,129 @@ fn a_row_shows_the_open_interest_its_changes_and_its_tag() {
     let now = AT + 1_000.0;
     let btc = perp("bybit", "BTC");
 
-    // No sample yet: the figures show, the changes warm up, and the price's
-    // change comes from the candles at once.
+    // Everything is there at once: 25% more open interest than an hour ago
+    // with the price up is longs opening. The price's change comes from the
+    // candles.
+    let recorded = recorded();
     let risen = bars(now, 100.0, 101.0);
-    let fresh = row_of(&btc, &polled, None, Bars::Known(&risen), now);
+    let row = row_of(&btc, &polled, &recorded, Bars::Known(&risen), now);
     assert_eq!(
-        (fresh.coins.as_str(), fresh.worth.as_str()),
+        (row.coins.as_str(), row.worth.as_str()),
         ("50.00K BTC", "$3.000B")
     );
-    assert_eq!(
-        fresh.interest,
-        [Change::Warming(60), Change::Warming(1_440)]
-    );
-    assert_eq!(
-        fresh.price.map(Change::text),
-        ["+1.00%".to_owned(), "+1.00%".to_owned()]
-    );
-    assert_eq!(fresh.tag, Tag::Warming(60));
-    assert!(fresh.trouble.is_none() && !fresh.stale && !fresh.linked);
-
-    // An hour of samples: 40,000 an hour ago is a quarter more now, with
-    // the price up: longs opening. A day's still warms up.
-    let mut samples = Samples::default();
-    samples.record(
-        Basis::Amount,
-        Sample {
-            at: now - HOUR - MINUTE,
-            interest: 40_000.0,
-            price: Some(59_400.0),
-        },
-    );
-    let warm = row_of(&btc, &polled, Some(&samples), Bars::Known(&risen), now);
-    assert_eq!(warm.interest[0].text(), "+25.00%");
-    assert_eq!(warm.interest[1], Change::Warming(23 * 60 - 1));
-    assert_eq!(warm.tag, Tag::Is(Quadrant::LongsOpening));
-    // The price down instead: shorts opening.
+    let texts = |changes: &[Change; 2]| changes.each_ref().map(Change::text);
+    assert_eq!(texts(&row.interest), ["+25.00%", "-10.00%"]);
+    assert_eq!(texts(&row.price), ["+1.00%", "+1.00%"]);
+    assert_eq!(row.tag, Tag::Is(Quadrant::LongsOpening));
+    assert!(row.trouble.is_none() && !row.stale && !row.linked);
+    // The price down instead: shorts opening. Over the day the open interest
+    // is less: longs closing.
     let fallen = bars(now, 100.0, 99.0);
-    let short = row_of(&btc, &polled, Some(&samples), Bars::Known(&fallen), now);
+    let short = row_of(&btc, &polled, &recorded, Bars::Known(&fallen), now);
     assert_eq!(short.tag, Tag::Is(Quadrant::ShortsOpening));
-    // The tag over a day warms up with the day.
-    let settings = OpenInterestSettings::default().with_markets(vec![btc.clone()]);
-    let watched = session::ordered(&settings);
-    let day = session::row(
-        &watched[0],
+    let day = row_over(
+        &btc,
         &polled,
-        Some(&samples),
-        Bars::Known(&risen),
+        &recorded,
+        Bars::Known(&fallen),
         Window::Day,
         now,
     );
-    assert_eq!(day.tag, Tag::Warming(23 * 60 - 1));
+    assert_eq!(day.tag, Tag::Is(Quadrant::LongsClosing));
 
-    // Candles on their way say so; with none that reach, the price's change
-    // is measured from the prices sampled.
-    let loading = row_of(&btc, &polled, Some(&samples), Bars::Loading, now);
-    assert_eq!(loading.price, [Change::Loading; 2]);
-    assert_eq!(loading.price[0].text(), "loading…");
-    assert_eq!(loading.tag, Tag::Unknown);
-    let sampled = row_of(&btc, &polled, Some(&samples), Bars::Missing, now);
-    assert_eq!(sampled.price[0].text(), "+1.01%");
-    assert_eq!(sampled.tag, Tag::Is(Quadrant::LongsOpening));
-    let unreached = row_of(&btc, &polled, Some(&samples), Bars::Known(&[]), now);
-    assert_eq!(unreached.price[0].text(), "+1.01%");
+    // Until its candles are there, and where they do not reach, the price's
+    // change is the recorder's.
+    for bars in [Bars::Loading, Bars::Missing, Bars::Known(&[])] {
+        let row = row_of(&btc, &polled, &recorded, bars, now);
+        assert_eq!(texts(&row.price), ["+1.01%", "+2.00%"]);
+        assert_eq!(row.tag, Tag::Is(Quadrant::LongsOpening));
+    }
+
+    // The default market has no catalog id: its statistics say it.
+    let default = MarketSelection::bybit_btc_usdt();
+    let found = row_of(&default, &polled, &recorded, Bars::Missing, now);
+    assert_eq!(texts(&found.interest), ["+25.00%", "-10.00%"]);
+
+    // What is not known says why: the recorder has not run for a day yet,
+    // it does not have the market, or it has nothing at all.
+    let ether = row_of(
+        &perp("bybit", "ETH"),
+        &polled,
+        &recorded,
+        Bars::Missing,
+        now,
+    );
+    assert_eq!(texts(&ether.interest), ["-4.00%", "—"]);
+    let ready = Missing::Until(AT + 22.0 * HOUR);
+    assert_eq!(ether.interest[1], Change::Unknown(ready.clone()));
+    assert_eq!(ether.price[1], Change::Unknown(ready));
+    let unlisted = row_of(
+        &perp("bybit", "SOL"),
+        &polled,
+        &recorded,
+        Bars::Loading,
+        now,
+    );
+    assert_eq!(unlisted.interest[0], Change::Unknown(Missing::Unlisted));
+    assert_eq!(unlisted.price[0], Change::Loading);
+    assert_eq!(unlisted.tag, Tag::Unknown(Missing::Unlisted));
+    let off: Answer = Err(Missing::Off);
+    let off = row_of(&btc, &polled, &off, Bars::Known(&risen), now);
+    assert_eq!(off.tag, Tag::Unknown(Missing::Off));
+    assert_eq!(
+        (off.coins.as_str(), off.price[0].text().as_str()),
+        ("50.00K BTC", "+1.00%")
+    );
+    let none: Answer = Ok(None);
+    let awaited = row_of(&btc, &polled, &none, Bars::Known(&risen), now);
+    assert_eq!(
+        (&awaited.interest[0], &awaited.tag),
+        (&Change::Loading, &Tag::Loading)
+    );
 
     // What the other markets read: an amount at the market's price, a
     // value's amount, and a stale figure flagged.
-    let eth = row_of(&perp("bybit", "ETH"), &polled, None, Bars::Missing, now);
+    let eth = row_of(
+        &perp("bybit", "ETH"),
+        &polled,
+        &recorded,
+        Bars::Missing,
+        now,
+    );
     assert_eq!(
         (eth.coins.as_str(), eth.worth.as_str()),
         ("500.0K ETH", "$1.500B")
     );
-    let sol = row_of(&perp("bybit", "SOL"), &polled, None, Bars::Missing, now);
+    let sol = row_of(
+        &perp("bybit", "SOL"),
+        &polled,
+        &recorded,
+        Bars::Missing,
+        now,
+    );
     assert_eq!(
         (sol.coins.as_str(), sol.worth.as_str()),
         ("1.000M SOL", "$100.0M")
     );
-    let old = row_of(&btc, &polled, None, Bars::Missing, AT + 120_000.0);
+    let old = row_of(&btc, &polled, &recorded, Bars::Missing, AT + 120_000.0);
     assert!(old.stale && old.coins == "50.00K BTC");
 
-    // A row without open interest says why, and still shows its price.
+    // A row without open interest says why, and still shows its price and
+    // what was recorded.
     let binance = row_of(
         &perp("binance", "BTC"),
         &polled,
-        None,
+        &recorded,
         Bars::Known(&risen),
         now,
     );
     assert_eq!((binance.coins.as_str(), binance.worth.as_str()), ("—", "—"));
-    assert_eq!(binance.interest, [Change::Unknown; 2]);
     assert_eq!(binance.price[0].text(), "+1.00%");
-    assert_eq!(binance.tag, Tag::Unknown);
     assert_eq!(
         binance.trouble.map(|trouble| trouble.short),
         Some("one at a time")
     );
 }
-
-/// A Ferris no test reaches: its HTTP is the test's stub network, and
-/// nothing listens where its socket would connect.
-const FERRIS: &str = "https://ferris.test";
 
 /// A workspace of one Open Interest Tracker watching Bybit's and Binance's
 /// BTC/USDT perpetuals, with its data services as the shell provides them.
@@ -985,7 +909,7 @@ fn stub_ferris(request: HttpRequest, reply: StubReply) {
 }
 
 #[test]
-fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
+fn the_changes_are_there_as_soon_as_the_table_opens() {
     let mut discovered = StubResponse::default();
     discovered.status = 200;
     discovered.body = serde_json::to_vec(&capabilities()).expect("the capabilities are JSON");
@@ -993,6 +917,14 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
         (
             format!("GET {FERRIS}/v1/capabilities"),
             StubRoute::Response(discovered),
+        ),
+        (
+            format!("GET {FERRIS}/v1/recorder/markets*"),
+            StubRoute::Handler(Arc::new(|request, reply| {
+                let (_, query) = ferris_bench::route_of(&request);
+                let exchanges = ferris_bench::member(&query, "exchange").unwrap_or_default();
+                ferris_bench::answer(reply, 200, &recorded_reply(exchanges));
+            })),
         ),
         (
             format!("POST {FERRIS}/v1/*"),
@@ -1007,12 +939,13 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).unwrap();
 
-    // Bybit's open interest arrives, in coins and in dollars; its changes
-    // warm up, and the widget says why. The price's change comes from the
-    // candles.
+    // Bybit's open interest arrives, in coins and in dollars, and both its
+    // changes with it, from one request for both exchanges. The price's
+    // change comes from the candles.
     app.wait_for("50.00K BTC").unwrap();
     app.wait_for("+1.00%").unwrap();
-    for shown in ["$3.000B", "warming up", "BTC/USDT"] {
+    app.wait_for("-10.00%").unwrap();
+    for shown in ["$3.000B", "+25.00%", "Longs opening", "BTC/USDT"] {
         assert!(app.shows(shown), "{shown}");
     }
     for title in [
@@ -1031,7 +964,15 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
     let said = |screen: &nsh_testing::Screen, start: &str| {
         screen.texts().iter().any(|text| text.starts_with(start))
     };
-    assert!(said(app.screen(), "Lattice has no open interest history"));
+    // Binance's too.
+    assert_eq!(app.screen().count("text:-10.00%").unwrap(), 2);
+    let recorded = |network: &StubNetwork| -> Vec<String> {
+        let asked = ferris_bench::asked(network).into_iter();
+        asked
+            .filter_map(|asked| Some(asked.strip_prefix("/v1/recorder/markets")?.to_owned()))
+            .collect()
+    };
+    assert_eq!(recorded(&network), ["?exchange=binance,bybit"]);
     // Binance serves open interest one market at a time: its row says so
     // where the figure would be, and a strip says it whole.
     assert!(app.shows("one at a time"));
@@ -1085,7 +1026,7 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
     // × removes a market, and what was said of it goes with it.
     app.press("label:Remove market: Binance BTC/USDT").unwrap();
     app.wait_for_gone("one at a time", WAIT).unwrap();
-    assert!(app.shows("50.00K BTC"));
+    assert!(app.shows("50.00K BTC") && app.shows("-10.00%"));
 
     // "Add market" offers the perpetuals of the exchanges that report open
     // interest for all their markets; one already watched is refused.
@@ -1101,6 +1042,7 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
     app.press("Bybit ETH/USDT PERP USDT-M").unwrap();
     app.wait_for("label:Change market: Bybit ETH/USDT").unwrap();
     app.wait_for("500.0K ETH").unwrap();
+    app.wait_for("-4.00%").unwrap();
     assert!(!app.shows("Market already added."));
 
     // With no market left the titles go, and "Add market" stays.
@@ -1109,4 +1051,83 @@ fn the_table_shows_the_markets_warming_up_and_says_what_it_cannot_track() {
     app.wait_for_gone("OI 1h", WAIT).unwrap();
     assert!(app.shows("Add market"));
     assert!(app.shows("Add a perpetual or a future to track its open interest."));
+}
+
+/// The app over a Ferris whose recorder answers a request's query as
+/// `answer` does.
+fn over_a_recorder(
+    answer: impl Fn(&[(String, String)], StubReply) + Send + Sync + 'static,
+) -> Headless {
+    let routes: Routes = vec![
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(|_, reply| {
+                ferris_bench::answer(reply, 200, &capabilities());
+            })),
+        ),
+        (
+            format!("GET {FERRIS}/v1/recorder/markets*"),
+            StubRoute::Handler(Arc::new(move |request, reply| {
+                answer(&ferris_bench::route_of(&request).1, reply);
+            })),
+        ),
+        (
+            format!("POST {FERRIS}/v1/*"),
+            StubRoute::Handler(Arc::new(stub_ferris)),
+        ),
+    ];
+    ferris_bench::start(nsh_testing::windowed_root::<Harness>(), routes).0
+}
+
+#[test]
+fn a_server_without_a_working_recorder_says_what_is_wrong_and_shows_the_rest() {
+    let mut stopped = recorded_reply("bybit,binance");
+    stopped["stale"] = json!(true);
+    let refusal = |code: &str| json!({ "code": code, "message": "none" });
+    for (status, reply, said) in [
+        (
+            503,
+            refusal("RECORDER_OFF"),
+            "The server does not record the markets",
+        ),
+        (
+            404,
+            refusal("NOT_FOUND"),
+            "The server is too old to record the markets",
+        ),
+        (200, stopped, "Nothing has been recorded since Nov 14 "),
+    ] {
+        let mut app =
+            over_a_recorder(move |_, answer| ferris_bench::answer(answer, status, &reply));
+        app.wait_for("50.00K BTC").unwrap();
+        app.wait_for("+1.00%").unwrap();
+        app.wait_until(said, WAIT, |screen| {
+            let mut texts = screen.texts().into_iter();
+            texts.any(|text| text.starts_with(said))
+        })
+        .unwrap();
+        // No old change shows as one of now, and none is made up.
+        assert!(!app.shows("+25.00%") && !app.shows("Longs opening"));
+        assert!(app.screen().count("text:—").unwrap() >= 6);
+    }
+}
+
+#[test]
+fn what_is_known_stays_while_another_set_of_exchanges_is_asked_for() {
+    // The recorder answers for both exchanges, and not for one alone.
+    let held: Arc<Mutex<Vec<StubReply>>> = Arc::default();
+    let keep = held.clone();
+    let mut app =
+        over_a_recorder(
+            move |query, reply| match ferris_bench::member(query, "exchange") {
+                Some("bybit") => keep.lock().unwrap().push(reply),
+                both => ferris_bench::answer(reply, 200, &recorded_reply(both.unwrap_or_default())),
+            },
+        );
+    app.wait_for("-10.00%").unwrap();
+    app.press("label:Remove market: Binance BTC/USDT").unwrap();
+    app.wait_for_gone("one at a time", WAIT).unwrap();
+    app.settle();
+    assert_eq!(held.lock().unwrap().len(), 1);
+    assert!(app.shows("-10.00%") && app.shows("Longs opening"));
 }
