@@ -180,6 +180,20 @@ pub(crate) fn quick_select(
     value: impl Fn() -> SharedString + 'static,
     on_pick: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
+    fitted_select(name, move || width, || true, shown, items, value, on_pick)
+}
+
+/// [`quick_select`] in a bar that has not always room for it: as wide as
+/// `width` says, and showing its name while `named` does (both tracked).
+pub(crate) fn fitted_select(
+    name: &'static str,
+    width: impl Fn() -> f32 + 'static,
+    named: impl Fn() -> bool + 'static,
+    shown: impl IntoElement,
+    items: impl Fn() -> Vec<SelectItem> + 'static,
+    value: impl Fn() -> SharedString + 'static,
+    on_pick: impl Fn(&str) + 'static,
+) -> impl IntoElement {
     let trigger = view()
         .size_full()
         .flex_row()
@@ -196,11 +210,12 @@ pub(crate) fn quick_select(
             text(name)
                 .flex_none()
                 .number_of_lines(1)
-                .text_color(theme::TEXT_FAINT),
+                .text_color(theme::TEXT_FAINT)
+                .style_when(move || !named(), |s| s.hidden()),
         )
         .child(shown);
     ui::select_from(items, value, on_pick, name, trigger)
-        .w(px(width))
+        .w(move || px(width()))
         .h_full()
         .flex_none()
         .border_l_1()

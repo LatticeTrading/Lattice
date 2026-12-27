@@ -4,11 +4,11 @@ use serde_json::json;
 
 use super::{
     session,
-    settings::{Column, DefiProtocolsSettings},
+    settings::{ChainColumn, Column, DefiProtocolsSettings, List},
     view,
 };
 use crate::{
-    data::ferris::defillama::Protocols,
+    data::ferris::defillama::{Chain, Protocols},
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
@@ -87,6 +87,59 @@ fn settings_save_only_what_differs_and_read_leniently() {
             .iter()
             .all(|column| Column::from_id(column.id()) == Some(*column))
     );
+}
+
+#[test]
+fn the_chains_are_saved_beside_a_tab_that_knew_only_protocols() {
+    let before = json!({ "category": "Lending", "sort": "mcap", "reversed": true });
+    let old = DefiProtocolsSettings::from(before.clone());
+    assert_eq!((old.list(), old.chain()), (List::Protocols, None));
+    assert_eq!(serde_json::to_value(&old).unwrap(), before);
+
+    // Each list has its own order.
+    let saved = json!({
+        "list": "chains", "chain": "BSC", "sort": "name",
+        "chainSort": "stablecoins", "chainReversed": true,
+    });
+    let settings = DefiProtocolsSettings::from(saved.clone());
+    assert_eq!(
+        (settings.list(), settings.chain()),
+        (List::Chains, Some("BSC"))
+    );
+    assert_eq!(settings.sort(), Column::Name);
+    let order = settings.chains();
+    assert_eq!(
+        (order.sort(), order.descending()),
+        (ChainColumn::Stablecoins, false)
+    );
+    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
+    let settings = settings.with_chains(order.sorted_by(ChainColumn::Tvl));
+    assert_eq!(settings.sort(), Column::Name);
+    assert_eq!(
+        serde_json::to_value(settings.with_list(List::Protocols).with_chain(None)).unwrap(),
+        json!({ "sort": "name" })
+    );
+
+    let damaged = DefiProtocolsSettings::from(json!({
+        "list": "pools", "chain": 7, "chainSort": "rank", "chainReversed": 1,
+    }));
+    assert_eq!(damaged, DefiProtocolsSettings::default());
+}
+
+#[test]
+fn a_chain_lacks_what_is_not_known_of_it() {
+    let bare = Chain {
+        name: "Anubis".to_owned(),
+        tvl: Some(0.0),
+        ..Chain::default()
+    };
+    let read = |column| session::chain_cell(12, &bare, column).0;
+    assert_eq!(read(ChainColumn::Rank), "12");
+    // Nothing locked is a figure; what is not known is a dash.
+    assert_eq!(read(ChainColumn::Tvl), "$0");
+    for column in &ChainColumn::ALL[3..] {
+        assert_eq!(read(*column), NONE, "{column:?}");
+    }
 }
 
 fn list() -> Protocols {
@@ -184,12 +237,19 @@ fn cells_read_short_figures_and_tone_what_moved() {
     // The strip: what shows of what matches, and when it is from.
     let utc = ClockPrefs::default();
     assert_eq!(
-        view::summary(&list, utc),
+        view::summary(&list, None, utc),
         "4 of 9,086 protocols · as of Nov 21 13:44"
     );
+    assert_eq!(
+        view::summary(&list, Some("Solana"), utc),
+        "4 of 9,086 protocols on Solana · TVL on all their chains · as of Nov 21 13:44"
+    );
     let one = Protocols::read(&json!({ "protocols": [{ "slug": "a", "name": "A" }] })).unwrap();
-    assert_eq!(view::summary(&one, utc), "1 protocol");
-    assert_eq!(view::summary(&Protocols::default(), utc), "0 protocols");
+    assert_eq!(view::summary(&one, None, utc), "1 protocol");
+    assert_eq!(
+        view::summary(&Protocols::default(), None, utc),
+        "0 protocols"
+    );
 }
 
 /// One listing every category.
@@ -382,4 +442,103 @@ fn a_saved_category_and_order_are_listed_as_saved() {
         requests.contains(&"/v1/defillama/protocols?category=Derivatives&limit=500".to_owned())
     );
     assert!(requests.contains(&"/v1/defillama/protocols?limit=500".to_owned()));
+}
+
+/// One saved listing the chains, with a category for its protocols.
+#[component]
+fn Chained() -> impl IntoElement {
+    workspace_of(
+        WidgetKind::DefiProtocols,
+        Some(json!({ "list": "chains", "category": "Lending" })),
+    )
+}
+
+#[test]
+fn a_press_on_a_chain_lists_its_protocols_until_the_chain_is_let_go() {
+    let (mut app, network) = start(nsh_testing::windowed_root::<Chained>(), defillama::routes());
+    app.wait_for("Solana\u{2002}SOL").unwrap();
+    for shown in [
+        "$4.072B", "$1.038B", "$36.03B", "$5.100M", "$310.0K", "$12.70B", "-0.42%", "Anubis",
+    ] {
+        assert!(app.shows(shown), "{shown}");
+    }
+    app.wait_for("id:defi-protocols-summary >> text:3 chains · as of Nov 21 13:44")
+        .unwrap();
+    // Nothing of the protocols is asked for, and no category offered.
+    assert_eq!(asked(&network), ["/v1/defillama/chains?limit=500"]);
+    assert!(!app.shows("Category"));
+
+    // The search narrows the rows there are, by either of a chain's names.
+    app.type_text("id:defi-protocols-chains-search", "binance")
+        .unwrap();
+    app.wait_for_gone("Anubis", WAIT).unwrap();
+    app.wait_for("id:defi-protocols-summary >> text:1 of 3 chains · as of Nov 21 13:44")
+        .unwrap();
+    assert!(app.shows("BSC\u{2002}BNB"));
+    app.clear("id:defi-protocols-chains-search").unwrap();
+    app.type_text("id:defi-protocols-chains-search", "sol")
+        .unwrap();
+    app.wait_for("Solana\u{2002}SOL").unwrap();
+    assert_eq!(asked(&network).len(), 1);
+
+    // Solana's protocols, of every category and with nothing searched.
+    app.press("role:button[/Solana/]").unwrap();
+    app.wait_for("Jupiter Perpetual Exchange\u{2002}JUP")
+        .unwrap();
+    assert_eq!(
+        names(&app),
+        [
+            "Binance CEX",
+            "Jupiter Perpetual Exchange",
+            "trade[XYZ]",
+            "Hyperliquid Perps",
+        ]
+    );
+    assert!(
+        app.screen()
+            .matches("id:defi-protocols-chain >> text:Solana")
+            .unwrap()
+    );
+    app.wait_for(
+        "id:defi-protocols-summary >> text:4 protocols on Solana · TVL on all their chains · as \
+         of Nov 21 13:44",
+    )
+    .unwrap();
+    assert!(asked(&network).contains(&"/v1/defillama/protocols?chain=Solana&limit=500".to_owned()));
+
+    // A search asks of the chain too, and its × lists every chain's again.
+    app.type_text("id:defi-protocols-search", "hyper").unwrap();
+    app.wait_until("the search", WAIT, |_| {
+        asked(&network)
+            .contains(&"/v1/defillama/protocols?chain=Solana&search=hyper&limit=500".to_owned())
+    })
+    .unwrap();
+    app.clear("id:defi-protocols-search").unwrap();
+    app.press("id:defi-protocols-chain-clear").unwrap();
+    app.wait_for("Lido\u{2002}LDO").unwrap();
+    app.wait_for("id:defi-protocols-summary >> text:7 of 9,086 protocols · as of Nov 21 13:44")
+        .unwrap();
+    app.wait_for_gone("label:List every chain's protocols", WAIT)
+        .unwrap();
+}
+
+#[test]
+fn a_server_without_the_chains_is_said_to_be() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Listing>(),
+        defillama::routes_without_chains(),
+    );
+    app.wait_for("$108.1B").unwrap();
+    app.press("label:List").unwrap();
+    app.press("role:option[Chains]").unwrap();
+    app.wait_for(&format!(
+        "id:defi-protocols-warning >> text:{}",
+        session::NO_CHAINS
+    ))
+    .unwrap();
+    assert!(!app.shows("Loading chains…") && !app.shows("No chains match."));
+    app.press("label:List").unwrap();
+    app.press("role:option[Protocols]").unwrap();
+    app.wait_for("$108.1B").unwrap();
+    app.wait_for_gone(session::NO_CHAINS, WAIT).unwrap();
 }

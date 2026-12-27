@@ -36,8 +36,8 @@ pub(crate) mod testing;
 pub(crate) use self::drawn::{UNAVAILABLE, WAITING};
 pub(crate) use self::{
     bar::{
-        NARROW, book_name, depth_select, grouping_select, logo_and_pair, notices, picker,
-        quick_select, shown_text, top_bar,
+        NARROW, book_name, depth_select, fitted_select, grouping_select, logo_and_pair, notices,
+        picker, quick_select, shown_text, top_bar,
     },
     colors::{Colors, Palette},
     drawn::{Drawn, Logo, PLOT_WIDE, Patch, following, lines, logos, overlay_pen, status},

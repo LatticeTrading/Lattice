@@ -50,8 +50,14 @@ impl<C> Default for Sort<C> {
 impl<C: Column> Sort<C> {
     /// The order saved in `saved`, a widget's settings, read leniently.
     pub fn read(saved: &Value) -> Self {
-        let column: C = choice::read(saved, "sort", C::DEFAULT);
-        let reversed = saved.get("reversed").and_then(Value::as_bool) == Some(true);
+        Self::read_as(saved, "sort", "reversed")
+    }
+
+    /// [`Self::read`] of an order saved under other names, beside another
+    /// table's.
+    pub fn read_as(saved: &Value, sort: &str, reversed: &str) -> Self {
+        let column: C = choice::read(saved, sort, C::DEFAULT);
+        let reversed = saved.get(reversed).and_then(Value::as_bool) == Some(true);
         Self::of(if column.sorts() { column } else { C::DEFAULT }, reversed)
     }
 
@@ -65,6 +71,11 @@ impl<C: Column> Sort<C> {
 
     pub fn column(self) -> C {
         self.column.unwrap_or(C::DEFAULT)
+    }
+
+    /// Whether it is the column's other direction.
+    pub fn reversed(self) -> bool {
+        self.reversed
     }
 }
 
