@@ -10,8 +10,8 @@
 //! - The columns of both sides read outward from the strike, so a side's
 //!   quotes are beside it and the puts mirror the calls. Those of one side
 //!   are moved and hidden with the other's.
-//! - The table opens at the forward. What is in the money there is tinted, so
-//!   the tint changes sides at it.
+//! - The table opens at the forward, which a line between two strikes
+//!   marks. What is in the money there is tinted.
 //! - Prices are in dollars, or in the coin where the chain settles in it and
 //!   the settings say so: the dollar price over the expiry's forward, which
 //!   is how the venue quotes it.

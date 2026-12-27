@@ -75,6 +75,8 @@ pub(super) struct Row {
     pub strike: f64,
     pub call: Option<OptionContract>,
     pub put: Option<OptionContract>,
+    /// Whether the forward is between it and the strike before it.
+    pub at_forward: bool,
     /// Which side is in the money at the forward.
     pub in_money: Option<OptionSide>,
     /// What a price in dollars is divided by to be in the coin; none for
@@ -188,6 +190,7 @@ impl Board {
                     strike,
                     call: None,
                     put: None,
+                    at_forward: false,
                     in_money: expiry.forward.and_then(|forward| match () {
                         () if strike < forward => Some(OptionSide::Call),
                         () if strike > forward => Some(OptionSide::Put),
@@ -206,6 +209,9 @@ impl Board {
         let over = expiry
             .forward
             .and_then(|forward| rows.iter().position(|row| row.strike >= forward));
+        if let Some(over) = over {
+            rows[over].at_forward = true;
+        }
         Self {
             expiry: at,
             forward: expiry.forward,

@@ -57,6 +57,8 @@ const TITLE_HEIGHT: f32 = 25.0;
 const ROW_HEIGHT: f32 = 24.0;
 /// A cell's side padding.
 const PADDING: f32 = 8.0;
+/// The line at the forward.
+const LINE: f32 = 2.0;
 /// How much of the accent what is in the money is tinted with.
 const TINT: f32 = 0.08;
 
@@ -219,8 +221,8 @@ fn sides(session: &Rc<OptionsChainSession>) -> View {
                 .tabular_nums()
                 .text_color(theme::ACCENT)
                 .tooltip(ui::hint(|| {
-                    "What the coin is priced at for the expiry, and the volatility there. The \
-                     tint, what is in the money, changes sides at it"
+                    "What the coin is priced at for the expiry, which the line between two \
+                     strikes marks, and the volatility there"
                         .to_owned()
                 })),
         )
@@ -369,11 +371,23 @@ fn cell(place: Place, row: ReadSignal<Row>) -> View {
         _ => figure,
     };
     boxed(ROW_HEIGHT, place)
+        .relative()
         .style_when(
             move || side.is_some() && row.with(|row| row.in_money == side),
             |s| s.bg(theme::ACCENT.opacity(TINT)),
         )
         .child(figure)
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                // Over the line between two cells.
+                .right(px(-1.0))
+                .h(px(LINE))
+                .bg(theme::ACCENT)
+                .style_when(move || !row.with(|row| row.at_forward), |s| s.hidden()),
+        )
 }
 
 /// What the strip says of the open interest of `chain`, on the clock `prefs`
