@@ -42,6 +42,9 @@ type Report = (Account, usize);
 /// What a [`Tracker`] is kept for: a report, and what is asked for of it.
 type Asked = (Report, Notify, u64);
 
+/// A report something was told of, and the positions that was about.
+type Told = (Rc<MarginAccount>, HashSet<(String, Direction)>);
+
 /// The report changes since are measured from.
 struct Seen {
     tracker: Tracker,
@@ -55,8 +58,8 @@ struct Kept {
     /// How many widgets ask for each.
     asked: HashMap<Asked, usize>,
     seen: HashMap<Asked, Seen>,
-    /// The latest report anything was told of, and which positions that was.
-    told: HashMap<Report, (Rc<MarginAccount>, HashSet<(String, Direction)>)>,
+    /// The latest anything was told of.
+    told: HashMap<Report, Told>,
 }
 
 /// What was seen and told of followed wallets, one copy for the app, which
