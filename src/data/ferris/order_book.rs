@@ -552,8 +552,8 @@ impl State {
     }
 }
 
-/// Takes in the snapshot, while no live frame has come. After one it still
-/// says what the market's liquidity is.
+/// Takes in the snapshot, while no live frame has come and the topic is not
+/// refused. Either way it says what the market's liquidity is.
 fn take_snapshot(feed: &Feed, payload: &Value) {
     {
         let mut state = feed.state().state.borrow_mut();
@@ -569,6 +569,8 @@ fn take_snapshot(feed: &Feed, payload: &Value) {
                 return;
             }
             Rc::make_mut(kept).traits.liquidity = known;
+        } else if state.failed {
+            return;
         } else {
             state.book = Some(Rc::new(book));
         }
@@ -605,6 +607,10 @@ fn phase_changed(feed: &Feed, phase: TopicPhase, topic: &FerrisTopic, changes: &
         if phase == TopicPhase::Connecting {
             state.delay.reset();
         }
+        if failed && !state.live {
+            // A snapshot nothing will change would pass for the live book.
+            state.book = None;
+        }
         std::mem::replace(&mut state.failed, failed) != failed
     };
     if changed {
@@ -621,8 +627,9 @@ enum Snapshot {
     Unconverted,
 }
 
-/// `market`'s book as it stands, `levels` a side, its amounts in the base
-/// asset unless `native`, unless its venue serves no book over REST. A
+/// `market`'s book as it stands, `levels` a side or the most its venue
+/// serves over REST ([`Venue::rest_book_level_cap`]), its amounts in the
+/// base asset unless `native`, unless its venue serves no book over REST. A
 /// failure is logged and the feed goes on live only, as the old app's did.
 async fn snapshot(
     ferris: &Ferris,
@@ -644,7 +651,11 @@ async fn snapshot(
     else {
         return Snapshot::None;
     };
-    if !Venue::of(&market.exchange).book_depth_by_limit {
+    let venue = Venue::of(&market.exchange);
+    let levels = venue
+        .rest_book_level_cap
+        .map_or(levels, |cap| levels.min(cap));
+    if !venue.book_depth_by_limit {
         params.insert("levels".to_owned(), json!(levels));
     }
     if !native {
@@ -830,11 +841,22 @@ mod tests {
             assert_eq!(stream_levels("bybit", depth), levels, "bybit {depth}");
         }
         assert_eq!(stream_levels("Bybit", 5_000), 1000);
-        // KuCoin's and Bitfinex's public books stop at 100 levels.
-        assert_eq!(stream_levels("kucoin", 200), 100);
-        assert_eq!(stream_levels("bitfinex", 20), 20);
+        // The most Ferris streams of each: it refuses a topic that asks for
+        // more, and the widgets ask for 200 and 1,000.
+        for (exchange, most) in [
+            ("hyperliquid", 20),
+            ("aster", 20),
+            ("kucoin", 100),
+            ("bitfinex", 100),
+            ("nado", 100),
+            ("apex", 200),
+            ("txflow", 200),
+        ] {
+            assert_eq!(stream_levels(exchange, 1_000), most, "{exchange}");
+            assert_eq!(stream_levels(exchange, 10), 10, "{exchange}");
+        }
         // Elsewhere, the depth itself.
-        assert_eq!(stream_levels("hyperliquid", 137), 137);
+        assert_eq!(stream_levels("lighterxyz", 137), 137);
         assert_eq!(stream_levels("nowhere", 0), 1);
     }
 

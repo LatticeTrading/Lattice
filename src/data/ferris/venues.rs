@@ -128,9 +128,12 @@ pub struct Venue {
     /// smallest of them that holds the depth asked for (the largest, past
     /// them all). Empty: a book streams at the depth asked for.
     pub book_levels: &'static [u32],
-    /// The most levels a side of its public book has, when fewer than
-    /// asked for may come.
+    /// The most levels a side its live book comes in, when there is one:
+    /// Ferris refuses a topic that asks for more.
     pub book_level_cap: Option<u32>,
+    /// The most levels a side its REST book comes in, when fewer than its
+    /// live one: Ferris refuses a request that asks for more.
+    pub rest_book_level_cap: Option<u32>,
     /// Its REST book takes its depth as `limit` only: `levels` among its
     /// params is refused.
     pub book_depth_by_limit: bool,
@@ -193,6 +196,7 @@ const DEFAULT: Venue = Venue {
     candles_per_reply: 1_000,
     book_levels: &[],
     book_level_cap: None,
+    rest_book_level_cap: None,
     book_depth_by_limit: false,
 };
 
@@ -297,6 +301,7 @@ pub static VENUES: &[Venue] = &[
         ],
         stats_typed_scopes_large: true,
         stats_large_timeout: secs(30),
+        book_level_cap: Some(20),
         candles_per_reply: 5_000,
         ..DEFAULT
     },
@@ -308,6 +313,7 @@ pub static VENUES: &[Venue] = &[
         logo: logo!("lighterxyz"),
         logo_family: true,
         stats_profiles: PERP_SPOT,
+        rest_book_level_cap: Some(100),
         ..DEFAULT
     },
     Venue {
@@ -319,6 +325,7 @@ pub static VENUES: &[Venue] = &[
         catalog_profiles: &[(None, &[Product::Perp]), (Some("spot"), &[Product::Spot])],
         candles_by_type: true,
         stats_profiles: PERP_SPOT,
+        book_level_cap: Some(20),
         ..DEFAULT
     },
     Venue {
@@ -346,6 +353,7 @@ pub static VENUES: &[Venue] = &[
         logo: logo!("apex"),
         repair_symbol: Some(market::apex_symbol),
         stats_profiles: PERP,
+        book_level_cap: Some(200),
         candles_per_reply: 200,
         ..DEFAULT
     },
@@ -387,6 +395,7 @@ pub static VENUES: &[Venue] = &[
         defillama: Some("nado"),
         logo: logo!("nado"),
         stats_profiles: PERP_SPOT,
+        book_level_cap: Some(100),
         candles_per_reply: 500,
         ..DEFAULT
     },
@@ -424,8 +433,8 @@ pub static VENUES: &[Venue] = &[
         // Perpetuals only; every request param but `amountUnit` is
         // refused, `type` and `levels` included (checked live 2026-11-15).
         stats_profiles: UNTYPED_PERP,
-        // REST books stop at 20 levels a side, the stream at 200.
         book_level_cap: Some(200),
+        rest_book_level_cap: Some(20),
         book_depth_by_limit: true,
         ..DEFAULT
     },

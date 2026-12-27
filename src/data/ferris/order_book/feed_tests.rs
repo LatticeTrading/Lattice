@@ -85,8 +85,17 @@ struct Bench {
 
 impl Bench {
     /// The app with its feed started, over a Ferris whose capabilities say
-    /// `orderbook` of Bybit's books, after `delay` of the clock.
+    /// `orderbook` of Bybit's books, after `delay` of the clock, and which
+    /// serves no snapshot.
     fn start(orderbook: Value, delay: Duration) -> Self {
+        let none = StubRoute::Handler(Arc::new(|_, reply| {
+            answer(reply, 502, &json!({ "code": "X", "message": "none" }));
+        }));
+        Self::over(orderbook, delay, none)
+    }
+
+    /// [`Self::start`] over a Ferris that answers `snapshot`.
+    fn over(orderbook: Value, delay: Duration, snapshot: StubRoute) -> Self {
         let script = Script {
             id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
             // It answers a ping and nothing else: a book is quiet for as
@@ -112,12 +121,7 @@ impl Bench {
                 format!("GET {FERRIS}/v1/capabilities"),
                 StubRoute::Response(said),
             ),
-            (
-                format!("POST {FERRIS}/v1/fetchOrderBook"),
-                StubRoute::Handler(Arc::new(|_, reply| {
-                    answer(reply, 502, &json!({ "code": "X", "message": "none" }));
-                })),
-            ),
+            (format!("POST {FERRIS}/v1/fetchOrderBook"), snapshot),
         ])
         .with_clock(clock.clone());
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -249,6 +253,24 @@ fn a_ferris_that_refuses_a_book_as_changes_is_asked_once_more_without() {
     bench.push(json!({}), json!({ "bids": [[100, 5]], "asks": [] }));
     assert_eq!(bench.bid(), Some((100.0, 5.0)));
     assert_eq!(bench.sent(), asked);
+}
+
+#[test]
+fn a_refused_books_snapshot_does_not_pass_for_the_live_book() {
+    // It comes before the refusal, then after it.
+    for delay in [Duration::ZERO, SOON] {
+        let mut snapshot = nsh_testing::StubResponse::default();
+        snapshot.status = 200;
+        snapshot.delay = delay;
+        snapshot.body = serde_json::to_vec(&json!({ "bids": [[99, 1]], "asks": [] })).unwrap();
+        let snapshot = StubRoute::Response(snapshot);
+        let mut bench = Bench::over(offered(), Duration::ZERO, snapshot);
+        assert_eq!(bench.bid(), delay.is_zero().then_some((99.0, 1.0)));
+        bench.script.socket.push(refusal("INVALID_TOPIC"));
+        bench.app.settle();
+        bench.app.run_for(SOON * 2).unwrap();
+        assert_eq!(bench.bid(), None, "{delay:?}");
+    }
 }
 
 #[test]
