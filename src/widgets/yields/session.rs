@@ -155,10 +155,13 @@ pub(crate) struct Row {
     pub with_short: Result<f64, String>,
 }
 
-/// The rates shown, the highest first.
+/// The rates shown: those that add up with the funding first, by what they add
+/// up to, then the rest by their supply rate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Listing {
     pub rows: Vec<Row>,
+    /// No row is of a coin the market's funding is added to.
+    pub alone: bool,
     /// The coin that was asked for and nothing is listed of.
     pub without: Option<String>,
     pub credit: Credit,
@@ -201,17 +204,26 @@ pub(super) fn listing_of(
         apr.map(|apr| apr + funding.apr)
             .ok_or_else(|| "What it pays is not known.".to_owned())
     };
+    let mut rows: Vec<Row> = list
+        .yields
+        .iter()
+        .filter(takes)
+        .map(|rate| Row {
+            name: name_of(&rate.project),
+            rate: rate.clone(),
+            with_short: with_short(rate),
+        })
+        .collect();
+    // Those that add up first; the rest stay by their supply rate.
+    let sum = |row: &Row| {
+        row.with_short
+            .as_ref()
+            .map_or(f64::NEG_INFINITY, |sum| *sum)
+    };
+    rows.sort_by(|a, b| sum(b).total_cmp(&sum(a)));
     Listing {
-        rows: list
-            .yields
-            .iter()
-            .filter(takes)
-            .map(|rate| Row {
-                name: name_of(&rate.project),
-                rate: rate.clone(),
-                with_short: with_short(rate),
-            })
-            .collect(),
+        alone: funding.is_none() || rows.iter().all(|row| row.rate.asset == DOLLAR),
+        rows,
         without: (!listed && show != Show::Dollars).then(|| market.base.clone()),
         credit: list.credit.clone(),
     }

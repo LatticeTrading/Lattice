@@ -196,6 +196,12 @@ impl<S: KindSettings> Clone for TabContext<S> {
 }
 
 impl<S: KindSettings> TabContext<S> {
+    /// This tab reading `settings` for its own: those with what is not saved
+    /// of them filled in.
+    pub fn reading(self, settings: Memo<S>) -> Self {
+        Self { settings, ..self }
+    }
+
     /// The context of `tab`, whose kind's settings are `S`, linked as
     /// `linking` says.
     /// A tab of a test's own, whose settings are `settings`: shown, with no
