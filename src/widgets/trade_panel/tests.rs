@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 
 use super::{
     session::{
-        Backing, Draft, LOADING, Listing, NO_TIERS, SLIPPAGE, Surplus, exits_of, leverage_now,
-        leverage_of, leverage_text, liquidation_of, open_order_line, order_amount, order_line,
-        order_price, placed_line, position_in, protected_line, request_of, surplus_of, typed,
+        Backing, Draft, LOADING, Listing, NO_TIERS, SLIPPAGE, Surplus, ask_while, exits_of,
+        leverage_now, leverage_of, leverage_text, liquidation_of, open_order_line, order_amount,
+        order_line, order_price, placed_line, position_in, protected_line, request_of, surplus_of,
+        tells, typed,
     },
     settings::TradePanelSettings,
 };
@@ -1794,6 +1795,7 @@ fn an_old_figure_of_the_account_prices_nothing() {
             left,
             asked_at_ms: 100_000.0,
             every: Duration::from_secs(10),
+            again: Duration::from_secs(2),
         })),
         error,
         ..QueryState::default()
@@ -1914,4 +1916,78 @@ fn what_happens_to_the_account_prices_the_next_order() {
     exchange.book.lock().unwrap().margined = "portfolioMargin".to_owned();
     app.run_for(Duration::from_secs(75)).unwrap();
     assert!(shows(&app, NONE));
+}
+
+#[test]
+fn a_report_asked_for_before_an_order_traded_does_not_tell_what_it_did() {
+    // Lighter's, read from accounts asked for before the fill, arrives after.
+    assert!(!tells(Some(1_000.0), Some(9_500.0), 9_000.0));
+    assert!(tells(Some(9_100.0), Some(9_500.0), 9_000.0));
+    // One that does not say when it was asked for counts from its arrival.
+    assert!(tells(None, Some(9_500.0), 9_000.0));
+    assert!(!tells(None, Some(8_500.0), 9_000.0));
+    assert!(!tells(None, None, 9_000.0));
+}
+
+/// Something out of date for good, asked for every five seconds at most.
+#[component]
+fn Asking() -> impl IntoElement {
+    let count = signal(0_u32);
+    ask_while(
+        computed(|| true),
+        || Duration::from_secs(5),
+        move || {
+            count.update(|count| *count += 1);
+        },
+    );
+    view().child(text(move || format!("asked {}", count.get())))
+}
+
+#[test]
+fn what_is_out_of_date_is_asked_for_no_oftener_than_its_pace() {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Asking>());
+    config.clock = Clock::manual(SystemTime::now());
+    let mut app = Headless::start(config).unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    assert!(app.shows("asked 1"));
+    app.run_for(Duration::from_millis(4_500)).unwrap();
+    assert!(app.shows("asked 1"));
+    app.run_for(Duration::from_millis(5_600)).unwrap();
+    assert!(app.shows("asked 3"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn an_order_taken_waits_for_what_it_did_to_the_account() {
+    let Bench {
+        mut app, exchange, ..
+    } = start_on(
+        nsh_testing::windowed_root::<Fresh>(),
+        1280.0,
+        &Exchange::new(),
+        BTreeMap::new(),
+        Clock::manual(SystemTime::now()),
+    );
+    // A margin of the position's own: only the report of what is held counts.
+    let set = ("BTC".to_owned(), (20, false));
+    exchange.book.lock().unwrap().leverage.extend([set]);
+    enable(&mut app);
+    assert!(holds(&mut app, LEVERAGE, "20"));
+    let shows = |app: &Headless, text: &str| {
+        let selector = format!("{LIQUIDATION} >> text:{text}");
+        app.screen().matches(&selector).unwrap()
+    };
+    app.type_text(PRICE, "49000").unwrap();
+    app.type_text(SIZE, "0.01").unwrap();
+    app.run_for(Duration::from_secs(1)).unwrap();
+    assert!(shows(&app, "47139.2"), "{:?}", app.screen().texts());
+
+    // The order is taken, and the account's report is a while coming.
+    exchange.book.lock().unwrap().slow = Duration::from_secs(4);
+    app.press(SEND).unwrap();
+    app.press(SEND).unwrap();
+    app.run_for(Duration::from_millis(500)).unwrap();
+    assert!(app.shows("Resting: Buy 0.01 BTC at 49000 (order 1001)."));
+    assert!(shows(&app, LOADING), "{:?}", app.screen().texts());
+    app.run_for(Duration::from_secs(5)).unwrap();
+    assert!(shows(&app, "47139.2"), "{:?}", app.screen().texts());
 }

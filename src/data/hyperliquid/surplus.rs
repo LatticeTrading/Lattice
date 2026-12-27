@@ -32,6 +32,8 @@ use crate::data::{
 /// How often it is asked for again while watched (4 of weight each): it moves
 /// with the market.
 const REFRESH: Duration = Duration::from_secs(10);
+/// How soon it may be asked for again once the account changed.
+const AGAIN: Duration = Duration::from_secs(2);
 /// How old the way an account is margined may be (20 of weight): it changes
 /// when its user changes it.
 const MODE_FRESH: Duration = Duration::from_secs(60);
@@ -104,6 +106,7 @@ impl Hyperliquid {
                     left: surplus(&mode, &perpetuals, &tokens),
                     asked_at_ms,
                     every: REFRESH,
+                    again: AGAIN,
                 })
             }
         })

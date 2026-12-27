@@ -149,6 +149,10 @@ impl Position {
 pub struct MarginAccount {
     /// When the venue made the report, in Unix milliseconds.
     pub time_ms: Option<f64>,
+    /// When it was asked for by this device's clock, in Unix milliseconds,
+    /// where that may be well before it arrived: what happened to the account
+    /// after is not in it.
+    pub asked_at_ms: Option<f64>,
     /// What the margin account is worth: its collateral with the open
     /// positions' unrealized profit and loss.
     pub equity: Option<f64>,

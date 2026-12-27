@@ -23,6 +23,8 @@
 
 use std::time::Duration;
 
+use nsh_core::time::unix_ms;
+
 use super::{
     Hyperliquid, Info, builders,
     fees::UserFees,
@@ -93,12 +95,23 @@ impl AccountSource for Hyperliquid {
             user: address.to_owned(),
             dex: None,
         };
-        Some(self.info_query(
-            request,
-            REFRESH,
-            subject(address, "Perpetuals account"),
-            |state: ClearinghouseState| state.into(),
-        ))
+        let api = self.api.clone();
+        let query = QuerySpec::paced(request.key(), move |pace| {
+            let (api, request) = (api.clone(), request.clone());
+            async move {
+                let asked_at_ms = Some(unix_ms());
+                let state: ClearinghouseState = api.info(&request, &pace).await?;
+                Ok(MarginAccount {
+                    asked_at_ms,
+                    ..state.into()
+                })
+            }
+        });
+        Some(
+            query
+                .refresh_every(REFRESH)
+                .subject(subject(address, "Perpetuals account")),
+        )
     }
 
     /// A position of an account costs 2: fifty accounts are asked about every

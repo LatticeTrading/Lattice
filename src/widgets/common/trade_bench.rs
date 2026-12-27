@@ -96,6 +96,8 @@ pub(crate) struct Book {
     pub(crate) followed: Option<String>,
     /// What the account is worth.
     pub(crate) equity: String,
+    /// How long the perpetuals account's reply takes.
+    pub(crate) slow: Duration,
     /// How the account is margined, as Hyperliquid names it.
     pub(crate) margined: String,
     /// The account's fills so far, oldest first, as a snapshot opens with.
@@ -320,6 +322,7 @@ impl Exchange {
             followed: None,
             equity: "1234.5".to_owned(),
             margined: "disabled".to_owned(),
+            slow: Duration::ZERO,
             fills: Vec::new(),
             leverage: HashMap::new(),
             position: None,
@@ -561,7 +564,10 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
         "clearinghouseState" if body["dex"] == "xyz" => {
             json!({ "assetPositions": book.beyond.iter().collect::<Vec<_>>() })
         }
-        "clearinghouseState" => account_state(&book),
+        "clearinghouseState" => {
+            response.delay = book.slow;
+            account_state(&book)
+        }
         "userAbstraction" => json!(book.margined),
         "spotClearinghouseState" => json!({ "balances": [] }),
         "spotMeta" => json!({
