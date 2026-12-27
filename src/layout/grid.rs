@@ -61,13 +61,13 @@ pub enum TabWidget {
 const BLANK_TAB_TITLE: &str = "Blank Widget";
 
 impl Tab {
-    /// A new tab of `kind`, titled with its name.
-    fn new(id: usize, kind: WidgetKind) -> Self {
+    /// A new tab with `settings`, titled with their kind's name.
+    fn new(id: usize, settings: WidgetSettings) -> Self {
         Self {
             id,
-            title: kind.title().into(),
+            title: settings.kind().title().into(),
             widget: WidgetId::fresh(),
-            settings: TabWidget::Known(WidgetSettings::new(kind)),
+            settings: TabWidget::Known(settings),
         }
     }
 
@@ -414,12 +414,18 @@ impl Grid {
             .flat_map(|pane| &mut pane.tabs)
     }
 
-    /// Adds a pane holding one tab of `kind`, below every other pane.
+    /// [`Self::spawn_with`] a `kind`'s default settings.
+    #[cfg(test)]
     pub fn spawn(&mut self, kind: WidgetKind) -> usize {
+        self.spawn_with(WidgetSettings::new(kind))
+    }
+
+    /// Adds a pane holding one tab with `settings`, below every other pane.
+    pub fn spawn_with(&mut self, settings: WidgetSettings) -> usize {
         self.next_id += 1;
         let id = self.next_id;
         self.next_tab_id += 1;
-        let tab = Tab::new(self.next_tab_id, kind);
+        let tab = Tab::new(self.next_tab_id, settings);
         for (bp, layout) in self.layouts.iter_mut().enumerate() {
             let y = layout
                 .iter()
@@ -450,7 +456,7 @@ impl Grid {
     /// Adds a tab of `kind` to the pane and makes it the active one.
     pub fn add_tab(&mut self, pane_id: usize, kind: WidgetKind) {
         self.next_tab_id += 1;
-        let tab = Tab::new(self.next_tab_id, kind);
+        let tab = Tab::new(self.next_tab_id, WidgetSettings::new(kind));
         for layout in &mut self.layouts {
             if let Some(pane) = layout.iter_mut().find(|pane| pane.id == pane_id) {
                 pane.tabs.push(tab.clone());

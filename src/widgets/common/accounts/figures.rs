@@ -5,7 +5,7 @@
 
 use nsh_core::prelude::*;
 
-use crate::theme;
+use crate::{data::portfolio::Position, format, theme};
 
 /// What a figure that is not reported reads.
 pub(crate) const NONE: &str = "—";
@@ -13,6 +13,20 @@ pub(crate) const NONE: &str = "—";
 /// `figure` as `write` writes it; a dash when it is not reported.
 pub(crate) fn shown(figure: Option<f64>, write: fn(f64) -> String) -> String {
     figure.map_or_else(|| NONE.to_owned(), write)
+}
+
+/// What `position` has made, with its return on equity when reported
+/// (`-$0.01 (-0.27%)`); a dash when it is not reported.
+pub(crate) fn made(position: &Position) -> String {
+    match (position.unrealized_pnl, position.return_on_equity) {
+        (Some(pnl), Some(return_on_equity)) => format!(
+            "{} ({})",
+            format::signed_usd(pnl),
+            format::signed_percent(return_on_equity)
+        ),
+        (Some(pnl), None) => format::signed_usd(pnl),
+        (None, _) => NONE.to_owned(),
+    }
 }
 
 /// Which way a gain or loss reads: what colors it.
@@ -52,7 +66,6 @@ impl Tone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format;
 
     #[test]
     fn a_figure_is_toned_by_what_shows_of_it() {

@@ -63,7 +63,7 @@ pub(crate) enum Standing {
 
 impl Standing {
     /// Where a watch whose state is `state` stands.
-    fn of<T>(state: &QueryState<T>) -> Self {
+    pub(super) fn of<T>(state: &QueryState<T>) -> Self {
         match (&state.data, &state.error) {
             (None, None) => Self::Loading,
             (None, Some(error)) => Self::Failed(error.message.clone()),

@@ -76,7 +76,11 @@ use nsh_core::prelude::*;
 use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
-    widgets::{Category, TabContext, host::Widget},
+    widgets::{
+        Category, TabContext,
+        common::accounts::AccountSettings,
+        host::{Widget, WithAccount},
+    },
 };
 
 /// The Positions, as the registry lists it.
@@ -117,4 +121,7 @@ impl Widget for Positions {
     ) -> Option<Overlay> {
         Some(panel::panel(tab, &session.portfolio))
     }
+
+    const WITH_ACCOUNT: Option<WithAccount<PositionsSettings>> =
+        Some(PositionsSettings::with_account);
 }

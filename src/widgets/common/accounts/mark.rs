@@ -1,14 +1,14 @@
 //! Whose a row is ([`Mark`]), in a widget that lists what several accounts
 //! hold side by side (their positions, their balances, their trades): the
 //! account's exchange's logo at the start of the row, whose tooltip names
-//! the account ([`mark_view`]). A widget showing one account marks nothing:
+//! the account and which opens the wallet's card ([`mark_view`]). A widget showing one account marks nothing:
 //! its strip says whose everything is.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::frame::venue_name;
+use super::{card::opens_card, frame::venue_name};
 use crate::{
     data::{Portfolio, portfolio::Account},
     theme, ui,
@@ -23,11 +23,17 @@ const LOGO: LogoStyle = LogoStyle {
     boxed: true,
 };
 
+/// How far past its logo a mark takes presses: to the edge of its cell on
+/// the left (what the tables pad their cells by), and into the gap
+/// before what the row says on the right.
+const REACH_LEFT: f32 = 10.0;
+const REACH_RIGHT: f32 = 4.0;
+
 /// The account a row is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
-    /// Its exchange's id, which its logo is filed under.
-    pub venue: String,
+    /// Its exchange's logo is the mark, and its card what a press opens.
+    pub account: Account,
     /// What it is called: its exchange and its address in short
     /// (`Lighter 0x1234…cdef`).
     pub named: String,
@@ -39,7 +45,7 @@ impl Mark {
     /// The mark of `account`.
     pub fn of(portfolio: &Portfolio, account: &Account) -> Rc<Self> {
         Rc::new(Self {
-            venue: account.venue.clone(),
+            account: account.clone(),
             named: format!(
                 "{} {}",
                 venue_name(portfolio, &account.venue),
@@ -67,11 +73,26 @@ impl Mark {
 }
 
 /// `mark`'s logo, which names its account for assistive tech and in its
-/// tooltip.
+/// tooltip, and opens the wallet's card. What it takes presses on is as
+/// high as its row, and reaches past the logo on either side.
 pub(crate) fn mark_view(mark: &Rc<Mark>) -> View {
-    let (named, hinted) = (mark.named.clone(), mark.clone());
-    exchange_logo(&mark.venue, LOGO)
-        .role(AccessibilityRole::Image)
-        .label(named)
+    let hinted = mark.clone();
+    let block = view()
+        .h_full()
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .pl(px(REACH_LEFT))
+        .pr(px(REACH_RIGHT))
+        // Into the row's own padding and gap: the logo stays where it is.
+        .ml(px(-REACH_LEFT))
+        .mr(px(-REACH_RIGHT))
+        .child(mark_logo(mark));
+    opens_card(block, &mark.account, mark.named.clone())
         .tooltip(ui::hint(move || hinted.named.clone()))
+}
+
+/// `mark`'s logo alone, for a cell that names the account itself.
+pub(crate) fn mark_logo(mark: &Mark) -> View {
+    exchange_logo(&mark.account.venue, LOGO)
 }

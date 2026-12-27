@@ -14,7 +14,10 @@ use crate::{
     notify::Notifications,
     storage, theme,
     updates::Updates,
-    widgets::{common::accounts::AddressGroups, picker::Picker},
+    widgets::{
+        common::accounts::{AddressGroups, WalletCard, WalletNames},
+        picker::Picker,
+    },
 };
 
 /// The root shell: Everything Bar above the persistent workspace grid, and
@@ -36,6 +39,10 @@ pub fn shell() -> impl IntoElement {
     // The address groups the account widgets share, whichever one changes
     // them.
     AddressGroups::provide();
+    // What the user calls wallets, and the one card that a press on any
+    // wallet opens.
+    WalletNames::provide();
+    let card = WalletCard::provide();
     // The bar's button, Settings and the prompt below all show it.
     let updates = Updates::provide();
     updates.start();
@@ -64,6 +71,7 @@ pub fn shell() -> impl IntoElement {
         .child(everything_bar::bar(workspace, active_theme, clock, picker))
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+        .child(card.view(workspace, services.portfolio.clone()))
         .child(notifications::popups(center, clock))
         .child(update_prompt::prompt(updates))
 }

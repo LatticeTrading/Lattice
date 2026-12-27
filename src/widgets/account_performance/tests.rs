@@ -348,11 +348,12 @@ fn the_account_badge_opens_the_rows_that_list_add_and_take_out_accounts() {
     ));
     assert!(app.screen().matches(PANEL).unwrap());
     assert_eq!(app.screen().input_text(FIELD).unwrap(), Some(""));
+    // Two accounts, each with its wallet and its ×.
     assert_eq!(
         app.screen()
             .count("id:account-performance-accounts >> role:button")
             .unwrap(),
-        2
+        4
     );
     // Added again, it is still there once, and nothing more is asked for.
     app.type_text(FIELD, &format!("{TRADER}\n")).unwrap();
@@ -473,13 +474,14 @@ fn accounts_on_several_exchanges_are_plotted_as_one() {
     // The settings list them, and save them as a list.
     app.press("Widget settings").unwrap();
     app.wait_for("id:account-performance-settings").unwrap();
+    // Two accounts, each with its wallet and its ×.
     assert_eq!(
         app.screen()
             .count(
                 "id:account-performance-settings >> id:account-performance-accounts >> role:button"
             )
             .unwrap(),
-        2
+        4
     );
     let saved = AccountPerformanceSettings::from(accounts(&[
         on("hyperliquid", USER),

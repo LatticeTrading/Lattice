@@ -36,12 +36,12 @@ use super::{
 };
 use crate::{
     data::portfolio::Direction,
-    theme,
+    theme, ui,
     widgets::{
         TabContext,
         common::{
             Shared,
-            accounts::{account_frame, mark_view},
+            accounts::{account_frame, mark_logo, mark_view, opens_card},
             table::fitted::{Above, Columns, Fitted, breadth},
         },
     },
@@ -326,18 +326,24 @@ fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
 
 /// `row`'s cell of `column` in the accounts' table.
 fn account_cell(column: Standing, row: ReadSignal<AccountRow>) -> View {
-    let figure = text(move || row.with(|row| column.figure(row)))
+    let mut figure = text(move || row.with(|row| column.figure(row)))
         .number_of_lines(1)
-        .tabular_nums()
-        .select_text();
+        .tabular_nums();
+    if column != Standing::Account {
+        figure = figure.select_text();
+    }
     match column {
         Standing::Account => {
             // A line keeps its account: it is its key.
-            let account = row.with_untracked(|row| row.account.clone());
-            boxed(ROW_HEIGHT, true, false)
+            let mark = row.with_untracked(|row| row.account.clone());
+            let cell = boxed(ROW_HEIGHT, true, false)
                 .gap(px(8.0))
-                .child(mark_view(&account))
-                .child(figure.min_w(px(0.0)).truncate())
+                .child(mark_logo(&mark))
+                .child(figure.min_w(px(0.0)).truncate());
+            // The whole cell is the wallet, and opens its card.
+            let whole = mark.account.address.clone();
+            opens_card(cell, &mark.account, mark.named.clone())
+                .tooltip(ui::hint(move || whole.clone()))
         }
         Standing::Nearest => {
             let color = move || band_color(row.with(|row| row.band));
