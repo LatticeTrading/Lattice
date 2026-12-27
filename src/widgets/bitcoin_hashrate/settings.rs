@@ -1,11 +1,11 @@
-//! The Bitcoin Hashrate's settings, saved in its tab's record:
+//! The Bitcoin Mining's settings, saved in its tab's record:
 //!
 //! - `period`: the stretch of time plotted (`"3m"`, `"3y"`, `"all"`; a
 //!   year while left out);
-//! - `measure`: `"difficulty"` for the difficulty; the hashrate while left
-//!   out;
-//! - `showEpoch`: the difficulty epoch's figures under the plot, shown
-//!   while left out;
+//! - `measure`: what is plotted (`"difficulty"`, `"revenue"`, `"fees"`,
+//!   `"feeShare"`; the hashrate while left out);
+//! - `showEpoch`: the figures under the plot, shown while left out: the
+//!   difficulty epoch's, or beside what miners earn, theirs of a day;
 //! - `showGrid`: the plot's grid, on while left out.
 //!
 //! Each is left out of the saved form while it holds its default, and read
@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    data::ferris::bitcoin::Period,
+    data::ferris::bitcoin::{MiningSeries, Period},
     widgets::common::{
         bitcoin::period_plot::{PeriodSettings, Picked},
         choice::Choice,
@@ -30,15 +30,40 @@ pub(crate) enum Measure {
     Hashrate,
     /// The difficulty, which moves at a retarget.
     Difficulty,
+    /// What a block earns its miner: the subsidy and the fees.
+    Revenue,
+    /// The fees in a block.
+    Fees,
+    /// The fees' part of what a block earns.
+    FeeShare,
+}
+
+impl Measure {
+    /// The history it is read from.
+    pub fn series(self) -> MiningSeries {
+        match self {
+            Self::Hashrate | Self::Difficulty => MiningSeries::Hashrate,
+            Self::Revenue | Self::Fees | Self::FeeShare => MiningSeries::Revenue,
+        }
+    }
 }
 
 impl Choice for Measure {
-    const ALL: &'static [Self] = &[Self::Hashrate, Self::Difficulty];
+    const ALL: &'static [Self] = &[
+        Self::Hashrate,
+        Self::Difficulty,
+        Self::Revenue,
+        Self::Fees,
+        Self::FeeShare,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Hashrate => "hashrate",
             Self::Difficulty => "difficulty",
+            Self::Revenue => "revenue",
+            Self::Fees => "fees",
+            Self::FeeShare => "feeShare",
         }
     }
 
@@ -46,28 +71,31 @@ impl Choice for Measure {
         match self {
             Self::Hashrate => "Hashrate",
             Self::Difficulty => "Difficulty",
+            Self::Revenue => "Miner Revenue",
+            Self::Fees => "Fees",
+            Self::FeeShare => "Fee Share",
         }
     }
 }
 
-/// One Bitcoin Hashrate's settings.
+/// One Bitcoin Mining's settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct BitcoinHashrateSettings {
     /// The period (a year while left out), the measure (the hashrate) and
     /// the grid.
     #[serde(flatten)]
     picked: Picked<Measure>,
-    /// `Some(false)` hides the epoch's figures; `None` shows them.
+    /// `Some(false)` hides the figures under the plot; `None` shows them.
     #[serde(rename = "showEpoch", skip_serializing_if = "Option::is_none")]
-    show_epoch: Option<bool>,
+    show_figures: Option<bool>,
 }
 
 impl From<Value> for BitcoinHashrateSettings {
     fn from(value: Value) -> Self {
-        let epoch = value.get("showEpoch").and_then(Value::as_bool);
+        let figures = value.get("showEpoch").and_then(Value::as_bool);
         Self::default()
             .with_saved(&value)
-            .with_epoch(epoch.unwrap_or(true))
+            .with_figures(figures.unwrap_or(true))
     }
 }
 
@@ -90,14 +118,20 @@ impl PeriodSettings for BitcoinHashrateSettings {
 }
 
 impl BitcoinHashrateSettings {
-    /// Whether the epoch's figures show under the plot.
-    pub fn epoch(&self) -> bool {
-        self.show_epoch.unwrap_or(true)
+    /// Whether the measure's figures show under the plot.
+    pub fn figures(&self) -> bool {
+        self.show_figures.unwrap_or(true)
+    }
+
+    /// Whether the figures of `series` show under the plot: only one
+    /// series' do, those of the measure plotted.
+    pub fn figures_of(&self, series: MiningSeries) -> bool {
+        self.figures() && self.measure().series() == series
     }
 
     #[must_use]
-    pub fn with_epoch(mut self, shown: bool) -> Self {
-        self.show_epoch = (!shown).then_some(false);
+    pub fn with_figures(mut self, shown: bool) -> Self {
+        self.show_figures = (!shown).then_some(false);
         self
     }
 }

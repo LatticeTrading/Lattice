@@ -2,8 +2,8 @@
 //!
 //! - its bar: the blocks found over the period and the hashrate estimated
 //!   from them, then the period ranked, which opens the list of them;
-//! - a strip that warns while the request failed or Ferris serves its
-//!   last good copy;
+//! - a strip that warns while a request failed or Ferris serves its last
+//!   good copy;
 //! - the table ([`table`], the widgets' shared one): its titles, which
 //!   order the rows on a press, over the rows. A share has a bar under its
 //!   figure, as long as the pool's share is of the largest one's;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{self, BitcoinMiningPoolsSession, EMPTY, LOADING},
+    session::{self, BitcoinMiningPoolsSession, EMPTY, LOADING, Ranking},
     settings::{BitcoinMiningPoolsSettings, Column, PERIOD},
 };
 use crate::{
@@ -73,7 +73,13 @@ pub(super) fn pools_view(
     tab: &TabContext<BitcoinMiningPoolsSettings>,
 ) -> View {
     let (table, standing, saved) = (session.table, session.standing, tab.settings);
-    let said = move || table.with(|table| table.0.list.as_deref().map(totals).unwrap_or_default());
+    let shares = session.shares_standing;
+    let said = move || {
+        table.with(|table| {
+            let list = table.0.list.as_deref();
+            list.map(|list| totals(&list.reply)).unwrap_or_default()
+        })
+    };
     let bar = table::bar()
         .child(
             view()
@@ -88,8 +94,12 @@ pub(super) fn pools_view(
                 .child(text(said).min_w(px(0.0)).truncate().tabular_nums()),
         )
         .child(choice_select(tab, &PERIOD, SELECT_WIDTH));
-    let largest =
-        computed(move || table.with(|table| table.0.list.as_deref().map_or(0.0, session::largest)));
+    let largest = computed(move || {
+        table.with(|table| {
+            let list = table.0.list.as_deref();
+            list.map_or(0.0, |list| session::largest(&list.reply))
+        })
+    });
     let rows = Shown {
         id: ID,
         label: "Mining pools",
@@ -114,7 +124,13 @@ pub(super) fn pools_view(
         .child(bar)
         .child(
             access::warning(move || {
-                standing.with(|standing| standing.warning(&common::WORDS, "mining pools"))
+                request::warnings(
+                    &common::WORDS,
+                    &[
+                        (&standing.get(), "mining pools"),
+                        (&shares.get(), "3M change"),
+                    ],
+                )
             })
             .test_id(&format!("{ID}-warning")),
         )
@@ -124,13 +140,13 @@ pub(super) fn pools_view(
 
 /// The bar along the bottom edge of the share's cell of the row at `at`:
 /// as long as the pool's share is of the `largest`.
-fn share_bar(table: Signal<Shared<Table<Pools>>>, largest: Memo<f64>, at: Position) -> View {
+fn share_bar(table: Signal<Shared<Table<Ranking>>>, largest: Memo<f64>, at: Position) -> View {
     let length = move || {
         table.with(|table| {
             table
                 .0
                 .row(at.index())
-                .map_or(0.0, |listed| session::bar(listed.row, largest.get()))
+                .map_or(0.0, |listed| session::bar(&listed.row.pool, largest.get()))
         })
     };
     view()
@@ -147,16 +163,20 @@ fn share_bar(table: Signal<Shared<Table<Pools>>>, largest: Memo<f64>, at: Positi
 /// The strip under the table: how many pools show and when they are from,
 /// then mempool.space's credit.
 fn strip(session: &Rc<BitcoinMiningPoolsSession>) -> View {
-    let ranking = session.ranking;
+    let table = session.table;
+    let reply =
+        move |table: &Shared<Table<Ranking>>| table.0.list.as_ref().map(|list| list.reply.clone());
     let clock = use_context::<Clock>();
     let says = move || {
         let prefs = clock.map(Clock::get).unwrap_or_default();
-        request::data_of(ranking.get())
+        table
+            .with(reply)
             .map(|ranking| summary(&ranking, prefs))
             .unwrap_or_default()
     };
     let page = move || {
-        untracked(|| request::data_of(ranking.get()))
+        table
+            .with_untracked(reply)
             .map(|ranking| ranking.credit.source_url.clone())
     };
     common::strip(ID, says, page)

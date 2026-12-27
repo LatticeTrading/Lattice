@@ -1,25 +1,25 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 use nsh_testing::{Headless, WAIT};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
-    session::{self, EMPTY, LOADING},
+    session::{self, EMPTY, LOADING, Ranking},
     settings::{BitcoinMiningPoolsSettings, Column},
     view,
 };
 use crate::{
-    data::ferris::bitcoin::{Period, Pools},
+    data::ferris::bitcoin::{Dominance, Period, Pools},
     shell::clock::ClockPrefs,
     widgets::{
         WidgetKind,
         common::{
             bitcoin::testing::{self, Mood},
             choice::Choice as _,
-            ferris_bench::{asked, reads, span, start, tabbed, workspace_of},
+            ferris_bench::{asked, asked_times, reads, span, start, tabbed, workspace_of},
             figures::NONE,
-            table::{self, TableSettings as _, Tone},
+            table::{self, Rows as _, TableSettings as _, Tone},
         },
     },
 };
@@ -87,15 +87,25 @@ fn settings_save_only_what_differs_and_read_leniently() {
 
 /// The stubbed week's ranking, cut short: a pool with no fee figure, as
 /// mempool.space has for one whose blocks it did not audit.
-fn ranking() -> Pools {
-    Pools::read(&testing::answered("mining/pools", "1w").unwrap()).unwrap()
+fn ranking() -> Ranking {
+    let reply = Pools::read(&testing::answered("mining/pools", "1w").unwrap()).unwrap();
+    let shares = Dominance::read(&testing::answered("mining/dominance", "3m").unwrap()).unwrap();
+    Ranking::of(Rc::new(reply), Some(&shares))
+}
+
+/// A ranking of `pool` alone, without the pools' weekly shares.
+fn alone(pool: Value) -> Ranking {
+    Ranking::of(
+        Rc::new(Pools::read(&json!({ "pools": [pool] })).unwrap()),
+        None,
+    )
 }
 
 /// The names of `ranking`'s pools in the order `column` gives them.
-fn ordered(ranking: &Pools, column: Column, descending: bool) -> Vec<&str> {
+fn ordered(ranking: &Ranking, column: Column, descending: bool) -> Vec<&str> {
     table::order_of(ranking, column, descending, |_| true)
         .into_iter()
-        .map(|place| ranking.pools[place].name.as_str())
+        .map(|place| ranking.reply.pools[place].name.as_str())
         .collect()
 }
 
@@ -132,10 +142,20 @@ fn pools_are_ordered_by_a_column_with_what_it_lacks_last() {
         ["AntPool", "Foundry USA", "F2Pool", "Braiins Solo"]
     );
 
+    assert_eq!(
+        ordered(&ranking, Column::ShareChange, true),
+        ["AntPool", "Foundry USA", "F2Pool", "Braiins Solo"]
+    );
+    assert_eq!(
+        ordered(&ranking, Column::ShareChange, false),
+        ["Foundry USA", "AntPool", "F2Pool", "Braiins Solo"]
+    );
+
     // The shares' bars are drawn against the largest share.
-    let largest = session::largest(&ranking);
-    assert_eq!(session::bar(&ranking.pools[0], largest), 1.0);
-    assert!((session::bar(&ranking.pools[2], largest) - 130.0 / 236.0).abs() < 1e-4);
+    let pools = &ranking.reply.pools;
+    let largest = session::largest(&ranking.reply);
+    assert_eq!(session::bar(&pools[0], largest), 1.0);
+    assert!((session::bar(&pools[2], largest) - 130.0 / 236.0).abs() < 1e-4);
     // A pool with no share has no bar, as none has in a ranking of none.
     let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown" }] })).unwrap();
     assert_eq!(session::bar(&bare.pools[0], largest), 0.0);
@@ -145,10 +165,7 @@ fn pools_are_ordered_by_a_column_with_what_it_lacks_last() {
 #[test]
 fn cells_read_short_figures_and_tone_what_moved() {
     let ranking = ranking();
-    let read = |pool: usize, column: Column| {
-        let (text, tone) = session::cell_of(&ranking.pools[pool], column);
-        (text, tone)
-    };
+    let read = |pool: usize, column: Column| session::cell_of(&ranking.rows()[pool], column);
     let cell = |text: &str, tone: Tone| (text.to_owned(), tone);
     assert_eq!(read(0, Column::Rank), cell("1", Tone::Faint));
     assert_eq!(read(3, Column::Rank), cell("17", Tone::Faint));
@@ -156,6 +173,12 @@ fn cells_read_short_figures_and_tone_what_moved() {
     assert_eq!(read(0, Column::Blocks), cell("236", Tone::Plain));
     assert_eq!(read(0, Column::Share), cell("24.82%", Tone::Plain));
     assert_eq!(read(3, Column::Share), cell("0.11%", Tone::Plain));
+    // A change of share in points, joined by the pool's name; none for a
+    // pool without a share in the first week, or in none.
+    assert_eq!(read(0, Column::ShareChange), cell("-1.50 pts", Tone::Down));
+    assert_eq!(read(1, Column::ShareChange), cell("+0.84 pts", Tone::Up));
+    assert_eq!(read(2, Column::ShareChange), cell(NONE, Tone::Faint));
+    assert_eq!(read(3, Column::ShareChange), cell(NONE, Tone::Faint));
     assert_eq!(read(0, Column::Empty), cell("0", Tone::Faint));
     assert_eq!(read(2, Column::Empty), cell("2", Tone::Plain));
     assert_eq!(read(2, Column::Health), cell("99.20%", Tone::Muted));
@@ -165,9 +188,9 @@ fn cells_read_short_figures_and_tone_what_moved() {
     assert_eq!(read(3, Column::FeeDelta), cell(NONE, Tone::Faint));
 
     // A pool with nothing but its name.
-    let bare = Pools::read(&json!({ "pools": [{ "name": "Unknown", "share": "most" }] })).unwrap();
+    let bare = alone(json!({ "name": "Unknown", "share": "most" }));
     for &column in Column::ALL {
-        let (text, _) = session::cell_of(&bare.pools[0], column);
+        let (text, _) = session::cell_of(&bare.rows()[0], column);
         let expected = if column == Column::Name {
             "Unknown"
         } else {
@@ -178,10 +201,13 @@ fn cells_read_short_figures_and_tone_what_moved() {
 
     // What the bar and the strip say of a ranking.
     let utc = ClockPrefs::default();
-    assert_eq!(view::totals(&ranking), "951 blocks · est. 883.4 EH/s");
-    assert_eq!(view::summary(&ranking, utc), "4 pools · as of Dec 20 09:32");
-    assert_eq!(view::totals(&bare), "");
-    assert_eq!(view::summary(&bare, utc), "1 pool");
+    assert_eq!(view::totals(&ranking.reply), "951 blocks · est. 883.4 EH/s");
+    assert_eq!(
+        view::summary(&ranking.reply, utc),
+        "4 pools · as of Dec 20 09:32"
+    );
+    assert_eq!(view::totals(&bare.reply), "");
+    assert_eq!(view::summary(&bare.reply, utc), "1 pool");
 }
 
 /// One ranking a week's pools.
@@ -257,7 +283,18 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
     assert!(reads(&app, "bitcoin-mining-pools-credit", "mempool.space"));
     assert!(!app.shows(LOADING) && !app.shows(EMPTY));
     assert!(!app.shows("mempool.space is not answering"));
-    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
+    // The change of a share comes with a request of its own.
+    app.wait_for("+0.84 pts").unwrap();
+    assert!(app.shows("-1.50 pts"));
+    let mut requests = asked(&network);
+    requests.sort();
+    assert_eq!(
+        requests,
+        [
+            "/v1/bitcoin/mining/dominance?period=3m",
+            "/v1/bitcoin/mining/pools?period=1w"
+        ]
+    );
 
     // The titles sit side by side across the table, which fills its pane.
     let (table_left, table_width) = span(&app, "bitcoin-mining-pools-table");
@@ -294,7 +331,7 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
         ["F2Pool", "Foundry USA", "AntPool", "Braiins Solo"]
     );
     // An order asks nothing.
-    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1w"]);
+    assert_eq!(asked(&network).len(), 2);
 
     // Another period is another request.
     app.press("label:Period").unwrap();
@@ -302,12 +339,12 @@ fn the_table_ranks_the_pools_of_a_period_and_orders_them_by_a_column() {
     app.wait_for("id:bitcoin-mining-pools-totals >> text:3,804 blocks · est. 883.4 EH/s")
         .unwrap();
     assert!(app.shows("944"));
+    // The shares are of three months whatever the period.
+    assert!(app.shows("+0.84 pts"));
+    assert_eq!(asked(&network).len(), 3);
     assert_eq!(
-        asked(&network),
-        [
-            "/v1/bitcoin/mining/pools?period=1w",
-            "/v1/bitcoin/mining/pools?period=1m"
-        ]
+        asked_times(&network, "/v1/bitcoin/mining/pools?period=1m"),
+        1
     );
 
     // The credit opens mempool.space's own ranking.
@@ -334,7 +371,10 @@ fn a_saved_period_and_order_are_listed_as_saved() {
         names(&app),
         ["AntPool", "Braiins Solo", "F2Pool", "Foundry USA"]
     );
-    assert_eq!(asked(&network), ["/v1/bitcoin/mining/pools?period=1y"]);
+    assert_eq!(
+        asked_times(&network, "/v1/bitcoin/mining/pools?period=1y"),
+        1
+    );
 }
 
 #[test]
@@ -344,7 +384,7 @@ fn a_stale_copy_is_shown_with_a_hint_and_no_copy_says_why() {
         testing::routes(Mood::Stale),
     );
     app.wait_for("Foundry USA").unwrap();
-    app.wait_for("id:bitcoin-mining-pools-warning >> text:mempool.space is not answering: showing the last mining pools Lattice's backend has.")
+    app.wait_for("id:bitcoin-mining-pools-warning >> text:mempool.space is not answering: showing the last mining pools and 3M change Lattice's backend has.")
         .unwrap();
 
     let (mut app, _network) = start(

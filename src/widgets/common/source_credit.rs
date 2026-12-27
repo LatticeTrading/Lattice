@@ -40,7 +40,7 @@ pub(crate) fn strip_cell(said: Text) -> View {
         .flex()
         .items_center()
         .px(px(10.0))
-        .child(said.min_w(px(0.0)).truncate())
+        .child(said.flex_1().min_w(px(0.0)).truncate())
 }
 
 /// The credit cell of a strip: `name`, as high as the strip, with the

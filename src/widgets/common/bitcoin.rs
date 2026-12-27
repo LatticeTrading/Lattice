@@ -1,5 +1,5 @@
 //! What the widgets that show Bitcoin's network share (the Bitcoin Fees,
-//! the Bitcoin Mempool, the Bitcoin Hashrate and the Bitcoin Mining
+//! the Bitcoin Mempool, the Bitcoin Mining and the Bitcoin Mining
 //! Pools, all on mempool.space's data through Ferris,
 //! [`crate::data::ferris::bitcoin`]):
 //!
@@ -7,13 +7,14 @@
 //!   and stands is [`super::request`]'s);
 //! - how its figures are written: a fee rate with its fractions
 //!   ([`fee_rate`]), a count ([`count`]), virtual bytes ([`vsize`]), a
-//!   hashrate ([`hashrate`]), anything else in a short form ([`short`]);
+//!   hashrate ([`hashrate`]), an amount of bitcoin ([`btc`]), anything else
+//!   in a short form ([`short`]);
 //! - a period as a choice of their settings ([`Choice`]), of which each
 //!   offers the ones its route takes;
 //! - the strip under their views, with when the data is from and the
 //!   credit, which opens mempool.space ([`strip`]);
 //! - the plot of one measure over a period that the Bitcoin Mempool and
-//!   the Bitcoin Hashrate both are ([`period_plot`]).
+//!   the Bitcoin Mining both are ([`period_plot`]).
 //!
 //! Their tests share a stubbed Ferris ([`testing`]).
 
@@ -153,10 +154,25 @@ pub(crate) fn hashrate(hashes: f64) -> String {
     in_units(hashes, &UNITS, (count, 0, " H/s"))
 }
 
+/// An amount of bitcoin, to the places of what it rounds to: `452.39 BTC`,
+/// `3.144 BTC`, `0.0593 BTC`, `0.008547 BTC`.
+pub(crate) fn btc(amount: f64) -> String {
+    if !amount.is_finite() {
+        return NONE.to_owned();
+    }
+    let places = match amount.abs() {
+        size if reaches(size, 100.0, 3) => 2,
+        size if reaches(size, 1.0, 4) => 3,
+        size if reaches(size, 0.01, 6) => 4,
+        _ => 6,
+    };
+    format!("{} BTC", format::grouped(amount, places))
+}
+
 /// Any figure in a short form, four figures of it, as a plot's axis
 /// writes one whatever it measures: `134.7T` (a difficulty), `921.8E` (a
 /// hashrate, in hashes a second), `39.65M` (virtual bytes), `104.6K`,
-/// `567.0`.
+/// `567.0`, `0.0085` (the bitcoin of a block's fees).
 pub(crate) fn short(value: f64) -> String {
     if !value.is_finite() {
         return NONE.to_owned();
@@ -170,6 +186,9 @@ pub(crate) fn short(value: f64) -> String {
         (1e6, "M"),
         (1e3, "K"),
     ];
+    if value != 0.0 && !reaches(value.abs(), 0.1, 4) {
+        return format!("{value:.4}");
+    }
     in_units(value, &UNITS, (four, 1, ""))
 }
 
@@ -276,12 +295,22 @@ mod tests {
         assert_eq!(hashrate(2.133e20), "213.3 EH/s");
         assert_eq!(hashrate(950.0), "950 H/s");
 
+        assert_eq!(btc(451.687_684), "451.69 BTC");
+        assert_eq!(btc(3.138_528), "3.139 BTC");
+        assert_eq!(btc(0.99996), "1.000 BTC");
+        assert_eq!(btc(0.011_72), "0.0117 BTC");
+        assert_eq!(btc(0.008_547_28), "0.008547 BTC");
+        assert_eq!(btc(f64::NAN), NONE);
+
         assert_eq!(short(134_676_186_573_113.9), "134.7T");
         assert_eq!(short(9.218e20), "921.8E");
         assert_eq!(short(39_651_989.0), "39.65M");
         assert_eq!(short(104_640.0), "104.6K");
         assert_eq!(short(567.0), "567.0");
         assert_eq!(short(0.0), "0.000");
+        assert_eq!(short(0.1), "0.100");
+        assert_eq!(short(0.008_547), "0.0085");
+        assert_eq!(short(-0.002), "-0.0020");
         assert_eq!(short(f64::INFINITY), NONE);
     }
 
