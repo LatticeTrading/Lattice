@@ -60,6 +60,7 @@ mod trade_history;
 mod trade_panel;
 mod trade_stream;
 mod whale_tape;
+mod yield_curve;
 
 pub(crate) use self::positions::Alerts as WalletAlerts;
 
@@ -107,6 +108,7 @@ registry::registry! {
     trade_panel::TradePanel,
     trade_stream::TradeStream,
     whale_tape::WhaleTape,
+    yield_curve::YieldCurve,
 }
 
 impl WidgetKind {
