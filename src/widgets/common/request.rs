@@ -98,6 +98,13 @@ pub(crate) fn data_of<T: 'static>(state: State<T>) -> Option<Rc<T>> {
     state.and_then(|state| state.with(|state| state.data.clone()))
 }
 
+/// Whether `error` says that the server does not have what was asked for at
+/// all: it is older than the route, or the part behind it is switched off
+/// there.
+pub(crate) fn unserved(error: &ApiError) -> bool {
+    error.status == Some(404) || error.code == "SOURCE_OFF"
+}
+
 /// How a watched request stands: what a widget says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Standing {

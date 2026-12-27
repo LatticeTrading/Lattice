@@ -59,6 +59,7 @@ mod price_alerts;
 mod price_delta_monitor;
 mod relative_performance;
 mod risk_monitor;
+mod running_twaps;
 mod top_traders;
 mod trade_history;
 mod trade_panel;
@@ -111,6 +112,7 @@ registry::registry! {
     price_delta_monitor::PriceDeltaMonitor,
     relative_performance::RelativePerformance,
     risk_monitor::RiskMonitor,
+    running_twaps::RunningTwaps,
     top_traders::TopTraders,
     trade_history::TradeHistory,
     trade_panel::TradePanel,
