@@ -41,8 +41,8 @@ use super::{
     fills::TradesReply,
     performance::{History, PnlReply, performance},
     prices::AssetDetails,
-    requests::{ACCOUNT_NOT_FOUND, TRADES_LIMIT},
-    state::{AccountStates, AccountsReply},
+    requests::{ACCOUNT_NOT_FOUND, INDEX_NOT_FOUND, TRADES_LIMIT},
+    state::{AccountStates, AccountsReply, OwnerReply},
 };
 use crate::data::{
     net::{ApiError, Pace, Queries, QuerySpec, Subject, TaskHandle, Urgency, WeakQueries},
@@ -58,6 +58,9 @@ pub(super) const VENUE: &str = "lighterxyz";
 
 /// How often every report is asked for again while it is watched.
 const REFRESH: Duration = Duration::from_secs(5 * 60);
+/// How long whose an account is may be kept: for good, as far as one run of
+/// the app goes. An account stays its owner's.
+const OWNED_FOR: Duration = Duration::from_secs(24 * 3_600);
 /// How old an address's accounts may be and still be what a report is read
 /// from: the reports of one refresh, which start within moments of each
 /// other, share one request.
@@ -416,6 +419,48 @@ impl AccountSource for Lighter {
             name: "Assets".to_owned(),
             detail: "Token prices".to_owned(),
         }))
+    }
+
+    fn numbers_query(&self, address: &str) -> Option<QuerySpec<Vec<u64>>> {
+        let (api, hub) = (self.api.clone(), self.queries.downgrade());
+        let user = address.to_owned();
+        let query = QuerySpec::paced(report_key("numbers", address), move |pace| {
+            let (api, hub, user) = (api.clone(), hub.clone(), user.clone());
+            async move { Ok(accounts_of(&api, &hub, &user, &pace).await?.indexes()) }
+        });
+        Some(
+            query
+                .fresh_for(OWNED_FOR)
+                .retry_within(REFRESH)
+                // Behind the reports that say how an account stands now.
+                .urgency(Urgency::History)
+                .subject(subject(address, "Account numbers")),
+        )
+    }
+
+    fn owner_query(&self, number: u64) -> Option<QuerySpec<Option<String>>> {
+        let api = self.api.clone();
+        let query = QuerySpec::paced(format!("owner {number}"), move |pace| {
+            let api = api.clone();
+            async move {
+                let request = Request::Account { index: number };
+                match api.get::<OwnerReply>(&request, &pace).await {
+                    Ok(reply) => Ok(reply.owner()),
+                    Err(error) if error.code == INDEX_NOT_FOUND => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+        });
+        Some(
+            query
+                .fresh_for(OWNED_FOR)
+                .urgency(Urgency::Now)
+                .subject(Subject {
+                    exchange: VENUE.to_owned(),
+                    name: format!("#{number}"),
+                    detail: "Account owner".to_owned(),
+                }),
+        )
     }
 
     fn fills_query(&self, address: &str) -> Option<QuerySpec<Fills>> {

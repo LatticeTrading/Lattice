@@ -48,7 +48,9 @@ use serde_json::Value;
 
 use crate::data::{
     net::Figure,
-    portfolio::{Balance, Balances, Direction, Leverage, MarginAccount, MarginMode, Position},
+    portfolio::{
+        Balance, Balances, Direction, Leverage, MarginAccount, MarginMode, Position, evm_address,
+    },
 };
 
 /// A figure, or `None` for anything that is not one (empty text, `null`).
@@ -71,6 +73,31 @@ where
 pub(super) struct AccountsReply {
     #[serde(default, deserialize_with = "list")]
     accounts: Vec<AccountState>,
+}
+
+/// The reply to [`Request::Account`](super::Request::Account), as far as
+/// whose the account is.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct OwnerReply {
+    #[serde(default, deserialize_with = "list")]
+    accounts: Vec<Owned>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Owned {
+    l1_address: String,
+}
+
+impl OwnerReply {
+    /// The address that owns the account, as every request writes it;
+    /// `None` for one of Lighter's own, which are under the zero address
+    /// (its liquidity pool).
+    pub fn owner(&self) -> Option<String> {
+        const NOBODY: &str = "0x0000000000000000000000000000000000000000";
+        let address = evm_address(&self.accounts.first()?.l1_address)?;
+        (address != NOBODY).then_some(address)
+    }
 }
 
 /// One account of an address.
@@ -554,5 +581,19 @@ mod tests {
 
         let none = read(json!({ "code": 200, "accounts": null }));
         assert_eq!((none.trading(), none.setting("ETH")), (None, None));
+    }
+
+    #[test]
+    fn an_account_is_its_l1_addresss_unless_it_is_lighters_own() {
+        let owner =
+            |reply: serde_json::Value| serde_json::from_value::<OwnerReply>(reply).unwrap().owner();
+        let of = |address: &str| json!({ "accounts": [{ "index": 7, "l1_address": address }] });
+        // Lower case, as every address is kept.
+        assert_eq!(
+            owner(of("0xb1Fb83209C67012f83A7283a8f35db8122b77ca0")).as_deref(),
+            Some("0xb1fb83209c67012f83a7283a8f35db8122b77ca0")
+        );
+        assert_eq!(owner(of(&format!("0x{}", "0".repeat(40)))), None);
+        assert_eq!(owner(json!({ "accounts": null })), None);
     }
 }

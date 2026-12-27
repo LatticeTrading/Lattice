@@ -5,18 +5,22 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     rc::Rc,
 };
 
 use nsh_core::prelude::*;
 
-use super::settings::{Watched, WhaleTapeSettings, level_label};
+use super::{
+    settings::{Watched, WhaleTapeSettings, level_label},
+    traders::{Followed, Traders},
+};
 use crate::{
     data::{
-        SessionScope,
+        Portfolio, SessionScope,
         ferris::{
-            Availability, Capabilities, Channel, Ferris, MarketKey, MarketSelection, Requirement,
-            Side, Trade, TradeFeed, TradeRow,
+            Availability, Capabilities, Channel, Ferris, MarketKey, MarketSelection, OrderId,
+            Party, Requirement, Side, Trade, TradeFeed, TradeRow,
         },
         net::Watch,
     },
@@ -47,8 +51,13 @@ pub(super) fn notional(trade: &Trade) -> f64 {
 
 /// A print's price as its column and its notification say it: a forced
 /// print its venue gave no price reads as none, never as zero.
-pub(super) fn print_price_text(trade: &Trade) -> String {
-    trade.price.map_or_else(|| "—".to_owned(), price_text)
+pub(super) fn print_price_text(price: Option<f64>) -> String {
+    price.map_or_else(|| "—".to_owned(), price_text)
+}
+
+/// `54 fills`, for a print of more than one.
+pub(super) fn fills_text(fills: u32) -> Option<String> {
+    (fills > 1).then(|| format!("{} fills", format::grouped(f64::from(fills), 0)))
 }
 
 /// What a print, or a level, is worth, in four figures: `7.151B`,
@@ -67,43 +76,134 @@ pub(super) fn price_text(price: f64) -> String {
     format::grouped(price, format::price_places(price))
 }
 
-/// One large print, and its market.
+/// How long after an order's last fill, in milliseconds, another of its
+/// fills still joins it.
+const ORDER_SPAN_MS: f64 = 2_000.0;
+/// The orders a market's reader remembers: those a fill may still join, and
+/// those a lower minimum brings back.
+const REMEMBERED: usize = 200;
+
+/// One large print, and its market: every fill of one order added up, where
+/// the venue says which order a fill is of ([`Trade::order`]); one fill
+/// where it does not, and one slice of a TWAP.
 #[derive(Clone, Debug)]
 pub(super) struct Print {
     /// The market's slot in the session (what keys the row with the
     /// print's sequence: two markets' prints never share a key).
     slot: u64,
+    /// The feed's number of its first fill.
+    sequence: u64,
     /// Its number among the prints the tape kept, in the order it kept
     /// them: what tells the ones a paused list has not shown yet.
     arrival: u64,
     pub market: Rc<MarketSelection>,
-    pub trade: Rc<TradeRow>,
+    /// Which side took liquidity.
+    pub side: Side,
+    /// When its first fill printed, in Unix milliseconds.
+    pub at: f64,
+    /// What it printed at: its fills' average, by their size. `None` when its
+    /// venue gave none of them a price.
+    pub price: Option<f64>,
+    /// How much traded, in the market's base currency.
+    pub amount: f64,
+    /// What it is worth ([`notional`]).
+    pub notional: f64,
+    /// How many fills it is.
+    pub fills: u32,
+    /// Who took liquidity, where the venue says.
+    pub taker: Option<Party>,
+    /// Whether it is a slice of a TWAP.
+    pub twap: bool,
 }
 
 impl Print {
-    pub fn key(&self) -> (u64, u64) {
-        (self.slot, self.trade.sequence)
+    /// What tells its row from the others. A print grows with the fills of
+    /// its order, and its row is made again for each number of them.
+    pub fn key(&self) -> (u64, u64, u32) {
+        (self.slot, self.sequence, self.fills)
     }
 
-    /// Which side took liquidity.
-    pub fn side(&self) -> Side {
-        self.trade.trade.side
-    }
-
-    /// When it printed, in Unix milliseconds.
-    pub fn at(&self) -> f64 {
-        self.trade.trade.timestamp
-    }
-
-    /// What it is worth ([`notional`]).
-    pub fn notional(&self) -> f64 {
-        notional(&self.trade.trade)
+    /// Whether `other` is the same print, with whatever fills.
+    fn is(&self, other: &Self) -> bool {
+        (self.slot, self.sequence) == (other.slot, other.sequence)
     }
 }
 
+/// The same print, with the same fills.
 impl PartialEq for Print {
     fn eq(&self, other: &Self) -> bool {
-        self.slot == other.slot && Rc::ptr_eq(&self.trade, &other.trade)
+        self.key() == other.key()
+    }
+}
+
+/// An order as its fills are added up.
+#[derive(Debug)]
+struct Order {
+    print: Print,
+    /// What tells its fills; `None` for a print that is never added to.
+    id: Option<OrderId>,
+    /// When its newest fill printed.
+    last: f64,
+    /// How much of its amount came with a price, which its average is of.
+    priced: f64,
+    /// Whether it was worth the alert already: it is told of once.
+    told: bool,
+}
+
+impl Order {
+    /// The order `row` is the first fill of.
+    fn of(slot: u64, market: &Rc<MarketSelection>, row: &TradeRow) -> Self {
+        let trade = &row.trade;
+        Self {
+            print: Print {
+                slot,
+                sequence: row.sequence,
+                arrival: 0,
+                market: market.clone(),
+                side: trade.side,
+                at: trade.timestamp,
+                price: trade.price,
+                amount: trade.amount,
+                notional: notional(trade),
+                fills: 1,
+                taker: trade.taker(),
+                twap: trade.twap,
+            },
+            id: trade.order,
+            last: trade.timestamp,
+            priced: trade.price.map_or(0.0, |_| trade.amount),
+            told: false,
+        }
+    }
+
+    /// Whether `trade` is another fill of it: of the same order, by the same
+    /// trader on the same side (one transaction can bring several orders),
+    /// not long after the last.
+    fn takes(&self, trade: &Trade) -> bool {
+        self.id.is_some()
+            && self.id == trade.order
+            && self.print.side == trade.side
+            && self.print.taker == trade.taker()
+            && (trade.timestamp - self.last).abs() <= ORDER_SPAN_MS
+    }
+
+    fn add(&mut self, trade: &Trade) {
+        let print = &mut self.print;
+        if let Some(price) = trade.price {
+            let priced = self.priced + trade.amount;
+            print.price = Some(match print.price {
+                Some(average) if priced > 0.0 => {
+                    (average * self.priced + price * trade.amount) / priced
+                }
+                Some(average) => average,
+                None => price,
+            });
+            self.priced = priced;
+        }
+        print.amount += trade.amount;
+        print.notional += notional(trade);
+        print.fills += 1;
+        self.last = self.last.max(trade.timestamp);
     }
 }
 
@@ -129,6 +229,8 @@ pub(super) struct Reader {
     /// brought one. It is what tells a live print from the ones a feed
     /// starts with: see [`Tape::read`].
     newest: Option<f64>,
+    /// The newest orders read, whatever they are worth, oldest first.
+    orders: VecDeque<Order>,
 }
 
 impl Reader {
@@ -137,7 +239,30 @@ impl Reader {
             slot,
             next: 0,
             newest: None,
+            orders: VecDeque::new(),
         }
+    }
+
+    /// Adds `row` to its order, or as a new one; the order as it stands then.
+    fn add(&mut self, market: &Rc<MarketSelection>, row: &TradeRow) -> &mut Order {
+        let at = match self
+            .orders
+            .iter()
+            .rposition(|order| order.takes(&row.trade))
+        {
+            Some(at) => {
+                self.orders[at].add(&row.trade);
+                at
+            }
+            None => {
+                if self.orders.len() >= REMEMBERED {
+                    self.orders.pop_front();
+                }
+                self.orders.push_back(Order::of(self.slot, market, row));
+                self.orders.len() - 1
+            }
+        };
+        &mut self.orders[at]
     }
 }
 
@@ -160,12 +285,31 @@ pub(super) struct Tape {
     arrivals: u64,
     /// The arrival of the last print a list was made with.
     shown_to: u64,
+    /// The wallets whose prints alone are kept; `None` keeps everybody's.
+    followed: Option<Rc<Followed>>,
 }
 
 impl Tape {
-    /// Reads the prints of `rows` (a feed's) that `reader` has not read:
-    /// keeps the ones worth `rule.min` or more as `market`'s, and answers
-    /// with the live ones among them worth `rule.alert` or more.
+    /// Keeps the prints of `followed` alone from now on (`None`:
+    /// everybody's). [`Self::refilter`] and [`Self::rescan`] bring what is
+    /// kept in line with it.
+    pub fn follow(&mut self, followed: Option<Rc<Followed>>) {
+        self.followed = followed;
+    }
+
+    /// Whether `print` is kept, in a market whose minimum is `min`.
+    fn wants(&self, print: &Print, min: u32) -> bool {
+        print.notional >= f64::from(min)
+            && self
+                .followed
+                .as_ref()
+                .is_none_or(|followed| print.taker.is_some_and(|taker| followed.has(taker)))
+    }
+
+    /// Reads the prints of `rows` (a feed's) that `reader` has not read, the
+    /// fills of one order added up: keeps the orders worth `rule.min` or
+    /// more as `market`'s, and answers with those a live fill made worth
+    /// `rule.alert` or more, each once however it grows afterwards.
     ///
     /// A feed starts with prints that are no news: what another widget's
     /// lease already held, and its snapshot of the market's recent prints,
@@ -191,47 +335,50 @@ impl Tape {
             reader.next = reader.next.max(row.sequence + 1);
             let at = row.trade.timestamp;
             reader.newest = Some(reader.newest.map_or(at, |newest| newest.max(at)));
-            let worth = notional(&row.trade);
-            if worth < f64::from(rule.min) {
+            let order = reader.add(market, row);
+            if !self.wants(&order.print, rule.min) {
                 continue;
             }
-            let Some(print) = self.keep(reader.slot, market, row) else {
-                continue;
-            };
-            let live = row.live && floor.is_some_and(|floor| at >= floor - LATE_MS);
-            if live && rule.alert.is_some_and(|level| worth >= f64::from(level)) {
-                loud.push(print);
+            let worth = order.print.notional;
+            if !order.told && rule.alert.is_some_and(|level| worth >= f64::from(level)) {
+                order.told = true;
+                if row.live && floor.is_some_and(|floor| at >= floor - LATE_MS) {
+                    loud.push(order.print.clone());
+                }
             }
+            self.put(&order.print);
         }
         self.cap();
+        // As they stand once everything there is was read: an order is told
+        // of whole when its fills came together.
+        for print in &mut loud {
+            if let Some(order) = reader.orders.iter().find(|order| order.print.is(print)) {
+                print.clone_from(&order.print);
+            }
+        }
         loud
     }
 
-    /// Keeps the prints of `rows` that `reader` has read already and that
-    /// are worth `min` or more, unless they are kept: what a feed still
-    /// holds of the prints a lower minimum lets in. None of them is news.
-    pub fn rescan<'a>(
-        &mut self,
-        reader: &Reader,
-        market: &Rc<MarketSelection>,
-        rows: impl IntoIterator<Item = &'a Rc<TradeRow>>,
-        min: u32,
-    ) {
-        for row in rows {
-            if row.sequence < reader.next && notional(&row.trade) >= f64::from(min) {
-                self.keep(reader.slot, market, row);
+    /// Keeps the orders `reader` remembers that are worth `min` or more now,
+    /// unless they are kept: what a lower minimum, or another wallet
+    /// followed, lets in. None of them is news.
+    pub fn rescan(&mut self, reader: &Reader, min: u32) {
+        for order in &reader.orders {
+            if self.wants(&order.print, min) {
+                self.put(&order.print);
             }
         }
         self.cap();
     }
 
-    /// Lets go of the prints worth less than their market's minimum now,
-    /// and of those of markets no longer watched: `min_of` answers a slot
-    /// with its market's minimum, or `None` when it is not watched.
+    /// Lets go of the prints that are not kept any more: those worth less
+    /// than their market's minimum now, those of wallets not followed, and
+    /// those of markets no longer watched. `min_of` answers a slot with its
+    /// market's minimum, or `None` when it is not watched.
     pub fn refilter(&mut self, min_of: impl Fn(u64) -> Option<u32>) {
-        self.prints.retain(|print| {
-            min_of(print.slot).is_some_and(|min| print.notional() >= f64::from(min))
-        });
+        let mut prints = std::mem::take(&mut self.prints);
+        prints.retain(|print| min_of(print.slot).is_some_and(|min| self.wants(print, min)));
+        self.prints = prints;
     }
 
     /// What a refresh shows. A list that is not `paused` is made of every
@@ -256,33 +403,25 @@ impl Tape {
         }
     }
 
-    /// Keeps `row` as a print of the market in `slot`, where it printed,
-    /// unless it is kept already.
-    fn keep(
-        &mut self,
-        slot: u64,
-        market: &Rc<MarketSelection>,
-        row: &Rc<TradeRow>,
-    ) -> Option<Print> {
-        let kept = |print: &Print| print.slot == slot && print.trade.sequence == row.sequence;
-        if self.prints.iter().any(kept) {
-            return None;
+    /// Keeps `print` where it printed, or in place of itself with fewer
+    /// fills, which stays where it is and is no new arrival.
+    fn put(&mut self, print: &Print) {
+        if let Some(kept) = self.prints.iter_mut().rfind(|kept| kept.is(print)) {
+            let arrival = kept.arrival;
+            kept.clone_from(print);
+            kept.arrival = arrival;
+            return;
         }
         self.arrivals += 1;
-        let print = Print {
-            slot,
-            arrival: self.arrivals,
-            market: market.clone(),
-            trade: row.clone(),
-        };
+        let mut print = print.clone();
+        print.arrival = self.arrivals;
         // In time order; a live print almost always goes at the end.
         let at = self
             .prints
             .iter()
-            .rposition(|kept| kept.at() <= print.at())
+            .rposition(|kept| kept.at <= print.at)
             .map_or(0, |before| before + 1);
-        self.prints.insert(at, print.clone());
-        Some(print)
+        self.prints.insert(at, print);
     }
 
     /// Lets go of the oldest beyond [`MAX_SHOWN`].
@@ -293,23 +432,31 @@ impl Tape {
 }
 
 /// What the prints of one read that are worth the alert tell the user:
-/// the largest of them, and how many came with it. One notification a
+/// the largest of them, whose it was where that is known (`called` says who
+/// a trader is), and how many came with it. One notification a
 /// read, however many prints a busy moment brings.
-pub(super) fn notice(loud: &[Print], rule: Rule) -> Option<Notice> {
+pub(super) fn notice(
+    loud: &[Print],
+    rule: Rule,
+    called: impl FnOnce(Party) -> String,
+) -> Option<Notice> {
     let largest = loud
         .iter()
-        .max_by(|a, b| a.notional().total_cmp(&b.notional()))?;
-    let trade = &largest.trade.trade;
-    let (side, verb) = match trade.side {
+        .max_by(|a, b| a.notional.total_cmp(&b.notional))?;
+    let (side, verb) = match largest.side {
         Side::Buy => ("buy", "bought"),
         Side::Sell => ("sell", "sold"),
     };
-    let worth = value_text(largest.notional());
+    let worth = value_text(largest.notional);
+    let by = largest
+        .taker
+        .map_or_else(String::new, |taker| format!(" by {}", called(taker)));
+    let fills = fills_text(largest.fills).map_or_else(String::new, |fills| format!(" in {fills}"));
     let mut body = format!(
-        "{}: {} {verb} at {}, worth {worth}.",
+        "{}: {} {verb}{by} at {}{fills}, worth {worth}.",
         market_name(&largest.market),
-        format::quantity(trade.amount),
-        print_price_text(trade),
+        format::quantity(largest.amount),
+        print_price_text(largest.price),
     );
     let more = loud.len() - 1;
     if more > 0 {
@@ -422,7 +569,7 @@ struct Source {
 impl Source {
     /// Keeps the large prints among those its feed brought since the last
     /// read, and answers with what there is to tell of them.
-    fn read(&self, tape: &RefCell<Tape>) -> Option<Notice> {
+    fn read(&self, tape: &RefCell<Tape>, traders: &Traders) -> Option<Notice> {
         let feed = self.feed.borrow();
         let feed = feed.as_ref()?;
         let rule = self.rule.get();
@@ -430,23 +577,13 @@ impl Source {
             tape.borrow_mut()
                 .read(&mut self.reader.borrow_mut(), &self.market, rows, rule)
         });
-        notice(&loud, rule)
+        untracked(|| notice(&loud, rule, |taker| traders.called(taker)))
     }
 
-    /// Keeps what its feed still holds of the prints its rule lets in now.
+    /// Keeps what it remembers of the prints its rule lets in now.
     fn rescan(&self, tape: &RefCell<Tape>) {
-        let feed = self.feed.borrow();
-        let Some(feed) = feed.as_ref() else {
-            return;
-        };
-        feed.with_rows(|rows| {
-            tape.borrow_mut().rescan(
-                &self.reader.borrow(),
-                &self.market,
-                rows,
-                self.rule.get().min,
-            );
-        });
+        tape.borrow_mut()
+            .rescan(&self.reader.borrow(), self.rule.get().min);
     }
 
     fn loading(&self) -> bool {
@@ -477,6 +614,8 @@ pub(crate) struct Whales {
     /// over the prints. A paused list stays as it is, and catches up when
     /// it is paused no more.
     pub(super) paused: Signal<bool>,
+    /// Who the prints are of.
+    pub(super) traders: Rc<Traders>,
 }
 
 impl Whales {
@@ -486,9 +625,30 @@ impl Whales {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        portfolio: Portfolio,
         center: Option<Notifications>,
         settings: Signal<WhaleTapeSettings>,
     ) -> Self {
+        let venues = computed(move || {
+            settings.with(|settings| {
+                let mut venues: Vec<String> = Vec::new();
+                for watched in settings.watched() {
+                    let exchange = watched.into_market().exchange;
+                    if !venues.contains(&exchange) {
+                        venues.push(exchange);
+                    }
+                }
+                venues
+            })
+        });
+        let traders = Rc::new(Traders::new(scope, portfolio, venues));
+        let followed = traders.followed;
+        // The wallets whose prints alone are wanted, while they are.
+        let only = computed(move || {
+            settings
+                .with(WhaleTapeSettings::followed_only)
+                .then(|| followed.get())
+        });
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
         let rows = signal(Shared::new(Vec::new()));
@@ -554,10 +714,16 @@ impl Whales {
         {
             let (watched, tape, forced, mark) =
                 (watched.clone(), tape.clone(), forced.clone(), mark.clone());
+            let traders = traders.clone();
             let next_slot = Cell::new(0_u64);
             effect(move || {
-                let plan = plan.get();
-                untracked(|| follow_markets(&ferris, &watched, &plan, &tape, &heard, &next_slot));
+                let (plan, only) = (plan.get(), only.get());
+                tape.borrow_mut().follow(only);
+                untracked(|| {
+                    follow_markets(
+                        &ferris, &watched, &plan, &tape, &traders, &heard, &next_slot,
+                    );
+                });
                 forced.set(true);
                 mark();
             });
@@ -634,6 +800,7 @@ impl Whales {
             status,
             unsupported,
             paused,
+            traders,
         }
     }
 }
@@ -642,8 +809,8 @@ impl Whales {
 /// order: a market already read keeps its lease (and its slot, and its
 /// prints) and takes its rule, a new one gets a lease that reads its prints
 /// on each change, and the rest are let go with what they brought. Then the
-/// prints kept are brought in line with the rules: those worth too little
-/// now go, and those the feeds still hold that are worth enough now come.
+/// prints kept are brought in line with the rules and the wallets followed:
+/// those not wanted now go, and those remembered that are wanted now come.
 ///
 /// A feed's `on_change` runs in the socket's callback. It keeps the large
 /// prints among the new ones there, hidden or not: a feed holds its newest
@@ -655,6 +822,7 @@ fn follow_markets(
     watched: &Keyed<MarketKey, Rc<Source>>,
     plan: &Plan,
     tape: &Rc<RefCell<Tape>>,
+    traders: &Rc<Traders>,
     heard: &Rc<dyn Fn(Option<Notice>)>,
     next_slot: &Cell<u64>,
 ) {
@@ -676,11 +844,18 @@ fn follow_markets(
             });
             let feed = ferris.trades(&wanted.market, {
                 let (source, tape, heard) = (Rc::downgrade(&source), tape.clone(), heard.clone());
-                move || heard(source.upgrade().and_then(|source| source.read(&tape)))
+                let traders = traders.clone();
+                move || {
+                    heard(
+                        source
+                            .upgrade()
+                            .and_then(|source| source.read(&tape, &traders)),
+                    )
+                }
             });
             *source.feed.borrow_mut() = Some(feed);
             // What a feed another widget started already holds: no news.
-            source.read(tape);
+            source.read(tape, traders);
             source
         },
     );

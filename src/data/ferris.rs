@@ -117,7 +117,7 @@ pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, Or
 pub use price_pair::{PairSample, PricePairFeed};
 pub use protocol::{ALL_MARKETS, BookChanges, Channel, FerrisProtocol, FerrisPush, FerrisTopic};
 pub use reply::Credit;
-pub use trades::{Forced, Side, Trade, TradeFeed, TradeRow};
+pub use trades::{Forced, OrderId, Party, Side, Trade, TradeFeed, TradeRow, names_traders};
 pub use venues::{CatalogProfile, SettlementVolume, StatsProfile, VENUES, Venue};
 
 use super::net::{

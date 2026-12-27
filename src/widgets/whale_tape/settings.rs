@@ -2,11 +2,12 @@
 //! markets watched, each with the `minNotional` of its own when it has
 //! one), `minNotional` (the least a print is worth to show, for the markets
 //! that have none of their own), `alertNotional` (what a print is worth to
-//! be told of through the notifications; none while there is no alert) and
-//! `linkColor` (the link color the pane header's link button names).
+//! be told of through the notifications; none while there is no alert),
+//! `followedOnly` (whether only the prints of wallets the user named or
+//! grouped show) and `linkColor` (the link color the pane header's link button names).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
-//! BTC/USDT perpetual; 100K; no alert; the default color), and read
+//! BTC/USDT perpetual; 100K; no alert; off; the default color), and read
 //! leniently: an unreadable market is dropped, a repeated one kept once, a
 //! level that is not one of those offered read as the next one under it, a
 //! member of the wrong type read as its default. An explicit empty list is
@@ -152,6 +153,9 @@ pub(crate) struct WhaleTapeSettings {
     /// minimum; `None` is no alert.
     #[serde(rename = "alertNotional", skip_serializing_if = "Option::is_none")]
     alert: Option<u32>,
+    /// Whether only the prints of wallets the user follows show.
+    #[serde(rename = "followedOnly", skip_serializing_if = "std::ops::Not::not")]
+    followed_only: bool,
     /// The link color the widget is linked to.
     #[serde(flatten)]
     link: WidgetLink,
@@ -174,8 +178,10 @@ impl From<Value> for WhaleTapeSettings {
         if let Some(minimum) = read_level(members.get("minNotional")) {
             settings = settings.with_minimum(minimum);
         }
+        let followed_only = members.get("followedOnly").and_then(Value::as_bool);
         settings
             .with_alert(read_level(members.get("alertNotional")))
+            .with_followed_only(followed_only.unwrap_or(false))
             .with_link(WidgetLink::read(&members).color)
     }
 }
@@ -203,6 +209,12 @@ impl WhaleTapeSettings {
     /// `None` while there is no alert. It is above [`Self::minimum`].
     pub fn alert(&self) -> Option<u32> {
         self.alert
+    }
+
+    /// Whether only the prints of wallets the user follows show: those
+    /// named, and those in an address group.
+    pub fn followed_only(&self) -> bool {
+        self.followed_only
     }
 
     /// The link color the widget is linked to, if any.
@@ -289,6 +301,13 @@ impl WhaleTapeSettings {
                 alerts_above(minimum).next().unwrap_or(level)
             }
         });
+        self
+    }
+
+    /// These settings showing the prints of wallets the user follows alone,
+    /// or everybody's.
+    pub fn with_followed_only(mut self, only: bool) -> Self {
+        self.followed_only = only;
         self
     }
 

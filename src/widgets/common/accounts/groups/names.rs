@@ -18,7 +18,7 @@ use super::model::clean_name;
 use crate::storage;
 
 /// The names of wallets, by address.
-type Names = BTreeMap<String, String>;
+pub(crate) type Names = BTreeMap<String, String>;
 
 /// The wallets' names, which the wallet card changes.
 #[derive(Clone, Copy)]
@@ -42,6 +42,11 @@ impl WalletNames {
     fn restore() -> Self {
         let saved = storage::load_wallet_names();
         Self(signal(saved.as_ref().map(read).unwrap_or_default()))
+    }
+
+    /// Reads every name (tracked).
+    pub(crate) fn with<R>(self, read: impl FnOnce(&Names) -> R) -> R {
+        self.0.with(read)
     }
 
     /// What the wallet at `address` is called, if the user named it
