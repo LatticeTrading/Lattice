@@ -119,6 +119,7 @@ impl UserFill {
                 "Maker" => Some(false),
                 _ => None,
             }),
+            liquidated: liquidation,
         })
     }
 }
@@ -206,6 +207,20 @@ impl TxFlow {
         })
         .urgency(Urgency::History)
     }
+
+    /// The request for `user`'s trades from `since_ms` on, kept nowhere.
+    pub(super) fn fills_since(&self, user: &str, since_ms: u64) -> QuerySpec<Fills> {
+        let api = self.api.clone();
+        let request = Info::UserFills {
+            user: user.to_owned(),
+            limit: FILLS_LIMIT,
+            start_time_ms: Some(since_ms),
+        };
+        QuerySpec::paced(request.key(), move |pace| {
+            let (api, request) = (api.clone(), request.clone());
+            async move { Ok(api.info::<UserFills>(&request, &pace).await?.into()) }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +278,10 @@ mod tests {
         // A liquidation that turned the long round.
         assert_eq!(eth.action.as_deref(), Some("Liquidation: Long > Short"));
         assert_eq!(eth.closed_pnl, Some(-120.5));
+        assert_eq!(
+            [nil, btc, eth].map(|fill| fill.liquidated),
+            [false, false, true]
+        );
     }
 
     #[test]

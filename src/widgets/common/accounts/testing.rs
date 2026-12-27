@@ -304,11 +304,12 @@ pub(crate) fn asked_lighter(network: &StubNetwork) -> Vec<String> {
         .collect()
 }
 
-/// How many of `asked`'s requests were of `kind` for `user`.
+/// How many of `asked`'s requests were of `kind` for `user`, but for those
+/// about the exchanges others run on Hyperliquid.
 pub(crate) fn count(asked: &[Value], kind: &str, user: &str) -> usize {
     asked
         .iter()
-        .filter(|body| body["type"] == kind && body["user"] == user)
+        .filter(|body| body["type"] == kind && body["user"] == user && body["dex"].is_null())
         .count()
 }
 
@@ -607,6 +608,9 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
         "portfolio" if known => portfolio(),
         "portfolio" => empty_portfolio(),
         "spotMetaAndAssetCtxs" => spot_meta(),
+        // Nobody else runs an exchange there, and no order is open.
+        "perpDexs" => json!([null]),
+        "frontendOpenOrders" => json!([]),
         "delegatorSummary" if known => delegator_summary(),
         "delegatorSummary" => json!({
             "delegated": "0.0", "undelegated": "0.0",

@@ -129,6 +129,7 @@ fn orders(queries: &Queries, user: &str, data: &Value) {
     };
     let request = Info::FrontendOpenOrders {
         user: user.to_owned(),
+        dex: None,
     };
     queries.supply(&request.key(), OpenOrders::from(orders));
 }
@@ -162,7 +163,7 @@ fn fills(queries: &Queries, histories: &Histories, live: &Live, user: &str, data
     else {
         return;
     };
-    let Fills(arrived) = arrived.oldest_first();
+    let Fills(arrived) = arrived.oldest_first(user);
     let snapshot = data.get("isSnapshot").and_then(Value::as_bool) == Some(true);
     let key = history::whole(user).key();
     let held = queries.cached::<Fills>(&key);
@@ -257,6 +258,7 @@ mod tests {
             fee_asset: None,
             closed_pnl: None,
             taker: None,
+            liquidated: false,
         }
     }
 

@@ -21,16 +21,20 @@
 //!   left over; a pane narrower than the columns scrolls sideways, and one
 //!   shorter than the rows scrolls down under the titles.
 //! - Accounts with nothing open say so under the titles.
-//! - While a row is the connected wallet's own, the table has two more
-//!   columns. The first says the take profit and the stop loss that wait
-//!   on the position (`65000.0 / 58000.0`, a dash for one it has none of).
-//!   The last is [`CLOSE_WIDTH`] wide whatever it holds: `Reduce` and
+//! - What is wrong with, or still loading of, the positions on exchanges
+//!   others run on an account's is said in a strip of its own.
+//! - While an exchange of the rows tells its accounts' open orders, a column
+//!   says the take profit and the stop loss that wait on the position
+//!   (`65000.0 / 58000.0`, a dash for one it has none of); its tooltip says
+//!   why when they are not known.
+//! - While a row is the connected wallet's own to close, the table has a
+//!   last column, [`CLOSE_WIDTH`] wide whatever it holds: `Reduce` and
 //!   `Close` as two halves, which turn the cell into the size to close
 //!   (half the position, or all of it, to be typed over), the cell that
 //!   sends it at the market's price (`Sell` for a long, `Buy` for a
 //!   short, in the book's colors) and × which lets it go. Nothing is sent
-//!   by the first press. Rows that are somebody else's have both cells
-//!   empty.
+//!   by the first press. Rows that are somebody else's, or on an exchange
+//!   trading does not reach, have that cell empty.
 //! - What closing one came to, or why nothing was sent, is said in a strip
 //!   over the table, with × to take it away.
 //!
@@ -43,7 +47,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    session::{PositionsSession, Row, Take, Totals, closing_order},
+    session::{PositionsSession, Row, Take, Totals, closing_order, exits_line},
     settings::PositionsSettings,
 };
 use crate::{
@@ -54,8 +58,8 @@ use crate::{
         TabContext,
         common::{
             Ground,
-            access::{Said, strip},
-            accounts::{Tone, account_frame, mark_view, venue_of},
+            access::{Said, Voice, strip, strip_when},
+            accounts::{NONE, Tone, account_frame, mark_view, report_note, venue_of},
             orders::order_line,
             sends,
             table::fitted::{Columns, Fitted, breadth},
@@ -81,6 +85,8 @@ const COLUMNS: &str = "minmax(max-content,17fr) minmax(max-content,7.5fr) \
                        minmax(max-content,9.5fr) minmax(max-content,8fr) \
                        minmax(max-content,8fr) minmax(max-content,15fr) \
                        minmax(max-content,8.5fr) minmax(max-content,9fr)";
+/// The column of the exits that wait on a position, after them.
+const EXITS_COLUMN: &str = "minmax(max-content,11fr)";
 /// The width of the column that closes a row's position: the same for its
 /// two buttons and for the size, the cell that sends it and ×, so starting
 /// to close one moves nothing.
@@ -101,20 +107,14 @@ enum Column {
     Pnl,
     Liquidation,
     Margin,
-    /// The exits that wait on the row's position, while a row is the
-    /// connected wallet's own.
+    /// The exits that wait on the row's position, while the exchange of a
+    /// row tells its account's orders.
     Exits,
     /// What closes the row's position, while one of the rows can be.
     Close,
 }
 
 impl Column {
-    /// Whether it is one of the two a table has only while a row is the
-    /// connected wallet's own.
-    const fn own(self) -> bool {
-        matches!(self, Self::Exits | Self::Close)
-    }
-
     /// Every column, in the table's order.
     const ALL: [Self; 10] = [
         Self::Market,
@@ -156,20 +156,23 @@ impl Column {
             Self::Pnl => row.pnl.clone(),
             Self::Liquidation => row.liquidation.clone(),
             Self::Margin => row.margin.clone(),
-            Self::Exits => row.exits.clone().unwrap_or_default(),
+            Self::Exits => row.exits.clone().unwrap_or_else(|| NONE.to_owned()),
             Self::Close => String::new(),
         }
     }
 }
 
-/// The grid's columns, with the exits' and the one that closes a position
-/// while a row is `closable`.
-fn template(closable: bool) -> String {
-    if closable {
-        format!("{COLUMNS} minmax(max-content,11fr) {CLOSE_WIDTH}px")
-    } else {
-        COLUMNS.to_owned()
+/// The grid's columns, with the exits' while a row `exits`, and the one that
+/// closes a position while a row is `closable`.
+fn template(exits: bool, closable: bool) -> String {
+    let mut template = COLUMNS.to_owned();
+    if exits {
+        template = format!("{template} {EXITS_COLUMN}");
     }
+    if closable {
+        template = format!("{template} {CLOSE_WIDTH}px");
+    }
+    template
 }
 
 /// The Positions of `session`, for the account its tab's settings name.
@@ -179,7 +182,10 @@ pub(super) fn positions_view(
 ) -> View {
     let (reports, rows) = (session.reports, session.rows);
     // Nothing open: said once every account has arrived to say it.
-    let none_open = computed(move || reports.settled() && rows.with(|rows| rows.0.is_empty()));
+    let none_open = {
+        let session = session.clone();
+        computed(move || session.settled() && rows.with(|rows| rows.0.is_empty()))
+    };
     let empty = view()
         .test_id(&format!("{ID}-empty"))
         .px(px(PADDING))
@@ -196,6 +202,13 @@ pub(super) fn positions_view(
         .min_h(px(0.0))
         .min_w(px(0.0))
         .flex_col()
+        .child(report_note(
+            tab,
+            &session.portfolio,
+            session.builders.standing,
+            "positions on builder markets",
+        ))
+        .child(exits_strip(session))
         .child(said_strip(session.said))
         .child(totals_bar(session.totals))
         .child(area);
@@ -207,6 +220,22 @@ pub(super) fn positions_view(
         "positions",
         content,
     )
+}
+
+/// That the exits are missing or old, over the table: a stop that was
+/// cancelled may still show. Hidden while they are as they should be.
+fn exits_strip(session: &PositionsSession) -> View {
+    let orders = session.orders;
+    strip_when(
+        move || {
+            let lines = orders.iter();
+            lines
+                .filter_map(|standing| standing.with(exits_line))
+                .next()
+        },
+        Voice::Waiting,
+    )
+    .test_id(&format!("{ID}-exits-report"))
 }
 
 /// What closing a position came to, or why nothing was sent, over the
@@ -289,19 +318,25 @@ fn totals_bar(totals: Signal<Totals>) -> View {
 /// The table: the titles, then a row per position; `empty` with none.
 fn table(session: &Rc<PositionsSession>, tab: &TabContext<PositionsSettings>, empty: View) -> View {
     let (rows, pricing) = (session.rows, session.pricing);
-    // The last column is there while there is a row to close.
+    // The exits' column is there while a row can have some, and the last one
+    // while there is a row to close.
+    let exits = computed(move || rows.with(|rows| rows.0.iter().any(|row| row.exits.is_some())));
     let closable = computed(move || rows.with(|rows| rows.0.iter().any(|row| row.close.is_some())));
     let (session, tab) = (session.clone(), tab.clone());
     let columns = Columns {
         columns: computed(move || {
             let all = Column::ALL.into_iter();
-            all.filter(|column| !column.own() || closable.get())
-                .collect()
+            all.filter(|column| match column {
+                Column::Exits => exits.get(),
+                Column::Close => closable.get(),
+                _ => true,
+            })
+            .collect()
         }),
         moved: None,
         rows: computed(move || rows.get()),
         key: |row: &Row| row.key.clone(),
-        template: Rc::new(move || template(closable.get())),
+        template: Rc::new(move || template(exits.get(), closable.get())),
         title: Rc::new(move |column| title(column, pricing)),
         cell: Rc::new(move |column, row| match column {
             Column::Close => close_cell(&session, row),
@@ -343,9 +378,8 @@ fn table(session: &Rc<PositionsSession>, tab: &TabContext<PositionsSettings>, em
 
 /// What every cell of the table is: as high as its row, its content in the
 /// middle of its height, a line under it and one between it and the next
-/// (that of the two columns a table has only for the wallet's own rows is
-/// each one's own left edge, so the table ends without one when they are
-/// not there).
+/// (that of the two columns a table does not always have is each one's own
+/// left edge, so the table ends without one when they are not there).
 fn boxed(height: f32, column: Column) -> View {
     let cell = view()
         .h(px(height))
@@ -432,6 +466,17 @@ fn cell(column: Column, row: ReadSignal<Row>) -> View {
             let tone = move || Tone::color(row.with(|row| row.tone));
             boxed(ROW_HEIGHT, column).child(figure().select_text().text_color(tone))
         }
+        Column::Exits => {
+            // What the figures are, or why there are none.
+            let hint = move || {
+                let unread = row.with(|row| row.unread.clone());
+                unread.unwrap_or_else(|| "Take profit / stop loss waiting on it".to_owned())
+            };
+            boxed(ROW_HEIGHT, column)
+                .test_id(&format!("{ID}-exits"))
+                .tooltip(ui::hint(hint))
+                .child(figure().select_text())
+        }
         _ => boxed(ROW_HEIGHT, column).child(figure().select_text()),
     }
 }
@@ -449,7 +494,8 @@ fn market_cell(
 }
 
 /// `row`'s cell of the closing column, there while a row of the table can be
-/// closed: empty for a position that is not the wallet's to close; else `Reduce` and `Close` as two halves, and in their place, while its
+/// closed: empty for a position that is not the wallet's to close here; else
+/// `Reduce` and `Close` as two halves, and in their place, while its
 /// position is the one being closed, what sends the order ([`editor`]).
 fn close_cell(session: &Rc<PositionsSession>, row: ReadSignal<Row>) -> View {
     // A row keeps its key, its instrument and its direction.

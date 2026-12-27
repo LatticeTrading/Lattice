@@ -1,5 +1,6 @@
 //! The Positions' session ([`PositionsSession`]): the margin report of each
-//! account its settings name, what their instruments are priced at since
+//! account its settings name (and of what it holds on the exchanges others
+//! run on its own), what their instruments are priced at since
 //! those reports were made (the live price or the mark, as its settings
 //! say), the rows its view shows of them together, and
 //! the closing of a position that is the connected wallet's own (the
@@ -17,25 +18,33 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::Duration,
 };
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
-use super::settings::PositionsSettings;
+use super::{
+    changes::{Did, Tracker, notice},
+    settings::{Notify, PositionsSettings},
+};
 use crate::{
     data::{
         Portfolio, Prices, SessionScope, Trading,
         markets::Finder,
-        net::TaskSet,
+        net::{TaskSet, Watch, deadline},
         portfolio::{Account, Direction, MarginAccount, Position},
         prices::{PriceFeed, PriceKind},
         trading::{Access, Exits, Following, Instruments, OpenOrders, OrderRequest, Side},
     },
     format,
+    notify::Notifications,
     widgets::common::{
         Keyed, Shared,
         access::{Said, Voice},
-        accounts::{AccountSettings, Mark, Reports, Tone, follow_all, made, shown},
+        accounts::{
+            AccountSettings, Mark, Reports, Standing, Tone, WalletNames, follow_all, made, shown,
+            venue_name,
+        },
         orders::{placed_line, typed},
     },
 };
@@ -79,17 +88,18 @@ pub(super) struct Row {
     pub liquidation: String,
     pub margin: String,
     /// The take profit and the stop loss that wait on it (`65000.0 /
-    /// 58000.0`, a dash for one it has none of), for a position of the
-    /// connected wallet's own account; `None` for anybody else's, whose
-    /// orders are not read.
+    /// 58000.0`, a dash for one it has none of); `None` where its exchange
+    /// does not tell its account's orders.
     pub exits: Option<String>,
+    /// Why those are not known, when they are not.
+    pub unread: Option<String>,
     /// What closing it here takes, when it can be closed here.
     pub close: Option<Close>,
 }
 
 impl Row {
-    fn of(position: &Position, owner: Option<Rc<Mark>>, key: Rc<str>, desk: Option<Desk>) -> Self {
-        let close = desk.map(|desk| Close {
+    fn of(position: &Position, owner: Option<Rc<Mark>>, key: Rc<str>, part: &Part) -> Self {
+        let close = part.desk.map(|desk| Close {
             venue: desk.venue.to_owned(),
             size: position.size,
             half: desk
@@ -97,16 +107,18 @@ impl Row {
                 .and_then(|listed| listed.find(&position.instrument))
                 .and_then(|instrument| instrument.cut_size(position.size / 2.0)),
         });
-        let exits = desk.map(|desk| {
-            let exits = desk
-                .orders
-                .map_or_else(Exits::default, |orders| exits_on(orders, position));
-            format!(
+        let said = |exits: Exits| {
+            Some(format!(
                 "{} / {}",
                 shown(exits.take_profit, format::price_text),
                 shown(exits.stop_loss, format::price_text)
-            )
-        });
+            ))
+        };
+        let (exits, unread) = match &part.orders {
+            OrdersOf::Listed(orders) => (said(exits_on(orders, position)), None),
+            OrdersOf::Unknown(why) => (said(Exits::default()), Some(why.clone())),
+            OrdersOf::Unreported(why) => (None, Some(why.clone())),
+        };
         Self {
             key,
             owner,
@@ -128,6 +140,7 @@ impl Row {
             liquidation: shown(position.liquidation_price, format::price_text),
             margin: shown(position.margin_used, format::usd),
             exits,
+            unread,
             close,
         }
     }
@@ -147,17 +160,24 @@ pub(super) struct Totals {
     pub tone: Option<Tone>,
 }
 
-/// Where an account's positions are closed, and what is read of it besides
-/// its report: its exchange, for the connected wallet's own account.
+/// Where an account's positions are closed: its exchange, for the connected
+/// wallet's own account.
 #[derive(Clone, Copy)]
 pub(super) struct Desk<'a> {
     /// The exchange, by its id.
     pub venue: &'a str,
     /// What it trades, once it has said: how fine a size of each may be.
     pub instruments: Option<&'a Instruments>,
-    /// The account's open orders, once they have arrived: those that wait
-    /// to close a position show as its exits.
-    pub orders: Option<&'a OpenOrders>,
+}
+
+/// What is known of an account's open orders, of which those that wait to
+/// close a position show as its exits.
+pub(super) enum OrdersOf<'a> {
+    /// Its exchange does not tell them, and why.
+    Unreported(String),
+    /// They have not arrived, and why.
+    Unknown(String),
+    Listed(&'a OpenOrders),
 }
 
 /// One account's positions, as [`table_of`] takes them.
@@ -169,8 +189,10 @@ pub(super) struct Part<'a> {
     /// heard of since the report was made: a position in one shows as it
     /// stands there.
     pub prices: Option<&'a HashMap<String, f64>>,
-    /// Where they can be closed; none for an account that is only read.
+    /// Where they can be closed; none for an account that is only read, and
+    /// for the positions of anybody on an exchange trading does not reach.
     pub desk: Option<Desk<'a>>,
+    pub orders: OrdersOf<'a>,
 }
 
 /// The exits that wait on `position` among its account's open `orders`:
@@ -218,6 +240,7 @@ pub(super) fn rows_of(positions: &[Position]) -> Vec<Row> {
         positions,
         prices: None,
         desk: None,
+        orders: OrdersOf::Unreported(String::new()),
     }])
 }
 
@@ -274,7 +297,7 @@ pub(super) fn table_of(parts: &[Part]) -> (Vec<Row>, Totals) {
             nth += 1;
             key = Mark::key(mark, &format!("{own}\n{nth}"));
         }
-        rows.push(Row::of(position, mark.cloned(), key, part.desk));
+        rows.push(Row::of(position, mark.cloned(), key, part));
     }
     let totals = Totals {
         count: rows.len(),
@@ -332,11 +355,40 @@ fn of<'a, T>(arrived: &'a [(Account, Rc<T>)], account: &Account) -> Option<&'a T
     found.map(|(_, report)| &**report)
 }
 
+/// What is known of `account`'s orders: those that `arrived` of `reports`.
+fn orders_of<'a>(
+    reports: Reports<OpenOrders>,
+    arrived: &'a [(Account, Rc<OpenOrders>)],
+    account: &Account,
+) -> OrdersOf<'a> {
+    of(arrived, account).map_or_else(
+        || {
+            OrdersOf::Unknown(reports.missing(account).map_or_else(
+                || "Loading the account's open orders…".to_owned(),
+                |why| format!("Could not load the account's open orders: {why}"),
+            ))
+        },
+        OrdersOf::Listed,
+    )
+}
+
 /// What exchanges price instruments at now, as heard since the reports
 /// were made: by exchange, then by instrument.
 pub(in crate::widgets) type Heard = HashMap<String, HashMap<String, f64>>;
 
-/// Follows the price of the instrument of every position in `reports`, the
+/// What is said of the open orders standing as `standing`, of which the
+/// exits are read, while they are missing or old; nothing while they are on
+/// their way, which the cells say.
+pub(super) fn exits_line(standing: &Standing) -> Option<String> {
+    Some(match standing {
+        Standing::Failed(why) => format!("Could not load TP / SL: {why}"),
+        Standing::Stale(why) => format!("TP / SL are not up to date: {why}"),
+        Standing::Partial(missing) => format!("Not every TP / SL is up to date. {missing}"),
+        _ => return None,
+    })
+}
+
+/// Follows the price of the instrument of every position in any of `reports`, the
 /// one `kind` names ([`Prices::follow`]), under the current owner:
 /// each price lands in `prices` and `heard` is told; one whose stream
 /// stopped is taken out again, so its positions show as reported. An
@@ -347,7 +399,7 @@ pub(in crate::widgets) type Heard = HashMap<String, HashMap<String, f64>>;
 /// follows.
 pub(in crate::widgets) fn follow_prices(
     source: &Prices,
-    reports: Reports<MarginAccount>,
+    reports: impl IntoIterator<Item = Reports<MarginAccount>>,
     kind: Memo<PriceKind>,
     prices: &Rc<RefCell<Heard>>,
     heard: &Rc<dyn Fn()>,
@@ -366,10 +418,12 @@ pub(in crate::widgets) fn follow_prices(
             prices.borrow_mut().clear();
         });
     }
+    let reports: Vec<_> = reports.into_iter().collect();
     // The instruments held, each once, in the order they are met.
     let held = computed(move || {
         let mut held: Vec<Held> = Vec::new();
-        for (account, margin) in reports.arrived().unwrap_or_default() {
+        let arrived = reports.iter().filter_map(Reports::arrived).flatten();
+        for (account, margin) in arrived {
             for position in &margin.positions {
                 let key = (account.venue.clone(), position.instrument.clone());
                 if !held.contains(&key) {
@@ -432,6 +486,98 @@ pub(in crate::widgets) fn follow_prices(
     });
 }
 
+/// How long what a closed position was closed by is waited for before the
+/// close is told without it.
+const FILLS_WITHIN: Duration = Duration::from_secs(20);
+/// How long before the report a change is measured from its trades are read:
+/// what the exchange lists may be moments behind, and a clock here off.
+const FILLS_BEFORE_MS: f64 = 60_000.0;
+
+/// A report the changes since are measured from.
+struct Seen {
+    tracker: Tracker,
+    report: Rc<MarginAccount>,
+    /// When it was made: as it says itself, or when it came.
+    at_ms: f64,
+}
+
+/// Tells the center what the accounts `followed` do to their positions, as
+/// each of their `reports` says it ([`super::changes`]), while the current
+/// owner lives: what `settings` ask for, one notification an account and
+/// report, which calls a wallet as the user does, or by its address in
+/// short. The first report of each says where it stands, and so does the
+/// one held when the settings change.
+fn tell_changes(
+    portfolio: &Portfolio,
+    (center, names): (Notifications, WalletNames),
+    followed: Memo<Vec<Account>>,
+    reports: [Reports<MarginAccount>; 2],
+    settings: Signal<PositionsSettings>,
+) {
+    let wanted = computed(move || settings.with(|settings| (settings.notify(), settings.least())));
+    let (portfolio, tasks) = (portfolio.clone(), TaskSet::default());
+    // By account, and which of the reports it is.
+    let seen: RefCell<HashMap<(Account, usize), Seen>> = RefCell::default();
+    let before = Cell::new(None);
+    effect(move || {
+        let (wanted, followed) = (wanted.get(), followed.get());
+        let mut seen = seen.borrow_mut();
+        if before.replace(Some(wanted)) != Some(wanted) {
+            seen.clear();
+        }
+        seen.retain(|(account, _), _| followed.contains(account));
+        let (notify, least) = wanted;
+        // A sum of dollars is far below what a float counts exactly.
+        #[expect(clippy::cast_precision_loss)]
+        let least = least as f64;
+        for (which, reports) in reports.iter().enumerate() {
+            for (account, report) in reports.arrived().unwrap_or_default() {
+                if !followed.contains(&account) {
+                    continue;
+                }
+                let at_ms = report.time_ms.unwrap_or_else(unix_ms);
+                let seen = seen.entry((account.clone(), which));
+                let seen = seen.or_insert_with(|| {
+                    let mut tracker = Tracker::default();
+                    tracker.read(&report.positions, notify, least);
+                    Seen {
+                        tracker,
+                        report: report.clone(),
+                        at_ms,
+                    }
+                });
+                if Rc::ptr_eq(&seen.report, &report) {
+                    continue;
+                }
+                let changes = seen.tracker.read(&report.positions, notify, least);
+                let since_ms = (seen.at_ms - FILLS_BEFORE_MS).max(0.0);
+                (seen.report, seen.at_ms) = (report, at_ms);
+                let name = untracked(|| names.name_of(&account.address));
+                let who = name.unwrap_or_else(|| account.short_address());
+                let venue = venue_name(&portfolio, &account.venue);
+                if !changes.iter().any(|change| change.did == Did::Closed) {
+                    if let Some(notice) = notice(&who, &venue, &changes, &[], since_ms) {
+                        center.post(notice);
+                    }
+                    continue;
+                }
+                let portfolio = portfolio.clone();
+                tasks.spawn(async move {
+                    // Whole milliseconds since 1970 fit a `u64` for good.
+                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let since = since_ms as u64;
+                    let fills = portfolio.fills_since(&account, since);
+                    let fills = deadline(FILLS_WITHIN, fills).await.flatten();
+                    let fills = fills.as_deref().map_or(&[][..], |fills| &fills.0);
+                    if let Some(notice) = notice(&who, &venue, &changes, fills, since_ms) {
+                        center.post(notice);
+                    }
+                });
+            }
+        }
+    });
+}
+
 /// How much of a position a press starts closing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Take {
@@ -452,6 +598,14 @@ pub(crate) struct PositionsSession {
     /// The margin report of each account the settings name, and where
     /// they stand as one.
     pub(super) reports: Reports<MarginAccount>,
+    /// The accounts whose exchange has others' exchanges on it, and what
+    /// each holds there. Read only, whoever's it is: trading does not reach
+    /// them.
+    beyond: Memo<Vec<Account>>,
+    pub(super) builders: Reports<MarginAccount>,
+    /// Where the open orders the exits are read from stand: those anybody
+    /// may see, and the wallet's own as trading says them.
+    pub(super) orders: [Memo<Standing>; 2],
     /// The rows, in the table's order, updated while the widget is visible:
     /// with each report, and with the prices heard since, once a frame.
     pub(super) rows: Signal<Shared<Vec<Row>>>,
@@ -475,13 +629,17 @@ pub(crate) struct PositionsSession {
 }
 
 impl PositionsSession {
-    /// A session following `settings`, the session's copy of the tab's.
+    /// A session following `settings`, the session's copy of the tab's,
+    /// which tells the center of `tells` what the accounts do while those
+    /// say so, by the names it comes with (nobody, where there is no center:
+    /// a widget rendered on its own).
     pub(super) fn new(
         scope: SessionScope,
         portfolio: Portfolio,
         prices: Prices,
         trading: Trading,
         finder: Finder,
+        tells: Option<(Notifications, WalletNames)>,
         settings: Signal<PositionsSettings>,
     ) -> Self {
         let accounts = computed(move || settings.with(|settings| settings.accounts().to_vec()));
@@ -489,6 +647,33 @@ impl PositionsSession {
             let portfolio = portfolio.clone();
             follow_all(scope, accounts, move |account| {
                 portfolio.watch_margin(account)
+            })
+        };
+        // Those of them that `has` something its exchange reports.
+        let among = |has: fn(&Portfolio, &Account) -> bool| {
+            let portfolio = portfolio.clone();
+            computed(move || {
+                accounts.with(|accounts| {
+                    let those = accounts.iter().filter(|account| has(&portfolio, account));
+                    those.cloned().collect::<Vec<_>>()
+                })
+            })
+        };
+        // What they hold on the exchanges others run on theirs.
+        let beyond = among(Portfolio::has_builder_markets);
+        let builders = {
+            let portfolio = portfolio.clone();
+            follow_all(scope, beyond, move |account| {
+                portfolio.watch_builder_margin(account)
+            })
+        };
+        // Their open orders, as anybody may see them: those that wait to
+        // close a position show as its take profit and its stop loss.
+        let told = among(Portfolio::reports_open_orders);
+        let public_orders = {
+            let portfolio = portfolio.clone();
+            follow_all(scope, told, move |account| {
+                portfolio.watch_open_orders(account)
             })
         };
 
@@ -506,6 +691,54 @@ impl PositionsSession {
                 })
             })
         };
+        // What anybody else among them does to its positions is told while
+        // the settings say so, shown or not. Their reports are then asked
+        // for as often as their exchange affords for that many.
+        if let Some(tells) = tells {
+            let portfolio = portfolio.clone();
+            let work = move || {
+                let followed = computed(move || {
+                    let mut followed = accounts.get();
+                    own.with(|own| followed.retain(|account| !own.contains(account)));
+                    followed
+                });
+                let watching =
+                    Keyed::<(Account, Duration), Option<Watch<MarginAccount>>>::default();
+                let watched = portfolio.clone();
+                effect(move || {
+                    let followed = followed.get();
+                    let on = |venue: &str| {
+                        let same = followed.iter().filter(|account| account.venue == venue);
+                        same.count()
+                    };
+                    let wanted: Vec<_> = followed
+                        .iter()
+                        .map(|account| {
+                            let every = watched.alert_every(&account.venue, on(&account.venue));
+                            ((account.clone(), every), (account.clone(), every))
+                        })
+                        .collect();
+                    untracked(|| {
+                        watching.follow(
+                            wanted,
+                            |_, _| true,
+                            // Under the session, so its requests are the
+                            // widget's.
+                            |(account, every)| {
+                                scope
+                                    .run(|| watched.watch_margin_every(account, *every))
+                                    .ok()
+                            },
+                        );
+                    });
+                });
+                tell_changes(&portfolio, tells, followed, [reports, builders], settings);
+            };
+            scope.run_while(
+                move || settings.with(|settings| settings.notify() != Notify::Off),
+                work,
+            );
+        }
         // What each of their exchanges trades: how fine a size may be,
         // which half a position is cut to.
         let listings = {
@@ -514,8 +747,7 @@ impl PositionsSession {
                 trading.watch_instruments(&account.venue)
             })
         };
-        // Their open orders: those that wait to close a position show as
-        // its take profit and its stop loss.
+        // Their open orders as trading says them, which is as they change.
         let orders = {
             let trading = trading.clone();
             follow_all(scope, own, move |account| {
@@ -594,7 +826,7 @@ impl PositionsSession {
             {
                 let marks = marks.clone();
                 scope.while_open(move || {
-                    follow_prices(&prices, reports, pricing, &marks, &heard);
+                    follow_prices(&prices, [reports, builders], pricing, &marks, &heard);
                 });
             }
             scope.while_visible(move || {
@@ -608,24 +840,56 @@ impl PositionsSession {
                         let several = accounts.with(|accounts| accounts.len() > 1);
                         let arrived = reports.arrived().unwrap_or_default();
                         let listed = listings.arrived().unwrap_or_default();
-                        let waiting = orders.arrived().unwrap_or_default();
-                        let own = own.get();
+                        let beyond = builders.arrived().unwrap_or_default();
+                        let own_orders = orders.arrived().unwrap_or_default();
+                        let told_orders = public_orders.arrived().unwrap_or_default();
+                        let (own, told, tradable) = (own.get(), told.get(), tradable.get());
                         let (made, sums) = {
                             let marks = marks.borrow();
-                            let parts: Vec<Part> = arrived
-                                .iter()
-                                .map(|(account, margin)| Part {
+                            let read = |account: &Account| {
+                                if told.contains(account) {
+                                    return orders_of(public_orders, &told_orders, account);
+                                }
+                                OrdersOf::Unreported(format!(
+                                    "{} does not report open orders.",
+                                    venue_name(&portfolio, &account.venue)
+                                ))
+                            };
+                            let main = arrived.iter().map(|(account, margin)| {
+                                let own = own.contains(account);
+                                Part {
                                     mark: Mark::when(several, &portfolio, account),
                                     positions: &margin.positions[..],
                                     prices: marks.get(&account.venue),
-                                    desk: own.contains(account).then(|| Desk {
+                                    desk: own.then(|| Desk {
                                         venue: &account.venue,
                                         instruments: of(&listed, account),
-                                        orders: of(&waiting, account),
                                     }),
-                                })
-                                .collect();
-                            table_of(&parts)
+                                    // An exchange that tells them to the
+                                    // account alone says nothing of them
+                                    // before trading is enabled there.
+                                    orders: if !own {
+                                        read(account)
+                                    } else if told.contains(account) || tradable.contains(account) {
+                                        orders_of(orders, &own_orders, account)
+                                    } else {
+                                        OrdersOf::Unreported(format!(
+                                            "{} tells them once trading is enabled there.",
+                                            venue_name(&portfolio, &account.venue)
+                                        ))
+                                    },
+                                }
+                            });
+                            // No desk, the wallet's own included: an order
+                            // that closes one is not trading's to send.
+                            let there = beyond.iter().map(|(account, margin)| Part {
+                                mark: Mark::when(several, &portfolio, account),
+                                positions: &margin.positions[..],
+                                prices: marks.get(&account.venue),
+                                desk: None,
+                                orders: read(account),
+                            });
+                            table_of(&main.chain(there).collect::<Vec<_>>())
                         };
                         // A position that is gone, or no longer the wallet's
                         // to close, is not being closed.
@@ -672,6 +936,9 @@ impl PositionsSession {
             finder,
             trading,
             reports,
+            beyond,
+            builders,
+            orders: [public_orders.standing, orders.standing],
             rows,
             totals,
             pricing,
@@ -681,6 +948,12 @@ impl PositionsSession {
             said,
             tasks: TaskSet::default(),
         }
+    }
+
+    /// Whether what shows is all there is, on others' exchanges too
+    /// (tracked).
+    pub(super) fn settled(&self) -> bool {
+        self.reports.settled() && (self.beyond.with(Vec::is_empty) || self.builders.settled())
     }
 
     /// The row whose key is `key`, as it is now.

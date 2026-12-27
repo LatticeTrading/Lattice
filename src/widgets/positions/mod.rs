@@ -13,6 +13,15 @@
 //!   account is watched before the last one is let go, and with none there
 //!   is no watch. A hidden widget keeps its watch, so showing it again is
 //!   instant.
+//! - What an account holds on the exchanges others run on its own
+//!   (Hyperliquid's builders, `xyz:SILVER`) is a report apart
+//!   ([`Portfolio::watch_builder_margin`](crate::data::Portfolio::watch_builder_margin)),
+//!   whose rows join the table. Nothing closes them here, the wallet's own
+//!   included: trading reaches its venue's own exchange alone.
+//! - The open orders of every account whose exchange tells them to anybody
+//!   ([`Portfolio::watch_open_orders`](crate::data::Portfolio::watch_open_orders))
+//!   are watched: those that wait to close a position are said in its row as
+//!   its take profit and its stop loss.
 //! - Of several accounts it watches each one's report, and lists an
 //!   account's positions as soon as its own arrives, none waiting for
 //!   another: while some are still on their way the frame says how many
@@ -47,13 +56,23 @@
 //!   follows its account live
 //!   ([`Trading::follow`](crate::data::Trading::follow)), trading enabled
 //!   or not, so its rows are current and show what changed them at once,
-//!   and watches its open orders: those that wait to close a position are
-//!   said in its row as its take profit and its stop loss. The position
+//!   and reads its exits from the orders trading lists, which say what
+//!   changed as it does. The position
 //!   being closed and the size typed for it live in the session, so another
 //!   tab or page leaves them as they were.
 //!
-//! Settings ([`PositionsSettings`]: the accounts, and the price the
-//! positions are valued at) are saved in its tab record; the session keeps a copy the host brings up to date. The pane's
+//! - While the settings say so ([`Notify`](settings::Notify)) it tells what
+//!   the accounts did to their positions between two reports, through the
+//!   app's notifications ([`changes`]): each wallet but the connected one,
+//!   one notification a report, shown or not. Their margin reports are then
+//!   asked for about every minute, as their exchange affords
+//!   ([`Portfolio::alert_every`](crate::data::Portfolio::alert_every)), and
+//!   polled, not streamed: Hyperliquid streams ten accounts at most to one
+//!   address. After a close the trades since the report before are read, for
+//!   whether it was a liquidation.
+//!
+//! Settings ([`PositionsSettings`]: the accounts, the price the positions
+//! are valued at, and what is told of them) are saved in its tab record; the session keeps a copy the host brings up to date. The pane's
 //! gear opens them, and so does the accounts' strip; with no account the
 //! widget asks for one itself ([`view`]).
 //!
@@ -67,6 +86,7 @@
 //! ([`crate::data::trading`]), and what every account widget shares is in
 //! [`crate::widgets::common::accounts`].
 
+mod changes;
 mod panel;
 pub(in crate::widgets) mod session;
 mod settings;
@@ -81,9 +101,10 @@ use nsh_core::prelude::*;
 use self::{session::PositionsSession, settings::PositionsSettings};
 use crate::{
     data::{DataServices, SessionScope},
+    notify::Notifications,
     widgets::{
         Category, Linking, TabContext,
-        common::accounts::AccountSettings,
+        common::accounts::{AccountSettings, WalletNames},
         host::{Widget, WithAccount},
     },
 };
@@ -112,6 +133,7 @@ impl Widget for Positions {
             services.prices.clone(),
             services.trading.clone(),
             services.markets.finder(),
+            Notifications::try_get().map(|center| (center, WalletNames::get())),
             settings,
         )
     }
