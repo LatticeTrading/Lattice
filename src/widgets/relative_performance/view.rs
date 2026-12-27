@@ -3,14 +3,17 @@
 //! - what is to be said, as strips hidden while there is nothing to say:
 //!   why a market was not added or taken out, the markets with no candles,
 //!   the ones still loading while others show;
-//! - the plot, which is the shared one ([`plot_view`]: the axes, the
+//! - in a rotation, a plot of its own ([`rotation_plot`]) under the same
+//!   header: a dot and its tail a market, named beside it, read under the
+//!   pointer, and pressed to send its market to the widget's link color;
+//! - else the plot, which is the shared one ([`plot_view`]: the axes, the
 //!   status, the crosshair and the pointer's handling, all as the Chart's;
 //!   its own line is the start's level, 0%), with over it:
 //!   - the markets' lines, on one canvas ([`paint`]): each through its
 //!     value at every bucket of the plot's scene, in its market's color;
 //!   - the lines' labels at the plot's right edge, each in its line's
 //!     color, where the session put them;
-//!   - its header: a button a range, the one plotted in the accent, the
+//!   - its header: the badge that picks the view, a button a range, the one plotted in the accent, the
 //!     candles the lines are made of, and the button that adds a market.
 
 use std::rc::Rc;
@@ -19,18 +22,23 @@ use nsh_core::{element::color, prelude::*};
 
 use super::{
     controls::{Controls, Picking},
-    session::{Chart, LABEL_HEIGHT, LABEL_SIZE, Label, RelativePerformanceSession, Standing},
-    settings::{Range, RelativePerformanceSettings},
+    rotation::Corner,
+    session::{Chart, LABEL_HEIGHT, LABEL_SIZE, Label, Line, RelativePerformanceSession, Standing},
+    settings::{Compared, Range, RelativePerformanceSettings, VIEW},
 };
 use crate::{
     data::ferris::{MarketKey, Timeframe},
-    theme,
+    format, theme,
     widgets::{
         TabContext,
         common::{
             Pen, Shared,
             access::{Voice, strip_when},
+            choice::choice_badge,
             plot::{self, PlotLook, Scene, Times, plot_view},
+            xy_plot::{
+                Aim, Axis, Dot, Ends, Figure, Hit, HitPress, Layer, Readout, Scale, XyLook, XyPlot,
+            },
         },
     },
 };
@@ -44,6 +52,11 @@ const CHIP_HEIGHT: f32 = 18.0;
 const GAP: f32 = 4.0;
 /// How far a label is from the plot's right edge.
 const LABEL_INSET: f32 = 4.0;
+/// The room a rotation leaves for the header over its plot.
+const HEAD: f32 = 22.0;
+/// How large a market's dot is, and the benchmark's.
+const DOT: f64 = 4.5;
+const BENCHMARK_DOT: f64 = 3.0;
 
 /// The Relative Performance of `session`, as its tab's settings say.
 pub(super) fn performance_view(
@@ -81,7 +94,7 @@ pub(super) fn performance_view(
         .child(refused)
         .child(missing)
         .child(loading)
-        .child(plot(session, tab, &controls))
+        .child(compared(session, tab, &controls))
         .child(controls.picker())
 }
 
@@ -95,13 +108,44 @@ pub(super) fn times_of(timeframe: Timeframe) -> Times {
     }
 }
 
-/// The plot, with the lines and their labels over it and, laid over its
-/// view (after it, so over its surfaces: a press on a button is its own),
-/// the header.
-fn plot(
+/// The plot of the view the settings pick and, laid over it (after it, so
+/// over its surfaces: a press on a button is its own), the header.
+fn compared(
     session: &Rc<RelativePerformanceSession>,
     tab: &TabContext<RelativePerformanceSettings>,
     controls: &Controls,
+) -> View {
+    let saved = tab.settings;
+    let picked = computed(move || saved.with(RelativePerformanceSettings::view));
+    // Unmeasured counts as wide, so the first frame has the whole header.
+    let width = signal(f32::INFINITY);
+    let plots = {
+        let (session, tab) = (session.clone(), tab.clone());
+        dynamic(move || match picked.get() {
+            Compared::Lines => plot(&session, &tab),
+            Compared::Rotation => rotation_plot(&session, &tab),
+        })
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .relative()
+        .flex_col()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let measured = bounds.size.width.0;
+            if width.get_untracked() != measured {
+                width.set(measured);
+            }
+        })
+        .child(plots)
+        .child(header(width, tab, controls))
+}
+
+/// The plot, with the lines and their labels over it.
+fn plot(
+    session: &Rc<RelativePerformanceSession>,
+    tab: &TabContext<RelativePerformanceSettings>,
 ) -> View {
     let saved = tab.settings;
     let status = session.status;
@@ -121,14 +165,140 @@ fn plot(
         .size_full()
         .child(lines(session))
         .child(labels(session));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .relative()
-        .flex_col()
-        .child(plot_view(&session.plot, look, over))
-        .child(header(session, tab, controls))
+    plot_view(&session.plot, look, over)
+}
+
+/// What a rotation draws of `chart`: a dot a market, its tail behind it and
+/// its name beside it, the benchmark's where the axes cross. Nothing while
+/// the benchmark would be alone.
+pub(super) fn figure(chart: &Chart, grid: bool) -> Figure {
+    let axis = |name| Axis {
+        name,
+        scale: Scale::Linear,
+        ends: Ends::Balanced,
+        written: format::signed_percent,
+    };
+    let benchmark = chart.turned.map(|turned| turned.benchmark);
+    let mut dots: Vec<Dot> = Vec::new();
+    if chart.draws() {
+        for (at, line) in chart.lines.iter().enumerate() {
+            let Some(((x, y), tail)) = line.tail.split_last() else {
+                continue;
+            };
+            dots.push(Dot {
+                x: *x,
+                y: *y,
+                radius: if benchmark == Some(at) {
+                    BENCHMARK_DOT
+                } else {
+                    DOT
+                },
+                ink: line.tint.role(),
+                name: Some(line.name.clone()),
+                tail: tail.to_vec(),
+            });
+        }
+    }
+    Figure {
+        across: axis("Strength"),
+        up: axis("Change"),
+        layers: vec![Layer::Dots(dots)],
+        markers: Vec::new(),
+        corners: Some(Corner::ALL.map(Corner::label)),
+        grid,
+    }
+}
+
+/// The line the dot `hit` is of `chart`'s [`figure`] is drawn for, with its
+/// place among the lines.
+fn line_of<'a>(chart: &'a Chart, hit: &Hit) -> Option<(usize, &'a Line)> {
+    let mut drawn = chart.lines.iter().enumerate();
+    drawn
+        .by_ref()
+        .filter(|(_, line)| !line.tail.is_empty())
+        .nth(hit.item)
+}
+
+/// What the box beside a dot says: its market and the corner it is in, how
+/// strong it is against the benchmark by its own average, and what that
+/// changed by.
+fn read(chart: &Chart, hit: &Hit) -> Readout {
+    let (Some((at, line)), Some(turned)) = (line_of(chart, hit), chart.turned) else {
+        return Readout::default();
+    };
+    if at == turned.benchmark {
+        return Readout {
+            title: format!("{} · Benchmark", line.name),
+            rows: Vec::new(),
+        };
+    }
+    let corner = Corner::of((hit.x, hit.y)).label();
+    let row = |name: &str, value| (name.to_owned(), value, theme::TEXT_MUTED);
+    let against = &chart.lines[turned.benchmark].name;
+    let bars = format!("{} × {}", turned.reach.back, chart.timeframe);
+    Readout {
+        title: format!("{} · {corner}", line.name),
+        rows: vec![
+            row(
+                &format!("{}/{against} vs average", line.name),
+                format::signed_percent(hit.x),
+            ),
+            row(&format!("Change, {bars}"), format::signed_points(hit.y)),
+        ],
+    }
+}
+
+/// What a rotation says to assistive tech: each market's corner.
+fn said(chart: &Chart) -> String {
+    let Some(turned) = chart.turned.filter(|_| chart.draws()) else {
+        return "Rotation".to_owned();
+    };
+    let placed = |(at, line): (usize, &Line)| {
+        let now = *line.tail.last()?;
+        let corner = Corner::of(now).label();
+        (at != turned.benchmark).then(|| format!("{} {corner}", line.name))
+    };
+    let markets: Vec<String> = chart.lines.iter().enumerate().filter_map(placed).collect();
+    format!(
+        "Rotation against {}: {}",
+        chart.lines[turned.benchmark].name,
+        markets.join(", ")
+    )
+}
+
+/// The rotation's plot: a press on a dot sends its market to the tab's link
+/// color.
+fn rotation_plot(
+    session: &Rc<RelativePerformanceSession>,
+    tab: &TabContext<RelativePerformanceSettings>,
+) -> View {
+    let (saved, chart, status) = (tab.settings, session.chart, session.status);
+    let drawn = computed(move || {
+        let grid = saved.with(RelativePerformanceSettings::grid);
+        chart.with(|chart| Shared::new(figure(&chart.0, grid)))
+    });
+    let (link, tab) = (tab.clone(), tab.clone());
+    XyPlot::new(drawn).view(XyLook {
+        id: ID,
+        head: HEAD,
+        label: Box::new(move || chart.with(|chart| said(&chart.0))),
+        status: computed(move || status.get().into()),
+        aim: Aim::Nearest,
+        read: Box::new(move |hit| chart.with(|chart| read(&chart.0, hit))),
+        press: Some(HitPress {
+            offered: Box::new(move |_| link.link_color().is_some()),
+            press: Box::new(move |hit| {
+                let market = chart.with_untracked(|chart| {
+                    line_of(&chart.0, hit).map(|(_, line)| line.market.clone())
+                });
+                if let Some(market) = market {
+                    tab.link_market(&market);
+                }
+            }),
+        }),
+        zoom: false,
+        edges: None,
+    })
 }
 
 /// `chart`'s lines painted in order (later ones over earlier ones) on the
@@ -233,17 +403,16 @@ fn label(labels: Signal<Vec<Label>>, key: MarketKey) -> View {
         )
 }
 
-/// The header, in the plot's top left corner: what is plotted, a button a
-/// range, the candles the lines are made of, and the button that adds a
-/// market. It stays inside the plot's area in a pane too narrow for it.
+/// The header, in the top left corner of the plot, whose view is `width`
+/// points wide: the badge that says what is plotted and picks it, a button a
+/// range, the candles it is made of, and the button that adds a market. It
+/// stays inside the plot's area in a pane too narrow for it.
 fn header(
-    session: &Rc<RelativePerformanceSession>,
+    width: Signal<f32>,
     tab: &TabContext<RelativePerformanceSettings>,
     controls: &Controls,
 ) -> View {
     let saved = tab.settings;
-    let size = session.plot.size;
-    let (area_left, _) = plot::AREA_ORIGIN;
     let (left, top) = plot::HEADER_ORIGIN;
     let made_of = text(move || saved.with(|settings| format!("{} candles", settings.timeframe())))
         .flex_none()
@@ -265,17 +434,16 @@ fn header(
         .absolute()
         .left(px(left))
         .top(px(top))
-        .max_w(move || px((size.get().0 - (left - area_left)).max(0.0)))
+        .max_w(move || px((width.get() - left - plot::RIGHT).max(0.0)))
         .flex_row()
         .items_center()
         .gap(px(GAP))
         .overflow_hidden()
         .text_size(px(11.0))
         .child(
-            text("% change")
-                .flex_none()
-                .number_of_lines(1)
-                .text_color(theme::TEXT),
+            choice_badge(tab, &format!("{ID}-view"), &VIEW, signal(false))
+                .h(px(CHIP_HEIGHT))
+                .text_size(px(11.0)),
         )
         .children(Range::ALL.map(|range| range_chip(tab.clone(), range)))
         .child(made_of)

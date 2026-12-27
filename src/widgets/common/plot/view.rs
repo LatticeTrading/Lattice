@@ -50,13 +50,13 @@ use crate::{
 /// overlay's), and its lines' color.
 const GRID_COLUMNS: usize = 7;
 pub(crate) const GRID_ROWS: usize = 6;
-pub(super) const GRID: theme::Role = theme::BORDER.opacity(0.4);
+pub(crate) const GRID: theme::Role = theme::BORDER.opacity(0.4);
 
 /// The plot's insets (the old chart's paddings).
 const LEFT: f32 = 12.0;
-const RIGHT: f32 = 74.0;
+pub(crate) const RIGHT: f32 = 74.0;
 const TOP: f32 = 12.0;
-const BOTTOM: f32 = 24.0;
+pub(crate) const BOTTOM: f32 = 24.0;
 /// Where the plot's area ([`area`]) starts in the plot's view, in points
 /// from its top left: with the plot's size ([`Plot::size`]), what a widget
 /// places a view of its own on the plot by.

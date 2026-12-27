@@ -10,18 +10,22 @@
 //! - A market's link button gives it a link color, which its line is drawn
 //!   in, or none: a color is one market's, and the widget's own color (the
 //!   pane header's) is the one whose picks take that market's place.
+//! - View: lines or a rotation, as the plot's badge picks it; Benchmark:
+//!   the market a rotation is measured against, in a rotation only.
 //! - Range: how far back the lines reach, in the compact select of the
 //!   widgets' panels; Custom days: how many days the custom range does, in
 //!   the compact number field.
 //! - Show Grid: the square checkbox.
+
+use std::rc::Rc;
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use super::{
     controls::{Controls, Picking},
-    session::{RelativePerformanceSession, Tint},
-    settings::{DAYS, MAX_MARKETS, Range, RelativePerformanceSettings},
+    session::{RelativePerformanceSession, Tint, names},
+    settings::{Compared, DAYS, MAX_MARKETS, Range, RelativePerformanceSettings, VIEW},
 };
 use crate::{
     data::ferris::{MarketKey, MarketSelection},
@@ -31,7 +35,9 @@ use crate::{
     ui::{self, Side, Tone},
     widgets::{
         TabContext,
-        common::{LogoStyle, exchange_logo, market_name, number_field, tag_text},
+        common::{
+            LogoStyle, choice::choice_row, exchange_logo, market_name, number_field, tag_text,
+        },
     },
 };
 
@@ -84,6 +90,8 @@ pub(super) fn panel(
     let options = view()
         .flex_col()
         .py(px(4.0))
+        .child(choice_row(&tab, &VIEW))
+        .child(benchmark_row(tab.clone()))
         .child(range_row(tab.clone()))
         .child(days_row(tab.clone()))
         .child(ui::label_edge_row("Show Grid").child(grid));
@@ -256,6 +264,51 @@ fn add_row(controls: &Controls, markets: Memo<Vec<MarketSelection>>) -> View {
                 .text_size(px(10.0))
                 .text_color(theme::TEXT_FAINT),
         )
+}
+
+/// "Benchmark": the market a rotation is measured against, one of those
+/// compared. Hidden while lines show, which have none.
+fn benchmark_row(tab: TabContext<RelativePerformanceSettings>) -> View {
+    let saved = tab.settings;
+    // The markets, each with what the plot calls it.
+    let named = computed(move || {
+        let markets = saved.with(RelativePerformanceSettings::markets);
+        let markets: Vec<_> = markets.into_iter().map(Rc::new).collect();
+        let names = names(&markets);
+        markets.into_iter().zip(names).collect::<Vec<_>>()
+    });
+    let chosen = computed(move || saved.with(RelativePerformanceSettings::benchmark));
+    let select = ui::compact_dropdown(
+        move || {
+            named.with(|named| {
+                let items = named.iter().enumerate();
+                items
+                    .map(|(at, (_, name))| SelectItem::new(at.to_string(), name.clone()))
+                    .collect()
+            })
+        },
+        move || SharedString::from(chosen.get().to_string()),
+        move || {
+            named.with(|named| {
+                let market = named.get(chosen.get());
+                market.map_or_else(String::new, |(_, name)| name.clone())
+            })
+        },
+        move |id| {
+            let picked = id
+                .parse::<usize>()
+                .ok()
+                .and_then(|at| named.with_untracked(|named| Some(named.get(at)?.0.identity())));
+            if let Some(key) = picked {
+                tab.save(&saved.get_untracked().with_benchmark(&key));
+            }
+        },
+        "Benchmark",
+    );
+    let turned = move || saved.with(|settings| settings.view() == Compared::Rotation);
+    ui::label_edge_row("Benchmark")
+        .style_when(move || !turned(), |s| s.hidden())
+        .child(select)
 }
 
 /// "Range": how far back the lines reach.

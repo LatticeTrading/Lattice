@@ -20,12 +20,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    data::ferris::{MarketKey, MarketSelection, MarketType},
+    data::ferris::{MarketKey, MarketSelection, MarketType, recorder::Span},
     link::{LinkColor, WidgetLink},
 };
 
 /// The markets a tracker watches at most, the linked one aside: each holds
-/// a candle feed and a day of samples.
+/// a candle feed.
 pub(crate) const MAX_MARKETS: usize = 30;
 
 /// A window a change is measured over.
@@ -41,8 +41,6 @@ pub(crate) enum Window {
 impl Window {
     /// Both, shortest first: the order of the table's columns.
     pub const ALL: [Self; 2] = [Self::Hour, Self::Day];
-    /// The longest: how far back the samples are kept.
-    pub const LONGEST: Self = Self::Day;
 
     /// What it is saved as, and what the table calls it.
     pub const fn id(self) -> &'static str {
@@ -61,6 +59,14 @@ impl Window {
         match self {
             Self::Hour => 0,
             Self::Day => 1,
+        }
+    }
+
+    /// What the recorder calls it.
+    pub const fn span(self) -> Span {
+        match self {
+            Self::Hour => Span::Hour,
+            Self::Day => Span::Day,
         }
     }
 

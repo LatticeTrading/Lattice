@@ -36,6 +36,10 @@
 //!   shared by every widget showing it ([`Ferris::market_history`]); what an
 //!   exchange has a past of is its capabilities' to say
 //!   ([`Capabilities::history`]).
+//! - The recorder ([`recorder`]): every market's open interest, price,
+//!   funding and depth as Ferris last recorded them, and how far its open
+//!   interest and price moved over an hour up to a week, one shared query
+//!   per set of exchanges ([`Ferris::recorder_query`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -97,6 +101,7 @@ pub mod market_totals;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
+pub mod recorder;
 mod reply;
 pub mod sectors;
 pub mod trades;

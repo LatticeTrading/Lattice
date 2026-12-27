@@ -9,8 +9,8 @@
 //! strip under a widget that ends in the credit of an outside source of
 //! data ([`credit_strip`], [`source_credit`]), what the widgets that draw
 //! order books share ([`books`]), what the ones that plot a series over
-//! time do ([`plot`]), what the ones that show an
-//! account do ([`accounts`]), and for the ones that show an outside
+//! time do ([`plot`]), a plot whose x axis is something else
+//! ([`xy_plot`]), what the ones that show an account do ([`accounts`]), and for the ones that show an outside
 //! source's data: how a request watched through Ferris is followed and
 //! stands ([`request`]), how a figure there is none of reads and how one
 //! that says a change is colored ([`figures`]), a grid of figures' cells
@@ -66,6 +66,13 @@ pub(crate) mod table;
 #[cfg(test)]
 pub(crate) mod trade_bench;
 mod wheel;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "the Futures Curve, the Yield Curve, the options and the positioning quadrant draw \
+              with what the Rotation does not"
+)]
+pub(crate) mod xy_plot;
 
 pub(crate) use self::{
     clicks::{CLICK_SLOP, Clicks},
