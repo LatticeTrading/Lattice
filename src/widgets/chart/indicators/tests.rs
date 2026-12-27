@@ -8,12 +8,14 @@ use nsh_core::prelude::*;
 use serde_json::json;
 
 use super::{
-    Computed, Expiry, Group, Hue, Implied, Indicator, Ink, Input, Kind, Line, Note, Outside, Over,
-    Placement, Said, beside, cone, layer, paint, said, scales, tags,
+    Computed, Expiry, Group, Hue, Implied, Indicator, Ink, Input, Interest, Kind, Line, Note,
+    Outside, Over, Placement, Said, beside, cone, layer, paint, profile, said, scales, tags,
 };
 use crate::{
     data::ferris::{
-        Candle, History, HistoryInterval, HistoryPoint, Metric, Past, options::OptionsChain,
+        Candle, History, HistoryInterval, HistoryPoint, Metric, Past,
+        oi_profile::{Profile, ProfileRow},
+        options::OptionsChain,
     },
     link::LinkColor,
     widgets::{
@@ -30,6 +32,7 @@ pub(crate) fn minutes(bars: &[Candle]) -> Over<'_> {
     const OUTSIDE: &Outside = &Outside {
         pasts: Vec::new(),
         implied: None,
+        interest: None,
         now: None,
     };
     Over {
@@ -804,7 +807,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
     let mut ids = Kind::ALL.map(Kind::id).to_vec();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 36);
+    assert_eq!(ids.len(), 37);
     assert!(
         Group::ALL
             .iter()
@@ -829,7 +832,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
         listed.push(next);
     }
     let saved = round(listed.clone());
-    assert_eq!(saved.as_array().map(Vec::len), Some(36));
+    assert_eq!(saved.as_array().map(Vec::len), Some(37));
     // ...and with every input, the color, the eye and the place changed.
     let changed = listed.into_iter().map(|indicator| {
         let inputs = indicator.kind().inputs().iter().enumerate();
@@ -1743,5 +1746,131 @@ fn a_range_is_over_the_bars_and_saved_with_its_source() {
     assert_eq!(
         Indicator::read_all(Some(&below))[0].placement(),
         Placement::Over
+    );
+}
+
+/// `rows` (low, high, added, removed) of open interest by price since time 0,
+/// as the session has them.
+fn traded(rows: &[(f64, f64, f64, f64)], net: f64) -> Interest {
+    let row = |&(low, high, added, removed): &(f64, f64, f64, f64)| ProfileRow {
+        low,
+        high,
+        added,
+        removed,
+    };
+    Interest::Of {
+        profile: Rc::new(Profile {
+            coin: "BTC".to_owned(),
+            covered_from: Some(3_600_000.0),
+            net: Some(net),
+            rows: rows.iter().map(row).collect(),
+            ..Profile::default()
+        }),
+        stretch: (0.0, None),
+        behind: false,
+    }
+}
+
+#[test]
+fn open_interest_by_price_is_bars_from_the_right_edge_at_its_prices() {
+    let rows = [
+        (8.0, 9.0, 0.0, 0.0),
+        (9.0, 10.0, 30.0, 10.0),
+        (10.0, 11.0, 5.0, 15.0),
+        // Off the plot, so it does not say how long the others are.
+        (100.0, 101.0, 900.0, 100.0),
+    ];
+    let bars = flat(50, 60.0);
+    let one = Indicator::new(Kind::Profile, &[]);
+    let outside = Outside {
+        interest: Some(traded(&rows, -1_240.5)),
+        ..Outside::default()
+    };
+    let computed = Computed::of(
+        std::slice::from_ref(&one),
+        &Over {
+            outside: &outside,
+            ..minutes(&bars)
+        },
+    );
+    let scene = Scene::build(
+        &bars,
+        &Viewport::showing(50.0),
+        Mode::Candles,
+        1_000.0,
+        400.0,
+    );
+    let drawn = profile::bars(&scene, &computed);
+    let long: Vec<(f64, f64)> = drawn.iter().map(|bar| (bar.added, bar.removed)).collect();
+    // The bars fit the plot's prices at 9.9 to 10.1: both rows are on it, the
+    // longest three tenths of it across.
+    assert_eq!(long, [(225.0, 75.0), (37.5, 112.5)]);
+    assert!((drawn[1].y + drawn[1].height + 1.0 - scene.y_of(10.0)).abs() < 1e-9);
+    assert_eq!((drawn[0].y, drawn[1].y), (scene.y_of(10.0), 0.0));
+
+    // It makes no room for itself, and says what came on balance.
+    assert_eq!(computed.room(50, 0, 50, (9.0, 11.0)), None);
+    let row = said(&computed, 0, &one, &scene, None).unwrap();
+    assert_eq!(row.0, [("-1.2k BTC".to_owned(), Hue::Rises(false))]);
+}
+
+#[test]
+fn open_interest_by_price_says_why_there_is_none_and_what_is_left_out() {
+    let bars = flat(5, 60.0);
+    let one = Indicator::new(Kind::Profile, &[]);
+    let note = |interest: Option<Interest>, pair: bool| {
+        let outside = Outside {
+            interest,
+            ..Outside::default()
+        };
+        let output = one.over(&Over {
+            outside: &outside,
+            pair,
+            ..minutes(&bars)
+        });
+        (output.profile.is_some(), output.note.unwrap())
+    };
+    let says = |why| (false, Note::Says(why));
+    assert_eq!(note(None, true), says("No open interest"));
+    assert_eq!(note(None, false), says("Loading"));
+    assert_eq!(note(Some(Interest::Refused("why")), false), says("why"));
+    assert_eq!(
+        note(Some(traded(&[], 0.0)), false),
+        says("Nothing recorded yet for this stretch")
+    );
+    let rows = [(9.0, 10.0, 1.0, 1.0)];
+    // What is recorded begins an hour into the stretch: so it adds up from
+    // there.
+    let over = |said: &str| {
+        let said = said.to_owned();
+        let from = 3_600.0;
+        (
+            true,
+            Note::Over {
+                from,
+                to: None,
+                said,
+            },
+        )
+    };
+    assert_eq!(note(Some(traded(&rows, 0.0)), false), over(""));
+    let Interest::Of {
+        profile, stretch, ..
+    } = traded(&rows, 0.0)
+    else {
+        unreachable!()
+    };
+    let gaps = Profile {
+        skipped: 3.0,
+        ..(*profile).clone()
+    };
+    let gaps = Interest::Of {
+        profile: Rc::new(gaps),
+        stretch,
+        behind: true,
+    };
+    assert_eq!(
+        note(Some(gaps), false),
+        over("3 gaps not counted \u{b7} could not refresh")
     );
 }

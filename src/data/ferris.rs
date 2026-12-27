@@ -40,6 +40,9 @@
 //!   funding and depth as Ferris last recorded them, and how far its open
 //!   interest and price moved over an hour up to a week, one shared query
 //!   per set of exchanges ([`Ferris::recorder_query`]).
+//! - Open interest by price ([`oi_profile`]): how much of a market's was
+//!   added and removed at each price over a stretch of time
+//!   ([`Ferris::oi_profile_query`]).
 //! - The census ([`census`]): the positions of the large accounts Ferris
 //!   follows on the exchanges that publish them, with their liquidation
 //!   prices, and how much of the open interest they are
@@ -145,6 +148,7 @@ mod market;
 pub mod market_history;
 pub mod market_stats;
 pub mod market_totals;
+pub mod oi_profile;
 pub mod options;
 pub mod order_book;
 pub mod outcomes;

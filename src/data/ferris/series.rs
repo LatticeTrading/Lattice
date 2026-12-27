@@ -52,8 +52,10 @@ pub const MOST_LATEST: usize = 40;
 pub const MOST_AGO: usize = 5;
 
 /// The sites of the catalog's sources: the only ones a press opens.
-const SITES: [&str; 21] = [
+const SITES: [&str; 23] = [
     "https://alternative.me",
+    "https://app.hyperliquid.xyz",
+    "https://charts.explore21.com",
     "https://coinmetrics.io",
     "https://defillama.com",
     "https://en.wikipedia.org",

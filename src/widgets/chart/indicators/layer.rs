@@ -36,7 +36,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{Columns, Computed, Fill, Line, Placement, after, bars_in, cone, grounds};
+use super::{Columns, Computed, Fill, Line, Placement, after, bars_in, cone, grounds, profile};
 use crate::{
     link::LinkColor,
     theme,
@@ -501,6 +501,7 @@ pub(crate) fn layer(session: &Rc<ChartSession>) -> View {
             |at: &usize| *at,
             move |at, _| level(at.get_untracked(), levels),
         )))
+        .child(profile::layer(session))
         .child(cone::layer(session))
         .child(plot::on_bars(scene, canvases))
         .child(plot::area().child(each(
