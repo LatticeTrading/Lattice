@@ -13,11 +13,12 @@ use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse,
 use serde_json::{Map, Value, json};
 
 use super::{
+    quadrant::{self, Wanted, board, reach},
     session::{
         self, Bars, Change, Direction, FIELDS, PRODUCTS, Polled, Quadrant, Row, TIMEFRAME, Tag,
         bars_change, past, reading,
     },
-    settings::{MAX_MARKETS, OpenInterestSettings, Refused, Toggle, Window},
+    settings::{LeastOi, MAX_MARKETS, OpenInterestSettings, Refused, Shown, Toggle, Window},
 };
 use crate::{
     data::{
@@ -34,9 +35,13 @@ use crate::{
     link::LinkColor,
     shell::clock::Clock,
     storage::StoredWorkspace,
+    theme,
     widgets::{
         Category, WidgetKind, WidgetSettings,
-        common::ferris_bench::{self, FERRIS, Routes},
+        common::{
+            ferris_bench::{self, FERRIS, Routes},
+            xy_plot::Layer,
+        },
         picker::Picker,
     },
 };
@@ -168,6 +173,26 @@ fn settings_save_only_what_differs_and_read_leniently() {
     );
     assert_eq!(OpenInterestSettings::from(saved(&settings)), settings);
     assert_eq!(settings.windows(), [Window::Hour]);
+    // One saved before there was a quadrant is a table, as it was.
+    assert_eq!(settings.view(), Shown::Table);
+    let quadrant = settings
+        .clone()
+        .with_view(Shown::Quadrant)
+        .with_exchange(Some("bybit".to_owned()))
+        .with_least_oi(LeastOi::Fifty);
+    let mut expected = saved(&settings);
+    expected["view"] = json!("quadrant");
+    expected["quadrantExchange"] = json!("bybit");
+    expected["leastOi"] = json!("50m");
+    assert_eq!(saved(&quadrant), expected);
+    assert_eq!(OpenInterestSettings::from(expected), quadrant);
+    let back = quadrant
+        .with_view(Shown::Table)
+        .with_exchange(Some(String::new()))
+        .with_least_oi(LeastOi::Five);
+    assert_eq!(back, settings);
+    let odd = json!({ "view": "pie", "quadrantExchange": 3, "leastOi": 5 });
+    assert_eq!(OpenInterestSettings::from(odd), defaults);
     assert!(!settings.shows(Toggle::Usd) && settings.shows(Toggle::Coins));
     let back = settings
         .clone()
@@ -1187,4 +1212,194 @@ fn what_is_known_stays_while_another_set_of_exchanges_is_asked_for() {
     app.settle();
     assert_eq!(held.lock().unwrap().len(), 1);
     assert!(app.shows("-10.00%") && app.shows("Longs opening"));
+}
+
+/// A recorded market: its exchange, its symbol, what is open in dollars, and
+/// the changes of its price and of its open interest over an hour.
+type Recording<'a> = (&'a str, &'a str, f64, Option<f64>, Option<f64>);
+
+/// A recorder's reply with `rows`; a market's id is `<exchange>:<symbol>`. A
+/// day is not covered.
+fn recorded_of(rows: &[Recording<'_>]) -> Value {
+    let row = |(exchange, symbol, worth, price, interest): &Recording<'_>| {
+        json!([
+            exchange,
+            format!("{exchange}:{symbol}"),
+            symbol,
+            worth,
+            1.0,
+            price,
+            interest
+        ])
+    };
+    json!({
+        "source": "ferris", "recordedAt": AT, "stale": false,
+        "readyAt": { "1h": AT - HOUR, "24h": AT + 22.0 * HOUR },
+        "columns": ["exchange", "marketId", "symbol", "oiUsd", "priceUsd", "price1h", "oi1h"],
+        "rows": rows.iter().map(row).collect::<Vec<_>>(),
+    })
+}
+
+fn wanted() -> Wanted {
+    Wanted {
+        window: Window::Hour,
+        exchange: None,
+        least: LeastOi::Five,
+        own: Vec::new(),
+        served: ["binance", "bybit", "kucoin"].map(str::to_owned).to_vec(),
+    }
+}
+
+#[test]
+fn four_markets_are_in_the_four_corners() {
+    let reply = recorded_of(&[
+        ("bybit", "UP/USDT", 4e7, Some(2.0), Some(3.0)),
+        ("bybit", "SHORT/USDT", 9e6, Some(-2.0), Some(3.0)),
+        ("binance", "COVER/USDT", 1.6e8, Some(2.0), Some(-3.0)),
+        ("kucoin", "CLOSE/USDT", 1e7, Some(-2.0), Some(-3.0)),
+    ]);
+    let board = board(&Recorded::read(&reply).unwrap(), &wanted(), AT);
+    assert_eq!(board.said(|_| String::new()), None);
+    let figure = quadrant::figure(&board);
+    let corners = figure.corners.expect("the corners are named");
+    let Layer::Dots(dots) = &figure.layers[1] else {
+        panic!("the named dots");
+    };
+    assert_eq!(dots.len(), 4);
+    for dot in dots {
+        // Clockwise from the top left, as the corners' names are.
+        let corner = match (dot.x > 0.0, dot.y > 0.0) {
+            (false, true) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+            (false, false) => 3,
+        };
+        let expected = match dot.name.as_deref().unwrap() {
+            "UP" => "Longs opening",
+            "SHORT" => "Shorts opening",
+            "COVER" => "Shorts covering",
+            "CLOSE" => "Longs closing",
+            other => panic!("{other}"),
+        };
+        assert_eq!(corners[corner], expected);
+        let rises = dot.x > 0.0;
+        assert_eq!(dot.ink == theme::POSITIVE, rises);
+        assert_eq!(dot.ink == theme::NEGATIVE, !rises);
+    }
+    // The largest first, and half as wide with a quarter of its interest.
+    assert_eq!(dots[0].name.as_deref(), Some("COVER"));
+    assert!((dots[0].radius - 2.0 * dots[1].radius).abs() < 1e-9);
+}
+
+#[test]
+fn the_quadrant_draws_what_is_picked_and_says_what_it_lacks() {
+    let rows = [
+        ("bybit", "BTC/USDT", 3e9, Some(1.0), Some(0.5)),
+        ("binance", "BTC/USDT", 6e9, Some(1.0), Some(-0.5)),
+        ("bybit", "TINY/USDT", 1e4, Some(1.0), Some(1.0)),
+        ("bybit", "MINE/USDT", 2e4, Some(9.0), Some(9.0)),
+        ("bybit", "NEW/USDT", 7e6, Some(1.0), None),
+        ("bybit", "UNREAD/USDT", 0.0, None, None),
+        ("bybit", "BTC/USDC", 1e9, Some(1.0), Some(0.5)),
+    ];
+    let recorded = Recorded::read(&recorded_of(&rows)).unwrap();
+    let ask = Wanted {
+        own: vec!["bybit:MINE/USDT".to_owned()],
+        ..wanted()
+    };
+    let names = |ask: &Wanted| -> Vec<String> {
+        let board = board(&recorded, ask, AT);
+        let named = board.spots.into_iter().filter_map(|spot| spot.name);
+        named.collect()
+    };
+    // Under the least open interest only the user's own shows; a coin named
+    // twice says of which exchange.
+    assert_eq!(
+        names(&ask),
+        ["BTC Binance", "BTC/USDT Bybit", "BTC/USDC Bybit", "MINE"]
+    );
+    let bybit = Wanted {
+        exchange: Some("bybit".to_owned()),
+        ..ask.clone()
+    };
+    assert_eq!(names(&bybit), ["BTC/USDT", "BTC/USDC", "MINE"]);
+
+    // An exchange with nothing recorded is named, unless another is picked.
+    let date = |at: f64| format!("t{}", (at - AT) / HOUR);
+    let said = |ask: &Wanted| board(&recorded, ask, AT).said(date);
+    assert_eq!(
+        said(&ask).as_deref(),
+        Some("Nothing is recorded of KuCoin.")
+    );
+    assert_eq!(said(&bybit), None);
+    // Over a day none has a change yet: from when it will.
+    let day = Wanted {
+        window: Window::Day,
+        ..ask.clone()
+    };
+    assert_eq!(
+        said(&day).as_deref(),
+        Some("24h changes from t22 for Binance, Bybit. Nothing is recorded of KuCoin.")
+    );
+    let empty = board(&recorded, &day, AT);
+    assert!(empty.spots.is_empty());
+    assert_eq!(
+        empty.status(date),
+        "No market with at least $5M of open interest has its 24h changes."
+    );
+
+    // At most twelve are named besides the user's own: the furthest out.
+    let symbols: Vec<String> = (0..40).map(|at| format!("C{at}/USDT")).collect();
+    let many: Vec<_> = symbols
+        .iter()
+        .enumerate()
+        .map(|(at, symbol)| ("bybit", symbol.as_str(), 1e7, Some(at as f64), Some(0.0)))
+        .collect();
+    let many = board(&Recorded::read(&recorded_of(&many)).unwrap(), &wanted(), AT);
+    let named = many.spots.iter().filter(|spot| spot.name.is_some());
+    let mut named: Vec<f64> = named.map(|spot| (spot.price * 100.0).round()).collect();
+    named.sort_by(f64::total_cmp);
+    assert_eq!(named, (28..40).map(f64::from).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_axis_leaves_the_largest_fiftieth_to_its_edge() {
+    let hundred = (1..=100).map(|at| f64::from(at) / 100.0);
+    assert_eq!(reach(hundred.map(|size| -size)), 0.98);
+    assert_eq!(reach([0.02, -0.03].into_iter()), 0.03);
+    // Nothing moved, or nothing at all: still an axis.
+    assert!(reach([0.0].into_iter()) > 0.0 && reach(std::iter::empty()) > 0.0);
+}
+
+#[test]
+fn the_quadrant_needs_the_one_request_and_the_panel_shows_its_rows() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    let mut app = over_a_recorder(move |query, reply| {
+        let exchange = ferris_bench::member(query, "exchange").map(str::to_owned);
+        let of = exchange.clone().unwrap_or("bybit,binance".to_owned());
+        kept.lock().unwrap().push(exchange);
+        ferris_bench::answer(reply, 200, &recorded_reply(&of));
+    });
+    app.wait_for("50.00K BTC").unwrap();
+    app.press("Widget settings").unwrap();
+    app.wait_for("label:Show OI Value").unwrap();
+    app.press("id:open-interest-settings >> label:View")
+        .unwrap();
+    app.press("role:option[Quadrant]").unwrap();
+    app.wait_for("id:open-interest-quadrant-xy").unwrap();
+    app.wait_for("label:Positioning over 1h: 0 Shorts opening, 2 Longs opening, 2 Shorts covering, 0 Longs closing")
+        .unwrap();
+    // Every exchange in one request, and the table is gone with its rows.
+    assert_eq!(asked.lock().unwrap().last(), Some(&None));
+    assert!(!app.shows("50.00K BTC") && !app.shows("label:Show OI Value"));
+    app.press("id:open-interest-settings >> label:Exchange")
+        .unwrap();
+    app.press("role:option[Binance]").unwrap();
+    app.wait_for("label:Positioning over 1h: 0 Shorts opening, 1 Longs opening, 1 Shorts covering, 0 Longs closing")
+        .unwrap();
+    assert_eq!(
+        asked.lock().unwrap().last(),
+        Some(&Some("binance".to_owned()))
+    );
 }

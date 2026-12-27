@@ -1,5 +1,5 @@
-//! The Open Interest Tracker's view, laid out as the Funding Rates' table
-//! is: what could not be read or changed in strips, then the table (a row
+//! The Open Interest Tracker's view: the quadrant ([`quadrant_view`]) or the
+//! table, which is laid out as the Funding Rates' is: what could not be read or changed in strips, then the table (a row
 //! per market, titles that stay at the top while the rows scroll), and "Add
 //! market" under the rows.
 //!
@@ -24,11 +24,14 @@
 //! A row is made once per market and its cells follow its row's values, so
 //! a tick's new figures rewrite text and make no view.
 
+use std::rc::Rc;
+
 use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
 
 use super::{
+    quadrant::quadrant_view,
     session::{Change, Direction, NONE, Row, Status, Tag, Tracker},
-    settings::{OpenInterestSettings, Refused, Toggle, Window},
+    settings::{OpenInterestSettings, Refused, Shown, Toggle, Window},
 };
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Product, StatsFieldName},
@@ -300,7 +303,7 @@ impl Controls {
     }
 }
 
-pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSettings>) -> View {
+pub(super) fn tracker_view(tracker: &Rc<Tracker>, tab: &TabContext<OpenInterestSettings>) -> View {
     let saved = tab.settings;
     let controls = Controls {
         tab: tab.clone(),
@@ -317,18 +320,6 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
     });
 
     let refused = warning(move || refusal.get().map(str::to_owned));
-    let status = tracker.status;
-    let loading = note(move || {
-        (status.get() == Status::Loading).then(|| "Loading open interest…".to_owned())
-    });
-    let failed = warning(move || match status.get() {
-        Status::Failed(message) => Some(message),
-        _ => None,
-    });
-    let unsupported = warning(move || {
-        (status.get() == Status::Unsupported)
-            .then(|| "No exchange reports open interest: there is nothing to track.".to_owned())
-    });
     let rows = tracker.rows;
     // Why rows show no open interest, each reason once: what is wrong, and
     // what only has to be waited for.
@@ -361,45 +352,23 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
     });
     let empty = note(move || {
         saved
-            .with(|settings| settings.markets().is_empty())
+            .with(|settings| settings.view() == Shown::Table && settings.markets().is_empty())
             .then(|| "Add a perpetual or a future to track its open interest.".to_owned())
     });
 
-    // The columns shown, and whether there is a row to title.
-    let shape = computed(move || {
-        saved.with(|settings| (Column::shown(settings), !settings.markets().is_empty()))
-    });
-    let table = {
-        let controls = controls.clone();
-        dynamic(move || {
-            let (columns, titled) = shape.get();
-            table(&columns, titled, rows, &controls)
-        })
-    };
     let picker = {
         let controls = controls.clone();
         dynamic(move || picking.get().map(|target| picker(target, &controls)))
     };
 
-    // The pane's room, which the table fills (and scrolls past sideways).
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
-    let content = view()
-        .flex_col()
-        .child(loading)
-        .child(failed)
-        .child(unsupported)
-        .child(table);
-    let body = view()
-        .flex_none()
-        .min_w(move || px(viewport.get().width.0))
-        .h(move || px(viewport.get().height.0))
-        .child(scroll().size_full().child(content));
-    let area = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(scroll().horizontal().absolute().inset_0().child(body));
+    let picked = computed(move || saved.with(OpenInterestSettings::view));
+    let area = {
+        let (tracker, tab) = (tracker.clone(), tab.clone());
+        dynamic(move || match picked.get() {
+            Shown::Table => table_area(&tracker, &controls),
+            Shown::Quadrant => quadrant_view(&tracker, &tab),
+        })
+    };
 
     view()
         .test_id("open-interest")
@@ -420,9 +389,56 @@ pub(super) fn tracker_view(tracker: &Tracker, tab: &TabContext<OpenInterestSetti
         .child(picker)
 }
 
+/// The table, in the room under the strips.
+fn table_area(tracker: &Tracker, controls: &Controls) -> View {
+    let (saved, rows) = (controls.tab.settings, tracker.rows);
+    let status = tracker.status;
+    let loading = note(move || {
+        (status.get() == Status::Loading).then(|| "Loading open interest…".to_owned())
+    });
+    let failed = warning(move || match status.get() {
+        Status::Failed(message) => Some(message),
+        _ => None,
+    });
+    let unsupported = warning(move || {
+        (status.get() == Status::Unsupported)
+            .then(|| "No exchange reports open interest: there is nothing to track.".to_owned())
+    });
+    // The columns shown, and whether there is a row to title.
+    let shape = computed(move || {
+        saved.with(|settings| (Column::shown(settings), !settings.markets().is_empty()))
+    });
+    let table = {
+        let controls = controls.clone();
+        dynamic(move || {
+            let (columns, titled) = shape.get();
+            table(&columns, titled, rows, &controls)
+        })
+    };
+    // The pane's room, which the table fills (and scrolls past sideways).
+    let viewport = signal(Size::new(px(0.0), px(0.0)));
+    let content = view()
+        .flex_col()
+        .child(loading)
+        .child(failed)
+        .child(unsupported)
+        .child(table);
+    let body = view()
+        .flex_none()
+        .min_w(move || px(viewport.get().width.0))
+        .h(move || px(viewport.get().height.0))
+        .child(scroll().size_full().child(content));
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
+        .child(scroll().horizontal().absolute().inset_0().child(body))
+}
+
 /// A Unix time in milliseconds as the Everything Bar's clock shows it, with
 /// its day: `Dec 26 15:42`.
-fn date_text() -> impl Fn(f64) -> String + Copy + 'static {
+pub(super) fn date_text() -> impl Fn(f64) -> String + Copy + 'static {
     let clock = use_context::<Clock>();
     move |at| {
         let prefs = clock.map(Clock::get).unwrap_or_default();
@@ -432,7 +448,7 @@ fn date_text() -> impl Fn(f64) -> String + Copy + 'static {
 
 /// A strip above the table saying `content` in small muted text, with a
 /// line under it; hidden while there is nothing to say.
-fn note(content: impl Fn() -> Option<String> + 'static) -> View {
+pub(super) fn note(content: impl Fn() -> Option<String> + 'static) -> View {
     let content = computed(content);
     view()
         .flex_none()

@@ -5,7 +5,7 @@
 //! presses a widget had before still do what they did, and with no color
 //! nothing is sent and nothing pressed looks as if it were.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use nsh_core::{
     platform::{Idiom, Os},
@@ -14,7 +14,7 @@ use nsh_core::{
     time::unix_ms,
 };
 use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubRoute, WAIT};
+use nsh_testing::{DragOptions, Headless, MemoryStorage, StubNetwork, StubReply, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
@@ -308,6 +308,17 @@ impl Beside {
                 })),
             ),
             (
+                format!("GET {FERRIS}/v1/recorder/markets*"),
+                StubRoute::Handler(Arc::new(|_: HttpRequest, reply: StubReply| {
+                    // One that did not move is where the quadrant's axes
+                    // cross.
+                    let row = json!(["bybit", ether().market_id, "ETH/USDT", 5e9, 0.0, 0.0]);
+                    let columns =
+                        json!(["exchange", "marketId", "symbol", "oiUsd", "oi1h", "price1h"]);
+                    answer(reply, 200, &json!({ "columns": columns, "rows": [row] }));
+                })),
+            ),
+            (
                 format!("POST {FERRIS}/v1/*"),
                 StubRoute::Handler(Arc::new(ferris)),
             ),
@@ -554,6 +565,30 @@ fn a_tile_is_read_out_and_sent() {
     map.charts("bybit ETH/USDT perp");
     let state = map.app.screen().accessibility_state(tile).unwrap();
     assert!(state.selected, "the tile is read out");
+}
+
+#[test]
+fn a_dot_of_the_quadrant_is_sent() {
+    let quadrant = json!({ "view": "quadrant" });
+    let plot = "id:open-interest-quadrant-xy";
+    let drawn = "label:Positioning over 1h: 0 Shorts opening, 0 Longs opening, 0 Shorts covering, \
+                 0 Longs closing";
+    let mut linked = Beside::blue(WidgetKind::OpenInterest, quadrant);
+    linked.app.wait_for(drawn).unwrap();
+    // Its market is found once its exchange's catalog is there, which is
+    // asked for some seconds after the app started.
+    let still = Point::new(px(0.0), px(0.0));
+    for _ in 0..60 {
+        linked
+            .app
+            .drag(plot, still, DragOptions::default())
+            .unwrap();
+        linked.app.wait(Duration::from_millis(250)).unwrap();
+        if linked.app.shows("charting bybit ETH/USDT perp") {
+            return;
+        }
+    }
+    panic!("no press sent the dot's market");
 }
 
 #[test]
