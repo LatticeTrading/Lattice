@@ -312,12 +312,10 @@ pub(crate) fn paint(scene: &Scene, piece: &Stretch, computed: &Computed, ink: &I
 pub(crate) fn levels(scene: &Scene, computed: &Computed) -> Vec<f32> {
     let below = grounds(computed, scene).filter_map(|(indicator, _, ground)| {
         let below = indicator.placement() == Placement::Below;
-        ground
-            .filter(|_| below)
-            .map(|ground| (indicator.kind(), ground))
+        ground.filter(|_| below).map(|ground| (indicator, ground))
     });
-    let levels = below.flat_map(|(kind, ground)| {
-        let all = kind.guides().iter().chain(kind.lines());
+    let levels = below.flat_map(|(indicator, ground)| {
+        let all = indicator.kind().guides().iter().chain(indicator.levels());
         all.filter_map(move |level| {
             let y = ground.y_of(*level)?.round() as f32;
             ground.holds(y).then_some(y + 0.5)
@@ -390,24 +388,27 @@ fn pillars(
     let on = scene.buckets_on(piece);
     let before = on.start.saturating_sub(scene.first_bucket);
     for (at, bucket) in held.skip(before).take_while(|(at, _)| *at < on.end) {
-        let value = columns.of(bars_in(scene, at)).filter(|value| *value != 0.0);
-        let Some((value, y)) = value.and_then(|value| Some((value, ground.y_of(value)?))) else {
-            continue;
-        };
         let (x, _) = scene.end_on(piece, at);
         if x + wide / 2.0 <= 0.0 || x - wide / 2.0 >= width {
             continue;
         }
-        // No shorter than a point, so what traded little still shows.
-        let tall = (nothing - y).abs().clamp(1.0, f64::from(ground.height));
-        let top = if value > 0.0 { nothing - tall } else { nothing };
-        pen.fill(if columns.rises(value, bucket) {
-            ink.rose
-        } else {
-            ink.fell
-        });
-        pen.rect(x - wide / 2.0, top, wide, tall);
-        painted = true;
+        for (_, value) in columns.each(bars_in(scene, at)) {
+            let value = value.filter(|value| *value != 0.0);
+            let Some((value, y)) = value.and_then(|value| Some((value, ground.y_of(value)?)))
+            else {
+                continue;
+            };
+            // No shorter than a point, so what traded little still shows.
+            let tall = (nothing - y).abs().clamp(1.0, f64::from(ground.height));
+            let top = if value > 0.0 { nothing - tall } else { nothing };
+            pen.fill(match columns.rises(value, bucket) {
+                Some(true) => ink.rose,
+                Some(false) => ink.fell,
+                None => ink.guide,
+            });
+            pen.rect(x - wide / 2.0, top, wide, tall);
+            painted = true;
+        }
     }
     painted
 }

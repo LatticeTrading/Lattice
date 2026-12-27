@@ -5,7 +5,8 @@
 //! its settings draw candles in ([`Style`], [`Redrawn`]), its
 //! indicators over that feed's bars ([`Computed`]) with the panes of the
 //! ones drawn under the bars (how tall each is, and with every scene what
-//! each shows), and when its series'
+//! each shows), what those show beside the bars ([`Histories`]), and when
+//! its series'
 //! slots are, which its drawings are placed by
 //! ([`ChartSession::with_times`]).
 
@@ -19,13 +20,14 @@ use nsh_core::prelude::*;
 use super::{
     ChartSettings,
     fast::FastBars,
-    indicators::{self, Computed, Outside, Over},
+    histories::Histories,
+    indicators::{self, Computed, Over},
     settings::Interval,
     style::{Redrawn, Style},
 };
 use crate::{
     data::{
-        SessionScope,
+        Markets, SessionScope,
         ferris::{Candle, CandleFeed, Ferris, MarketSelection, Timeframe, TradeFeed},
     },
     widgets::common::{
@@ -333,6 +335,7 @@ impl ChartSession {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        markets: &Markets,
         settings: Signal<ChartSettings>,
     ) -> Self {
         let plot = Plot::new(Mode::Candles, DEFAULT_CANDLES);
@@ -367,6 +370,9 @@ impl ChartSession {
         let fast = computed(move || {
             settings.with(|settings| settings.fast() && settings.interval() != Interval::Tick)
         });
+        let listed = computed(move || settings.with(|settings| settings.indicators().to_vec()));
+        let histories =
+            Histories::follow(&ferris, markets, market, interval, listed, changed.clone());
         {
             let (source, appended, plot) = (source.clone(), appended.clone(), plot.clone());
             let changed = changed.clone();
@@ -398,7 +404,6 @@ impl ChartSession {
 
         // The indicators follow the settings' too.
         {
-            let listed = computed(move || settings.with(|settings| settings.indicators().to_vec()));
             let plot = plot.clone();
             effect(move || {
                 // A pane each of them that is drawn below.
@@ -425,6 +430,12 @@ impl ChartSession {
                 let (source, appended) = (source.clone(), appended.clone());
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let drawn = plot.clone();
+                let histories = histories.clone();
+                histories.show(true);
+                cleanup({
+                    let histories = histories.clone();
+                    move || histories.show(false)
+                });
                 plot.drive(move || {
                     let plot = &drawn;
                     let source = source.borrow();
@@ -445,7 +456,7 @@ impl ChartSession {
                                 step,
                                 ticks: step.is_none(),
                                 pair: false,
-                                outside: &Outside::default(),
+                                outside: &histories.outside(),
                             };
                             Shared::new(settings.with_untracked(|settings| {
                                 Computed::of(settings.indicators(), &over)
@@ -475,6 +486,8 @@ impl ChartSession {
                         let scales = indicators::scales(&computed.0, &scene);
                         let frame = (held, plot.paned(scene, scales));
                         let wants = computed.0.wants();
+                        let room = (frame.1.right - frame.1.left) * ROOM;
+                        histories.reach(bars, frame.1.left - room);
                         (frame, fresh, wants, source.status(bars.is_empty()))
                     });
                     // A chart without indicators stays without, untold.

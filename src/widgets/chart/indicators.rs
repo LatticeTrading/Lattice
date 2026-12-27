@@ -1,5 +1,5 @@
 //! What the chart computes from its bars and draws over them or in a pane
-//! under them ([`Indicator`]): the kinds of [`Kind`], in three groups
+//! under them ([`Indicator`]): the kinds of [`Kind`], in four groups
 //! ([`Group`]), each added from the menu that the badge beside the plot's
 //! header opens.
 //!
@@ -10,10 +10,13 @@
 //! picked on the plot ([`pick`]). It is the chart's, not a market's: it is computed
 //! from the bars of whatever the chart charts, candles or ticks (their
 //! closes, for a channel or a trend their highs and lows too, and for a
-//! volume-weighted average what traded in them). Indicators are
+//! volume-weighted average what traded in them). The kinds of
+//! [`Group::History`] are not: they show what the exchange says of the
+//! market charted beside its price ([`Indicator::metric`]), which the
+//! chart's session asks for ([`super::histories`]). Indicators are
 //! saved in the chart's settings (`indicators`) in the order they were
-//! added, which is the order the legend lists them in and the layer draws
-//! them in (later ones over earlier ones).
+//! added, or were moved to in their settings, which is the order the legend
+//! lists them in and the layer draws them in (later ones over earlier ones).
 //!
 //! Where one is drawn ([`Placement`]) starts as its kind's
 //! ([`Kind::placement`]: over the bars for those on prices and for Volume)
@@ -40,7 +43,8 @@
 //!   has filled ([`Fill`]);
 //! - [`input`]: the numbers one is computed with;
 //! - one module a kind ([`sma`], [`macd`], [`pivots`] and so on): what it
-//!   computes; and [`window`], sums over runs of bars that several share;
+//!   computes; [`window`], sums over runs of bars that several share; and
+//!   [`history`], which puts a market's past on the bars;
 //! - [`layer`]: the canvas over the plot and its panes the fills, the
 //!   lines and the columns are painted on;
 //! - [`legend`]: a row an indicator, under the plot's header or in its
@@ -48,7 +52,7 @@
 //!   says about them, and its controls: hiding it, its settings, removing
 //!   it);
 //! - [`panel`]: an indicator's settings (its inputs, its anchor, its
-//!   color and where it is drawn);
+//!   color, where it is drawn and its place among the others);
 //! - [`menu`]: the badge beside the header, and the menu of kinds it
 //!   opens;
 //! - [`pick`]: picking the bar an anchored indicator starts at, on the
@@ -63,8 +67,8 @@
 //! The rest answer for most kinds with a default arm or a `matches!`, so a
 //! kind left out of them still compiles: [`Kind::fills`],
 //! [`Kind::anchored`], [`Kind::colored`], [`Kind::placement`],
-//! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`], [`Kind::lines`]
-//! and [`Indicator::text`]. Nothing checks [`Kind::ALL`] either. The menu, the legend, the settings, the layer and the chart's
+//! [`Kind::priced`], [`Kind::bounds`], [`Kind::guides`], [`Kind::lines`],
+//! [`Indicator::metric`] and [`Indicator::text`]. Nothing checks [`Kind::ALL`] either. The menu, the legend, the settings, the layer and the chart's
 //! settings take it from there.
 
 mod adx;
@@ -76,20 +80,27 @@ mod cci;
 mod cmf;
 mod donchian;
 mod ema;
+mod funding;
+mod history;
 mod hull;
 mod ichimoku;
 mod input;
+mod interest;
 mod keltner;
 mod layer;
 mod legend;
+mod liquidations;
 mod macd;
+mod margin;
 mod menu;
 mod mfi;
 mod obv;
 mod panel;
 mod pick;
 mod pivots;
+mod premium;
 mod psar;
+mod ratio;
 mod roc;
 mod rsi;
 mod rv;
@@ -120,11 +131,13 @@ pub(crate) use self::{
     layer::layer,
     legend::{legend, legend_height, pane_legends},
     menu::{BADGE_WIDTH, badge},
+    panel::Opened,
     pick::{Pick, Picker},
     series::{Columns, Computed, Fill, Line, Note, Output, Outside, Over},
 };
 use super::ChartSettings;
 use crate::{
+    data::ferris::Metric,
     format::price_text,
     link::LinkColor,
     widgets::{
@@ -264,6 +277,18 @@ pub(crate) enum Kind {
     Psar,
     /// Pivot points: levels about the last day's, week's or month's middle.
     Pivots,
+    /// The funding settled on the market, as a year of it would be.
+    Funding,
+    /// The contracts open on it, or how many came and went.
+    Interest,
+    /// How far its mark price is over its index.
+    Premium,
+    /// How many of its accounts are long.
+    Ratio,
+    /// What is held on it on margin.
+    Margin,
+    /// What was closed on it by force.
+    Liquidations,
 }
 
 /// The groups the menu lists the kinds in.
@@ -275,22 +300,30 @@ pub(crate) enum Group {
     Oscillators,
     /// What traded, and how far the price moves.
     Activity,
+    /// What the exchange says of the market beside its price.
+    History,
 }
 
 impl Group {
-    pub const ALL: [Self; 3] = [Self::Overlays, Self::Oscillators, Self::Activity];
+    pub const ALL: [Self; 4] = [
+        Self::Overlays,
+        Self::Oscillators,
+        Self::Activity,
+        Self::History,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Overlays => "Overlays",
             Self::Oscillators => "Oscillators",
             Self::Activity => "Volume and volatility",
+            Self::History => "Market history",
         }
     }
 }
 
 impl Kind {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 35] = [
         Self::Sma,
         Self::Ema,
         Self::Wma,
@@ -320,6 +353,12 @@ impl Kind {
         Self::Atr,
         Self::Rv,
         Self::Bbw,
+        Self::Funding,
+        Self::Interest,
+        Self::Premium,
+        Self::Ratio,
+        Self::Margin,
+        Self::Liquidations,
     ];
 
     /// What settings save it as, and what its menu row's test id ends
@@ -355,6 +394,12 @@ impl Kind {
             Self::Vwma => "vwma",
             Self::Psar => "psar",
             Self::Pivots => "pivots",
+            Self::Funding => "funding",
+            Self::Interest => "oi",
+            Self::Premium => "premium",
+            Self::Ratio => "lsr",
+            Self::Margin => "margin",
+            Self::Liquidations => "liquidations",
         }
     }
 
@@ -394,6 +439,12 @@ impl Kind {
             Self::Vwma => "VWMA",
             Self::Psar => "SAR",
             Self::Pivots => "Pivots",
+            Self::Funding => "Funding",
+            Self::Interest => "OI",
+            Self::Premium => "Premium",
+            Self::Ratio => "L/S",
+            Self::Margin => "Margin",
+            Self::Liquidations => "Liquidations",
         }
     }
 
@@ -429,6 +480,12 @@ impl Kind {
             Self::Vwma => "Volume Weighted Moving Average",
             Self::Psar => "Parabolic SAR",
             Self::Pivots => "Pivot Points",
+            Self::Funding => "Funding Rate",
+            Self::Interest => "Open Interest",
+            Self::Premium => "Premium",
+            Self::Ratio => "Long/Short Ratio",
+            Self::Margin => "Margin Positions",
+            Self::Liquidations => "Liquidations",
         }
     }
 
@@ -460,6 +517,12 @@ impl Kind {
             Self::Volume | Self::Obv | Self::Mfi | Self::Cmf | Self::Atr | Self::Rv | Self::Bbw => {
                 Group::Activity
             }
+            Self::Funding
+            | Self::Interest
+            | Self::Premium
+            | Self::Ratio
+            | Self::Margin
+            | Self::Liquidations => Group::History,
         }
     }
 
@@ -487,7 +550,12 @@ impl Kind {
                 Input::SPAN,
                 Input::DISPLACEMENT,
             ],
-            Self::Avwap | Self::Volume | Self::Obv => &[],
+            Self::Avwap
+            | Self::Volume
+            | Self::Obv
+            | Self::Funding
+            | Self::Premium
+            | Self::Liquidations => &[],
             Self::Rsi => &[Input::INDEX_LENGTH],
             Self::Macd => &[Input::FAST, Input::SLOW, Input::SIGNAL],
             Self::Atr | Self::Adx | Self::Mfi => &[Input::WILDER_LENGTH],
@@ -506,6 +574,9 @@ impl Kind {
             Self::Rv => &[Input::SAMPLE_LENGTH],
             Self::Psar => &[Input::START, Input::STEP, Input::MOST],
             Self::Pivots => &[Input::PERIOD, Input::METHOD],
+            Self::Interest => &[Input::UNIT, Input::SHOW],
+            Self::Ratio => &[Input::OF],
+            Self::Margin => &[Input::SIDE],
         }
     }
 
@@ -525,10 +596,10 @@ impl Kind {
     }
 
     /// Whether one is drawn in a color of its own, which its settings
-    /// pick: a trend's line and what traded are in the bars' colors
-    /// instead.
+    /// pick: a trend's line, what traded and what was closed by force are
+    /// in the bars' colors instead.
     pub fn colored(self) -> bool {
-        !matches!(self, Self::Supertrend | Self::Volume)
+        !matches!(self, Self::Supertrend | Self::Volume | Self::Liquidations)
     }
 
     /// Where one is drawn until its settings say otherwise.
@@ -578,6 +649,10 @@ impl Kind {
             Self::Cci => &cci::LINES,
             Self::Roc => &roc::LINES,
             Self::Cmf => &cmf::LINES,
+            Self::Funding => &funding::LINES,
+            Self::Premium => &premium::LINES,
+            Self::Ratio => &ratio::LINES,
+            Self::Liquidations => &liquidations::LINES,
             _ => &[],
         }
     }
@@ -686,10 +761,45 @@ impl Indicator {
         self
     }
 
+    /// What it shows the past of, for a kind that shows one: what the
+    /// chart's session asks for.
+    pub fn metric(&self) -> Option<Metric> {
+        match self.kind {
+            Kind::Funding => Some(Metric::Funding),
+            Kind::Interest => Some(Metric::OpenInterest),
+            Kind::Premium => Some(Metric::Premium),
+            Kind::Ratio => Some(ratio::metric(self.inputs[0])),
+            Kind::Margin => Some(Metric::MarginPositions),
+            Kind::Liquidations => Some(Metric::Liquidations),
+            _ => None,
+        }
+    }
+
+    /// Whether it is open interest's change, not its level.
+    fn is_change(&self) -> bool {
+        self.kind == Kind::Interest && self.inputs[1] >= 1.0
+    }
+
+    /// The levels it is read against, as [`Kind::lines`] has them: a kind
+    /// may show what has one or what has none.
+    pub fn levels(&self) -> &'static [f64] {
+        if self.is_change() {
+            &interest::LINES
+        } else {
+            self.kind.lines()
+        }
+    }
+
     /// How one of its values is written, in the legend and on a pane's
     /// axis.
     pub fn text(&self) -> fn(f64) -> String {
         match self.kind {
+            Kind::Interest if self.is_change() => interest::text,
+            Kind::Interest | Kind::Margin => volume::text,
+            Kind::Funding => percent,
+            Kind::Premium => premium::text,
+            Kind::Ratio => ratio::text,
+            Kind::Liquidations => liquidations::text,
             Kind::Volume | Kind::Obv => volume::text,
             Kind::Rsi | Kind::Adx | Kind::Stoch | Kind::StochRsi | Kind::Cci | Kind::Mfi => {
                 rsi::text
@@ -701,15 +811,23 @@ impl Indicator {
         }
     }
 
-    /// What its row says of its values at one bar: `lines`' and `column`,
-    /// each after its name where it has one, a dash for none.
-    fn values(&self, output: &Output, bar: usize, column: Option<f64>) -> String {
+    /// What its row says of its values at `bar`, one of the bucket of
+    /// `bars`: its lines' there and its columns' of the bucket, each after
+    /// its name where it has one, a dash for none.
+    fn values(&self, output: &Output, bar: usize, bars: Range<usize>) -> String {
         const NO_VALUE: &str = "--";
-        let text = self.text();
+        let text = |value: f64| match (self.kind, &output.moves) {
+            (Kind::Ratio, _) => ratio::said(value),
+            (Kind::Interest, Some(moves)) => {
+                let moved = bars.clone().filter_map(|bar| moves.at(bar));
+                interest::said(value, moved.reduce(|sum, more| sum + more))
+            }
+            _ => self.text()(value),
+        };
         let lines = output.lines.iter();
         let lines = lines.map(|line| (line.name(), line.at(bar)));
         let columns = output.columns.iter();
-        let columns = columns.map(|columns| (columns.name(), column));
+        let columns = columns.flat_map(|columns| columns.each(bars.clone()));
         let said = lines.chain(columns).map(|(name, value)| {
             let value = value.map_or_else(|| NO_VALUE.to_owned(), text);
             name.map_or_else(|| value.clone(), |name| format!("{name} {value}"))
@@ -796,6 +914,12 @@ impl Indicator {
                 vwap::Period::of(first),
                 pivots::Method::of(self.inputs[1]),
             ),
+            Kind::Funding => funding::over(over),
+            Kind::Interest => interest::over(over, first, self.is_change()),
+            Kind::Premium => premium::over(over),
+            Kind::Ratio => ratio::over(over, first),
+            Kind::Margin => margin::over(over, first),
+            Kind::Liquidations => liquidations::over(over),
         }
     }
 
@@ -895,7 +1019,7 @@ fn both(reaches: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
 /// in a pane with the levels it is read against; none while nothing of it
 /// shows (it is hidden, or says why it shows nothing).
 fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices> {
-    if indicator.hidden() || matches!(output.note, Some(Note::Says(_))) {
+    if indicator.hidden() || output.note.as_ref().is_some_and(Note::is_instead) {
         return None;
     }
     let kind = indicator.kind();
@@ -907,8 +1031,8 @@ fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices
     let lines = both(output.lines.iter().filter_map(|line| line.reach(from, to)));
     let columns = output.columns.as_ref().and_then(|columns| {
         let (first, last) = scene.shown()?;
-        let shown = (first..=last).filter_map(|at| columns.of(bars_in(scene, at)));
-        both(shown.map(|value| (value, value)))
+        let shown = (first..=last).flat_map(|at| columns.each(bars_in(scene, at)));
+        both(shown.filter_map(|(_, value)| value.map(|value| (value, value))))
     });
     let (low, high) = both(lines.into_iter().chain(columns))?;
     if columns.is_some() {
@@ -928,7 +1052,7 @@ fn range(indicator: &Indicator, output: &Output, scene: &Scene) -> Option<Prices
         });
     }
     let levels = match indicator.placement() {
-        Placement::Below => kind.lines(),
+        Placement::Below => indicator.levels(),
         Placement::Over => &[],
     };
     let (low, high) = levels.iter().fold((low, high), |(low, high), level| {
@@ -1035,24 +1159,27 @@ pub(crate) fn said(
     x: Option<f32>,
 ) -> Option<Said> {
     let output = computed.output_of(at, indicator)?;
-    if indicator.hidden() || matches!(output.note, Some(Note::Says(_))) {
+    if indicator.hidden() || output.note.as_ref().is_some_and(Note::is_instead) {
         return None;
     }
     // Bars that are not the market now have a value under the pointer alone.
     let newest = scene.last.and(computed.bars().checked_sub(1));
     let bar = x.and_then(|x| scene.bar_near(x)).or(newest)?;
-    let column = (output.columns.as_ref())
-        .and_then(|columns| columns.of(bars_in(scene, bar / scene.bucket)));
+    let bars = bars_in(scene, bar / scene.bucket);
     // A trend's side of the bars, or how a bar of what traded went.
     let rising = match (output.lines.first(), &output.columns) {
         (Some(line), _) => line.rising_at(bar),
-        (None, Some(columns)) => scene
-            .bucket_holding(bar)
-            .map(|bucket| columns.rises(column.unwrap_or(0.0), bucket)),
-        (None, None) => None,
+        // One on each side is of neither.
+        (None, Some(columns)) if !columns.is_opposed() => {
+            let column = columns.each(bars.clone()).find_map(|(_, value)| value);
+            scene
+                .bucket_holding(bar)
+                .and_then(|bucket| columns.rises(column.unwrap_or(0.0), bucket))
+        }
+        (None, _) => None,
     };
     Some(Said {
-        text: indicator.values(output, bar, column),
+        text: indicator.values(output, bar, bars),
         rising,
     })
 }
@@ -1087,6 +1214,28 @@ fn change(
         }
     }
     tab.save(&settings.with_indicators(indicators));
+}
+
+/// The one of `indicators` that `at` changes places with to go up (`up`) or
+/// down the list: the nearest that is drawn where it is, so that it is seen
+/// to move. None where it is the first or the last of those.
+fn beside(indicators: &[Indicator], at: usize, up: bool) -> Option<usize> {
+    let placed = placed(indicators, indicators.get(at)?.placement());
+    let place = placed.iter().position(|held| *held == at)?;
+    let next = if up { place.checked_sub(1)? } else { place + 1 };
+    placed.get(next).copied()
+}
+
+/// Saves the chart of `tab` with its indicator `at` a place further up
+/// (`up`) or down ([`beside`]), and gives its new number; none where it is
+/// as far as it goes.
+fn shift(tab: &TabContext<ChartSettings>, at: usize, up: bool) -> Option<usize> {
+    let settings = tab.settings.get_untracked();
+    let mut indicators = settings.indicators().to_vec();
+    let to = beside(&indicators, at, up)?;
+    indicators.swap(at, to);
+    tab.save(&settings.with_indicators(indicators));
+    Some(to)
 }
 
 /// Saves the chart of `tab` with its pane `pane` (by its number, top to

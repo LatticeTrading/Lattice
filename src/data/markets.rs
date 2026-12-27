@@ -26,6 +26,8 @@
 //!   exchange's have answered, its markets rank as they last did, this run
 //!   or the one before ([`Remembered`]); one never ranked before is awaited
 //!   ([`Volumes::awaits`]).
+//! - What a market's catalog calls it, for a selection that does not say
+//!   ([`Directory::market_id`]).
 //! - A [`Search`]: what a search of the directory lists, in an order that
 //!   never changes under the user's hand.
 //!
@@ -36,6 +38,8 @@
 //! next lease starts from them). The shell's Everything Bar leases it for
 //! as long as the app runs, which is what keeps the search and every market
 //! picker instant.
+
+mod market_id;
 
 use std::{
     cell::{OnceCell, RefCell},
@@ -58,6 +62,7 @@ use super::{
     net::{ApiError, Consumer, QueryState, Watch},
 };
 use crate::storage;
+pub use market_id::MarketId;
 
 /// Who the directory's requests are for, as the connection panel names it:
 /// the directory is no widget, and outlives whichever view leased it first.

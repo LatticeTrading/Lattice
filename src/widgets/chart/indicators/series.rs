@@ -13,10 +13,10 @@
 //! to be filled ([`Fill`]), and say something about its lines beside
 //! their values ([`Note`]: why it shows nothing, where it starts).
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use super::{Indicator, Placement};
-use crate::data::ferris::Candle;
+use crate::data::ferris::{Candle, Metric, Past};
 
 /// What indicators are computed over: a chart's bars, and what else is
 /// known of them.
@@ -33,14 +33,25 @@ pub(crate) struct Over<'a> {
     /// nothing one market says of itself is theirs.
     pub pair: bool,
     /// What indicators read that the bars do not say.
-    #[expect(dead_code, reason = "no kind reads anything but the bars yet")]
     pub outside: &'a Outside,
 }
 
 /// What indicators read that is not in the chart's bars: what a kind fed by
 /// another source needs is a member here, which the chart's session fills.
 #[derive(Debug, Default)]
-pub(crate) struct Outside {}
+pub(crate) struct Outside {
+    /// The past of each metric an indicator shows
+    /// ([`Indicator::metric`](super::Indicator::metric)).
+    pub pasts: Vec<(Metric, Past)>,
+}
+
+impl Outside {
+    /// The past of `metric`; none before the session asked for it.
+    pub fn past(&self, metric: Metric) -> Option<&Past> {
+        let mut pasts = self.pasts.iter();
+        pasts.find_map(|(of, past)| (*of == metric).then_some(past))
+    }
+}
 
 /// What an indicator is over a series.
 #[derive(Debug, Default, PartialEq)]
@@ -48,6 +59,9 @@ pub(crate) struct Output {
     pub lines: Vec<Line>,
     /// Its columns, which are drawn under its lines.
     pub columns: Option<Columns>,
+    /// How far its level moved in each bar, where its row says so: not
+    /// drawn.
+    pub moves: Option<Line>,
     /// What it says about them.
     pub note: Option<Note>,
     /// How many bars before the oldest it needs to show what the newest
@@ -85,10 +99,21 @@ impl From<Note> for Output {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Columns {
     values: Line,
+    /// A second column a bar, down from nothing where the first goes up.
+    against: Option<Line>,
     merge: Merge,
-    /// Whether a column is in the color of its bucket's rise or fall; in
-    /// that of the side of nothing it is on otherwise.
-    by_bar: bool,
+    paint: Paint,
+}
+
+/// What color a column is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paint {
+    /// Its bucket's rise or fall.
+    Bar,
+    /// The side of nothing it is on.
+    Side,
+    /// Neither: it is of no side.
+    Muted,
 }
 
 /// What the column of a bucket of several bars is, where the plot is
@@ -107,8 +132,9 @@ impl Columns {
     pub fn last(values: Line) -> Self {
         Self {
             values,
+            against: None,
             merge: Merge::Last,
-            by_bar: false,
+            paint: Paint::Side,
         }
     }
 
@@ -117,34 +143,77 @@ impl Columns {
     pub fn summed(values: Line) -> Self {
         Self {
             values,
+            against: None,
             merge: Merge::Sum,
-            by_bar: true,
+            paint: Paint::Bar,
         }
     }
 
-    /// The column of the bucket of `bars`; none where they have no value.
-    pub fn of(&self, mut bars: Range<usize>) -> Option<f64> {
+    /// Columns of what came or went in each bar (`values`), which add up,
+    /// each in the color of the side of nothing it is on.
+    pub fn signed(values: Line) -> Self {
+        Self {
+            paint: Paint::Side,
+            ..Self::summed(values)
+        }
+    }
+
+    /// Two columns a bar of what adds up: `up` from nothing up and `down`,
+    /// whose values are under it, down, each in its side's color.
+    pub fn opposed(up: Line, down: Line) -> Self {
+        Self {
+            against: Some(down),
+            ..Self::signed(up)
+        }
+    }
+
+    /// Columns of what adds up and has no side.
+    pub fn muted(values: Line) -> Self {
+        Self {
+            paint: Paint::Muted,
+            ..Self::summed(values)
+        }
+    }
+
+    /// The column of the bucket of `bars`, the first of the two where it
+    /// has two; none where they have no value.
+    #[cfg(test)]
+    pub fn of(&self, bars: Range<usize>) -> Option<f64> {
+        self.merged(&self.values, bars)
+    }
+
+    fn merged(&self, values: &Line, mut bars: Range<usize>) -> Option<f64> {
         match self.merge {
-            Merge::Last => self.values.at(bars.next_back()?),
+            Merge::Last => values.at(bars.next_back()?),
             Merge::Sum => bars
-                .filter_map(|bar| self.values.at(bar))
+                .filter_map(|bar| values.at(bar))
                 .reduce(|sum, more| sum + more),
         }
     }
 
+    /// Each column of the bucket of `bars` with what the legend calls it,
+    /// where it says more than its value; no value where the bars have none.
+    pub fn each(
+        &self,
+        bars: Range<usize>,
+    ) -> impl Iterator<Item = (Option<&'static str>, Option<f64>)> {
+        let all = std::iter::once(&self.values).chain(&self.against);
+        all.map(move |values| (values.name(), self.merged(values, bars.clone())))
+    }
+
     /// Whether the column `value` of `bucket` is in the rising bars' color
-    /// or the falling ones'.
-    pub fn rises(&self, value: f64, bucket: &Candle) -> bool {
-        if self.by_bar {
-            bucket.close >= bucket.open
-        } else {
-            value >= 0.0
+    /// or the falling ones'; none for one of no side.
+    pub fn rises(&self, value: f64, bucket: &Candle) -> Option<bool> {
+        match self.paint {
+            Paint::Bar => Some(bucket.close >= bucket.open),
+            Paint::Side => Some(value >= 0.0),
+            Paint::Muted => None,
         }
     }
 
-    /// What the legend calls them, where it says more than their value.
-    pub fn name(&self) -> Option<&'static str> {
-        self.values.name()
+    /// Whether it has two a bar, one on each side of nothing.
+    pub fn is_opposed(&self) -> bool {
+        self.against.is_some()
     }
 }
 
@@ -192,12 +261,25 @@ pub(crate) struct Fill {
 
 /// What an indicator says about its lines over a series, beside their
 /// values in the legend.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Note {
     /// Why it draws as it does, or not at all.
     Says(&'static str),
+    /// The same in the words of who has none of it to give.
+    Refused(Rc<str>),
     /// The time (Unix seconds, a bar's) its line starts from.
     From(f64),
+    /// What is to be known of a market's past beside its values, if
+    /// anything (how it was measured, that older points are on their way),
+    /// and when it begins, which is said where that is on the plot.
+    Past { said: String, from: Option<f64> },
+}
+
+impl Note {
+    /// Whether it is why there is nothing to see.
+    pub fn is_instead(&self) -> bool {
+        matches!(self, Self::Says(_) | Self::Refused(_))
+    }
 }
 
 impl Line {
@@ -424,7 +506,7 @@ impl Computed {
     /// What the settings' indicator `at`, which is `indicator` there, says
     /// about its lines; nothing until it is computed as it is now.
     pub fn note_of(&self, at: usize, indicator: &Indicator) -> Option<Note> {
-        self.output_of(at, indicator)?.note
+        self.output_of(at, indicator)?.note.clone()
     }
 
     /// The bar past the last any of their lines has a value at: past the
