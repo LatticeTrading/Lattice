@@ -32,6 +32,11 @@
 //!   id its statistics carry: that is how its candles are asked for. One
 //!   shown that the directory does not list yet has its exchange's catalogs
 //!   asked again ([`Markets::seek`](crate::data::Markets::seek)).
+//! - Grouped by sector (`groupBy`, off as new), the same markets are laid
+//!   out in a block per sector. Which market is in which is Ferris's to say
+//!   ([`Ferris::sectors_query`](crate::data::ferris::Ferris::sectors_query)),
+//!   asked for only while the map is grouped; without it the map shows
+//!   ungrouped, and a strip says so.
 //!
 //! [`treemap`] is the layout alone, [`view`] draws the tiles and the
 //! readout, and the pane's gear opens the settings ([`panel`]:

@@ -1,13 +1,13 @@
 //! The Market Heatmap's settings, saved in its tab's record: `exchange`
 //! (whose markets the map shows), `product` (`perp` or `future`), `sizeBy`
-//! (what a tile's area measures: `volume` or `openInterest`), `count` (how
-//! many markets, the largest first) and `linkColor` (the link color the
-//! pane header's link button names).
+//! (what a tile's area measures: `volume` or `openInterest`), `groupBy`
+//! (`none` or `sector`), `count` (how many markets, the largest first) and
+//! `linkColor` (the link color the pane header's link button names).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
-//! perpetuals, the 20 that trade most, linked to the default color), and
-//! read leniently: a member of the wrong type, or naming what the widget
-//! does not offer, reads as its default.
+//! perpetuals, the 20 that trade most, ungrouped, linked to the default
+//! color), and read leniently: a member of the wrong type, or naming what
+//! the widget does not offer, reads as its default.
 
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -79,6 +79,41 @@ impl Measure {
     }
 }
 
+/// What the map's tiles are put together by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Grouping {
+    /// Nothing: the largest market first, whatever it is.
+    #[default]
+    None,
+    /// A block per sector, under its name.
+    Sector,
+}
+
+impl Grouping {
+    /// Both, in the settings' order.
+    pub const ALL: [Self; 2] = [Self::None, Self::Sector];
+
+    /// What settings save for it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Sector => "sector",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|grouping| grouping.id() == id)
+    }
+
+    /// Its name in the settings.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Sector => "Sector",
+        }
+    }
+}
+
 /// A Market Heatmap tab's settings. Every member is `None` while it holds
 /// its default, which is what leaves it out of the saved form.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -95,6 +130,12 @@ pub(crate) struct HeatmapSettings {
         serialize_with = "save_measure"
     )]
     measure: Option<Measure>,
+    #[serde(
+        rename = "groupBy",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "save_grouping"
+    )]
+    grouping: Option<Grouping>,
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<u16>,
     /// The link color the widget is linked to.
@@ -107,6 +148,13 @@ fn save_measure<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(measure.map_or("", Measure::id))
+}
+
+fn save_grouping<S: Serializer>(
+    grouping: &Option<Grouping>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(grouping.map_or("", Grouping::id))
 }
 
 impl From<Value> for HeatmapSettings {
@@ -126,6 +174,11 @@ impl From<Value> for HeatmapSettings {
             .with_measure(
                 text("sizeBy")
                     .and_then(Measure::from_id)
+                    .unwrap_or_default(),
+            )
+            .with_grouping(
+                text("groupBy")
+                    .and_then(Grouping::from_id)
                     .unwrap_or_default(),
             )
             .with_count(
@@ -152,6 +205,11 @@ impl HeatmapSettings {
     /// What a tile's area measures.
     pub fn measure(&self) -> Measure {
         self.measure.unwrap_or_default()
+    }
+
+    /// What the tiles are put together by.
+    pub fn grouping(&self) -> Grouping {
+        self.grouping.unwrap_or_default()
     }
 
     /// How many markets the map shows at most.
@@ -181,6 +239,11 @@ impl HeatmapSettings {
 
     pub fn with_measure(mut self, measure: Measure) -> Self {
         self.measure = (measure != Measure::default()).then_some(measure);
+        self
+    }
+
+    pub fn with_grouping(mut self, grouping: Grouping) -> Self {
+        self.grouping = (grouping != Grouping::default()).then_some(grouping);
         self
     }
 

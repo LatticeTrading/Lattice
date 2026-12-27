@@ -30,6 +30,9 @@
 //! Ferris has yet to read are told apart ([`Board::awaited`]). An exchange
 //! that publishes no open interest has none to size by: the map is then
 //! sized by volume and says so ([`Board::sized_by`], [`Board::unserved`]).
+//!
+//! Grouped by sector ([`Board::group`]), the same markets are told apart by
+//! what Ferris says each is in; one that is in none is in [`OTHER`].
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -38,6 +41,7 @@ use crate::{
     data::ferris::{
         MarketSelection, Product, StatsFieldName,
         market_stats::{FieldMeta, StatsField, StatsMarket},
+        sectors::Sectors,
         universe::{DayStat, Derived, Family, Row, Universe},
     },
     format,
@@ -45,6 +49,8 @@ use crate::{
 
 /// What a figure that is not known reads.
 pub(super) const NONE: &str = "—";
+/// The block of the markets that are in no sector.
+pub(super) const OTHER: &str = "Other";
 /// The change a tile's color is full at, either way.
 pub(super) const FULL_CHANGE: f64 = 0.10;
 /// Quote assets taken for a dollar, as the universe's rates take them.
@@ -68,6 +74,26 @@ pub(super) enum Tone {
     Unknown,
 }
 
+impl Tone {
+    /// The tone of a change, told from what shows: one that rounds to
+    /// nothing is none.
+    pub fn of(change: Option<f64>) -> Self {
+        match change {
+            None => Self::Unknown,
+            Some(change) => match format::signed_percent(change).as_bytes().first() {
+                Some(b'+') => Self::Up,
+                Some(b'-') => Self::Down,
+                _ => Self::Flat,
+            },
+        }
+    }
+}
+
+/// `+1.25%`, or a dash while `change` is not known.
+fn change_text(change: Option<f64>) -> String {
+    change.map_or_else(|| NONE.to_owned(), format::signed_percent)
+}
+
 /// One market of the map.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
@@ -79,6 +105,8 @@ pub(super) struct Cell {
     pub symbol: Rc<str>,
     /// `PERP USDT-M`, once the catalog lists it; its product until then.
     pub tags: Rc<str>,
+    /// The sector it is grouped in, while the map is grouped.
+    pub sector: Option<Rc<str>>,
     /// What it trades at, in its quote asset.
     pub price: Option<f64>,
     /// How much its price is above a day ago's (`0.05`: five percent).
@@ -103,20 +131,19 @@ pub(super) struct Cell {
 impl Cell {
     /// `+1.25%`, or a dash while the change is not known.
     pub fn change_text(&self) -> String {
-        self.change
-            .map_or_else(|| NONE.to_owned(), format::signed_percent)
+        change_text(self.change)
     }
 
-    /// Which way it moved, told from what shows: a change that rounds to
-    /// nothing is none.
+    /// Which way it moved.
     pub fn tone(&self) -> Tone {
-        match self.change {
-            None => Tone::Unknown,
-            Some(change) => match format::signed_percent(change).as_bytes().first() {
-                Some(b'+') => Tone::Up,
-                Some(b'-') => Tone::Down,
-                _ => Tone::Flat,
-            },
+        Tone::of(self.change)
+    }
+
+    /// Its tags, and while the map is grouped the sector it is in.
+    pub fn tags_text(&self) -> String {
+        match &self.sector {
+            Some(sector) => format!("{} · {sector}", self.tags),
+            None => self.tags.to_string(),
         }
     }
 
@@ -150,11 +177,76 @@ pub(super) fn strength(change: f64) -> f64 {
     (change.abs() / FULL_CHANGE).min(1.0).sqrt()
 }
 
+/// The markets shown that are in one sector.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Group {
+    pub name: Rc<str>,
+    /// Which of [`Board::cells`], the largest first.
+    pub cells: Vec<usize>,
+    /// What they are sized by, together.
+    pub weight: f64,
+    /// Their changes, each counted by its market's size, over the markets
+    /// that have one.
+    pub change: Option<f64>,
+    /// How many of them have none, and are not in it.
+    pub unmeasured: usize,
+}
+
+impl Group {
+    fn of(name: Rc<str>, members: Vec<usize>, cells: &[Cell]) -> Self {
+        let (mut weight, mut measured, mut moved, mut unmeasured) = (0.0, 0.0, 0.0, 0);
+        for cell in members.iter().map(|&at| &cells[at]) {
+            weight += cell.weight;
+            match cell.change {
+                Some(change) => {
+                    measured += cell.weight;
+                    moved += cell.weight * change;
+                }
+                None => unmeasured += 1,
+            }
+        }
+        Self {
+            name,
+            cells: members,
+            weight,
+            change: (measured > 0.0).then(|| moved / measured),
+            unmeasured,
+        }
+    }
+
+    /// `+1.25%`, or a dash while no market of it has a change.
+    pub fn change_text(&self) -> String {
+        change_text(self.change)
+    }
+
+    /// The whole of it, its markets sized by `measure`.
+    pub fn said(&self, measure: Measure) -> String {
+        let markets = match self.cells.len() {
+            1 => "1 market".to_owned(),
+            count => format!("{count} markets"),
+        };
+        let mut said = format!(
+            "{}: {markets} shown, {} {} together. {} in 24 hours, each market counted by its size",
+            self.name,
+            format::compact_usd(self.weight),
+            measure.label().to_lowercase(),
+            self.change_text(),
+        );
+        if self.unmeasured > 0 {
+            said.push_str(&format!("; {} without a change left out", self.unmeasured));
+        }
+        said.push('.');
+        said
+    }
+}
+
 /// What a map shows, as of the universe it was made from.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Board {
     /// The markets shown, the largest first.
     pub cells: Vec<Cell>,
+    /// Their sectors, the largest first; none while the map is not grouped.
+    pub groups: Vec<Group>,
     /// What the tiles are sized by: the measure asked for, or volume when
     /// the exchange serves none of it ([`Self::unserved`]).
     pub sized_by: Measure,
@@ -223,6 +315,7 @@ impl Board {
             .map(|why| (unread, why));
         Self {
             cells,
+            groups: Vec::new(),
             sized_by,
             unserved,
             listed: universe.rows.len(),
@@ -233,6 +326,25 @@ impl Board {
             answered: universe.answered,
             uncolored,
         }
+    }
+
+    /// Puts the markets shown together by the sector each is in.
+    pub fn group(&mut self, sectors: &Sectors) {
+        let other: Rc<str> = OTHER.into();
+        let mut found: Vec<(Rc<str>, Vec<usize>)> = Vec::new();
+        for (at, cell) in self.cells.iter_mut().enumerate() {
+            let name = sectors.of(&cell.id).unwrap_or(&other);
+            match found.iter_mut().find(|(known, _)| known == name) {
+                Some((_, members)) => members.push(at),
+                None => found.push((name.clone(), vec![at])),
+            }
+            cell.sector = Some(name.clone());
+        }
+        self.groups = found
+            .into_iter()
+            .map(|(name, members)| Group::of(name, members, &self.cells))
+            .collect();
+        self.groups.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     }
 
     /// The markets shown whose change is measured from candles
@@ -290,6 +402,7 @@ fn cell(
         name: market.base.as_str().into(),
         symbol: market.symbol.as_str().into(),
         tags: tags.into(),
+        sector: None,
         price,
         change,
         hours,

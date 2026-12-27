@@ -14,6 +14,11 @@
 //! whole ([`Label`]). The tile under the pointer, or pressed last, is
 //! framed in the accent and read out in the strip.
 //!
+//! Grouped by sector, the map is a block per sector, each its markets'
+//! tiles under a thin title with its name and change ([`Title`]); a block
+//! too small for its title is its tiles alone, whose readout names the
+//! sector.
+//!
 //! The views are made once per place in the map, not per market: new
 //! statistics, another size or another exchange rewrite their bindings.
 
@@ -22,13 +27,14 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    board::{Board, Cell, FULL_CHANGE, Label, Tone, strength},
+    board::{Board, Cell, FULL_CHANGE, Group, Label, OTHER, Tone, strength},
     session::{Heatmap, Status},
     settings::{HeatmapSettings, Measure, product_label},
     treemap::{Rect, squarify},
 };
 use crate::{
-    exchanges, format, theme,
+    data::{ferris::sectors::Sectors, net::QueryState},
+    exchanges, format, theme, ui,
     widgets::{
         TabContext,
         common::{
@@ -63,6 +69,17 @@ const SCALE: [f64; 6] = [-1.0, -0.4, -0.1, 0.1, 0.4, 1.0];
 const MIN_TINT: f32 = 0.14;
 const MAX_TINT: f32 = 0.62;
 
+/// A sector's title, the line under it included, and its text: its size,
+/// what a character of it takes, and the room at its sides and between its
+/// name and its change.
+const TITLE_HEIGHT: f64 = 16.0;
+const TITLE_TEXT: f32 = 10.0;
+const TITLE_CHARACTER: f64 = 6.0;
+const TITLE_PADDING: f64 = 5.0;
+/// The least height of a block that has a title: its tiles keep twice as
+/// much as it takes.
+const TITLED_HEIGHT: f64 = 3.0 * TITLE_HEIGHT;
+
 /// One market placed in the map: its tile, in whole points from the map's
 /// top left corner, and what the tile writes.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,16 +93,58 @@ pub(super) struct Placed {
     pub label: Label,
 }
 
-/// `cells` laid out in a map `width` by `height`, in their order. The
-/// tiles cover a point more each way: the lines of the ones along the far
-/// edges fall outside the map, where it is cut off.
-pub(super) fn place(cells: &[Cell], width: f32, height: f32) -> Vec<Placed> {
+/// A sector's title placed in the map, over its tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Title {
+    pub group: Group,
+    pub left: f32,
+    pub top: f32,
+    /// Its width, the line at its right included.
+    pub width: f32,
+    /// Whether its change fits beside its name.
+    pub both: bool,
+}
+
+/// A map laid out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Map {
+    /// A tile per market, in the board's order.
+    pub tiles: Vec<Placed>,
+    /// The sectors' titles, those that fit; none while it is not grouped.
+    pub titles: Vec<Title>,
+}
+
+/// `board` laid out in a map `width` by `height`. The tiles and titles
+/// cover a point more each way: the lines of the ones along the far edges
+/// fall outside the map, where it is cut off.
+pub(super) fn place(board: &Board, width: f32, height: f32) -> Map {
     if !(width >= 1.0 && height >= 1.0) {
-        return Vec::new();
+        return Map::default();
     }
     let within = Rect::sized(f64::from(width) + 1.0, f64::from(height) + 1.0);
-    let weights: Vec<f64> = cells.iter().map(|cell| cell.weight).collect();
-    squarify(&weights, within)
+    let cells = &board.cells;
+    let mut titles = Vec::new();
+    let rects = if board.groups.is_empty() {
+        let weights: Vec<f64> = cells.iter().map(|cell| cell.weight).collect();
+        squarify(&weights, within)
+    } else {
+        let mut rects = vec![Rect::default(); cells.len()];
+        let weights: Vec<f64> = board.groups.iter().map(|group| group.weight).collect();
+        for (block, group) in squarify(&weights, within).iter().zip(&board.groups) {
+            // On whole points first, so its tiles end where it does.
+            let mut block = block.snapped();
+            if let Some(title) = title(group, &block) {
+                titles.push(title);
+                block.top += TITLE_HEIGHT;
+            }
+            let weights: Vec<f64> = group.cells.iter().map(|&at| cells[at].weight).collect();
+            for (&at, tile) in group.cells.iter().zip(squarify(&weights, block)) {
+                rects[at] = tile;
+            }
+        }
+        rects
+    };
+    let tiles = rects
         .iter()
         .zip(cells)
         .map(|(tile, cell)| {
@@ -105,7 +164,24 @@ pub(super) fn place(cells: &[Cell], width: f32, height: f32) -> Vec<Placed> {
                 label,
             }
         })
-        .collect()
+        .collect();
+    Map { tiles, titles }
+}
+
+/// `group`'s title at the top of its `block`, when its name fits whole and
+/// leaves its tiles room.
+fn title(group: &Group, block: &Rect) -> Option<Title> {
+    let wide = |text: &str| text.chars().count() as f64 * TITLE_CHARACTER;
+    // Its line at the right, and the room at both sides.
+    let room = block.width() - 1.0 - 2.0 * TITLE_PADDING;
+    let name = wide(&group.name);
+    (block.height() >= TITLED_HEIGHT && name <= room).then(|| Title {
+        group: group.clone(),
+        left: block.left as f32,
+        top: block.top as f32,
+        width: block.width() as f32,
+        both: name + TITLE_PADDING + wide(&group.change_text()) <= room,
+    })
 }
 
 /// What a tile of `tone` is filled with, `strength` (0 to 1) of the way
@@ -130,15 +206,16 @@ pub(super) fn heatmap_view(session: &Rc<Heatmap>, tab: &TabContext<HeatmapSettin
     let room = signal((0.0_f32, 0.0_f32));
     let map = computed(move || {
         let (width, height) = room.get();
-        board.with(|board| Shared::new(place(&board.0.cells, width, height)))
+        board.with(|board| Shared::new(place(&board.0, width, height)))
     });
     // The place in the map of the tile read out: the one under the
     // pointer, or pressed last.
     let focus = signal(None::<usize>);
     let read = computed(move || {
         let at = focus.get()?;
-        map.with(|map| map.0.get(at).map(|placed| placed.cell.clone()))
+        map.with(|map| map.0.tiles.get(at).map(|placed| placed.cell.clone()))
     });
+    let sized_by = computed(move || board.with(|board| board.0.sized_by));
 
     view()
         .test_id("market-heatmap")
@@ -152,7 +229,7 @@ pub(super) fn heatmap_view(session: &Rc<Heatmap>, tab: &TabContext<HeatmapSettin
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .child(readout(saved, board, read, narrow))
         .child(notices(session, saved))
-        .child(tiles(map, room, focus, tab))
+        .child(tiles(map, sized_by, room, focus, tab))
 }
 
 /// The strip over the map: what the map is of and its color scale, or
@@ -202,13 +279,7 @@ fn readout(
         .child(
             figure(CHANGE_WIDTH, "market-heatmap-change")
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(
-                    move || match read.with(|cell| cell.as_ref().map(Cell::tone)) {
-                        Some(Tone::Up) => theme::POSITIVE.get(),
-                        Some(Tone::Down) => theme::NEGATIVE.get(),
-                        _ => theme::TEXT_MUTED.get(),
-                    },
-                )
+                .text_color(move || moved(read.with(|cell| cell.as_ref().map(Cell::tone))))
                 .style_when(move || !reading.get(), |s| s.hidden())
                 .child(number(move || {
                     read.with(|cell| cell.as_ref().map_or_else(String::new, Cell::change_text))
@@ -228,6 +299,15 @@ fn readout(
             )
             .child(number(figure_of(measure)))
         }))
+}
+
+/// The color a change of `tone` is written in.
+fn moved(tone: Option<Tone>) -> AdaptiveColor {
+    match tone {
+        Some(Tone::Up) => theme::POSITIVE.get(),
+        Some(Tone::Down) => theme::NEGATIVE.get(),
+        _ => theme::TEXT_MUTED.get(),
+    }
 }
 
 /// What the map is of: its exchange and product, and how many of their
@@ -318,13 +398,8 @@ fn scale() -> View {
 
 /// The market read out: its pair, then its tags.
 fn name(read: Memo<Option<Cell>>) -> View {
-    let of = move |part: fn(&Cell) -> &Rc<str>| {
-        move || {
-            read.with(|cell| {
-                cell.as_ref()
-                    .map_or_else(String::new, |cell| part(cell).to_string())
-            })
-        }
+    let of = move |part: fn(&Cell) -> String| {
+        move || read.with(|cell| cell.as_ref().map_or_else(String::new, part))
     };
     view()
         .h_full()
@@ -337,14 +412,14 @@ fn name(read: Memo<Option<Cell>>) -> View {
         .overflow_hidden()
         .test_id("market-heatmap-name")
         .child(
-            text(of(|cell| &cell.symbol))
+            text(of(|cell| cell.symbol.to_string()))
                 .flex_none()
                 .number_of_lines(1)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::TEXT),
         )
         .child(
-            tag_text(text(of(|cell| &cell.tags)))
+            tag_text(text(of(Cell::tags_text)))
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
@@ -382,6 +457,7 @@ fn number(content: impl Fn() -> String + 'static) -> Text {
 /// What is loading, missing or wrong, each in a strip under the readout.
 fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
     let (status, dated, board) = (session.status, session.dated, session.board);
+    let sectors = session.sectors;
     let said = computed(move || {
         let (exchange, product, measure) = saved.with(|settings| {
             (
@@ -429,6 +505,9 @@ fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
                         ),
                         Voice::Plain,
                     ));
+                }
+                if let Some(state) = sectors.get() {
+                    said.extend(state.with(ungrouped));
                 }
                 let hours = board.cells.iter().filter(|cell| cell.hours).count();
                 if hours > 0 && !dated.get() {
@@ -489,15 +568,45 @@ fn notices(session: &Rc<Heatmap>, saved: Memo<HeatmapSettings>) -> AnyElement {
     })
 }
 
-/// The map: its tiles, in the room left under the strips.
+/// What a map grouped by sector says of the sectors asked for, while they
+/// are not all there. A Ferris that does not serve them yet says 404.
+fn ungrouped(state: &QueryState<Sectors>) -> Option<(String, Voice)> {
+    match (&state.data, &state.error) {
+        (Some(sectors), _) => sectors.stale.then(|| {
+            (
+                format!(
+                    "The sector of some markets could not be read: they are under \"{OTHER}\"."
+                ),
+                Voice::Waiting,
+            )
+        }),
+        (None, None) => Some(("Loading sectors…".to_owned(), Voice::Plain)),
+        (None, Some(error)) => {
+            let why = if error.status == Some(404) {
+                "this server does not serve them yet"
+            } else {
+                &error.message
+            };
+            Some((
+                format!("Sectors could not be loaded: {why}. The map is not grouped."),
+                Voice::Waiting,
+            ))
+        }
+    }
+}
+
+/// The map: its tiles and its sectors' titles, in the room left under the
+/// strips.
 fn tiles(
-    map: Memo<Shared<Vec<Placed>>>,
+    map: Memo<Shared<Map>>,
+    sized_by: Memo<Measure>,
     room: Signal<(f32, f32)>,
     focus: Signal<Option<usize>>,
     tab: &TabContext<HeatmapSettings>,
 ) -> View {
     let tab = tab.clone();
-    let count = computed(move || map.with(|map| map.0.len()));
+    let count = computed(move || map.with(|map| map.0.tiles.len()));
+    let titled = computed(move || map.with(|map| map.0.titles.len()));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -518,6 +627,84 @@ fn tiles(
             |at: &usize| *at,
             move |at, _| tile(at.get_untracked(), map, focus, &tab),
         ))
+        .child(each(
+            move || (0..titled.get()).collect::<Vec<_>>(),
+            |at: &usize| *at,
+            move |at, _| sector(at.get_untracked(), map, sized_by, focus),
+        ))
+}
+
+/// The title at place `at` of the map's: whichever sector is there now.
+fn sector(
+    at: usize,
+    map: Memo<Shared<Map>>,
+    sized_by: Memo<Measure>,
+    focus: Signal<Option<usize>>,
+) -> View {
+    let title = computed(move || map.with(|map| map.0.titles.get(at).cloned()));
+    let edge = move |read: fn(&Title) -> f32| {
+        move || px(title.with(|title| title.as_ref().map_or(0.0, read)))
+    };
+    let written = move |write: fn(&Group) -> String| {
+        move || {
+            title.with(|title| {
+                title
+                    .as_ref()
+                    .map_or_else(String::new, |title| write(&title.group))
+            })
+        }
+    };
+    let said = move || {
+        title.with(|title| {
+            title
+                .as_ref()
+                .map_or_else(String::new, |title| title.group.said(sized_by.get()))
+        })
+    };
+    let alone = move || title.with(|title| title.as_ref().is_none_or(|title| !title.both));
+    view()
+        .absolute()
+        .left(edge(|title| title.left))
+        .top(edge(|title| title.top))
+        .w(edge(|title| title.width))
+        .h(px(TITLE_HEIGHT as f32))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(TITLE_PADDING as f32))
+        .overflow_hidden()
+        .bg(theme::SURFACE)
+        .border_r_1()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .text_size(px(TITLE_TEXT))
+        .role(AccessibilityRole::Text)
+        .label(said)
+        .test_id(&format!("market-heatmap-sector-{at}"))
+        .tooltip(ui::hint(said))
+        // No tile is under the pointer here.
+        .on_mouse_enter(move |_: &MouseEvent| focus.set(None))
+        .child(
+            text(written(|group| group.name.to_string()))
+                .flex_none()
+                .number_of_lines(1)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::TEXT),
+        )
+        .child(
+            text(written(Group::change_text))
+                .flex_none()
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .text_color(move || {
+                    moved(
+                        title
+                            .with(|title| title.as_ref().map(|title| Tone::of(title.group.change))),
+                    )
+                })
+                .style_when(alone, |s| s.hidden()),
+        )
 }
 
 /// The tile at place `at` of the map: whichever market is there now. A press
@@ -525,12 +712,12 @@ fn tiles(
 /// the directory lists it.
 fn tile(
     at: usize,
-    map: Memo<Shared<Vec<Placed>>>,
+    map: Memo<Shared<Map>>,
     focus: Signal<Option<usize>>,
     tab: &TabContext<HeatmapSettings>,
 ) -> View {
     let tab = tab.clone();
-    let placed = computed(move || map.with(|map| map.0.get(at).cloned()));
+    let placed = computed(move || map.with(|map| map.0.tiles.get(at).cloned()));
     let edge = move |read: fn(&Placed) -> f32| {
         move || px(placed.with(|placed| placed.as_ref().map_or(0.0, read)))
     };
@@ -576,7 +763,7 @@ fn tile(
             format!(
                 "{} {}, {} in 24 hours, volume {}, open interest {}",
                 cell.symbol,
-                cell.tags,
+                cell.tags_text(),
                 cell.change_text(),
                 cell.figure(Measure::Volume),
                 cell.figure(Measure::OpenInterest),

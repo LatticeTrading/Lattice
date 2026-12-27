@@ -98,6 +98,7 @@ pub mod order_book;
 pub mod price_pair;
 mod protocol;
 mod reply;
+pub mod sectors;
 pub mod trades;
 pub mod universe;
 mod venues;
