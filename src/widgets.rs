@@ -70,6 +70,7 @@ mod trade_panel;
 mod trade_stream;
 mod whale_tape;
 mod yield_curve;
+mod yields;
 
 pub(crate) use self::{data_chart::of_protocol_tvl, positions::Alerts as WalletAlerts};
 
@@ -127,6 +128,7 @@ registry::registry! {
     trade_stream::TradeStream,
     whale_tape::WhaleTape,
     yield_curve::YieldCurve,
+    yields::Yields,
 }
 
 impl WidgetKind {
