@@ -12,8 +12,8 @@ use super::{
     performance::{self, Aligned, Close, MAX_POINTS},
     rotation::{self, Corner, Reach, TAIL},
     session::{
-        self, APART, Chart, LABEL_HEIGHT, LOADING, Loaded, NO_BENCHMARK, NOTHING, PALETTE,
-        Standing, TOO_FEW, Tint, Turned, Watched,
+        self, APART, Chart, LABEL_HEIGHT, LOADING, Loaded, NO_BENCHMARK, NOTHING, Standing,
+        TOO_FEW, Tint, Turned, Watched,
     },
     settings::{
         Compared, DAYS, MAX_MARKETS, MIN_MARKETS, Range, Refused, RelativePerformanceSettings,
@@ -369,9 +369,9 @@ fn a_market_keeps_its_color() {
         assert!(!tints[..at].contains(tint), "{tints:?}");
     }
     // No palette color is a link color's, and each is its own.
-    for (at, role) in PALETTE.iter().enumerate() {
+    for (at, role) in plot::PALETTE.iter().enumerate() {
         assert!(LinkColor::ALL.iter().all(|link| link.role() != *role));
-        assert!(!PALETTE[..at].contains(role));
+        assert!(!plot::PALETTE[..at].contains(role));
         assert_eq!(Tint::Palette(at).role(), *role);
     }
 }
@@ -890,8 +890,8 @@ fn lines_and_labels_are_placed_on_the_plot_with_room_for_the_labels() {
     let scene = Scene::build(&bars, &fit, Mode::Line, 400.0, 200.0);
     // A line has a point over each bar it has a close at, and runs on
     // where it has none.
-    let first = plot::polyline(&scene, &chart.lines[0].values);
-    let second = plot::polyline(&scene, &chart.lines[1].values);
+    let first = plot::polyline(&scene, scene.prices, &chart.lines[0].values);
+    let second = plot::polyline(&scene, scene.prices, &chart.lines[1].values);
     assert_eq!((first.len(), second.len()), (5, 4));
     for (at, (x, y)) in first.iter().enumerate() {
         let value = chart.lines[0].values[at].unwrap();
@@ -904,7 +904,7 @@ fn lines_and_labels_are_placed_on_the_plot_with_room_for_the_labels() {
     // Both start on the start's level, which the plot fits.
     assert_eq!(first[0].1, second[0].1);
     assert!((0.0..=200.0).contains(&first[4].1));
-    assert!(plot::polyline(&scene, &[]).is_empty());
+    assert!(plot::polyline(&scene, scene.prices, &[]).is_empty());
 
     // The labels say each market's name and what it made, each beside its
     // line's end, a label's height apart where the lines end together, the

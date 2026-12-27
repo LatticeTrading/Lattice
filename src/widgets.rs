@@ -31,6 +31,7 @@ mod book_imbalance;
 mod chart;
 mod correlation_finder;
 mod correlation_matrix;
+mod data_chart;
 mod defi_protocols;
 mod depth_chart;
 mod ethos_market;
@@ -52,7 +53,6 @@ mod positions;
 mod premium_arb_chart;
 mod price_alerts;
 mod price_delta_monitor;
-mod protocol_tvl;
 mod relative_performance;
 mod risk_monitor;
 mod trade_history;
@@ -60,7 +60,7 @@ mod trade_panel;
 mod trade_stream;
 mod whale_tape;
 
-pub(crate) use self::positions::Alerts as WalletAlerts;
+pub(crate) use self::{data_chart::of_protocol_tvl, positions::Alerts as WalletAlerts};
 
 pub(crate) use host::{Category, Linking, SettingsPanel, TabContext, TabHandle};
 
@@ -76,6 +76,7 @@ registry::registry! {
     chart::Chart,
     correlation_finder::CorrelationFinder,
     correlation_matrix::CorrelationMatrix,
+    data_chart::DataChart,
     defi_protocols::DefiProtocols,
     depth_chart::DepthChart,
     ethos_market::EthosMarket,
@@ -98,7 +99,6 @@ registry::registry! {
     premium_arb_chart::PremiumArbChart,
     price_alerts::PriceAlerts,
     price_delta_monitor::PriceDeltaMonitor,
-    protocol_tvl::ProtocolTvl,
     relative_performance::RelativePerformance,
     risk_monitor::RiskMonitor,
     trade_history::TradeHistory,

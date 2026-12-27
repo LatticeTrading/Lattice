@@ -311,7 +311,7 @@ fn paint(scene: &Scene, chart: &Chart, inks: &[Hsla]) -> Painter {
         if line.standing != Standing::Ready {
             continue;
         }
-        plot::stroke(&mut pen, scene, &line.values, *ink, WIDTH);
+        plot::stroke(&mut pen, scene, scene.prices, &line.values, *ink, WIDTH);
     }
     pen.restore();
     pen.0

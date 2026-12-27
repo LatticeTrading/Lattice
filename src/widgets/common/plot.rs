@@ -26,7 +26,9 @@
 //!   ([`bars_of`]), the stretch of a history it plots ([`Range`]) and how
 //!   its line is drawn about a baseline ([`Style`]);
 //! - [`line`]: a line a widget draws over a plot beside the plot's own
-//!   ([`polyline`], [`stroke`]), and the room it needs ([`extent`]);
+//!   ([`polyline`], [`stroke`]), in the plot's values or on a scale of its
+//!   own, the room it needs ([`extent`]) and the colors several have
+//!   ([`PALETTE`]);
 //! - [`session`]: a widget's plot of a series as its session keeps it
 //!   ([`SeriesPlot`]), which draws what the widget states of the series
 //!   ([`Series`]) each time that changes, for the widgets that plot one
@@ -79,21 +81,18 @@ use nsh_core::prelude::*;
 /// Where a line goes, which the tests of a widget that draws one read.
 #[cfg(test)]
 pub(crate) use self::line::polyline;
-/// The grid's rows, which a widget's tests read the lines it writes on.
-#[cfg(test)]
-pub(crate) use self::view::GRID_ROWS;
 pub(crate) use self::{
     block::{LINE, figure, plot_block},
-    line::{extent, stroke, value_in},
+    line::{PALETTE, extent, stroke, value_in},
     panes::{DEFAULT_SHARE, Pane, Scale, Strip, share},
     roll::Stretch,
     scene::{Figures, Laid, Mode, Scene},
     series::{Range, Style, bars_of, moved},
-    session::{Room, Series, SeriesPlot},
+    session::{Refit, Room, Series, SeriesPlot},
     timeline::Timeline,
     view::{
-        AREA_ORIGIN, BOTTOM, GRID, HEADER_ORIGIN, PlotLook, Pointer, RIGHT, Times, UNDER_HEADER,
-        area, header, header_end, header_room, on_bars, paned_view, plot_view,
+        AREA_ORIGIN, BOTTOM, GRID, GRID_ROWS, HEADER_ORIGIN, PlotLook, Pointer, RIGHT, Times,
+        UNDER_HEADER, area, header, header_end, header_room, on_bars, paned_view, plot_view,
     },
     viewport::{DEFAULT_CANDLES, DEFAULT_TICKS, FIT_ROOM, Prices, Viewport},
 };

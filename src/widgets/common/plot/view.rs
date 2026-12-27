@@ -475,7 +475,7 @@ fn tiles(
                 .source(program.clone())
                 .uniform("d", move || {
                     scene.with(|scene| match scene.0.tile(number) {
-                        Some(tile) => shader::uniforms(&scene.0, tile, &Palette::themed()),
+                        Some(tile) => shader::uniforms(&scene.0, tile, &Palette::of(&scene.0)),
                         None => UniformValue::List(Vec::new()),
                     })
                 })
@@ -634,7 +634,8 @@ fn price_tag(
         .child(text(label).number_of_lines(1))
 }
 
-/// The newest price while it is on the plot, in its bar's color: a dashed
+/// The newest price while it is on the plot, in its bar's color, or its
+/// line's where the scene names one: a dashed
 /// line across the plot and its tag on the price axis (views, so a trade
 /// moves them without drawing a tile again).
 fn last_price(
@@ -650,15 +651,19 @@ fn last_price(
             (0.0..=1.0).contains(&down).then(|| {
                 (
                     down as f32,
-                    last.rising,
+                    match scene.0.ink {
+                        Some(ink) => ink,
+                        None if last.rising => theme::BID,
+                        None => theme::ASK,
+                    },
                     written(&scene.0, values)(last.close),
                 )
             })
         })
     });
-    let color = move || match last.with(|last| last.as_ref().map(|last| last.1)) {
-        Some(false) => theme::ASK.get(),
-        _ => theme::BID.get(),
+    let color = move || {
+        let color = last.with(|last| last.as_ref().map(|last| last.1));
+        color.unwrap_or(theme::BID).get()
     };
     let top =
         move || TOP + size.get().1 * last.with(|last| last.as_ref().map_or(0.0, |last| last.0));

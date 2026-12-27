@@ -1,5 +1,5 @@
 //! The picker a widget's badge opens below itself to pick what the widget
-//! shows (the Protocol TVL's protocol, the Ethos Score's person, the Ethos
+//! shows (the Data Chart's lines, the Ethos Score's person, the Ethos
 //! Market's market), the badge ([`picker_badge`]), and the search that
 //! fills it ([`Search`]).
 //!
@@ -61,7 +61,7 @@ pub(crate) struct Line<K> {
 
 /// A widget's picker: what names it, its state, and what it lists.
 pub(crate) struct Picker<K: 'static, T: 'static> {
-    /// What its test ids start with (`protocol-tvl`): the panel is
+    /// What its test ids start with (`data-chart`): the panel is
     /// `{id}-picker`, its strip `{id}-picker-said` and a line
     /// `{id}-pick-{key}`.
     pub id: &'static str,
@@ -133,8 +133,8 @@ where
 }
 
 /// The badge over a plot that names the one a widget shows (`name`) and
-/// opens the picker of them: `title` is what it picks (`Protocol`, which
-/// its tooltip says), `label` what a press does (`Change protocol`), and
+/// opens the picker of them: `title` is what it picks (`Person`, which
+/// its tooltip says), `label` what a press does (`Change person`), and
 /// `panel` makes the panel below the badge ([`Picker::panel`]) while
 /// `open` says it is open. Its test id is `id`. `shown` is whether its tab
 /// shows: one that does not has no picker open, or it would be open again
