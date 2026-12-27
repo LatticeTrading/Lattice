@@ -548,7 +548,9 @@ pub(super) fn position_says(row: &Holding, column: PositionColumn) -> String {
             }
             Liquidation::None => "The exchange says it has no liquidation price.".to_owned(),
             Liquidation::NotRead => {
-                "Its liquidation price is not read: only the largest accounts' are.".to_owned()
+                "Its liquidation price is not known: the price has passed the one last read, or this \
+                 account is not among those read one by one."
+                    .to_owned()
             }
         },
         PositionColumn::Leverage => match row.held.cross {

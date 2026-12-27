@@ -279,7 +279,7 @@ fn positions_of_every_exchange_are_one_list_priced_at_their_marks() {
     // was not read.
     assert_eq!([Pnl, Liquidation].map(|column| read(2, column)), ["—", "—"]);
     assert!(position_says(&list.rows[2], Pnl).contains("not among those in profit"));
-    assert!(position_says(&list.rows[2], Liquidation).contains("is not read"));
+    assert!(position_says(&list.rows[2], Liquidation).contains("is not known"));
     // It comes last whichever way the column runs.
     for descending in [true, false] {
         assert_eq!(order_of(&list, Pnl, descending, |_| true)[2], 2);
