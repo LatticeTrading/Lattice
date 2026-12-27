@@ -1,30 +1,39 @@
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
 
 use nsh_core::{
     platform::{Idiom, Os},
     prelude::*,
+    storage::Storage,
+    time::{Clock as Ticks, unix_ms},
 };
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
+    recorded::{Known, Scopes},
     session::{
         Closed, Counted, Event, Filter, Kept, LeaseKey, MAX_KEPT, MAX_SHOWN, MAX_TOPICS, Named,
-        Status, Sum, Totals, plan,
+        Status, Sum, Totals, plan, recalled, scopes,
     },
     settings::{LiquidationFeedSettings, MIN_SIZES, Window, size_label},
     view::{
-        WHAT_SHOWS, left_out_text, price_text, side_text, size_text, sources_text, total_text,
-        value_text, waiting_text, warnings,
+        WHAT_SHOWS, left_out_text, price_text, recorded_text, side_text, size_text, sources_text,
+        total_text, value_text, waiting_text, warnings, what_shows,
     },
 };
 use crate::{
     data::{
         DataServices,
         ferris::{
-            Capabilities, FerrisConfig, Forced, Liquidation, LiquidationRow, MarketSelection,
+            Capabilities, FerrisConfig, Forced, Liquidation, LiquidationRow, MarketSelection, Side,
         },
+        markets::MarketId,
+        net::ScriptedSocket,
     },
     layout,
     shell::clock::Clock,
@@ -537,6 +546,11 @@ fn event(
         } else {
             Forced::Deleverage
         },
+        side: if closed == Some(Closed::Short) {
+            Side::Buy
+        } else {
+            Side::Sell
+        },
         closed,
         price: Some(1.0),
         bankruptcy: false,
@@ -747,27 +761,30 @@ fn figures_and_messages_read_as_the_feed_writes_them() {
         &["binance".to_owned()],
     );
     let notes = &planned.notes;
-    assert_eq!(waiting_text(&status(true, 3), 1, 0, notes), None);
     assert_eq!(
-        waiting_text(&status(true, 0), 0, 0, notes).as_deref(),
+        waiting_text(&status(true, 3), 1, 0, notes, WHAT_SHOWS),
+        None
+    );
+    assert_eq!(
+        waiting_text(&status(true, 0), 0, 0, notes, WHAT_SHOWS).as_deref(),
         Some("Connecting to the liquidation streams…")
     );
-    let none = waiting_text(&status(false, 0), 0, 50_000, notes).unwrap();
+    let none = waiting_text(&status(false, 0), 0, 50_000, notes, WHAT_SHOWS).unwrap();
     assert_eq!(
         none,
         format!("No liquidations yet. {WHAT_SHOWS} Binance: {BINANCE_NOTE} Bybit: {BYBIT_NOTE}")
     );
     assert!(none.contains("at most the latest liquidation order per symbol per second"));
     assert_eq!(
-        waiting_text(&status(false, 0), 0, 0, &[]),
+        waiting_text(&status(false, 0), 0, 0, &[], WHAT_SHOWS),
         Some(format!("No liquidations yet. {WHAT_SHOWS}"))
     );
     assert_eq!(
-        waiting_text(&status(false, 3), 0, 50_000, notes).as_deref(),
+        waiting_text(&status(false, 3), 0, 50_000, notes, WHAT_SHOWS).as_deref(),
         Some("None worth 50K or more yet: 3 others are hidden.")
     );
     assert_eq!(
-        waiting_text(&status(true, 1), 0, 1_000_000, notes).as_deref(),
+        waiting_text(&status(true, 1), 0, 1_000_000, notes, WHAT_SHOWS).as_deref(),
         Some("None worth 1M or more yet: 1 other is hidden.")
     );
 }
@@ -776,11 +793,18 @@ fn figures_and_messages_read_as_the_feed_writes_them() {
 /// Bybit's BTC/USDT, with its data services as the shell provides them.
 #[component]
 fn Harness() -> impl IntoElement {
-    let services = DataServices::provide_with(FerrisConfig {
+    let ferris = FerrisConfig {
         http_base: FERRIS.to_owned(),
         ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
         ..FerrisConfig::production()
-    });
+    };
+    feed_over(ferris, LiquidationFeedSettings::default().adding(bybit()))
+}
+
+/// A workspace of one Liquidation Feed of what `watched` says, with its data
+/// services over `ferris`.
+fn feed_over(ferris: FerrisConfig, watched: LiquidationFeedSettings) -> impl IntoElement {
+    let services = DataServices::provide_with(ferris);
     provide_context(Clock::restore());
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
@@ -789,7 +813,6 @@ fn Harness() -> impl IntoElement {
         .into_iter()
         .next()
         .expect("the widget just added");
-    let watched = LiquidationFeedSettings::default().adding(bybit());
     let settings = WidgetSettings::read(
         WidgetKind::LiquidationFeed,
         serde_json::to_value(&watched).expect("settings are JSON"),
@@ -1184,4 +1207,422 @@ fn a_liquidation_of_an_exchanges_stream_is_found_in_the_directory() {
         ],
     );
     app.wait_for("BTC/USDT, ETH/USDT, none").unwrap();
+}
+
+#[test]
+fn recorded_and_live_rows_are_joined_with_none_twice_and_none_lost() {
+    let long = Some(Closed::Long);
+    let live = |sequence: u64, ago: f64, native: &str| {
+        event(0, sequence, ago, native, long, Some(1_000.0))
+    };
+    let recorded = |number: u64, ago: f64, native: &str| live(Kept::RECORDED + number, ago, native);
+    let keys = |kept: &Kept| -> Vec<u64> {
+        let shown = kept.shown(0.0).into_iter().rev();
+        shown.map(|event| event.key().1).collect()
+    };
+
+    let mut kept = Kept::default();
+    kept.insert(live(0, 50.0, "BTCUSDT"), NOW);
+    kept.insert(live(1, 10.0, "BTCUSDT"), NOW);
+    // The page has the first of them, two alike that both count, one of
+    // another market at the same time, and one too old.
+    let page = [
+        recorded(0, 25.0 * HOUR, "BTCUSDT"),
+        recorded(1, 90.0, "BTCUSDT"),
+        recorded(2, 90.0, "BTCUSDT"),
+        recorded(3, 50.0, "BTCUSDT"),
+        recorded(4, 50.0, "ETHUSDT"),
+    ];
+    kept.take(page.into_iter(), NOW);
+    let two = |at: u64| Kept::RECORDED + at;
+    assert_eq!(keys(&kept), [two(1), two(2), 0, two(4), 1]);
+    // The page before it begins with the same two, and goes on back.
+    let before = [
+        recorded(5, 200.0, "BTCUSDT"),
+        recorded(6, 90.0, "BTCUSDT"),
+        recorded(7, 90.0, "BTCUSDT"),
+    ];
+    kept.take(before.into_iter(), NOW);
+    assert_eq!(keys(&kept), [two(5), two(1), two(2), 0, two(4), 1]);
+    // A live row the recording told of first takes its place, once each: a
+    // third alike is one more.
+    for sequence in [2, 3] {
+        kept.insert(live(sequence, 90.0, "BTCUSDT"), NOW);
+    }
+    assert_eq!(keys(&kept), [two(5), 2, 3, 0, two(4), 1]);
+    kept.insert(live(4, 90.0, "BTCUSDT"), NOW);
+    assert_eq!(kept.count(), 7);
+    // Another lease's, side, price or amount is another liquidation.
+    let mut other = live(5, 200.0, "BTCUSDT");
+    other.amount = 2.0;
+    kept.insert(other, NOW);
+    kept.insert(event(1, 6, 200.0, "BTCUSDT", long, None), NOW);
+    kept.insert(
+        event(0, 7, 200.0, "BTCUSDT", Some(Closed::Short), None),
+        NOW,
+    );
+    assert_eq!(kept.count(), 10);
+
+    // Beyond the most, the oldest of all go, and since when it is whole is
+    // known.
+    assert_eq!(kept.cut(), 0.0);
+    let day = (0..MAX_KEPT as u64).map(|at| recorded(100 + at, HOUR - at as f64, "SOLUSDT"));
+    kept.take(day, NOW);
+    assert_eq!((kept.count(), kept.cut()), (MAX_KEPT, NOW - HOUR + 9.0));
+}
+
+#[test]
+fn a_lease_asks_for_what_its_lines_count() {
+    let mut document = capabilities_json();
+    let given = |state: &str| json!({ "liquidations": { "state": state, "products": ["perp"] } });
+    document["exchanges"][0]["history"] = given("partial");
+    document["exchanges"][1]["history"] = given("supported");
+    document["exchanges"][2]["history"] = given("unsupported");
+    let capabilities: Capabilities = serde_json::from_value(document).unwrap();
+    let with_id = |market: MarketSelection, id: &str| MarketSelection {
+        market_id: Some(id.to_owned()),
+        ..market
+    };
+    let asked = |markets: &[MarketSelection], whole: &[String], id: MarketId| -> Vec<Scopes> {
+        let planned = plan(&capabilities, markets, whole);
+        assert!(planned.records);
+        let leases = planned.leases.iter().map(|(key, lease)| {
+            let lines = planned.lines.iter();
+            let lines = lines.filter(|line| line.lease.as_ref() == Some(key));
+            let filters: Vec<Filter> = lines.map(|line| line.filter.clone()).collect();
+            scopes(lease, &filters, |_| id.clone())
+        });
+        leases.collect()
+    };
+    let of = |ids: &[Option<&str>]| Scopes::Of(ids.iter().map(|id| id.map(Rc::from)).collect());
+    let whole = ["binance".to_owned()];
+    let perp = with_id(binance(), "a perp");
+    // An exchange watched whole is asked for once, whatever else is.
+    let markets = [perp.clone(), on("extended")];
+    assert_eq!(
+        asked(&markets, &whole, MarketId::Awaited),
+        [of(&[None]), Scopes::None]
+    );
+    // Only some of its markets: each by its id.
+    let two = [
+        perp,
+        with_id(
+            MarketSelection {
+                request_symbol: "ETH/USDT:USDT".into(),
+                ..binance()
+            },
+            "another",
+        ),
+    ];
+    assert_eq!(
+        asked(&two, &[], MarketId::Awaited),
+        [of(&[Some("a perp"), Some("another")])]
+    );
+    // A market with no id has its catalog's, once that is there.
+    let known = MarketId::Known("found".to_owned());
+    assert_eq!(asked(&[bybit()], &[], known), [of(&[Some("found")])]);
+    assert_eq!(asked(&[bybit()], &[], MarketId::Awaited), [Scopes::Awaited]);
+    // Today's server records nothing.
+    assert!(!plan(&self::capabilities(), &[bybit()], &whole).records);
+}
+
+#[test]
+fn a_feed_says_since_when_its_totals_are() {
+    let known = |from: f64| Known {
+        from,
+        since: Some(from),
+        ..Known::default()
+    };
+    let time = |at: f64| format!("t{at}");
+    let said = |status: &Status| -> Vec<String> {
+        recorded_text(status, time)
+            .into_iter()
+            .map(|(said, _)| said)
+            .collect()
+    };
+    // Whole over the window: nothing to say.
+    let whole = recalled([("binance", known(5.0))].into_iter(), 10.0);
+    assert!(said(&whole).is_empty() && !whole.recalling);
+    // Two of Bybit's markets: since the later of them.
+    let short = [
+        ("binance", known(20.0)),
+        ("bybit", known(30.0)),
+        ("bybit", known(40.0)),
+    ];
+    let mut status = recalled(short.into_iter(), 10.0);
+    assert_eq!(
+        said(&status),
+        ["The totals are since t20 for Binance, t40 for Bybit."]
+    );
+    status.cut = Some(50.0);
+    assert_eq!(
+        said(&status),
+        ["The totals are since t50: a feed keeps the newest 20,000 liquidations."]
+    );
+    let trouble = Known {
+        loading: true,
+        failed: true,
+        stale: true,
+        ..Known::default()
+    };
+    let status = recalled([("bybit", trouble)].into_iter(), 10.0);
+    assert_eq!(
+        said(&status),
+        [
+            "The last 24 hours of Bybit did not load: trying again.",
+            "The recording of Bybit was interrupted: some liquidations may be missing.",
+        ]
+    );
+    let loading = Known {
+        loading: true,
+        ..Known::default()
+    };
+    let status = recalled([("bybit", loading)].into_iter(), 10.0);
+    assert_eq!(
+        waiting_text(&status, 0, 0, &[], WHAT_SHOWS).as_deref(),
+        Some("Loading the last 24 hours…")
+    );
+
+    assert_eq!(what_shows(false, &[], time), WHAT_SHOWS);
+    let recorded = [
+        ("Binance".to_owned(), Some(7.0)),
+        ("Bybit".to_owned(), None),
+    ];
+    assert_eq!(
+        what_shows(true, &recorded, time),
+        "Liquidations show for the markets and exchanges watched here, with those of the last \
+         24 hours where they are recorded: Binance since t7."
+    );
+}
+
+/// The sockets of the tests below, each found by the id the test puts in its
+/// app's storage: the two run on different threads.
+static SOCKETS: Mutex<Vec<(String, ScriptedSocket)>> = Mutex::new(Vec::new());
+const SOCKET: &str = "lattice.test.liquidations";
+
+/// A feed of all of Binance over a day, over its test's socket.
+#[component]
+fn Recorded() -> impl IntoElement {
+    let id = Storage::get_item(SOCKET).expect("the test names its socket");
+    let socket = {
+        let sockets = SOCKETS.lock().unwrap();
+        let found = sockets.iter().find(|(held, _)| *held == id);
+        found.expect("the test's socket is listed").1.clone()
+    };
+    let ferris = FerrisConfig {
+        http_base: FERRIS.to_owned(),
+        ws_url: "wss://ferris.test/v1/ws".to_owned(),
+        transport: Some(socket.transport()),
+        ..FerrisConfig::production()
+    };
+    let watched = LiquidationFeedSettings::default()
+        .with_markets(Vec::new())
+        .with_window(Window::Day);
+    feed_over(ferris, watched)
+}
+
+/// A liquidation of Binance's BTC/USDT at `at`, of `amount`: a long, worth a
+/// thousand each.
+fn recorded_row(at: f64, amount: f64) -> Value {
+    bybit_row(json!({
+        "exchange": "binance", "marketId": "a perp", "exchangeMarketId": "BTCUSDT",
+        "symbol": "BTC/USDT", "side": "sell", "positionSide": "long",
+        "price": 1_000.0, "priceType": "averageFill", "amount": amount,
+        "notional": 1_000.0 * amount, "timestamp": at,
+    }))
+}
+
+/// The frame of `rows` of Binance's stream.
+fn frame(snapshot: bool, rows: &[Value]) -> String {
+    let mut frame = json!({
+        "type": "liquidations", "data": rows,
+        "topic": { "exchange": "binance", "symbol": "*", "params": {} },
+    });
+    if snapshot {
+        frame["mode"] = json!("snapshot");
+    }
+    frame.to_string()
+}
+
+/// The app rooted at [`Recorded`] whose Ferris records Binance and answers
+/// `/v1/liquidations` with `pages`, and `404` where `pages` has none.
+fn start_recorded(
+    id: &str,
+    snapshot: Vec<Value>,
+    pages: impl Fn(&[(String, String)]) -> Option<Value> + Send + Sync + 'static,
+) -> (Headless, ScriptedSocket, Arc<StubNetwork>) {
+    let socket = ScriptedSocket::new(move |sent| {
+        let sent: Value = serde_json::from_str(sent).unwrap_or_default();
+        match sent["op"].as_str() {
+            Some("ping") => vec![json!({ "type": "pong" }).to_string()],
+            Some("subscribe") => vec![frame(true, &snapshot)],
+            _ => Vec::new(),
+        }
+    });
+    SOCKETS
+        .lock()
+        .unwrap()
+        .push((id.to_owned(), socket.clone()));
+    let mut document = capabilities_json();
+    document["exchanges"][0]["history"] = json!({ "liquidations": {
+        "state": "partial", "products": ["perp"], "intervals": ["1h"],
+    } });
+    let clock = Ticks::manual(SystemTime::now());
+    let network = StubNetwork::new([
+        (
+            format!("GET {FERRIS}/v1/capabilities"),
+            StubRoute::Handler(Arc::new(move |_, reply| {
+                ferris_bench::answer(reply, 200, &document);
+            })),
+        ),
+        (
+            format!("GET {FERRIS}/v1/liquidations*"),
+            StubRoute::Handler(Arc::new(move |request, reply| {
+                let (_, query) = ferris_bench::route_of(&request);
+                match pages(&query) {
+                    Some(page) => ferris_bench::answer(reply, 200, &page),
+                    None => {
+                        let refusal = json!({ "code": "UNSUPPORTED_FEATURE", "message": "none" });
+                        ferris_bench::answer(reply, 501, &refusal);
+                    }
+                }
+            })),
+        ),
+    ])
+    .with_clock(clock.clone());
+    let network = Arc::new(network);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Recorded>());
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.storage = Some(MemoryStorage::new([(SOCKET.to_owned(), id.to_owned())]));
+    config.network = Some(network.clone());
+    config.clock = clock;
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    (Headless::start(config).unwrap(), socket, network)
+}
+
+/// What was asked of the recording: whether each asked for older ones, and
+/// its `since`.
+fn recorded_asked(network: &StubNetwork) -> Vec<(bool, f64)> {
+    let asked = network.requests().into_iter();
+    asked
+        .filter(|request| request.url.contains("/v1/liquidations"))
+        .map(|request| {
+            let (_, query) = ferris_bench::route_of(&request);
+            assert_eq!(ferris_bench::member(&query, "exchange"), Some("binance"));
+            assert_eq!(ferris_bench::member(&query, "marketId"), None);
+            let since = ferris_bench::member(&query, "since").unwrap();
+            let older = ferris_bench::member(&query, "until").is_some();
+            (older, since.parse().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_feed_opens_with_the_last_day_and_fills_what_a_cut_left_out() {
+    let start = unix_ms();
+    let at = move |ago: f64| start - ago;
+    let hour = 60.0 * MINUTE;
+    // The one live row is in the first page too. The second page repeats the
+    // first's oldest, and has one from twenty hours ago. What is asked for
+    // after the cut has the one that was missed.
+    let pages = move |query: &[(String, String)]| {
+        let number = |name: &str| {
+            let value = ferris_bench::member(query, name);
+            value.and_then(|value| value.parse::<f64>().ok())
+        };
+        let (rows, more) = if number("since").unwrap() > at(hour) {
+            (vec![recorded_row(at(-90_000.0), 32.0)], false)
+        } else if let Some(until) = number("until") {
+            assert_eq!(until, at(2.0 * hour).round() + 1.0);
+            (
+                vec![
+                    recorded_row(at(20.0 * hour).round(), 4.0),
+                    recorded_row(at(2.0 * hour).round(), 1.0),
+                ],
+                false,
+            )
+        } else {
+            (
+                vec![
+                    recorded_row(at(2.0 * hour).round(), 1.0),
+                    recorded_row(at(hour).round(), 2.0),
+                    recorded_row(at(hour).round(), 2.0),
+                    recorded_row(at(5_000.0).round(), 8.0),
+                ],
+                true,
+            )
+        };
+        Some(json!({
+            "rows": rows, "more": more, "stale": false, "recordedSince": at(300.0 * hour),
+        }))
+    };
+    let snapshot = vec![recorded_row(at(5_000.0).round(), 8.0)];
+    let (mut app, socket, network) = start_recorded("joined", snapshot, pages);
+    // The day is there at once: 4 + 1 + 2 + 2 + 8.
+    app.wait_for(&total("Longs", "24h", "17.00K in 5 liquidations"))
+        .unwrap();
+    assert_eq!(
+        recorded_asked(&network)
+            .iter()
+            .map(|(older, _)| *older)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(texts_with(&app, "The totals are since").is_empty());
+
+    // A new live row counts; one the recording told of already does not.
+    socket.push(frame(
+        false,
+        &[
+            recorded_row(at(hour).round(), 2.0),
+            recorded_row(at(0.0).round(), 16.0),
+        ],
+    ));
+    app.wait_for(&total("Longs", "24h", "33.00K in 6 liquidations"))
+        .unwrap();
+
+    // Two minutes on the socket is cut. Once it streams again, what may have
+    // been missed since it was last heard is asked for, and not the day.
+    app.run_for(Duration::from_secs(120)).unwrap();
+    socket.sever();
+    app.run_for(Duration::from_secs(10)).unwrap();
+    app.wait_for(&total("Longs", "24h", "65.00K in 7 liquidations"))
+        .unwrap();
+    let asked = recorded_asked(&network);
+    assert_eq!(asked.len(), 3);
+    assert!(!asked[2].0 && asked[2].1 >= at(2.0 * MINUTE), "{asked:?}");
+}
+
+/// The texts on screen that have `part` in them.
+fn texts_with(app: &Headless, part: &str) -> Vec<String> {
+    let texts = app.screen().texts().into_iter();
+    let texts = texts.filter(|text| text.contains(part));
+    texts.map(str::to_owned).collect()
+}
+
+#[test]
+fn a_recording_that_has_only_begun_says_since_when_and_a_refusal_is_final() {
+    let begun = unix_ms() - 3.0 * HOUR;
+    let (mut app, ..) = start_recorded("begun", Vec::new(), move |_| {
+        Some(json!({
+            "rows": [recorded_row(begun + MINUTE, 1.0)], "more": false, "recordedSince": begun,
+        }))
+    });
+    app.wait_for(&total("Longs", "24h", "1.000K in 1 liquidation"))
+        .unwrap();
+    app.wait_until("since when", WAIT, |screen| {
+        let mut texts = screen.texts().into_iter();
+        texts.any(|text| text.starts_with("The totals are since "))
+    })
+    .unwrap();
+
+    let (mut app, _, network) = start_recorded("refused", Vec::new(), |_| None);
+    app.wait_until("nothing to show", WAIT, |screen| {
+        let mut texts = screen.texts().into_iter();
+        texts.any(|text| text.starts_with("No liquidations yet."))
+    })
+    .unwrap();
+    app.run_for(Duration::from_secs(60)).unwrap();
+    assert_eq!(recorded_asked(&network).len(), 1);
 }

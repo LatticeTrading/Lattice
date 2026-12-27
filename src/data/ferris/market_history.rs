@@ -41,7 +41,7 @@ use nsh_core::{
 use serde_json::Value;
 
 use super::{
-    Capabilities, CapabilityState, Ferris, Product, Venue,
+    Capabilities, Ferris, Product, Venue,
     reply::{number, stale, string},
 };
 use crate::data::net::{ApiError, FeedLease, FeedNode, Request, TaskHandle, backoff};
@@ -187,14 +187,7 @@ impl Capabilities {
             .exchange(exchange)
             .and_then(|exchange| exchange.history.as_ref())
             .ok_or_else(unavailable)?;
-        let given = |metric: Metric| {
-            let listed = listed.get(metric.id())?;
-            matches!(
-                listed.state,
-                CapabilityState::Supported | CapabilityState::Partial
-            )
-            .then_some(listed)
-        };
+        let given = |metric: Metric| listed.get(metric.id()).filter(|listed| listed.is_given());
         let Some(offer) = given(metric) else {
             let top = matches!(
                 metric,

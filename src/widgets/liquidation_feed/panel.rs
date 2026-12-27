@@ -33,7 +33,7 @@ use nsh_core::{Checked, prelude::*};
 use super::{
     session::Liquidations,
     settings::{LiquidationFeedSettings, MIN_SIZES, Window, size_label},
-    view::{WHAT_SHOWS, sources_text, warnings},
+    view::{shows, sources_text, warnings},
 };
 use crate::{
     data::ferris::{Channel, MarketSelection, Product, Requirement},
@@ -101,12 +101,13 @@ pub(super) fn panel(feed: &Liquidations, tab: TabContext<LiquidationFeedSettings
     };
     // What the lists come to: what shows, each source's limits, and what
     // cannot show.
+    let shows = shows(plan, Some(feed.status));
     let said = dynamic(move || {
         let (limits, warned) = plan.with(|plan| match plan {
             Some(plan) => (sources_text(&plan.0.notes), warnings(&plan.0)),
             None => (Vec::new(), Vec::new()),
         });
-        let plain = std::iter::once(WHAT_SHOWS.to_owned()).chain(limits);
+        let plain = std::iter::once(shows.get()).chain(limits);
         plain
             .map(|said| (said, Voice::Plain))
             .chain(warned.into_iter().map(|said| (said, Voice::Waiting)))

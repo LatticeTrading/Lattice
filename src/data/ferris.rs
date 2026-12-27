@@ -25,7 +25,8 @@
 //! - Liquidations ([`liquidations`]): the forced executions a venue
 //!   publishes, one live topic per market or per exchange shared by every
 //!   widget watching it ([`Ferris::liquidations`],
-//!   [`Ferris::exchange_liquidations`]); which of the two an exchange has,
+//!   [`Ferris::exchange_liquidations`]), and the ones Ferris recorded
+//!   before ([`Ferris::recorded_liquidations`]); which of the two an exchange has,
 //!   if any, is its capabilities' to say ([`Capabilities::liquidations`]).
 //! - Candles ([`candles`]): one market's OHLCV bars at one timeframe, a
 //!   live topic and its history shared by every widget charting it
@@ -109,7 +110,9 @@ pub use capabilities::{
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
 };
-pub use liquidations::{Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind};
+pub use liquidations::{
+    Began, Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind, RecordedPage,
+};
 pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
 pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Metric, Past};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
