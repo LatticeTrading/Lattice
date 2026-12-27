@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{
     correlation::{self, Return},
     session::{Matrix, Standing},
-    settings::{CorrelationSettings, MAX_MARKETS, Refused},
+    settings::{CorrelationSettings, Figure, MAX_MARKETS, Refused},
     view::{self, CELL_WIDTH, LABEL_WIDTH, NONE, ROW_HEIGHT, Reading, TITLE_HEIGHT},
 };
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     theme,
     widgets::{
         WidgetKind, WidgetSettings,
-        common::correlation::{Comovement, MIN_SAMPLES, figure},
+        common::correlation::{Comovement, MIN_SAMPLES, correlation as pearson, figure},
         picker::Picker,
     },
 };
@@ -81,6 +81,11 @@ fn all_returns(bars: &[Candle]) -> Vec<Return> {
     correlation::returns(bars, STEP, i64::MIN / 2..=i64::MAX / 2)
 }
 
+/// How the returns `a` and `b` move together.
+fn related(a: &[Return], b: &[Return]) -> Comovement {
+    pearson(&correlation::matched(a, b))
+}
+
 /// The coefficient of a figure, which must be one.
 fn coefficient(cell: Comovement) -> f64 {
     cell.value()
@@ -96,21 +101,21 @@ fn identical_opposite_and_unrelated_series() {
     // The same returns, whatever the price they are of: one market at
     // three times the other's price moves exactly with it.
     let tripled: Vec<f64> = closes.iter().map(|close| close * 3.0).collect();
-    let same = correlation::matched(&series, &all_returns(&bars(&tripled)));
+    let same = related(&series, &all_returns(&bars(&tripled)));
     assert!((coefficient(same) - 1.0).abs() < 1e-9, "{same:?}");
     assert_eq!(same.samples(), 299);
 
     // The reciprocal price has the same returns with the other sign.
     let inverse: Vec<f64> = closes.iter().map(|close| 1.0 / close).collect();
-    let opposite = correlation::matched(&series, &all_returns(&bars(&inverse)));
+    let opposite = related(&series, &all_returns(&bars(&inverse)));
     assert!((coefficient(opposite) + 1.0).abs() < 1e-9, "{opposite:?}");
 
     // Two prices that wander on their own: near none, either way round.
     let (first, second) = (bars(&walk(7, 2_000)), bars(&walk(8, 2_000)));
     let (first, second) = (all_returns(&first), all_returns(&second));
-    let unrelated = coefficient(correlation::matched(&first, &second));
+    let unrelated = coefficient(related(&first, &second));
     assert!(unrelated.abs() < 0.1, "{unrelated}");
-    let reversed = coefficient(correlation::matched(&second, &first));
+    let reversed = coefficient(related(&second, &first));
     assert!((unrelated - reversed).abs() < 1e-12);
 
     // Half of one and half of the other is in between.
@@ -122,7 +127,7 @@ fn identical_opposite_and_unrelated_series() {
             value: a.value + b.value,
         })
         .collect();
-    let partly = coefficient(correlation::matched(&first, &blend));
+    let partly = coefficient(related(&first, &blend));
     assert!((0.55..0.85).contains(&partly), "{partly}");
 }
 
@@ -152,7 +157,7 @@ fn returns_are_matched_by_time_and_missing_bars_are_dropped() {
 
     // Matched by time, the two move as one over the 55 bars both have;
     // matched by position they would not.
-    let matched = correlation::matched(&a, &b);
+    let matched = related(&a, &b);
     assert_eq!(matched.samples(), 55);
     assert!((coefficient(matched) - 1.0).abs() < 1e-9, "{matched:?}");
     let shifted: Vec<Return> = a
@@ -163,7 +168,7 @@ fn returns_are_matched_by_time_and_missing_bars_are_dropped() {
             value: b.value,
         })
         .collect();
-    assert!(coefficient(correlation::matched(&a, &shifted)) < 0.9);
+    assert!(coefficient(related(&a, &shifted)) < 0.9);
 
     // Markets with no bar in common have nothing to compare.
     let later: Vec<Return> = a
@@ -173,10 +178,7 @@ fn returns_are_matched_by_time_and_missing_bars_are_dropped() {
             ..*one
         })
         .collect();
-    assert_eq!(
-        correlation::matched(&a, &later),
-        Comovement::TooFew { samples: 0 }
-    );
+    assert_eq!(related(&a, &later), Comovement::TooFew { samples: 0 });
 }
 
 #[test]
@@ -185,21 +187,15 @@ fn too_few_bars_and_flat_prices_give_no_figure() {
     let closes = walk(5, MIN_SAMPLES + 1);
     let short = all_returns(&bars(&closes[..MIN_SAMPLES]));
     assert_eq!(
-        correlation::matched(&short, &short),
+        related(&short, &short),
         Comovement::TooFew {
             samples: MIN_SAMPLES - 1
         }
     );
     let enough = all_returns(&bars(&closes));
-    assert_eq!(
-        correlation::matched(&enough, &enough).samples(),
-        MIN_SAMPLES
-    );
-    assert!(correlation::matched(&enough, &enough).value().is_some());
-    assert_eq!(
-        correlation::matched(&[], &enough),
-        Comovement::TooFew { samples: 0 }
-    );
+    assert_eq!(related(&enough, &enough).samples(), MIN_SAMPLES);
+    assert!(related(&enough, &enough).value().is_some());
+    assert_eq!(related(&[], &enough), Comovement::TooFew { samples: 0 });
 
     // Enough bars of each, too few of both: a market that lacks every
     // other bar has no return at all.
@@ -210,14 +206,8 @@ fn too_few_bars_and_flat_prices_give_no_figure() {
     let flat = all_returns(&bars(&[50.0; 40]));
     assert_eq!(flat.len(), 39);
     let moving = all_returns(&bars(&walk(6, 40)));
-    assert_eq!(
-        correlation::matched(&flat, &moving),
-        Comovement::Flat { samples: 39 }
-    );
-    assert_eq!(
-        correlation::matched(&flat, &flat),
-        Comovement::Flat { samples: 39 }
-    );
+    assert_eq!(related(&flat, &moving), Comovement::Flat { samples: 39 });
+    assert_eq!(related(&flat, &flat), Comovement::Flat { samples: 39 });
 }
 
 #[test]
@@ -267,7 +257,7 @@ fn a_matrix_is_square_symmetric_and_one_on_its_diagonal() {
         // A market with too few bars.
         all_returns(&bars(&walk(13, 5))),
     ];
-    let cells = correlation::matrix(&series);
+    let cells = correlation::matrix(&series, Figure::Correlation);
     assert_eq!(cells.len(), 16);
     let at = |row: usize, column: usize| cells[row * 4 + column];
     for row in 0..4 {
@@ -290,13 +280,60 @@ fn a_matrix_is_square_symmetric_and_one_on_its_diagonal() {
     for other in 0..4 {
         assert_eq!(at(3, other), Comovement::TooFew { samples: 4 });
     }
-    assert!(correlation::matrix(&[]).is_empty());
+    assert!(correlation::matrix(&[], Figure::Correlation).is_empty());
 
     // Figures have two decimals, and a zero no sign.
     assert_eq!(figure(0.8749), "0.87");
     assert_eq!(figure(-1.0), "-1.00");
     assert_eq!(figure(-0.004), "0.00");
     assert_eq!(figure(1.0), "1.00");
+}
+
+#[test]
+fn a_beta_is_the_rows_market_against_the_columns() {
+    // Twice as far each bar, in log returns: the price squared.
+    let closes = walk(11, 120);
+    let twice: Vec<f64> = closes.iter().map(|close| close * close).collect();
+    let series = [
+        all_returns(&bars(&closes)),
+        all_returns(&bars(&twice)),
+        all_returns(&bars(&[50.0; 120])),
+    ];
+    let cells = correlation::matrix(&series, Figure::Beta);
+    let at = |row: usize, column: usize| cells[row * 3 + column];
+    assert!((coefficient(at(1, 0)) - 2.0).abs() < 1e-9);
+    assert!((coefficient(at(0, 1)) - 0.5).abs() < 1e-9);
+    assert_eq!((coefficient(at(0, 0)), coefficient(at(1, 1))), (1.0, 1.0));
+    // One that stood still moved by nothing, and nothing moved with it.
+    assert_eq!(coefficient(at(2, 0)), 0.0);
+    assert_eq!(at(0, 2), Comovement::Flat { samples: 119 });
+
+    // Full color at 2, and what it is said to be.
+    assert_eq!(view::tint(1.0, Figure::Beta), Some((theme::POSITIVE, 0.5)));
+    assert_eq!(view::tint(-3.1, Figure::Beta), Some((theme::NEGATIVE, 1.0)));
+    assert_eq!(view::tint(0.004, Figure::Beta), None);
+    assert_eq!(
+        view::described(
+            Figure::Beta,
+            "Bybit SOL/USDT",
+            "Bybit BTC/USDT",
+            Some(at(1, 0))
+        ),
+        "Beta of Bybit SOL/USDT against Bybit BTC/USDT: 2.00"
+    );
+}
+
+#[test]
+fn the_figure_is_saved_only_when_it_is_the_beta() {
+    let saved = |figure| {
+        let settings = CorrelationSettings::default().with_figure(figure);
+        serde_json::to_value(settings).unwrap()
+    };
+    assert_eq!(saved(Figure::Correlation), json!({}));
+    assert_eq!(saved(Figure::Beta), json!({ "figure": "beta" }));
+    let read = |value| CorrelationSettings::from(value).figure();
+    assert_eq!(read(json!({ "figure": "beta" })), Figure::Beta);
+    assert_eq!(read(json!({ "figure": "gamma" })), Figure::Correlation);
 }
 
 /// `exchange`'s linear USDT perpetual of `base`.
@@ -454,6 +491,7 @@ fn a_matrix_is_read_by_its_markets() {
         keys.clone(),
         vec![Standing::Ready, Standing::Loading],
         &series,
+        Figure::Correlation,
     );
     let (btc, eth) = (&keys[0], &keys[1]);
     assert_eq!(
@@ -509,18 +547,32 @@ fn the_readout_says_the_figure_or_why_there_is_none() {
 
     // The scale: its side by the sign, its strength by what the figure
     // shows, and neither for a zero.
-    assert_eq!(view::tint(0.5), Some((theme::POSITIVE, 0.5)));
-    assert_eq!(view::tint(-1.0), Some((theme::NEGATIVE, 1.0)));
-    assert_eq!(view::tint(0.004), None);
-    assert_eq!(view::tint(-0.004), None);
-    assert_eq!(view::tint(0.006), Some((theme::POSITIVE, 0.01)));
+    assert_eq!(
+        view::tint(0.5, Figure::Correlation),
+        Some((theme::POSITIVE, 0.5))
+    );
+    assert_eq!(
+        view::tint(-1.0, Figure::Correlation),
+        Some((theme::NEGATIVE, 1.0))
+    );
+    assert_eq!(view::tint(0.004, Figure::Correlation), None);
+    assert_eq!(view::tint(-0.004, Figure::Correlation), None);
+    assert_eq!(
+        view::tint(0.006, Figure::Correlation),
+        Some((theme::POSITIVE, 0.01))
+    );
 
     // Cells are named for assistive tech with what they show.
     assert_eq!(
-        view::described("Bybit BTC/USDT", "Bybit ETH/USDT", Some(value)),
+        view::described(
+            Figure::Correlation,
+            "Bybit BTC/USDT",
+            "Bybit ETH/USDT",
+            Some(value)
+        ),
         "Correlation of Bybit BTC/USDT and Bybit ETH/USDT: -0.46"
     );
-    assert!(view::described("A", "B", Some(few)).ends_with("not available"));
+    assert!(view::described(Figure::Correlation, "A", "B", Some(few)).ends_with("not available"));
 
     // The markets with no candles are named, in the matrix's order.
     let markets = [
@@ -783,6 +835,19 @@ fn the_matrix_shows_its_markets_correlations_and_follows_its_settings() {
     // The settings panel lists the markets; × takes one out of the matrix.
     app.press("Widget settings").unwrap();
     app.wait_for("id:correlation-matrix-settings").unwrap();
+
+    // Beta instead of the correlation: BTC and ETH move as far as each
+    // other, SOL as far the other way.
+    app.press("id:correlation-matrix-settings >> label:Figure")
+        .unwrap();
+    app.press("role:option[Beta]").unwrap();
+    app.wait_for("label:Beta of Bybit ETH/USDT against Bybit BTC/USDT: 1.00")
+        .unwrap();
+    app.wait_for("Log-return beta, row against column").unwrap();
+    app.press("id:correlation-matrix-settings >> label:Figure")
+        .unwrap();
+    app.press("role:option[Correlation]").unwrap();
+    app.wait_for("Log-return correlation").unwrap();
     assert!(app.shows("3 of 8"));
     app.press("label:Remove Bybit SOL/USDT PERP USDT-M from the matrix")
         .unwrap();

@@ -10,7 +10,8 @@
 //! - the matrix: the markets down its side and across its top, and a cell
 //!   per pair, filled on a scale that runs from the theme's `NEGATIVE` at
 //!   -1 through nothing at 0 to its `POSITIVE` at +1, with the figure
-//!   written in it. It fills the pane; a pane too small for its columns or
+//!   written in it; or, as its settings say, the row's beta to the column,
+//!   on a scale that is full at -2 and +2. It fills the pane; a pane too small for its columns or
 //!   rows scrolls sideways or down under the titles, and no cell is ever
 //!   narrower than its figure. A market's cell at the side opens the market
 //!   picker to change it (its Clear takes it out), and the corner adds one;
@@ -27,7 +28,7 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use super::{
     controls::{Controls, Picking},
     session::{CorrelationSession, Matrix, Standing},
-    settings::CorrelationSettings,
+    settings::{CorrelationSettings, Figure},
 };
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Timeframe},
@@ -71,7 +72,7 @@ const LOGO: LogoStyle = LogoStyle {
     initials_size: 6.0,
     boxed: true,
 };
-/// How strongly a cell is filled at -1 and +1 (the figure stays readable
+/// How strongly a cell is filled at the ends of the scale (the figure stays readable
 /// over it), and how much more while the pointer is over it.
 const TINT: f32 = 0.55;
 const LIFT: f32 = 0.2;
@@ -134,12 +135,21 @@ pub(super) fn reading(cell: Option<Comovement>, loading: bool) -> Reading {
     }
 }
 
-/// The side of the scale a coefficient falls on and how far along it (0 to
-/// 1), by what its figure shows: one that is written `0.00` has neither.
-pub(super) fn tint(r: f64) -> Option<(Role, f32)> {
-    let strength = ((r.abs() * 100.0).round() / 100.0).min(1.0) as f32;
+/// Where the scale of `figure` ends, either side of nothing.
+fn full(figure: Figure) -> f64 {
+    match figure {
+        Figure::Correlation => 1.0,
+        Figure::Beta => 2.0,
+    }
+}
+
+/// The side of the scale of `figure` that `value` falls on and how far along
+/// it (0 to 1), by what is written of it: a `0.00` has neither.
+pub(super) fn tint(value: f64, figure: Figure) -> Option<(Role, f32)> {
+    let shown = (value.abs() * 100.0).round() / 100.0;
+    let strength = (shown / full(figure)).min(1.0) as f32;
     (strength > 0.0).then_some((
-        if r > 0.0 {
+        if value > 0.0 {
             theme::POSITIVE
         } else {
             theme::NEGATIVE
@@ -148,12 +158,12 @@ pub(super) fn tint(r: f64) -> Option<(Role, f32)> {
     ))
 }
 
-/// A cell's fill for `value`: its side of the scale at its strength, more
+/// A cell's fill for `value` of `of`: its side of the scale at its strength, more
 /// of it while `lifted` (the pointer is over the cell). A cell with no
 /// figure, or a zero, has none, and the hover fill of the body's blocks
 /// while lifted.
-fn fill(value: Option<f64>, lifted: bool) -> AdaptiveColor {
-    match value.and_then(tint) {
+fn fill(value: Option<f64>, of: Figure, lifted: bool) -> AdaptiveColor {
+    match value.and_then(|value| tint(value, of)) {
         Some((role, strength)) => {
             let lift = if lifted { LIFT } else { 0.0 };
             role.opacity(strength * TINT + lift).get()
@@ -316,11 +326,17 @@ fn readout(
     focus: Focus,
 ) -> View {
     let pair = computed(move || focus.at());
+    let of = computed(move || saved.with(CorrelationSettings::figure));
     let names = move |name: fn(&MarketSelection) -> String| {
+        let between = match of.get() {
+            Figure::Correlation => "×",
+            // The one that moves, and what moves it.
+            Figure::Beta => "against",
+        };
         pair.get().and_then(|(row, column)| {
             markets.with(|markets| {
                 Some(format!(
-                    "{} × {}",
+                    "{} {between} {}",
                     name(markets.get(row)?),
                     name(markets.get(column)?)
                 ))
@@ -341,12 +357,20 @@ fn readout(
             }))
         })
     });
-    let said = move || names(short_name).unwrap_or_else(|| "Log-return correlation".to_owned());
+    let said = move || {
+        names(short_name).unwrap_or_else(|| {
+            match of.get() {
+                Figure::Correlation => "Log-return correlation",
+                Figure::Beta => "Log-return beta, row against column",
+            }
+            .to_owned()
+        })
+    };
     let figure = move || read.with(|read| read.as_ref().map(|read| read.figure.clone()));
     let tone = move || {
         let value = read.with(|read| read.as_ref().and_then(|read| read.value));
         value
-            .and_then(tint)
+            .and_then(|value| tint(value, of.get()))
             .map_or(theme::TEXT, |(role, _)| role)
             .get()
     };
@@ -373,7 +397,16 @@ fn readout(
         // The whole of two names a narrow pane cuts.
         .tooltip(ui::hint(move || {
             names(market_name).unwrap_or_else(|| {
-                "Pearson correlation of the markets' log returns, bar by bar".to_owned()
+                match of.get() {
+                    Figure::Correlation => {
+                        "Pearson correlation of the markets' log returns, bar by bar"
+                    }
+                    Figure::Beta => {
+                        "How far the row's market moves when the column's moves 1%, by their log \
+                         returns, bar by bar"
+                    }
+                }
+                .to_owned()
             })
         }))
         .child(
@@ -664,10 +697,14 @@ struct At {
 }
 
 /// What names a pair's cell for assistive tech.
-pub(super) fn described(first: &str, second: &str, cell: Option<Comovement>) -> String {
+pub(super) fn described(of: Figure, first: &str, second: &str, cell: Option<Comovement>) -> String {
+    let what = match of {
+        Figure::Correlation => format!("Correlation of {first} and {second}"),
+        Figure::Beta => format!("Beta of {first} against {second}"),
+    };
     match cell.and_then(Comovement::value) {
-        Some(r) => format!("Correlation of {first} and {second}: {}", figure(r)),
-        None => format!("Correlation of {first} and {second}: not available"),
+        Some(value) => format!("{what}: {}", figure(value)),
+        None => format!("{what}: not available"),
     }
 }
 
@@ -684,6 +721,7 @@ fn cell(
     let At { row, column, last } = at;
     let pair = (row, column);
     let shown = computed(move || matrix.with(|matrix| matrix.cell(&keys[row], &keys[column])));
+    let of = computed(move || matrix.with(|matrix| matrix.figure));
     let value = move || shown.get().and_then(Comovement::value);
     let own = row == column;
     let pinned = move || focus.pinned.get() == Some(pair);
@@ -718,14 +756,14 @@ fn cell(
     if own {
         return cell.bg(theme::SURFACE);
     }
-    cell.bg(move || fill(value(), false))
+    cell.bg(move || fill(value(), of.get(), false))
         .role(AccessibilityRole::Button)
-        .label(move || described(&names[row], &names[column], shown.get()))
+        .label(move || described(of.get(), &names[row], &names[column], shown.get()))
         .accessibility_state(move || AccessibilityState {
             selected: pinned(),
             ..Default::default()
         })
-        .hover(move |s| s.bg(move || fill(value(), true)))
+        .hover(move |s| s.bg(move || fill(value(), of.get(), true)))
         .active(|s| s.bg(theme::BORDER))
         .on_mouse_enter(move |_: &MouseEvent| focus.hovered.set(Some(pair)))
         .on_mouse_leave(move |_: &MouseEvent| {

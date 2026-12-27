@@ -9,6 +9,8 @@
 //!   select of the widgets' panels.
 //! - Bars: how many bars back they are taken from, in the compact number
 //!   field.
+//! - Figure: what a cell says of its pair, its correlation or the row's beta
+//!   to the column.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
@@ -16,7 +18,7 @@ use nsh_core::prelude::*;
 use super::{
     controls::{Controls, Picking},
     session::CorrelationSession,
-    settings::{BARS, BARS_STEP, CorrelationSettings, MAX_MARKETS},
+    settings::{BARS, BARS_STEP, CorrelationSettings, FIGURE, MAX_MARKETS},
 };
 use crate::{
     data::ferris::{MarketSelection, Timeframe},
@@ -24,7 +26,9 @@ use crate::{
     ui::{self, Side, Tone},
     widgets::{
         TabContext,
-        common::{LogoStyle, exchange_logo, market_name, number_field, tag_text},
+        common::{
+            LogoStyle, choice::choice_row, exchange_logo, market_name, number_field, tag_text,
+        },
     },
 };
 
@@ -61,7 +65,8 @@ pub(super) fn panel(session: &CorrelationSession, tab: TabContext<CorrelationSet
         .flex_col()
         .py(px(4.0))
         .child(interval_row(tab.clone()))
-        .child(bars_row(tab.clone()));
+        .child(bars_row(tab.clone()))
+        .child(choice_row(&tab, &FIGURE));
     let body = view()
         .test_id("correlation-matrix-settings")
         .flex_col()

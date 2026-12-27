@@ -1,18 +1,19 @@
 //! The Correlation Matrix's settings, saved in its tab's record: `markets`
 //! (the markets compared, in the order the matrix lists them), `timeframe`
 //! (the candle interval, Ferris's name for it: `1h`), `bars` (how many
-//! bars back the returns are taken from) and `linkColor` (the link color
-//! its markets are sent to).
+//! bars back the returns are taken from), `figure` (what a cell says of its
+//! pair: `beta`) and `linkColor` (the link color its markets are sent to).
 //!
 //! Each is left out of the saved form while it holds its default (Bybit's
-//! BTC, ETH and SOL perpetuals; hourly candles; 200 bars; blue) and read
-//! leniently:
+//! BTC, ETH and SOL perpetuals; hourly candles; 200 bars; the correlation;
+//! blue) and read leniently:
 //!
 //! - `markets` that is not a list is the default markets; an entry that
 //!   cannot be read, or names a market already listed, is dropped, and so
 //!   is every entry past the [`MAX_MARKETS`]th. An empty list is kept: the
 //!   user took every market out, and the widget asks for one;
-//! - a timeframe Lattice does not know is the hourly one;
+//! - a timeframe Lattice does not know is the hourly one, and a figure it
+//!   does not know the correlation;
 //! - `bars` that is not a whole number is the default, and one outside
 //!   [`BARS`] is held to its nearest end.
 
@@ -24,6 +25,7 @@ use serde_json::Value;
 use crate::{
     data::ferris::{MarketKey, MarketSelection, Timeframe},
     link::{LinkColor, WidgetLink},
+    widgets::common::choice::{self, Choice, Offer, save},
 };
 
 /// The most markets a matrix compares.
@@ -68,6 +70,42 @@ fn default_markets() -> Vec<MarketSelection> {
     ["BTC", "ETH", "SOL"].into_iter().map(bybit_perp).collect()
 }
 
+/// What a cell says of its pair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Figure {
+    /// How alike the two move, from -1 to 1; the same either way round.
+    #[default]
+    Correlation,
+    /// How far the row's market moves for each 1% of the column's.
+    Beta,
+}
+
+impl Choice for Figure {
+    const ALL: &'static [Self] = &[Self::Correlation, Self::Beta];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Correlation => "correlation",
+            Self::Beta => "beta",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Correlation => "Correlation",
+            Self::Beta => "Beta",
+        }
+    }
+}
+
+/// The figure as the settings panel picks it.
+pub(super) const FIGURE: Offer<CorrelationSettings, Figure> = Offer {
+    name: "Figure",
+    choices: Figure::ALL,
+    read: CorrelationSettings::figure,
+    write: CorrelationSettings::with_figure,
+};
+
 /// Why a change to the markets was not made, which the widget says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
@@ -104,6 +142,9 @@ pub(crate) struct CorrelationSettings {
     /// `None` is the default lookback.
     #[serde(skip_serializing_if = "Option::is_none")]
     bars: Option<u16>,
+    /// `None` is the correlation.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "save")]
+    figure: Option<Figure>,
     /// The link color its markets are sent to.
     #[serde(flatten)]
     link: WidgetLink,
@@ -122,6 +163,7 @@ fn timeframe_name<S: Serializer>(
 
 impl From<Value> for CorrelationSettings {
     fn from(value: Value) -> Self {
+        let figure = choice::read(&value, "figure", Figure::default());
         let Value::Object(members) = value else {
             return Self::default();
         };
@@ -147,6 +189,7 @@ impl From<Value> for CorrelationSettings {
             .with_markets(markets)
             .with_timeframe(timeframe)
             .with_bars(bars)
+            .with_figure(figure)
             .with_link(WidgetLink::read(&members).color)
     }
 }
@@ -226,6 +269,17 @@ impl CorrelationSettings {
     pub fn with_bars(mut self, bars: u16) -> Self {
         let bars = bars.clamp(*BARS.start(), *BARS.end());
         self.bars = (bars != DEFAULT_BARS).then_some(bars);
+        self
+    }
+
+    /// What a cell says of its pair.
+    pub fn figure(&self) -> Figure {
+        self.figure.unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn with_figure(mut self, figure: Figure) -> Self {
+        self.figure = choice::kept(figure, Figure::default());
         self
     }
 

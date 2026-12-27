@@ -164,6 +164,13 @@ impl Finder {
             .with(|directory| find(&directory.0).cloned().map(Found::Listed))
     }
 
+    /// What its exchange's catalog calls `market`
+    /// ([`Directory::market_id`]).
+    pub fn market_id(&self, market: &MarketSelection) -> MarketId {
+        let directory = self.0.directory();
+        directory.with(|directory| directory.0.market_id(market))
+    }
+
     /// The market of `exchange` its catalog gave the id `market_id`.
     pub fn listed(&self, exchange: &str, market_id: &str) -> Option<Found> {
         self.find(|directory| directory.market(exchange, market_id))

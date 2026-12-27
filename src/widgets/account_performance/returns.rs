@@ -11,9 +11,10 @@
 //!   gain on a deposit is then never a share of the little there was before
 //!   it, nor a loss more than there was to lose. What was taken out changes
 //!   nothing.
-//! - A step with under [`FUNDED`] at work has no return (a few dollars left
-//!   behind would make thousands of percent), and the comparison begins
-//!   where the first step that has that much does.
+//! - A step that begins with under [`FUNDED`] in the account has no return:
+//!   money that came and went between two samples is seen only by what it
+//!   lost or made, which says nothing of how much there was. The comparison
+//!   begins at the first sample that has that much.
 //! - BTC is read at each sample at the last candle that had closed by then
 //!   ([`prices_at`]), and its return counted from the first of them.
 //! - Beta and correlation are of the steps both have a return for
@@ -32,8 +33,8 @@ use crate::{
     },
 };
 
-/// The least at work in an account, in dollars, for what it makes to be a
-/// share of it.
+/// The least an account is worth, in dollars, for what it makes from then on
+/// to be a share of it.
 pub(super) const FUNDED: f64 = 100.0;
 
 /// The candles BTC is read from over `period`: as fine as an exchange's
@@ -58,7 +59,7 @@ pub(super) struct Returned {
     /// Its return since the first sample, as a fraction, a bar a sample.
     pub bars: Rc<Vec<Candle>>,
     /// Its return from the sample before to each of `bars`; none for the
-    /// first, nor for a step with under [`FUNDED`] at work.
+    /// first, nor for a step that began with under [`FUNDED`].
     steps: Vec<Option<f64>>,
 }
 
@@ -75,22 +76,15 @@ impl Returned {
             let by = values.partition_point(|bar| bar.time <= time);
             by.checked_sub(1).map(|at| values[at].close)
         };
-        let mut steps: Vec<Option<f64>> = (0..bars.len())
+        let funded = |bar: &Candle| worth(bar.time).is_some_and(|value| value >= FUNDED);
+        let begins = bars.iter().position(funded).unwrap_or(bars.len());
+        bars.drain(..begins);
+        let steps: Vec<Option<f64>> = (0..bars.len())
             .map(|at| {
                 let (from, to) = (&bars[at.checked_sub(1)?], &bars[at]);
                 step(worth(from.time)?, to.close - from.close, worth(to.time)?)
             })
             .collect();
-        // The sample the first step with a return is from; the newest where
-        // the account was funded only then.
-        let funded = |bar: &Candle| worth(bar.time).is_some_and(|value| value >= FUNDED);
-        let begins = match steps.iter().position(Option::is_some) {
-            Some(first) => first - 1,
-            None if bars.last().is_some_and(funded) => bars.len() - 1,
-            None => bars.len(),
-        };
-        bars.drain(..begins);
-        steps.drain(..begins);
         let mut grown = 1.0;
         for (bar, step) in bars.iter_mut().zip(&steps) {
             grown *= 1.0 + step.unwrap_or(0.0);
@@ -116,12 +110,12 @@ impl Returned {
 }
 
 /// The return of a step in which an account worth `before` made `made` and
-/// was worth `after`; none with under [`FUNDED`] at work.
+/// was worth `after`; none when it began with under [`FUNDED`].
 fn step(before: f64, made: f64, after: f64) -> Option<f64> {
     let deposited = (after - before - made).max(0.0);
     let at_work = before + deposited;
     // An account that ends in debt lost everything, not more.
-    (at_work >= FUNDED).then(|| (made / at_work).max(-1.0))
+    (before >= FUNDED).then(|| (made / at_work).max(-1.0))
 }
 
 /// What BTC cost at each of `times` (Unix seconds, oldest first): the close

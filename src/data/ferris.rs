@@ -82,6 +82,7 @@ mod capabilities;
 pub mod catalog;
 #[cfg(test)]
 mod comeback;
+pub mod correlations;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;

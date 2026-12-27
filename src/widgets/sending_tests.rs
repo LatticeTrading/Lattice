@@ -284,6 +284,21 @@ impl Beside {
                 })),
             ),
             (
+                format!("GET {FERRIS}/v1/correlations*"),
+                StubRoute::Handler(Arc::new(|_: HttpRequest, reply: StubReply| {
+                    let id = &row("bybit", "ETH", "perp")["marketId"];
+                    let ether = json!({
+                        "marketId": id, "symbol": "ETH/USDT", "correlation": 0.87, "beta": 1.31,
+                        "samples": 90,
+                    });
+                    answer(
+                        reply,
+                        200,
+                        &json!({ "loaded": 1, "of": 1, "rows": [ether] }),
+                    );
+                })),
+            ),
+            (
                 format!("POST {FERRIS}/v1/*"),
                 StubRoute::Handler(Arc::new(ferris)),
             ),
@@ -404,6 +419,7 @@ fn plain() -> Vec<(WidgetKind, Value, &'static str, &'static str)> {
             hyperliquid,
         ),
         (WidgetKind::CorrelationMatrix, json!({}), "ETH", bybit),
+        (WidgetKind::CorrelationFinder, json!({}), "0.87", bybit),
     ]
 }
 
