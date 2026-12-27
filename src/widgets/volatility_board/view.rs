@@ -101,6 +101,7 @@ pub(super) fn board_view(session: &Rc<BoardSession>, tab: &TabContext<BoardSetti
         let tab = tab.clone();
         bar_select(
             "View",
+            1.1,
             move || shows.get().label().to_owned(),
             || {
                 let item = |shows: &Shows| SelectItem::new(shows.id(), shows.label());
