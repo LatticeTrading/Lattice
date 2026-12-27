@@ -12,15 +12,27 @@
 //! are given in groups, the ones that matter most first, and one nearer
 //! than what the caller allows to one of a group before its own is left
 //! out, as are those of one group that are so near to each other.
+//!
+//! What is dated ([`Dated`]: a time, a tag and a text) is marked apart from
+//! those ([`place_dates`], [`dates_layer`]): on the bar it falls on, all that
+//! falls on one sharing its dashed line and its tag (`CPI +2`), or, where the
+//! day alone is known and the bars are shorter, as that day, shaded. With the
+//! pointer over it its text shows ([`dates_hover`]). None of it takes a press:
+//! what is drawn on the plot is drawn over it.
 
-use nsh_core::prelude::*;
+use std::{ops::Range, rc::Rc};
+
+use nsh_core::{PointerEvents, prelude::*};
 
 use crate::{
     theme,
-    widgets::common::{
-        Pen, SMALL_FONT,
-        plot::{self, Scene, Timeline},
-        width_of,
+    widgets::{
+        chart::indicators::DAY,
+        common::{
+            Pen, SMALL_FONT,
+            plot::{self, Scene, Timeline},
+            width_of,
+        },
     },
 };
 
@@ -223,4 +235,325 @@ pub(crate) fn layer(placed: Memo<Option<Placed>>) -> View {
             .test_id("chart-marks")
         })
     }))
+}
+
+/// Something dated that is marked.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Dated {
+    /// Unix seconds: its time, or the start in UTC of the day it is on.
+    pub time: f64,
+    /// Its day alone is known.
+    pub all_day: bool,
+    /// How much it matters: of several with one tag, the most names it.
+    pub weight: u8,
+    pub tag: &'static str,
+    /// What it says on hover.
+    pub text: Rc<str>,
+}
+
+/// How far over the plot's bottom the tags are: over the sessions' names.
+const TAG_OVER: f64 = OVER + NAME;
+/// The room between two tags, and how far from its line one is hovered.
+const TAG_APART: f64 = 4.0;
+const REACH: f64 = 4.0;
+/// The most texts that show at once.
+const MOST_TEXTS: usize = 5;
+/// How opaque a dated line is, and a day's shade.
+const DATED: f32 = 0.7;
+const SHADE: f32 = 0.07;
+/// The hovered text's widest, and how far it is from its line and over the
+/// tags.
+const TEXT_WIDTH: f32 = 340.0;
+const TEXT_BESIDE: f32 = 12.0;
+const TEXT_OVER: f32 = 8.0;
+
+/// Where what is dated is on the plot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Spot {
+    /// A line, so far across.
+    Line(f64),
+    /// A day, from and to so far across.
+    Day(f64, f64),
+}
+
+/// What is dated, on the plot as it looks now, in points from its area's top
+/// left.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Dates {
+    /// The area's width and height, and how far down its panes go.
+    size: (f64, f64, f64),
+    /// Each place something is at, left to right, with its texts.
+    pub spots: Vec<(Spot, Vec<Rc<str>>)>,
+    /// The tags: what each says, where it starts and ends across, and which
+    /// of the places it is of.
+    pub tags: Vec<(String, (f64, f64), Range<usize>)>,
+}
+
+/// `dated` on the plot showing `scene`, of the series whose slots' times are
+/// `times` and whose bars last `step` seconds (0 for ticks).
+pub(crate) fn place_dates(scene: &Scene, times: Timeline<'_>, dated: &[Dated], step: f64) -> Dates {
+    let (width, height) = (f64::from(scene.width), f64::from(scene.height));
+    let bucket = scene.bucket as f64;
+    let mut found: Vec<(Spot, &Dated)> = dated
+        .iter()
+        .filter_map(|one| {
+            let slot = times.slot_of(one.time)?;
+            let spot = if one.all_day && step < DAY {
+                let end = times.slot_of(one.time + DAY)?;
+                Spot::Day(scene.x_of(slot).max(0.0), scene.x_of(end).min(width))
+            } else {
+                // The middle of the bar it falls on, as the crosshair is.
+                let at = (slot / bucket).floor() + 0.5;
+                Spot::Line(sharp(scene.x_of(at * bucket)))
+            };
+            let on = match spot {
+                Spot::Line(x) => (0.0..=width).contains(&x),
+                Spot::Day(from, to) => from < to,
+            };
+            on.then_some((spot, one))
+        })
+        .collect();
+    let start = |spot: &Spot| match *spot {
+        Spot::Line(x) | Spot::Day(x, _) => x,
+    };
+    // Left to right, a day before the lines on it, and what matters most
+    // first.
+    found.sort_by(|(left, one), (right, other)| {
+        let line = |spot: &Spot| matches!(spot, Spot::Line(_));
+        let place = start(left).total_cmp(&start(right));
+        let place = place.then(line(left).cmp(&line(right)));
+        place.then(other.weight.cmp(&one.weight))
+    });
+
+    let mut spots: Vec<(Spot, Vec<Rc<str>>)> = Vec::new();
+    // Each tag's word, its weight and how many it stands for, where it is and
+    // the places it is of.
+    let mut words: Vec<(&str, u8, usize, f64, Range<usize>)> = Vec::new();
+    for (spot, one) in found {
+        match spots.last_mut() {
+            Some((last, texts)) if *last == spot => texts.push(one.text.clone()),
+            _ => spots.push((spot, vec![one.text.clone()])),
+        }
+        let (at, x) = (spots.len(), start(&spot) + BESIDE);
+        match words.last_mut() {
+            // One that would touch the last tag is counted by it.
+            Some((word, weight, count, from, of))
+                if x < *from + width_of(&tag_text(word, *count), SIZE) + TAG_APART =>
+            {
+                if one.weight > *weight {
+                    (*word, *weight) = (one.tag, one.weight);
+                }
+                *count += 1;
+                of.end = at;
+            }
+            _ => words.push((one.tag, one.weight, 1, x, at - 1..at)),
+        }
+    }
+    let mut tags: Vec<(String, (f64, f64), Range<usize>)> = Vec::new();
+    while let Some((word, weight, count, x, of)) = words.pop() {
+        let text = tag_text(word, count);
+        let wide = width_of(&text, SIZE);
+        // Left of its line where there is no room right of it.
+        let x = if x + wide > width {
+            (x - 2.0 * BESIDE - wide).max(0.0)
+        } else {
+            x
+        };
+        // Where that is on the tag before it, the two are one.
+        if let Some((before, most, held, from, all)) = words.last_mut()
+            && x < *from + width_of(&tag_text(before, *held), SIZE) + TAG_APART
+        {
+            if weight > *most {
+                (*before, *most) = (word, weight);
+            }
+            *held += count;
+            all.end = of.end;
+            continue;
+        }
+        tags.push((text, (x, x + wide), of));
+    }
+    tags.reverse();
+    Dates {
+        size: (width, height, height + f64::from(scene.below())),
+        tags,
+        spots,
+    }
+}
+
+/// `word` as the tag of `count` that share it.
+fn tag_text(word: &str, count: usize) -> String {
+    match count {
+        0 | 1 => word.to_owned(),
+        _ => format!("{word} +{}", count - 1),
+    }
+}
+
+impl Dates {
+    /// The texts at (`x`, `y`): those of the tag there, else of the nearest
+    /// line within reach; none elsewhere, a shaded day being hovered by its
+    /// tag alone.
+    pub fn at(&self, x: f64, y: f64) -> Option<Vec<Rc<str>>> {
+        let (_, height, _) = self.size;
+        let texts = |of: &[(Spot, Vec<Rc<str>>)]| {
+            let texts = of.iter().flat_map(|(_, texts)| texts.iter().cloned());
+            texts.collect::<Vec<_>>()
+        };
+        let row = height - TAG_OVER - NAME..=height - TAG_OVER + OVER;
+        if row.contains(&y) {
+            let near = |(from, to): (f64, f64)| (from - BESIDE..=to + BESIDE).contains(&x);
+            if let Some((_, _, of)) = self.tags.iter().find(|(_, across, _)| near(*across)) {
+                return Some(texts(&self.spots[of.clone()]));
+            }
+        }
+        let far = |spot: &Spot| match spot {
+            Spot::Line(at) => Some((at - x).abs()).filter(|far| *far <= REACH),
+            Spot::Day(..) => None,
+        };
+        let near = self.spots.iter().enumerate();
+        let near = near.filter_map(|(at, (spot, _))| Some((at, far(spot)?)));
+        let (at, _) = near.min_by(|left, right| left.1.total_cmp(&right.1))?;
+        Some(texts(&self.spots[at..=at]))
+    }
+}
+
+/// The colors what is dated is painted in.
+pub(crate) struct DatesInk {
+    pub line: Hsla,
+    pub shade: Hsla,
+    pub tag: Hsla,
+    /// Behind a tag.
+    pub ground: Hsla,
+}
+
+impl DatesInk {
+    /// The colors in the theme now (tracked).
+    fn themed() -> Self {
+        let color = nsh_core::element::color;
+        Self {
+            line: color(theme::TEXT_MUTED.opacity(DATED).get()),
+            shade: color(theme::TEXT.opacity(SHADE).get()),
+            tag: color(theme::TEXT.get()),
+            ground: color(theme::BACKGROUND.opacity(GROUND).get()),
+        }
+    }
+}
+
+/// `dates` painted in `ink`'s colors: the days shaded, the lines over them and
+/// the tags over those.
+pub(crate) fn paint_dates(dates: &Dates, ink: &DatesInk) -> Painter {
+    let (_, height, bottom) = dates.size;
+    let mut pen = Pen(Painter::new());
+    pen.font(SMALL_FONT);
+    pen.fill(ink.shade);
+    pen.stroke(ink.line);
+    pen.with(|painter| painter.line_dash(&[px(3.0), px(3.0)]));
+    for (spot, _) in &dates.spots {
+        match *spot {
+            Spot::Day(from, to) => pen.rect(from, 0.0, to - from, bottom),
+            Spot::Line(x) => pen.line(x, 0.0, x, bottom),
+        }
+    }
+    let y = height - TAG_OVER;
+    for (tag, (from, to), _) in &dates.tags {
+        pen.fill(ink.ground);
+        pen.rect(
+            from - PAD,
+            y + PAD - NAME + 1.0,
+            to - from + 2.0 * PAD,
+            NAME - 1.0,
+        );
+        pen.fill(ink.tag);
+        pen.text(tag, *from, y);
+    }
+    pen.0
+}
+
+/// The canvas of what is dated, over the plot's area and its panes; none while
+/// nothing is.
+pub(crate) fn dates_layer(dates: Memo<Option<Dates>>) -> View {
+    let marked = computed(move || {
+        dates.with(|dates| dates.as_ref().is_some_and(|dates| !dates.spots.is_empty()))
+    });
+    plot::area().child(dynamic(move || {
+        marked.get().then(|| {
+            canvas(move || {
+                dates.with(|dates| match dates {
+                    Some(dates) => paint_dates(dates, &DatesInk::themed()),
+                    None => Painter::new(),
+                })
+            })
+            .absolute()
+            .size_full()
+            .test_id("chart-dates")
+        })
+    }))
+}
+
+/// What the date under the plot's pointer (`pointer`, in points from the
+/// area's top left) says, over the tags and beside it.
+pub(crate) fn dates_hover(dates: Memo<Option<Dates>>, pointer: Signal<Option<(f32, f32)>>) -> View {
+    let hovered = computed(move || {
+        let (x, y) = pointer.get()?;
+        dates.with(|dates| {
+            let dates = dates.as_ref()?;
+            let texts = dates.at(f64::from(x), f64::from(y))?;
+            let more = texts.len().saturating_sub(MOST_TEXTS);
+            let mut said: Vec<String> = texts
+                .iter()
+                .take(MOST_TEXTS)
+                .map(|text| text.to_string())
+                .collect();
+            if more > 0 {
+                said.push(format!("{more} more"));
+            }
+            let (width, height, bottom) = dates.size;
+            let up = (bottom - height + TAG_OVER + NAME) as f32 + TEXT_OVER;
+            Some((said.join("\n\n"), x, width as f32, up))
+        })
+    });
+    let of = move |read: fn(&(String, f32, f32, f32)) -> f32| {
+        hovered.with(|hovered| hovered.as_ref().map_or(0.0, read))
+    };
+    // On the side with the more room.
+    let right = move || of(|(_, x, width, _)| f32::from(u8::from(*x < width / 2.0))) > 0.0;
+    let room = move || of(|(_, x, width, _)| x.max(width - x) - TEXT_BESIDE);
+    plot::area().pointer_events(PointerEvents::None).child(
+        view()
+            .absolute()
+            .bottom(move || px(of(|(_, _, _, up)| *up)))
+            .left(move || {
+                px(if right() {
+                    of(|(_, x, ..)| x + TEXT_BESIDE)
+                } else {
+                    0.0
+                })
+            })
+            .right(move || {
+                px(if right() {
+                    0.0
+                } else {
+                    of(|(_, x, width, _)| width - x + TEXT_BESIDE)
+                })
+            })
+            .flex_row()
+            .style_when(move || !right(), |s| s.justify_end())
+            .style_when(move || hovered.with(Option::is_none), |s| s.hidden())
+            .child(
+                view()
+                    .max_w(move || px(room().min(TEXT_WIDTH)))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .bg(theme::PANEL.opacity(0.92))
+                    .text_color(theme::TEXT)
+                    .text_size(px(11.0))
+                    .test_id("chart-date-hover")
+                    .child(text(move || {
+                        hovered.with(|hovered| {
+                            hovered
+                                .as_ref()
+                                .map_or_else(String::new, |(said, ..)| said.clone())
+                        })
+                    })),
+            ),
+    )
 }

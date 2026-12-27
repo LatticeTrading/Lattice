@@ -130,10 +130,16 @@ fn rows(query: &str) -> Vec<Row> {
 }
 
 /// Adds one of `kind` to the chart in `tab`, and arms `pick` for one of an
-/// anchored kind.
+/// anchored kind. Of a kind a chart has one of, the one there shows again.
 fn add(tab: &TabContext<ChartSettings>, kind: Kind, pick: Pick) {
     let settings = tab.settings.get_untracked();
     let mut indicators = settings.indicators().to_vec();
+    let held = indicators.iter_mut().find(|held| held.kind() == kind);
+    if let Some(held) = held.filter(|_| kind.single()) {
+        *held = held.clone().with_hidden(false);
+        tab.save(&settings.with_indicators(indicators));
+        return;
+    }
     indicators.push(Indicator::new(kind, &indicators));
     let added = indicators.len() - 1;
     tab.save(&settings.with_indicators(indicators));

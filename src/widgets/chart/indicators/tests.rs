@@ -8,14 +8,16 @@ use nsh_core::prelude::*;
 use serde_json::json;
 
 use super::{
-    Computed, Group, Hue, Indicator, Ink, Input, Kind, Line, Note, Outside, Over, Placement, Said,
-    beside, layer, paint, said, scales, tags,
+    Computed, Expiry, Group, Hue, Implied, Indicator, Ink, Input, Kind, Line, Note, Outside, Over,
+    Placement, Said, beside, cone, layer, paint, said, scales, tags,
 };
 use crate::{
-    data::ferris::{Candle, History, HistoryInterval, HistoryPoint, Metric, Past},
+    data::ferris::{
+        Candle, History, HistoryInterval, HistoryPoint, Metric, Past, options::OptionsChain,
+    },
     link::LinkColor,
     widgets::{
-        chart::ChartSettings,
+        chart::{ChartSettings, implied},
         common::{
             books::testing::{Record, same},
             plot::{Mode, Pane, Scene, Viewport},
@@ -25,7 +27,11 @@ use crate::{
 
 /// `bars` a minute long, as a chart of one market gives them.
 pub(crate) fn minutes(bars: &[Candle]) -> Over<'_> {
-    const OUTSIDE: &Outside = &Outside { pasts: Vec::new() };
+    const OUTSIDE: &Outside = &Outside {
+        pasts: Vec::new(),
+        implied: None,
+        now: None,
+    };
     Over {
         bars,
         step: Some(60.0),
@@ -798,7 +804,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
     let mut ids = Kind::ALL.map(Kind::id).to_vec();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 35);
+    assert_eq!(ids.len(), 36);
     assert!(
         Group::ALL
             .iter()
@@ -823,7 +829,7 @@ fn all_kinds_are_saved_and_load_again_unchanged() {
         listed.push(next);
     }
     let saved = round(listed.clone());
-    assert_eq!(saved.as_array().map(Vec::len), Some(35));
+    assert_eq!(saved.as_array().map(Vec::len), Some(36));
     // ...and with every input, the color, the eye and the place changed.
     let changed = listed.into_iter().map(|indicator| {
         let inputs = indicator.kind().inputs().iter().enumerate();
@@ -1121,6 +1127,7 @@ fn past(
 fn beside_bars((metric, history): (Metric, History)) -> Outside {
     Outside {
         pasts: vec![(metric, Past::Here(Rc::new(history)))],
+        ..Outside::default()
     }
 }
 
@@ -1446,6 +1453,7 @@ fn a_past_that_is_not_there_says_why_and_draws_nothing() {
     let note = |past: Past| {
         let outside = Outside {
             pasts: vec![(Metric::Funding, past)],
+            ..Outside::default()
         };
         let output = over(&funding, &bars, HOUR, &outside);
         assert!(output.lines.is_empty() && output.columns.is_none());
@@ -1468,6 +1476,7 @@ fn a_past_that_is_not_there_says_why_and_draws_nothing() {
     // A ratio of two markets has none of either's.
     let outside = Outside {
         pasts: vec![(Metric::Funding, empty)],
+        ..Outside::default()
     };
     let of_two = funding.over(&Over {
         pair: true,
@@ -1496,4 +1505,243 @@ fn an_indicator_changes_places_with_the_next_that_is_drawn_where_it_is() {
     assert_eq!(beside(&listed, 0, true), None);
     assert_eq!(beside(&listed, 2, false), None);
     assert_eq!(beside(&listed, 4, true), None);
+}
+
+/// The `expiries` (each in so many days, its forward, its variance) as seen
+/// from the last of `bars`, which has just opened.
+fn seen(bars: &[Candle], expiries: &[(f64, f64, f64)]) -> Outside {
+    let now = bars.last().unwrap().time;
+    let expiry = |&(days, forward, variance): &(f64, f64, f64)| Expiry {
+        time: now + days * DAY,
+        forward,
+        variance,
+    };
+    Outside {
+        implied: Some(Implied::Of(
+            expiries.iter().map(expiry).collect(),
+            String::new(),
+        )),
+        now: Some(now),
+        ..Outside::default()
+    }
+}
+
+fn expected_move() -> Indicator {
+    Indicator::new(Kind::Move, &[])
+}
+
+#[test]
+fn the_range_at_an_expiry_is_the_one_its_options_imply() {
+    // The contract's example: 29 January 2027, 08:00 UTC, 33.16 days ahead.
+    let reply = json!({
+        "venue": "deribit", "coin": "BTC", "fetchedAt": 1_798_344_466_107_u64,
+        "expiries": [
+            { "expiry": 1_801_209_600_000_u64, "days": 33.16, "forward": 49_493.55,
+              "atmIv": 58.81, "range1Sd": [41_453, 59_093] },
+            { "expiry": 1_803_801_600_000_u64, "days": 63.16, "forward": 49_600.0, "atmIv": null },
+        ],
+    });
+    let chain = OptionsChain::read(&reply).unwrap();
+    let read = |units| -> Vec<Expiry> {
+        let expiries = chain.expiries.iter();
+        expiries
+            .filter_map(|expiry| implied::read(expiry, units))
+            .collect()
+    };
+    // The one without a volatility says nothing.
+    assert_eq!(read(1.0).len(), 1);
+    // Without the range Ferris worked out, it comes to the same.
+    let mut bare = chain.expiries[0].clone();
+    bare.range = None;
+    let (given, own) = (read(1.0)[0], implied::read(&bare, 1.0).unwrap());
+    assert!((given.forward / own.forward - 1.0).abs() < 1e-4);
+    assert!((given.variance / own.variance - 1.0).abs() < 1e-3);
+    let (now, expires) = (1_798_344_466.107, 1_801_209_600.0);
+    let opened = (now / 3_600.0_f64).floor() * 3_600.0;
+    for units in [1.0, 1_000.0] {
+        let mut bars = flat(100, 3_600.0);
+        for bar in &mut bars {
+            bar.time += opened - 99.0 * 3_600.0;
+            (bar.open, bar.high, bar.low, bar.close) = (
+                49_400.0 * units,
+                49_500.0 * units,
+                49_300.0 * units,
+                49_400.0 * units,
+            );
+        }
+        let outside = Outside {
+            implied: Some(Implied::Of(read(units), String::new())),
+            now: Some(now),
+            ..Outside::default()
+        };
+        let output = over(&expected_move(), &bars, 3_600.0, &outside);
+        let cone = output.cone.expect("a range");
+        let range = |time: f64| {
+            let (middle, spread) = cone.at(time).unwrap();
+            let (low, high) = cone::bounds(middle, spread, 1);
+            ((low / units).round(), (high / units).round())
+        };
+        assert_eq!(range(expires), (41_453.0, 59_093.0));
+        // It opens at the newest price, now, and is over at the expiry.
+        assert_eq!(range(now), (49_400.0, 49_400.0));
+        assert!(cone.at(now - 1.0).is_none() && cone.at(expires + 1.0).is_none());
+        // The edge that is drawn there is that price, that far across.
+        let computed = Computed::of(
+            &[expected_move()],
+            &Over {
+                step: Some(3_600.0),
+                outside: &outside,
+                ..minutes(&bars)
+            },
+        );
+        let view = Viewport {
+            pan: -900.0,
+            ..Viewport::showing(1_000.0)
+        };
+        let scene = Scene::build(&bars, &view, Mode::Candles, 2_000.0, 400.0);
+        let drawn = cone::drawn(&scene, &computed);
+        let slot = 99.0 + (expires - opened) / 3_600.0;
+        let cone::Crossed { x, date, .. } = &drawn[0].expiries[0];
+        assert!((x - scene.x_of(slot)).abs() < 1e-6);
+        assert_eq!(
+            date.as_ref().map(|(date, ..)| date.as_str()),
+            Some("Jan 29")
+        );
+        let (low, high) = drawn[0].edges[0].last().unwrap();
+        assert_eq!((scene.price_at(*low) / units).round(), 41_453.0);
+        assert_eq!((scene.price_at(*high) / units).round(), 59_093.0);
+    }
+}
+
+#[test]
+fn variance_grows_evenly_to_each_expiry_up_to_a_month_away() {
+    let bars = flat(50, 3_600.0);
+    let expiries = [
+        (0.02, 10.0, 0.0001),
+        (4.0, 10.0, 0.04),
+        (8.0, 20.0, 0.16),
+        (30.0, 20.0, 0.36),
+        (60.0, 20.0, 0.64),
+    ];
+    let outside = seen(&bars, &expiries);
+    let cone = over(&expected_move(), &bars, 3_600.0, &outside)
+        .cone
+        .unwrap();
+    // Neither the one that expires within the hour nor what is past a month.
+    let kept: Vec<f64> = cone.expiries.iter().map(|one| one.variance).collect();
+    assert_eq!(kept, [0.04, 0.16, 0.36]);
+    let now = bars[49].time;
+    let at = |days: f64| cone.at(now + days * DAY).unwrap();
+    let near = |(middle, spread): (f64, f64), wanted: (f64, f64)| {
+        assert!((middle - wanted.0).abs() < 1e-9, "{middle}");
+        assert!((spread - wanted.1).abs() < 1e-9, "{spread}");
+    };
+    // A quarter of the way, a quarter of the variance: half the deviation.
+    near(at(1.0), (10.0, 0.1));
+    near(at(4.0), (10.0, 0.2));
+    // Midway from 10 to 20 in logarithms.
+    near(at(6.0), (200.0_f64.sqrt(), 0.1_f64.sqrt()));
+    near(at(30.0), (20.0, 0.6));
+    // With none that far, it ends at the last there is.
+    let outside = seen(&bars, &expiries[..3]);
+    let cone = over(&expected_move(), &bars, 3_600.0, &outside)
+        .cone
+        .unwrap();
+    assert!(cone.at(now + 8.0 * DAY).is_some() && cone.at(now + 8.1 * DAY).is_none());
+}
+
+#[test]
+fn a_range_that_cannot_be_says_why() {
+    let bars = flat(50, 3_600.0);
+    let good = seen(&bars, &[(10.0, 10.0, 0.04)]);
+    let says = |over: Over| {
+        let output = expected_move().over(&over);
+        assert!(output.cone.is_none());
+        output.note.expect("a reason")
+    };
+    let with = |outside| Over {
+        step: Some(3_600.0),
+        outside,
+        ..minutes(&bars)
+    };
+    let ticks = Over {
+        ticks: true,
+        step: None,
+        ..with(&good)
+    };
+    assert_eq!(says(ticks), Note::Says("Not on a tick chart"));
+    let pair = Over {
+        pair: true,
+        ..with(&good)
+    };
+    assert_eq!(says(pair), Note::Says("Not on a ratio or spread"));
+    let nothing = Outside::default();
+    assert_eq!(says(with(&nothing)), Note::Says("Loading"));
+    // Bars of the last run are not where the price is now.
+    let old = Outside {
+        now: None,
+        ..seen(&bars, &[(10.0, 10.0, 0.04)])
+    };
+    assert_eq!(says(with(&old)), Note::Says("Loading"));
+    let refused = Outside {
+        implied: Some(Implied::Refused("No options on PEPE".into())),
+        ..Outside::default()
+    };
+    assert_eq!(
+        says(with(&refused)),
+        Note::Refused("No options on PEPE".into())
+    );
+    let none = seen(&bars, &[]);
+    assert_eq!(says(with(&none)), Note::Says("No expiry with a volatility"));
+}
+
+#[test]
+fn a_range_takes_half_the_plots_prices_from_the_bars_at_most() {
+    let bars = flat(50, 3_600.0);
+    let room = |variance: f64, to: usize| {
+        let outside = seen(&bars, &[(10.0, 10.0, variance)]);
+        let computed = Computed::of(
+            &[expected_move()],
+            &Over {
+                step: Some(3_600.0),
+                outside: &outside,
+                ..minutes(&bars)
+            },
+        );
+        computed.room(50, 0, to, (9.0, 11.0))
+    };
+    // Off the plot it makes none.
+    assert_eq!(room(4.0, 50), None);
+    // Far wider than what shows: half its span either side.
+    assert_eq!(room(4.0, 100), Some((8.0, 12.0)));
+    // Narrower, and only as far as it shows.
+    let (low, high) = room(0.0025, 50 + 240).unwrap();
+    assert!(
+        low == 9.0 && (high - 10.0 * 0.1_f64.exp()).abs() < 1e-3,
+        "{low} {high}"
+    );
+}
+
+#[test]
+fn a_range_is_over_the_bars_and_saved_with_its_source() {
+    let saved = |indicator: &Indicator| serde_json::to_value(indicator).unwrap();
+    let new = expected_move();
+    assert_eq!(new.title(), "Expected Move \u{b7} Deribit");
+    let written =
+        json!({ "type": "move", "source": "deribit", "deviations": 2, "color": "yellow" });
+    assert_eq!(saved(&new), written);
+    let bybit = new.with_input(0, 1.0).with_input(1, 1.0);
+    assert_eq!(bybit.options_source(), Some(1));
+    let back = Indicator::read_all(Some(&json!([saved(&bybit)])));
+    assert_eq!(back, std::slice::from_ref(&bybit));
+    // No pane for it, whatever is saved.
+    assert_eq!(
+        bybit.with_placement(Placement::Below).placement(),
+        Placement::Over
+    );
+    let below = json!([{ "type": "move", "placement": "pane" }]);
+    assert_eq!(
+        Indicator::read_all(Some(&below))[0].placement(),
+        Placement::Over
+    );
 }
