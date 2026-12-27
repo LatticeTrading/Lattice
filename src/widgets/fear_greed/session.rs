@@ -270,7 +270,7 @@ impl FearGreedSession {
                 baseline: Some(MIDDLE),
                 // The whole scale shows, whatever the readings are: the
                 // bands stay where they are from range to range.
-                room: Some(|_, _| fitted_scale()),
+                room: Some(Rc::new(|_, _| fitted_scale())),
                 status: standing.with(|standing| {
                     standing.said(!bars.is_empty(), [LOADING, UNAVAILABLE, EMPTY])
                 }),

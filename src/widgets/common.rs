@@ -14,7 +14,8 @@
 //! source's data: how a request watched through Ferris is followed and
 //! stands ([`request`]), how a figure there is none of reads and how one
 //! that says a change is colored ([`figures`]), a grid of figures' cells
-//! ([`stats`]), a sortable table of a list's rows ([`table`]), and what
+//! ([`stats`]), how two series of returns move together ([`correlation`]),
+//! a sortable table of a list's rows ([`table`]), and what
 //! only the ones on Bitcoin's network ([`bitcoin`]) or on Ethos Network
 //! ([`ethos`]) share (their tests share [`ferris_bench`], a stubbed
 //! Ferris each source's bench gives its routes to: [`defillama`],
@@ -34,6 +35,7 @@ pub(crate) mod bitcoin;
 pub(crate) mod books;
 pub(crate) mod choice;
 mod clicks;
+pub(crate) mod correlation;
 #[cfg(test)]
 pub(crate) mod defillama;
 pub(crate) mod ethos;

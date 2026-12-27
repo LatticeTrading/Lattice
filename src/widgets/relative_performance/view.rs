@@ -15,11 +15,10 @@
 
 use std::rc::Rc;
 
-use nsh_core::{canvas::LineJoin, element::color, prelude::*};
+use nsh_core::{element::color, prelude::*};
 
 use super::{
     controls::{Controls, Picking},
-    performance,
     session::{Chart, LABEL_HEIGHT, LABEL_SIZE, Label, RelativePerformanceSession, Standing},
     settings::{Range, RelativePerformanceSettings},
 };
@@ -40,9 +39,6 @@ use crate::{
 pub(super) const ID: &str = "relative-performance";
 /// How wide a line is, in points.
 const WIDTH: f32 = 1.5;
-/// How far off the plot (in plot heights) a value is drawn at most, as
-/// the plot's own prices are: nothing is asked of the canvas beyond it.
-const FAR: f64 = 64.0;
 /// A header button's height, and how far apart the header's parts are.
 const CHIP_HEIGHT: f32 = 18.0;
 const GAP: f32 = 4.0;
@@ -135,22 +131,6 @@ fn plot(
         .child(header(session, tab, controls))
 }
 
-/// Where a line goes on the plot showing `scene`: a point over the middle
-/// of each bucket it has a value in (the newest of the bucket's bars), in
-/// points from the plot's top left, oldest first. Buckets it has no value
-/// in are passed over, so the line runs straight on to its next point.
-pub(super) fn polyline(scene: &Scene, values: &[Option<f64>]) -> Vec<(f32, f32)> {
-    let height = f64::from(scene.height);
-    let (top, bottom) = (-FAR * height, (FAR + 1.0) * height);
-    (scene.first_bucket..scene.first_bucket + scene.buckets.len())
-        .filter_map(|at| {
-            let (x, bar) = scene.bucket_end(at)?;
-            let value = performance::value_in(values, at * scene.bucket, bar + 1)?;
-            Some((x as f32, scene.y_of(value).clamp(top, bottom) as f32))
-        })
-        .collect()
-}
-
 /// `chart`'s lines painted in order (later ones over earlier ones) on the
 /// plot showing `scene`, each in its color of `inks`.
 fn paint(scene: &Scene, chart: &Chart, inks: &[Hsla]) -> Painter {
@@ -161,21 +141,7 @@ fn paint(scene: &Scene, chart: &Chart, inks: &[Hsla]) -> Painter {
         if line.standing != Standing::Ready {
             continue;
         }
-        let points = polyline(scene, &line.values);
-        let Some(((x, y), rest)) = points.split_first() else {
-            continue;
-        };
-        pen.with(|painter| {
-            let start = painter
-                .stroke_color(*ink)
-                .line_width(WIDTH)
-                .line_join(LineJoin::Round)
-                .begin_path()
-                .move_to(*x, *y);
-            rest.iter()
-                .fold(start, |painter, (x, y)| painter.line_to(*x, *y))
-                .stroke()
-        });
+        plot::stroke(&mut pen, scene, &line.values, *ink, WIDTH);
     }
     pen.restore();
     pen.0

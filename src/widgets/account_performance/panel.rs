@@ -3,7 +3,8 @@
 //! [`account_panel`]), then its own, each a compact select but the last:
 //!
 //! - Period: the stretch of history plotted;
-//! - Plot: the account's value, or its profit and loss;
+//! - Plot: the account's value, its profit and loss, or its return against
+//!   BTC's;
 //! - Of: the whole account, or its perpetuals alone;
 //! - Style: a line, or the area under it filled;
 //! - Show Grid: the square checkbox.

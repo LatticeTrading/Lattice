@@ -26,7 +26,6 @@ use nsh_core::{element::ImageSrc, prelude::*};
 
 use super::{
     controls::{Controls, Picking},
-    correlation::{Correlation, MIN_SAMPLES, figure},
     session::{CorrelationSession, Matrix, Standing},
     settings::CorrelationSettings,
 };
@@ -40,6 +39,7 @@ use crate::{
         common::{
             Ground, LogoStyle,
             access::{Voice, strip_when},
+            correlation::{Comovement, MIN_SAMPLES, figure},
             exchange_logo, market_name, sends, tag_text,
         },
     },
@@ -111,24 +111,24 @@ pub(super) struct Reading {
 /// What the readout says of `cell` (none while the matrix is not worked
 /// out of both its markets yet); `loading` is whether either market's candles
 /// are still on their way.
-pub(super) fn reading(cell: Option<Correlation>, loading: bool) -> Reading {
+pub(super) fn reading(cell: Option<Comovement>, loading: bool) -> Reading {
     let none = |note: String| Reading {
         figure: NONE.to_owned(),
         value: None,
         note,
     };
     match cell {
-        Some(Correlation::Value { r, samples }) => Reading {
-            figure: figure(r),
-            value: Some(r),
+        Some(Comovement::Value { value, samples }) => Reading {
+            figure: figure(value),
+            value: Some(value),
             note: format!("{samples} bars"),
         },
         None => none("Loading candles…".to_owned()),
         Some(_) if loading => none("Loading candles…".to_owned()),
-        Some(Correlation::TooFew { samples }) => {
+        Some(Comovement::TooFew { samples }) => {
             none(format!("{samples} shared bars, {MIN_SAMPLES} needed"))
         }
-        Some(Correlation::Flat { samples }) => {
+        Some(Comovement::Flat { samples }) => {
             none(format!("No price change in {samples} shared bars"))
         }
     }
@@ -664,8 +664,8 @@ struct At {
 }
 
 /// What names a pair's cell for assistive tech.
-pub(super) fn described(first: &str, second: &str, cell: Option<Correlation>) -> String {
-    match cell.and_then(Correlation::value) {
+pub(super) fn described(first: &str, second: &str, cell: Option<Comovement>) -> String {
+    match cell.and_then(Comovement::value) {
         Some(r) => format!("Correlation of {first} and {second}: {}", figure(r)),
         None => format!("Correlation of {first} and {second}: not available"),
     }
@@ -684,7 +684,7 @@ fn cell(
     let At { row, column, last } = at;
     let pair = (row, column);
     let shown = computed(move || matrix.with(|matrix| matrix.cell(&keys[row], &keys[column])));
-    let value = move || shown.get().and_then(Correlation::value);
+    let value = move || shown.get().and_then(Comovement::value);
     let own = row == column;
     let pinned = move || focus.pinned.get() == Some(pair);
     let written = text(move || value().map_or_else(|| NONE.to_owned(), figure))

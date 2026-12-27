@@ -3,22 +3,28 @@ use nsh_testing::{Headless, WAIT};
 use serde_json::json;
 
 use super::{
-    session::{self, EMPTY, LOADING, Readout, UNAVAILABLE},
+    returns::{Against, Returned, prices_at},
+    session::{self, Btc, Compared, EMPTY, LOADING, Readout, UNAVAILABLE, UNFUNDED, UNVALUED},
     settings::{AccountPerformanceSettings, Metric},
 };
 use crate::{
-    data::portfolio::{Period, Point, Scope, Unavailable, Window},
+    data::{
+        ferris::Candle,
+        portfolio::{Period, Point, Scope, Unavailable, Window},
+    },
     widgets::{
         WidgetKind,
         common::{
             accounts::{
                 AccountSettings, NONE, Standing, Tone,
                 testing::{
-                    IDLE, LIMITED, TRADER, TRADER_MAIN, TRADER_SUB, USER, account, accounts, asked,
-                    asked_lighter, count, on, start, workspace_of,
+                    HISTORY, IDLE, LIMITED, TRADER, TRADER_MAIN, TRADER_SUB, USER, account,
+                    accounts, asked, asked_lighter, count, on, start, start_at, txflow_account,
+                    workspace_of,
                 },
             },
             choice::Choice,
+            correlation::Comovement,
             plot::{Mode, Scene, Style, Viewport},
         },
     },
@@ -68,6 +74,14 @@ fn settings_save_only_what_differs_and_read_leniently() {
         )
         .unwrap(),
         account(USER)
+    );
+
+    // The return against BTC's is a third choice of what is plotted.
+    let compared = AccountPerformanceSettings::from(json!({ "metric": "return" }));
+    assert_eq!(compared.metric(), Metric::Return);
+    assert_eq!(
+        serde_json::to_value(&compared).unwrap(),
+        json!({ "metric": "return" })
     );
 
     // A choice it does not know, or of the wrong type, is the default.
@@ -174,6 +188,204 @@ fn the_line_is_green_above_its_baseline_and_red_below_it() {
         100.0,
     );
     assert!(flat.last.unwrap().rising, "90 is above nothing");
+}
+
+/// The returns since the first sample, one a bar.
+fn line(returned: &Returned) -> Vec<f64> {
+    returned.bars.iter().map(|bar| bar.close).collect()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// A window of an account sampled every hour: what it was worth and had made.
+fn sampled(samples: &[(f64, f64)]) -> Window {
+    let at = |read: fn(&(f64, f64)) -> f64| -> Vec<(f64, f64)> {
+        samples
+            .iter()
+            .enumerate()
+            .map(|(hour, sample)| (hour as f64 * 3_600_000.0, read(sample)))
+            .collect()
+    };
+    window(&at(|(value, _)| *value), &at(|(_, pnl)| *pnl), None)
+}
+
+#[test]
+fn a_return_is_of_what_was_made_never_of_money_moved() {
+    // Doubled by a deposit alone, then halved by a withdrawal.
+    let moved = Returned::of(&sampled(&[(1_000.0, 0.0), (2_000.0, 0.0), (1_000.0, 0.0)]));
+    assert_eq!(line(&moved), [0.0, 0.0, 0.0]);
+    let read = Compared::of(Some(&moved), &Btc::Waiting);
+    assert_eq!((read.made.as_str(), read.tone), ("0.00%", Some(Tone::Flat)));
+
+    // 10% made, a deposit, then 10% of the larger account: compounded.
+    let grown = Returned::of(&sampled(&[
+        (1_000.0, 50.0),
+        (1_100.0, 150.0),
+        (5_000.0, 150.0),
+        (5_500.0, 650.0),
+    ]));
+    assert!(near(grown.total().unwrap(), 0.21), "{grown:?}");
+    // The plot is about nothing, above and below it.
+    assert_eq!(session::baseline_of(None, Metric::Return), 0.0);
+}
+
+#[test]
+fn a_deposit_counts_from_the_start_of_the_step_it_came_in() {
+    // 9,900 came in and 1,000 was made in one step: a tenth of the 10,000 at
+    // work, not ten times the 100 there was before.
+    let deposited = Returned::of(&sampled(&[(100.0, 0.0), (11_000.0, 1_000.0)]));
+    assert!(near(deposited.total().unwrap(), 0.1), "{deposited:?}");
+    // The same from an empty account.
+    let opened = Returned::of(&sampled(&[(0.0, 0.0), (11_000.0, 1_000.0)]));
+    assert!(near(opened.total().unwrap(), 0.1), "{opened:?}");
+    // What was taken out was at work too: a tenth of the 10,000 before.
+    let withdrawn = Returned::of(&sampled(&[(10_000.0, 0.0), (2_000.0, 1_000.0)]));
+    assert!(near(withdrawn.total().unwrap(), 0.1), "{withdrawn:?}");
+}
+
+#[test]
+fn a_step_from_next_to_nothing_has_no_return_and_a_loss_takes_all_at_most() {
+    // Not funded yet: it begins with the deposit that funds it. A step from
+    // a few dollars left behind is passed over.
+    let sparse = Returned::of(&sampled(&[
+        (0.0, 0.0),
+        (99.0, 0.0),
+        (1_000.0, 0.0),
+        (50.0, -950.0),
+        (1_050.0, 50.0),
+        (1_155.0, 155.0),
+    ]));
+    let expected = [0.0, 0.0, -0.95, -0.95, 0.05 * 1.1 - 1.0];
+    assert!(
+        line(&sparse).iter().zip(expected).all(|(a, b)| near(*a, b)) && sparse.bars.len() == 5,
+        "{sparse:?}"
+    );
+    assert_eq!(sparse.bars[0].time, 3_600.0);
+
+    // 5,000 lost by an account that had 1,000: 9,000 came in before it was
+    // lost, and half of the 10,000 went.
+    let topped = Returned::of(&sampled(&[(1_000.0, 0.0), (5_000.0, -5_000.0)]));
+    assert!(near(topped.total().unwrap(), -0.5), "{topped:?}");
+    let wiped = Returned::of(&sampled(&[(1_000.0, 0.0), (-20.0, -1_020.0)]));
+    assert_eq!(wiped.total(), Some(-1.0));
+
+    // Never funded, there is no return.
+    assert!(
+        Returned::of(&sampled(&[(20.0, 0.0), (90.0, 70.0)]))
+            .bars
+            .is_empty()
+    );
+}
+
+#[test]
+fn btc_is_read_at_the_last_close_before_each_sample() {
+    let bars: Vec<Candle> = [(0, 10.0), (1, 11.0), (2, 12.0), (6, 16.0)]
+        .map(|(hour, close)| Candle {
+            time: f64::from(hour) * 3_600.0,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: None,
+        })
+        .into();
+    let at = |hours: &[f64]| prices_at(&bars, 3_600.0, hours.iter().map(|hour| hour * 3_600.0));
+    // The bar still forming at a sample is not read, one closing on it is.
+    assert_eq!(
+        at(&[0.5, 1.0, 1.9, 3.5]),
+        [None, Some(10.0), Some(10.0), Some(12.0)]
+    );
+    // Where bars are missing there is no price rather than an old one.
+    assert_eq!(at(&[4.5, 5.5, 7.0]), [Some(12.0), None, Some(16.0)]);
+}
+
+/// BTC's price at each of `count` hours, up and down.
+fn btc_prices(count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|hour| 60_000.0 * (1.0 + 0.02 * (hour as f64 * 1.3).sin()))
+        .collect()
+}
+
+/// An account that makes twice what BTC does at each of `prices`, with
+/// money moved in and out of it on the way.
+fn twice(prices: &[f64]) -> Window {
+    let (mut value, mut pnl) = (10_000.0, 0.0);
+    let mut samples = vec![(value, pnl)];
+    for (hour, pair) in prices.windows(2).enumerate() {
+        let moved = [0.0_f64, 5_000.0, 0.0, -4_000.0][hour % 4];
+        // What comes in is at work from the start of its step.
+        let made = (value + moved.max(0.0)) * 2.0 * (pair[1] / pair[0] - 1.0);
+        pnl += made;
+        value += made + moved;
+        samples.push((value, pnl));
+    }
+    sampled(&samples)
+}
+
+#[test]
+fn an_account_that_moves_twice_btc_has_a_beta_of_two() {
+    let prices = btc_prices(30);
+    let at: Vec<Option<f64>> = prices.iter().copied().map(Some).collect();
+    let returned = Returned::of(&twice(&prices));
+    let read = Compared::of(Some(&returned), &Btc::At(at.clone()));
+    assert_eq!(
+        (read.beta.as_str(), read.correlation.as_str()),
+        ("2.00", "1.00")
+    );
+    // BTC's line is its return since the first sample.
+    assert_eq!(read.line.len(), 30);
+    assert_eq!(read.line[0], Some(0.0));
+    assert!(near(read.line[9].unwrap(), prices[9] / prices[0] - 1.0));
+    assert_eq!(
+        read.btc,
+        crate::format::signed_percent(prices[29] / prices[0] - 1.0)
+    );
+
+    // A price missing on the way takes the two steps it is in.
+    let mut holed = at.clone();
+    holed[10] = None;
+    let against = Against::of(&returned, &holed).unwrap();
+    assert_eq!(against.beta.samples(), 27);
+    assert!(near(against.beta.value().unwrap(), 2.0));
+    // One missing at the start leaves nothing to count from.
+    holed[0] = None;
+    assert_eq!(Against::of(&returned, &holed), None);
+}
+
+#[test]
+fn a_figure_there_is_none_of_says_why() {
+    let prices = btc_prices(13);
+    let returned = Returned::of(&twice(&prices));
+    let at = Btc::At(prices.into_iter().map(Some).collect());
+    let few = Compared::of(Some(&returned), &at);
+    assert_eq!(few.beta, "— Too few samples (12)");
+    assert_eq!(few.correlation, few.beta);
+    assert!(few.made != NONE && few.btc != NONE);
+
+    // Until BTC's candles come the account is told alone.
+    let waiting = Compared::of(Some(&returned), &Btc::Waiting);
+    assert_eq!(waiting.made, few.made);
+    assert_eq!(
+        [&waiting.btc, &waiting.beta, &waiting.correlation],
+        [NONE; 3]
+    );
+    assert!(waiting.line.is_empty());
+    let missing = Compared::of(Some(&returned), &Btc::Missing);
+    assert_eq!(missing.btc, "— No candles for this period");
+
+    // An account that did nothing has a beta of nothing, and no correlation.
+    let prices = btc_prices(25);
+    let idle = Returned::of(&sampled(&[(1_000.0, 0.0); 25]));
+    let at = Btc::At(prices.into_iter().map(Some).collect());
+    let idle = Compared::of(Some(&idle), &at);
+    assert_eq!(idle.beta, "0.00");
+    assert_eq!(idle.correlation, "— No change in 24 samples");
+    assert_eq!(
+        Against::of(&Returned::default(), &[]).map(|against| against.beta),
+        None::<Comovement>
+    );
 }
 
 #[test]
@@ -543,4 +755,155 @@ fn an_account_with_no_history_says_so_in_the_plot() {
             .matches("id:account-performance-last-price")
             .unwrap()
     );
+}
+
+/// One plotting the stubbed account's return against BTC's.
+#[component]
+fn Comparing() -> impl IntoElement {
+    let mut saved = account(USER);
+    saved["metric"] = json!("return");
+    workspace_of(WidgetKind::AccountPerformance, Some(saved))
+}
+
+#[test]
+fn the_plot_shows_the_return_beside_btcs_and_leaves_it_again() {
+    const HOUR: u64 = 3_600_000;
+    let (mut app, network) = start_at(
+        nsh_testing::windowed_root::<Comparing>(),
+        HISTORY + 60 * HOUR,
+    );
+    // The account made 50 an hour from 10,000 and BTC 500 from 100,000 at
+    // the closes before: the same line.
+    app.wait_until("BTC's candles", WAIT, |screen| {
+        screen
+            .matches("id:account-performance-correlation >> text:1.00")
+            .unwrap()
+    })
+    .unwrap();
+    assert!(reads(&app, "return", "+24.50%"));
+    assert!(reads(&app, "btc", "+24.50%"));
+    assert!(reads(&app, "beta", "1.00"));
+    assert!(
+        app.screen()
+            .matches("id:account-performance-btc-line")
+            .unwrap()
+    );
+    assert!(!app.screen().matches("id:account-performance-pnl").unwrap());
+    // The axis is in percent.
+    assert!(
+        app.screen()
+            .matches("id:account-performance-last-price >> text:+24.50%")
+            .unwrap()
+    );
+    // The return says how a deposit counts.
+    app.hover("id:account-performance-return").unwrap();
+    app.wait_for("Deposits count from the start of the step they came in.")
+        .unwrap();
+    let candles = |network: &nsh_testing::StubNetwork| -> Vec<serde_json::Value> {
+        network
+            .requests()
+            .into_iter()
+            .filter(|request| request.url.ends_with("/v1/fetchOHLCV"))
+            .filter_map(|request| match &request.body {
+                nsh_engine::HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).ok(),
+                _ => None,
+            })
+            .collect()
+    };
+    let asked = candles(&network);
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|body| body["exchange"] == "bybit"
+        && body["symbol"] == "BTC/USDT:USDT"
+        && body["timeframe"] == "1h"));
+
+    // The day is read from finer candles.
+    app.press("id:account-performance-period").unwrap();
+    app.press("id:account-performance-period-day").unwrap();
+    app.wait_until("the day's candles", WAIT, |screen| {
+        screen
+            .matches("id:account-performance-btc >> text:+14.48%")
+            .unwrap()
+    })
+    .unwrap();
+    assert_eq!(candles(&network).last().unwrap()["timeframe"], "5m");
+
+    // Its value again, as it was: amounts, and no line of BTC's.
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:account-performance-settings").unwrap();
+    app.press("id:account-performance-settings >> label:Plot")
+        .unwrap();
+    app.press("role:option[Account Value]").unwrap();
+    app.wait_for("13058.0").unwrap();
+    assert!(reads(&app, "pnl", "+$58.00"));
+    assert!(
+        !app.screen()
+            .matches("id:account-performance-btc-line")
+            .unwrap()
+    );
+
+    // And the return again: the candles let go are asked for anew.
+    app.press("id:account-performance-settings >> label:Plot")
+        .unwrap();
+    app.press("role:option[Return vs BTC]").unwrap();
+    app.wait_until("BTC again", WAIT, |screen| {
+        screen
+            .matches("id:account-performance-btc >> text:+14.48%")
+            .unwrap()
+    })
+    .unwrap();
+}
+
+/// One plotting it over all time.
+#[component]
+fn ComparingAll() -> impl IntoElement {
+    let mut saved = account(USER);
+    saved["metric"] = json!("return");
+    saved["period"] = json!("allTime");
+    workspace_of(WidgetKind::AccountPerformance, Some(saved))
+}
+
+#[test]
+fn candles_older_than_a_feeds_first_are_asked_for() {
+    const DAY: u64 = 86_400_000;
+    // A daily feed begins with 720 bars; the history is 900 days old.
+    let (mut app, _network) = start_at(
+        nsh_testing::windowed_root::<ComparingAll>(),
+        HISTORY + 900 * DAY,
+    );
+    app.wait_until("BTC's older candles", WAIT, |screen| {
+        screen
+            .matches("id:account-performance-btc >> text:+39.34%")
+            .unwrap()
+    })
+    .unwrap();
+}
+
+/// One plotting the return of an account on an exchange that says only what
+/// it made.
+#[component]
+fn Unvalued() -> impl IntoElement {
+    let mut saved = txflow_account(USER);
+    saved["metric"] = json!("return");
+    workspace_of(WidgetKind::AccountPerformance, Some(saved))
+}
+
+/// The same beside an account whose exchange does say what it was worth.
+#[component]
+fn HalfValued() -> impl IntoElement {
+    let mut saved = accounts(&[on("hyperliquid", USER), on("txflow", USER)]);
+    saved["metric"] = json!("return");
+    workspace_of(WidgetKind::AccountPerformance, Some(saved))
+}
+
+#[test]
+fn an_account_whose_value_is_not_published_has_no_return() {
+    for root in [
+        nsh_testing::windowed_root::<Unvalued>(),
+        nsh_testing::windowed_root::<HalfValued>(),
+    ] {
+        let (mut app, _network) = start(root);
+        app.wait_for(UNVALUED).unwrap();
+        assert!(reads(&app, "return", NONE) && reads(&app, "btc", NONE));
+        assert!(!app.shows(UNFUNDED));
+    }
 }
