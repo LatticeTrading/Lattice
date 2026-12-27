@@ -41,10 +41,10 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            LogoStyle, Shared,
+            Ground, LogoStyle, Shared,
             access::{Voice, stacked, strip},
             books::{quick_select, shown_text},
-            exchange_logo, market_name, tag_text,
+            exchange_logo, market_name, sends, tag_text,
         },
     },
 };
@@ -366,6 +366,7 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
     };
 
     // The titles and the prints: the pointer over them pauses the list.
+    let sender = tab.clone();
     let prints = view()
         .test_id(&format!("{ID}-prints"))
         .flex_1()
@@ -381,7 +382,7 @@ pub(super) fn tape_view(whales: &Whales, tab: &TabContext<WhaleTapeSettings>) ->
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .relative()
-                .child(dynamic(move || list(rows, layout.get()))),
+                .child(dynamic(move || list(rows, layout.get(), &sender))),
         );
     let content = view()
         .flex_1()
@@ -587,21 +588,31 @@ fn titles(layout: Layout) -> View {
 }
 
 /// The prints, newest first.
-fn list(rows: Signal<Shared<Vec<Print>>>, layout: Layout) -> impl IntoElement {
-    let clock = use_context::<Clock>();
+fn list(
+    rows: Signal<Shared<Vec<Print>>>,
+    layout: Layout,
+    tab: &TabContext<WhaleTapeSettings>,
+) -> impl IntoElement + use<> {
+    let (clock, tab) = (use_context::<Clock>(), tab.clone());
     scroll()
         .absolute()
         .inset_0()
         .child(view().flex_col().child(each(
             move || rows.with(|rows| Vec::clone(&rows.0)),
             Print::key,
-            move |print, _| row(&print.get_untracked(), layout, clock),
+            move |print, _| row(&print.get_untracked(), layout, clock, &tab),
         )))
 }
 
 /// One print: when, its venue, its market when several show, the side that
-/// took it, and its price, size and worth as the layout has room for.
-fn row(print: &Print, layout: Layout, clock: Option<Clock>) -> View {
+/// took it, and its price, size and worth as the layout has room for. A
+/// press sends its market to the link color.
+fn row(
+    print: &Print,
+    layout: Layout,
+    clock: Option<Clock>,
+    tab: &TabContext<WhaleTapeSettings>,
+) -> View {
     let trade = &print.trade.trade;
     let side = print.side();
     let figure = |content: Text| content.number_of_lines(1).tabular_nums();
@@ -613,8 +624,9 @@ fn row(print: &Print, layout: Layout, clock: Option<Clock>) -> View {
         .items_center()
         .px(px(EDGE_PADDING))
         .border_b_1()
-        .border_color(theme::BORDER)
-        .hover(|s| s.bg(theme::ACCENT.opacity(0.06)));
+        .border_color(theme::BORDER);
+    let market = print.market.clone();
+    let line = sends(line, Ground::Rows, tab, move || Some(market.clone()));
     columns(layout).into_iter().fold(line, |line, column| {
         let content = match column {
             Column::Time => {

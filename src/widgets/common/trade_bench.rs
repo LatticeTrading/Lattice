@@ -77,6 +77,11 @@ pub(crate) enum Mishap {
 pub(crate) struct Book {
     /// The orders that rest, as the open orders are answered.
     pub(crate) resting: Vec<Value>,
+    /// The orders of anybody else a test names, by address.
+    pub(crate) others: HashMap<String, Vec<Value>>,
+    /// The position every account holds on the exchange somebody else runs
+    /// there (`xyz`), as its perpetuals account there lists one.
+    pub(crate) beyond: Option<Value>,
     /// The last order id it gave.
     pub(crate) last: u64,
     /// The agent last approved, which is the one it lists.
@@ -108,6 +113,8 @@ pub(crate) struct Book {
     /// Whether no price is said: a subscription to a context or a best bid
     /// and offer is acknowledged, and nothing follows.
     pub(crate) hushed: bool,
+    /// Whether the connection is lost before it says the open orders.
+    pub(crate) orders_fail: bool,
     /// Whether the connection is lost before it says which agents it lists.
     pub(crate) unlisted: bool,
 }
@@ -153,9 +160,19 @@ pub(crate) fn account_state(book: &Book) -> Value {
     })
 }
 
-/// The open orders' frame for user.
+/// The orders of `user` that are open: everywhere, or on Hyperliquid's own
+/// exchange alone.
+fn open_orders(book: &Book, user: &str, everywhere: bool) -> Vec<Value> {
+    let orders = book.others.get(user).unwrap_or(&book.resting).iter();
+    let here = |order: &&Value| everywhere || !order["coin"].as_str().unwrap().contains(':');
+    orders.filter(here).cloned().collect()
+}
+
+/// The open orders' frame for user, which are those on Hyperliquid's own
+/// exchange.
 pub(crate) fn orders_frame(book: &Book, user: &str) -> String {
-    json!({ "channel": "openOrders", "data": { "dex": "", "user": user, "orders": book.resting } })
+    let orders = open_orders(book, user, false);
+    json!({ "channel": "openOrders", "data": { "dex": "", "user": user, "orders": orders } })
         .to_string()
 }
 
@@ -286,6 +303,8 @@ impl Exchange {
         ];
         let book = Arc::new(Mutex::new(Book {
             resting: Vec::new(),
+            others: HashMap::new(),
+            beyond: None,
             last: 0,
             agent: None,
             followed: None,
@@ -309,6 +328,7 @@ impl Exchange {
             quoted: HashSet::new(),
             hushed: false,
             mishaps: VecDeque::new(),
+            orders_fail: false,
             unlisted: false,
         }));
         let script = book.clone();
@@ -418,6 +438,22 @@ impl Exchange {
         self.tell(&book, account_frame);
     }
 
+    /// Every account holds `size` of `coin` on the exchange `xyz`, worth
+    /// `value`.
+    pub(crate) fn hold_beyond(&self, coin: &str, size: &str, value: &str) {
+        self.book.lock().unwrap().beyond = Some(json!({ "type": "oneWay", "position": {
+            "coin": coin, "szi": size, "leverage": { "type": "isolated", "value": 5 },
+            "entryPx": "30.0", "positionValue": value, "unrealizedPnl": "1.0",
+            "returnOnEquity": "0.01", "liquidationPx": null, "marginUsed": "10.0",
+        } }));
+    }
+
+    /// The orders `user` has open come to be `orders`.
+    pub(crate) fn others(&self, user: &str, orders: Vec<Value>) {
+        let mut book = self.book.lock().unwrap();
+        book.others.insert(user.to_owned(), orders);
+    }
+
     /// `coin` comes to be marked at `price`, and its context says so to an
     /// app that follows it.
     pub(crate) fn mark(&self, coin: &str, price: &str) {
@@ -506,8 +542,29 @@ pub(crate) fn stub_info(exchange: &Exchange, request: &HttpRequest, reply: StubR
             { "szDecimals": 0, "name": "kPEPE", "maxLeverage": 10 },
         ] }),
         "allMids" => json!({ "BTC": "61012.7", "ETH": "1891.4", "kPEPE": "0.011111" }),
+        "perpDexs" => json!([null, { "name": "xyz" }]),
+        "clearinghouseState" if body["dex"] == "xyz" => {
+            json!({ "assetPositions": book.beyond.iter().collect::<Vec<_>>() })
+        }
         "clearinghouseState" => account_state(&book),
-        "frontendOpenOrders" => Value::Array(book.resting.clone()),
+        "spotMeta" => json!({
+            "tokens": [{ "name": "USDC", "index": 0 }, { "name": "HYPE", "index": 150 }],
+            "universe": [{ "tokens": [150, 0], "name": "@107", "index": 107 }],
+        }),
+        "frontendOpenOrders" if book.orders_fail => {
+            response.error = Some("the connection was lost".to_owned());
+            reply.send(response);
+            return;
+        }
+        "frontendOpenOrders" => {
+            let user = body["user"].as_str().unwrap_or_default();
+            Value::Array(open_orders(&book, user, body["dex"] == "ALL_DEXS"))
+        }
+        "userFillsByTime" => {
+            let from = body["startTime"].as_u64().unwrap();
+            let since = |fill: &&Value| fill["time"].as_u64().unwrap() >= from;
+            book.fills.iter().filter(since).cloned().collect()
+        }
         "extraAgents" if book.unlisted => {
             response.error = Some("the connection was lost".to_owned());
             reply.send(response);
@@ -764,17 +821,9 @@ pub(crate) fn workspace_with_paper(kind: WidgetKind, saved: Option<Value>) -> im
     workspace_over(kind, saved, true)
 }
 
-fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> impl IntoElement {
-    let extra = with_paper.then(|| {
-        let make: Rc<MakesExchange> = Rc::new(|status| {
-            let paper = Paper::new(status);
-            (Rc::new(paper.clone()), Rc::new(paper))
-        });
-        make
-    });
-    let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
-    assert_eq!(format!("{:#x}", wallets.address()), ACCOUNT);
-    let services = DataServices::provide_with(DataConfig {
+/// Where the app finds the test's exchange, and the wallets of `wallets`.
+pub(crate) fn config(wallets: &StandIn) -> DataConfig {
+    DataConfig {
         ferris: FerrisConfig {
             http_base: "https://ferris.test".to_owned(),
             ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -788,8 +837,23 @@ fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> i
         wallet: WalletConfig {
             connector: Some(Rc::new(wallets.clone())),
         },
-        extra: ExtraExchange(extra),
         ..DataConfig::default()
+    }
+}
+
+fn workspace_over(kind: WidgetKind, saved: Option<Value>, with_paper: bool) -> impl IntoElement {
+    let extra = with_paper.then(|| {
+        let make: Rc<MakesExchange> = Rc::new(|status| {
+            let paper = Paper::new(status);
+            (Rc::new(paper.clone()), Rc::new(paper))
+        });
+        make
+    });
+    let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
+    assert_eq!(format!("{:#x}", wallets.address()), ACCOUNT);
+    let services = DataServices::provide_with(DataConfig {
+        extra: ExtraExchange(extra),
+        ..config(&wallets)
     });
     // What the account widgets read of the shell.
     provide_context(BarClock::restore());
@@ -901,6 +965,25 @@ pub(crate) fn start_live(root: Root) -> Bench {
     )
 }
 
+/// What answers the requests made of `exchange`.
+pub(crate) fn routes(exchange: &Exchange) -> Vec<(String, StubRoute)> {
+    let (info, acts) = (exchange.clone(), exchange.clone());
+    vec![
+        (
+            format!("POST {HYPERLIQUID}/info"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
+                stub_info(&info, &request, reply);
+            })),
+        ),
+        (
+            format!("POST {HYPERLIQUID}/exchange"),
+            StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
+                stub_exchange(&acts, &request, reply);
+            })),
+        ),
+    ]
+}
+
 /// The app rooted at root in a window width wide, over exchange and
 /// storage that holds saved, on clock.
 pub(crate) fn start_on(
@@ -910,26 +993,9 @@ pub(crate) fn start_on(
     mut saved: BTreeMap<String, String>,
     clock: Clock,
 ) -> Bench {
-    let (info, acts) = (exchange.clone(), exchange.clone());
     // Delayed replies pass on the app's clock, so a test that moves it
     // moves them.
-    let network = Arc::new(
-        StubNetwork::new([
-            (
-                format!("POST {HYPERLIQUID}/info"),
-                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
-                    stub_info(&info, &request, reply);
-                })),
-            ),
-            (
-                format!("POST {HYPERLIQUID}/exchange"),
-                StubRoute::Handler(Arc::new(move |request: HttpRequest, reply: StubReply| {
-                    stub_exchange(&acts, &request, reply);
-                })),
-            ),
-        ])
-        .with_clock(clock.clone()),
-    );
+    let network = Arc::new(StubNetwork::new(routes(exchange)).with_clock(clock.clone()));
     saved.insert(RENDEZVOUS.to_owned(), exchange.id.clone());
     let storage = MemoryStorage::new(saved);
     let mut config = EngineConfig::new(root);

@@ -34,7 +34,9 @@ use crate::{
     theme, ui,
     widgets::{
         TabContext,
-        common::{LogoStyle, MarketPicker, Shared, exchange_logo, market_name, tag_text},
+        common::{
+            Ground, LogoStyle, MarketPicker, Shared, exchange_logo, market_name, sends, tag_text,
+        },
         funding_rates::session::Sign,
     },
 };
@@ -477,8 +479,22 @@ fn title(column: Column, last: bool) -> View {
     }
 }
 
-/// `row`'s cell of `column`.
+/// `row`'s cell of `column`. A press on one
+/// that is no control sends the row's market to the link color.
 fn cell(column: Column, last: bool, row: ReadSignal<Row>, controls: &Controls) -> View {
+    let cell = content(column, last, row, controls);
+    if matches!(column, Column::Market | Column::Remove) {
+        return cell;
+    }
+    // A row keeps its market for as long as it shows.
+    let market = row.with_untracked(|row| row.market.clone());
+    sends(cell, Ground::Rows, &controls.tab, move || {
+        Some(market.clone())
+    })
+}
+
+/// What `row`'s cell of `column` holds.
+fn content(column: Column, last: bool, row: ReadSignal<Row>, controls: &Controls) -> View {
     let cell = boxed(ROW_HEIGHT, last);
     // A row keeps its market for as long as it is watched.
     let (key, market) = row.with_untracked(|row| (row.key.clone(), row.market.clone()));

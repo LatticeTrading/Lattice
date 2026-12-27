@@ -30,6 +30,11 @@
 //! - Candles ([`candles`]): one market's OHLCV bars at one timeframe, a
 //!   live topic and its history shared by every widget charting it
 //!   ([`Ferris::candles`]).
+//! - Market history ([`market_history`]): the past of a market's funding,
+//!   open interest, premium, ratios and liquidations, read page by page and
+//!   shared by every widget showing it ([`Ferris::market_history`]); what an
+//!   exchange has a past of is its capabilities' to say
+//!   ([`Capabilities::history`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -76,8 +81,10 @@ mod comeback;
 pub mod defillama;
 pub mod ethos;
 pub mod fear_greed;
+pub mod funding_history;
 pub mod liquidations;
 mod market;
+pub mod market_history;
 pub mod market_stats;
 pub mod order_book;
 pub mod price_pair;
@@ -96,13 +103,14 @@ use serde_json::Value;
 pub use candles::{Candle, CandleFeed, Timeframe, Unit, added_after};
 pub use capabilities::{
     Availability, Capabilities, CapabilityState, DeliveryMode, ExchangeCapabilities, Feature,
-    Features, LiquidationSource, Product, Requirement, UpdateMode,
+    Features, HistoryOffer, LiquidationSource, Product, Requirement, UpdateMode,
 };
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, SymbolQuery, catalog_scopes, merge as merge_catalogs,
 };
 pub use liquidations::{Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind};
 pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
+pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Metric, Past};
 pub use market_stats::{MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes};
 pub use order_book::{AmountUnit, BookLevel, BookTraits, Liquidity, OrderBook, OrderBookFeed};
 pub use price_pair::{PairSample, PricePairFeed};

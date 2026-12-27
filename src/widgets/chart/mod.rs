@@ -63,7 +63,10 @@
 //! panes, each with its values at the bar under the pointer and, with the
 //! pointer over its row, its controls: hiding it, its settings (its
 //! inputs, its anchor, its color and where it is drawn), removing it.
-//! Volume is not on a chart until it is added, and says so in its row
+//! Some show what the exchange says of the market beside its price
+//! ([`histories`]: funding, open interest, the premium, long/short ratios,
+//! margin positions, liquidations), which the session leases as it does the
+//! candles, as far back as the plot shows. Volume is not on a chart until it is added, and says so in its row
 //! where the chart has none. The session computes them with the scene, again only when a bar or
 //! an indicator changed.
 //!
@@ -119,6 +122,7 @@ mod badges;
 mod compare;
 mod drawings;
 mod fast;
+mod histories;
 mod indicators;
 mod key_levels;
 mod marks;
@@ -161,7 +165,7 @@ impl Widget for Chart {
         services: &DataServices,
         settings: Signal<ChartSettings>,
     ) -> ChartSession {
-        ChartSession::new(scope, services.ferris.clone(), settings)
+        ChartSession::new(scope, services.ferris.clone(), &services.markets, settings)
     }
 
     /// Its plot, for the market and timeframe its tab's settings chart,

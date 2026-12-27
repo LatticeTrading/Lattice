@@ -26,6 +26,10 @@
 //!   exchange's have answered, its markets rank as they last did, this run
 //!   or the one before ([`Remembered`]); one never ranked before is awaited
 //!   ([`Volumes::awaits`]).
+//! - A [`Finder`]: the market that something shown names, by its catalog id or
+//!   by what its exchange calls it.
+//! - What a market's catalog calls it, for a selection that does not say
+//!   ([`Directory::market_id`]).
 //! - A [`Search`]: what a search of the directory lists, in an order that
 //!   never changes under the user's hand.
 //!
@@ -36,6 +40,9 @@
 //! next lease starts from them). The shell's Everything Bar leases it for
 //! as long as the app runs, which is what keeps the search and every market
 //! picker instant.
+
+mod finder;
+mod market_id;
 
 use std::{
     cell::{OnceCell, RefCell},
@@ -58,6 +65,9 @@ use super::{
     net::{ApiError, Consumer, QueryState, Watch},
 };
 use crate::storage;
+use finder::Index;
+pub use finder::{Finder, Found, holds};
+pub use market_id::MarketId;
 
 /// Who the directory's requests are for, as the connection panel names it:
 /// the directory is no widget, and outlives whichever view leased it first.
@@ -75,6 +85,9 @@ pub struct Listed {
     /// Why a catalog of it could not load, while that catalog has no
     /// markets to show.
     pub error: Option<ApiError>,
+    /// Where its markets are by what names them, made when one is first
+    /// looked for.
+    index: OnceCell<Index>,
 }
 
 /// Every market on offer, from what has arrived.
@@ -118,6 +131,7 @@ impl Directory {
                             .filter_map(|got| got.data.as_ref())
                             .map(|catalog| &catalog.markets),
                     ),
+                    index: OnceCell::new(),
                 }
             })
             .collect();
@@ -134,16 +148,6 @@ impl Directory {
             None => self.error.is_none(),
             Some(_) => self.exchanges.iter().any(|listed| listed.loading),
         }
-    }
-
-    /// The market of `exchange` the catalog gave the id `market_id`, once its
-    /// catalog has arrived.
-    pub fn market(&self, exchange: &str, market_id: &str) -> Option<&Rc<CatalogMarket>> {
-        self.exchanges
-            .iter()
-            .filter(|listed| listed.exchange == exchange)
-            .flat_map(|listed| &listed.markets)
-            .find(|market| market.selection.market_id.as_deref() == Some(market_id))
     }
 
     /// No market has arrived.

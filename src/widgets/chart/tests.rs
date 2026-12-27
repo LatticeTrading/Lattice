@@ -47,6 +47,7 @@ use crate::{
         WidgetKind,
         common::{
             books::testing::{Record, same},
+            ferris_bench::{self, answer, route_of},
             intervals::CustomIntervals,
             plot::{Mode, Pane, Scene, Timeline, Viewport},
         },
@@ -4946,6 +4947,217 @@ fn a_saved_chart_of_an_exchange_that_is_gone_keeps_its_market_and_says_so() {
     assert!(!appears(&app, "chart-last-price"));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Capabilities that say Bybit has the pasts `history`; an older server's
+/// for null.
+fn stub_histories(history: Value) -> (String, StubRoute) {
+    let document = json!({ "exchanges": [
+        { "exchange": "bybit", "features": {}, "history": history },
+    ] });
+    (
+        format!("GET {FERRIS}/v1/capabilities"),
+        StubRoute::Handler(Arc::new(move |_, reply| answer(reply, 200, &document))),
+    )
+}
+
+/// Answers `market-history` with a point each five minutes of the range
+/// asked for, the first of them `begins` minutes ago; funding every hour.
+fn stub_past(begins: i64) -> (String, StubRoute) {
+    let answers = move |request: HttpRequest, reply| {
+        let (_, query) = route_of(&request);
+        let number = |name: &str| {
+            ferris_bench::member(&query, name).and_then(|value| value.parse::<i64>().ok())
+        };
+        let now = unix_ms() as i64;
+        let funding = ferris_bench::member(&query, "metric") == Some("funding");
+        assert_eq!(
+            ferris_bench::member(&query, "interval"),
+            (!funding).then_some("5m")
+        );
+        let step = if funding { 3_600_000 } else { 300_000 };
+        let first = (now - begins * 60_000).div_euclid(step) + 1;
+        let end = (number("until").unwrap_or(now) - 1).div_euclid(step);
+        let from = first.max(end + 1 - number("limit").unwrap_or(500));
+        let points: Vec<Value> = (from..=end)
+            .map(|at| {
+                if funding {
+                    json!([at * step, 0.00125, step, 10.95])
+                } else {
+                    json!([at * step, 1_000.0 + (at % 10) as f64, null])
+                }
+            })
+            .collect();
+        let columns = if funding {
+            json!(["time", "ratePercent", "intervalMs", "annualizedPercent"])
+        } else {
+            json!(["time", "amount", "value"])
+        };
+        let older = (from > first).then_some(from * step);
+        let body = json!({ "columns": columns, "points": points, "older": older });
+        answer(reply, 200, &body);
+    };
+    (
+        format!("GET {FERRIS}/v1/market-history*"),
+        StubRoute::Handler(Arc::new(answers)),
+    )
+}
+
+/// Bybit's BTC/USDT perpetual, or its spot pair, as its catalog gives them.
+fn listed(kind: &str) -> Value {
+    json!({
+        "exchange": "bybit", "symbol": "BTC/USDT", "base": "BTC", "quote": "USDT",
+        "requestSymbol": if kind == "spot" { "BTC/USDT" } else { "BTC/USDT:USDT" },
+        "exchangeSymbol": "BTCUSDT", "type": kind,
+        "category": if kind == "spot" { "spot" } else { "linear" },
+        "marketId": format!("the {kind}"),
+    })
+}
+
+/// A past of funding and open interest, for perpetuals.
+fn of_perps() -> Value {
+    json!({
+        "funding": { "state": "supported", "products": ["perp"], "intervals": [] },
+        "openInterest": { "state": "supported", "products": ["perp"], "intervals": ["5m", "1h"] },
+        "longShortAccounts": { "state": "unsupported", "reason": "None of those" },
+    })
+}
+
+/// The chart saved with `settings`, over a Bybit that has `history`, and a
+/// past that began `begins` minutes ago.
+fn start_with_past(
+    settings: Value,
+    history: Value,
+    begins: i64,
+) -> (Headless, Arc<MemoryStorage>, Arc<StubNetwork>) {
+    let candles = (
+        format!("POST {FERRIS}/v1/fetchOHLCV"),
+        StubRoute::Handler(Arc::new(stub_candles)),
+    );
+    let routes = [candles, stub_histories(history), stub_past(begins)];
+    let root = nsh_testing::windowed_root::<Refused>();
+    start_root(
+        root,
+        holding(&settings),
+        1280.0,
+        routes,
+        CacheOptions::off(),
+    )
+}
+
+/// What was asked of the market's past.
+fn pasts_asked(network: &StubNetwork) -> Vec<String> {
+    let mut asked = ferris_bench::asked(network);
+    asked.retain(|asked| asked.starts_with("/v1/market-history"));
+    asked
+}
+
+#[test]
+fn the_past_of_the_market_is_drawn_under_its_bars() {
+    let settings = json!({
+        "market": listed("perp"),
+        "indicators": [
+            { "type": "funding", "color": "yellow" },
+            { "type": "oi", "unit": "coins", "show": "level", "color": "blue" },
+            { "type": "lsr", "of": "all accounts", "color": "orange" },
+            { "type": "premium", "color": "green", "hidden": true },
+        ],
+    });
+    // It began a hundred minutes ago, which is on the plot.
+    let (mut app, storage, network) = start_with_past(settings, of_perps(), 100);
+    app.wait_for("1Y 10.95%").unwrap();
+    app.wait_until("open interest", WAIT, |_| {
+        pasts_asked(&network)
+            .iter()
+            .any(|asked| asked.contains("metric=openInterest"))
+    })
+    .unwrap();
+    // The market is named by its id, funding without an interval, and what
+    // there is none of, or is hidden, is not asked for.
+    let asked = pasts_asked(&network);
+    assert!(
+        asked
+            .iter()
+            .all(|asked| asked.contains("marketId=the+perp"))
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.contains("metric=funding"))
+            .count(),
+        1
+    );
+    app.wait_for("None of those").unwrap();
+    // Both say since when, on the day it was.
+    app.wait_until("where they begin", WAIT, |screen| {
+        let texts = screen.texts();
+        texts
+            .iter()
+            .filter(|text| text.starts_with("from "))
+            .count()
+            == 2
+    })
+    .unwrap();
+
+    // Down puts the first pane under the second, and its settings go along.
+    let title = |app: &Headless, pane: usize| {
+        let row = placed(app, &format!("chart-indicator-{pane}")).expect("a row");
+        row.origin.y.0
+    };
+    let (first, second) = (title(&app, 0), title(&app, 1));
+    assert!(first < second);
+    app.press("Funding settings").unwrap();
+    app.wait_for("id:chart-indicator-down").unwrap();
+    app.press("Move down").unwrap();
+    app.wait_until("the other order", WAIT, |_| {
+        let saved = saved_list(&storage, "indicators");
+        saved[0]["type"] == "oi" && saved[1]["type"] == "funding"
+    })
+    .unwrap();
+    app.wait_for("Funding settings").unwrap();
+    app.press("Move up").unwrap();
+    app.wait_until("the first order", WAIT, |_| {
+        saved_list(&storage, "indicators")[0]["type"] == "funding"
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_spot_market_or_an_older_server_has_no_past_and_is_not_asked() {
+    let saved = |kind: &str| {
+        json!({
+            "market": listed(kind),
+            "indicators": [{ "type": "funding", "color": "yellow" }],
+        })
+    };
+    let (mut app, _, network) = start_with_past(saved("spot"), of_perps(), 100);
+    app.wait_for("A spot market has none").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+    let (mut app, _, network) = start_with_past(saved("perp"), Value::Null, 100);
+    app.wait_for("History isn't available").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+}
+
+#[test]
+fn a_pair_asks_for_neither_markets_past() {
+    let mut second = listed("perp");
+    second["symbol"] = json!("ETH/USDT");
+    second["requestSymbol"] = json!("ETH/USDT:USDT");
+    let settings = json!({
+        "market": listed("perp"), "secondMarket": second, "secondAs": "ratio",
+        "indicators": [{ "type": "funding", "color": "yellow" }],
+    });
+    let (mut app, _, network) = start_with_past(settings, of_perps(), 100);
+    app.wait_for("BTC/USDT ÷ ETH/USDT  ·  Bybit").unwrap();
+    app.wait_for("1.000").unwrap();
+    app.wait_for("Not on a ratio or spread").unwrap();
+    assert!(pasts_asked(&network).is_empty());
+    // Compared, the chart is the first market's again, and so is its past.
+    app.press("Widget settings").unwrap();
+    app.press("label:Shown As").unwrap();
+    app.press("role:option[Compare]").unwrap();
+    app.wait_until("the funding", WAIT, |_| !pasts_asked(&network).is_empty())
+        .unwrap();
 }
 
 /// Unix seconds of midnight UTC of a day of 2027, by its month and day.

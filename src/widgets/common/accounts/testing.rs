@@ -36,7 +36,7 @@ use nsh_engine::{EngineConfig, HttpBody, HttpRequest};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
-use super::AddressGroups;
+use super::{AddressGroups, WalletCard, WalletNames};
 use crate::{
     data::{
         DataConfig, DataServices, ferris::FerrisConfig, hyperliquid::HyperliquidConfig,
@@ -132,14 +132,10 @@ fn silent_lighter(frame: &str) -> Vec<String> {
     }
 }
 
-/// [`workspace_of`] with `weight_per_minute` as all the app may ask of
-/// Hyperliquid a minute.
-pub(crate) fn workspace_within(
-    kind: WidgetKind,
-    saved: Option<Value>,
-    weight_per_minute: u32,
-) -> impl IntoElement {
-    let services = DataServices::provide_with(DataConfig {
+/// Where the app finds the stubbed exchanges, with `weight_per_minute` as
+/// all it may ask of Hyperliquid a minute.
+pub(crate) fn config(weight_per_minute: u32) -> DataConfig {
+    DataConfig {
         ferris: FerrisConfig {
             http_base: "https://ferris.test".to_owned(),
             ws_url: "ws://127.0.0.1:9/v1/ws".to_owned(),
@@ -165,9 +161,21 @@ pub(crate) fn workspace_within(
             ..TxFlowConfig::production()
         },
         ..DataConfig::default()
-    });
+    }
+}
+
+/// [`workspace_of`] with `weight_per_minute` as all the app may ask of
+/// Hyperliquid a minute.
+pub(crate) fn workspace_within(
+    kind: WidgetKind,
+    saved: Option<Value>,
+    weight_per_minute: u32,
+) -> impl IntoElement {
+    let services = DataServices::provide_with(config(weight_per_minute));
     provide_context(BarClock::restore());
     AddressGroups::provide();
+    WalletNames::provide();
+    let card = WalletCard::provide();
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
     layout::spawn(&mut workspace, kind);
@@ -189,6 +197,7 @@ pub(crate) fn workspace_within(
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+        .child(card.view(workspace, services.portfolio.clone()))
 }
 
 /// The app rooted at `root` over the stubbed Hyperliquid, and the stub
@@ -227,26 +236,29 @@ pub(crate) fn start_on_desktop(root: Root) -> Headless {
     app
 }
 
+/// What answers the requests made of the stubbed Hyperliquid, Lighter and
+/// TxFlow.
+pub(crate) fn routes() -> Vec<(String, StubRoute)> {
+    vec![
+        (
+            format!("POST {HYPERLIQUID}/info"),
+            StubRoute::Handler(Arc::new(stub_hyperliquid)),
+        ),
+        (
+            format!("GET {LIGHTER}/api/v1/*"),
+            StubRoute::Handler(Arc::new(stub_lighter)),
+        ),
+        (
+            format!("POST {TXFLOW}/info"),
+            StubRoute::Handler(Arc::new(stub_txflow)),
+        ),
+    ]
+}
+
 fn start_on(root: Root, clock: Clock, storage: Arc<MemoryStorage>) -> (Headless, Arc<StubNetwork>) {
     // Delayed replies pass on the app's clock, so a test that moves it
     // moves them.
-    let network = Arc::new(
-        StubNetwork::new([
-            (
-                format!("POST {HYPERLIQUID}/info"),
-                StubRoute::Handler(Arc::new(stub_hyperliquid)),
-            ),
-            (
-                format!("GET {LIGHTER}/api/v1/*"),
-                StubRoute::Handler(Arc::new(stub_lighter)),
-            ),
-            (
-                format!("POST {TXFLOW}/info"),
-                StubRoute::Handler(Arc::new(stub_txflow)),
-            ),
-        ])
-        .with_clock(clock.clone()),
-    );
+    let network = Arc::new(StubNetwork::new(routes()).with_clock(clock.clone()));
     let mut config = EngineConfig::new(root);
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.storage = Some(storage);
@@ -292,11 +304,12 @@ pub(crate) fn asked_lighter(network: &StubNetwork) -> Vec<String> {
         .collect()
 }
 
-/// How many of `asked`'s requests were of `kind` for `user`.
+/// How many of `asked`'s requests were of `kind` for `user`, but for those
+/// about the exchanges others run on Hyperliquid.
 pub(crate) fn count(asked: &[Value], kind: &str, user: &str) -> usize {
     asked
         .iter()
-        .filter(|body| body["type"] == kind && body["user"] == user)
+        .filter(|body| body["type"] == kind && body["user"] == user && body["dex"].is_null())
         .count()
 }
 
@@ -595,6 +608,9 @@ fn stub_hyperliquid(request: HttpRequest, reply: StubReply) {
         "portfolio" if known => portfolio(),
         "portfolio" => empty_portfolio(),
         "spotMetaAndAssetCtxs" => spot_meta(),
+        // Nobody else runs an exchange there, and no order is open.
+        "perpDexs" => json!([null]),
+        "frontendOpenOrders" => json!([]),
         "delegatorSummary" if known => delegator_summary(),
         "delegatorSummary" => json!({
             "delegated": "0.0", "undelegated": "0.0",

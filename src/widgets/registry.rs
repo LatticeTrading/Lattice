@@ -81,6 +81,25 @@ macro_rules! registry {
                 }
             }
 
+            /// A new widget of `kind` showing `account`; `None` for a widget
+            /// that shows no account
+            /// ([`Widget::WITH_ACCOUNT`]($crate::widgets::host::Widget::WITH_ACCOUNT)).
+            pub fn showing(
+                kind: WidgetKind,
+                account: &$crate::data::portfolio::Account,
+            ) -> Option<Self> {
+                match kind {
+                    $(
+                        WidgetKind::$kind => {
+                            <$module::$kind as $crate::widgets::host::Widget>::WITH_ACCOUNT
+                                .map(|with| {
+                                    Self::$kind(with(Default::default(), account.clone()))
+                                })
+                        }
+                    )+
+                }
+            }
+
             pub fn kind(&self) -> WidgetKind {
                 match self {
                     $(Self::$kind(_) => WidgetKind::$kind,)+

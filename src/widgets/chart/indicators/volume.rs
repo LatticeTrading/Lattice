@@ -20,7 +20,7 @@ use crate::{data::ferris::Candle, format::reaches};
 /// that of an anchored average, which weighs what traded.
 pub(super) const NO_VOLUME: &str = "This market reports no volume";
 /// What one says of the bars of two markets, whose volumes are not one.
-const OF_TWO: &str = "Not on a ratio or spread";
+pub(super) const OF_TWO: &str = "Not on a ratio or spread";
 /// What its row says on a tick chart.
 const ON_TICKS: &str = "No volume on a tick chart";
 

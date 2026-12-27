@@ -150,7 +150,7 @@ impl Exchange {
     fn expected(&self, number: usize) -> String {
         let whole = list(&self.whole(&address(number)));
         let fills: UserFills = serde_json::from_str(&whole).unwrap();
-        digest(&fills.newest_first())
+        digest(&fills.newest_first(&address(number)))
     }
 
     fn answer(&self, request: &HttpRequest, reply: StubReply) {

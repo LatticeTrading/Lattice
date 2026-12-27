@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_testing::WAIT;
+use nsh_testing::{DragOptions, WAIT};
 use serde_json::json;
 
 use super::{
     session::{self, EMPTY, LOADING, MarketChoice, Readout, UNAVAILABLE},
-    settings::{DEFAULT_MARKET, EthosMarketSettings, Style},
+    settings::{Below, DEFAULT_MARKET, EthosMarketSettings, Style},
 };
 use crate::{
     data::ferris::{
@@ -19,7 +19,7 @@ use crate::{
         common::{
             choice::Choice,
             ethos_bench::{self, trust_range},
-            ferris_bench::{asked, reads, start, workspace_of},
+            ferris_bench::{asked, asked_times, reads, start, start_manual, workspace_of},
             figures::{NONE, Sign},
             plot::Mode,
         },
@@ -37,16 +37,18 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (defaults.interval(), defaults.side(), defaults.style()),
         (Interval::Hour, Side::Trust, Style::Line)
     );
+    assert_eq!(defaults.below(), Below::Trades);
     assert!(defaults.grid());
     let written = json!({
-        "market": 14, "interval": "1h", "side": "trust", "style": "line", "showGrid": true,
+        "market": 14, "interval": "1h", "side": "trust", "style": "line", "list": "trades",
+        "showGrid": true,
     });
     assert_eq!(EthosMarketSettings::from(written), defaults);
 
     // Each choice under its id.
     let saved = json!({
         "market": 20, "interval": "1w", "side": "distrust", "style": "candles",
-        "showGrid": false,
+        "list": "holders", "showGrid": false,
     });
     let settings = EthosMarketSettings::from(saved.clone());
     assert_eq!(settings.market(), 20);
@@ -54,7 +56,10 @@ fn settings_save_only_what_differs_and_read_leniently() {
         (settings.interval(), settings.side(), settings.style()),
         (Interval::Week, Side::Distrust, Style::Candles)
     );
+    assert_eq!(settings.below(), Below::Holders);
     assert!(!settings.grid());
+    let bare = EthosMarketSettings::from(json!({ "list": "none" }));
+    assert_eq!(bare.below(), Below::Nothing);
     assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
     // Back at its default a choice is not saved.
     assert_eq!(
@@ -64,6 +69,7 @@ fn settings_save_only_what_differs_and_read_leniently() {
                 .with_interval(Interval::Hour)
                 .with_side(Side::Trust)
                 .with_style(Style::Line)
+                .with_below(Below::Trades)
                 .with_grid(true)
         )
         .unwrap(),
@@ -72,7 +78,8 @@ fn settings_save_only_what_differs_and_read_leniently() {
 
     // What it does not know, or of the wrong type, is the default.
     let damaged = EthosMarketSettings::from(json!({
-        "market": "20", "interval": "1m", "side": "both", "style": null, "showGrid": "no",
+        "market": "20", "interval": "1m", "side": "both", "style": null, "list": "all",
+        "showGrid": "no",
     }));
     assert_eq!(damaged, defaults);
     assert_eq!(EthosMarketSettings::from(json!({ "market": -3 })), defaults);
@@ -235,6 +242,9 @@ fn Unknown() -> impl IntoElement {
     workspace_of(WidgetKind::EthosMarket, Some(json!({ "market": 99 })))
 }
 
+const TRADES: &str = "/v1/ethos/markets/14/trades?limit=50";
+const HOLDERS: &str = "/v1/ethos/markets/14/holders?limit=50";
+
 /// How far the stubbed market `id`'s trust price moved over its bars, as
 /// the widget writes it; its distrust price's move with `distrust`.
 fn moved(id: u64, distrust: bool) -> String {
@@ -287,6 +297,7 @@ fn the_plot_shows_the_series_its_badges_and_settings_pick() {
         requests,
         [
             "/v1/ethos/markets/14/candles?interval=1h&side=trust",
+            TRADES,
             "/v1/ethos/markets?limit=1000",
         ]
     );
@@ -456,4 +467,155 @@ fn a_history_or_a_list_ethos_lost_is_a_failure_that_says_so() {
     )
     .unwrap();
     assert!(!app.shows("Loading markets…"));
+}
+
+#[test]
+fn only_the_open_tabs_list_is_asked_for_again() {
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
+    let trades = "id:ethos-market-trades-table";
+    let holders = "id:ethos-market-holders-table";
+    app.wait_for(&format!("{trades} >> text:Brandon S"))
+        .unwrap();
+    for said in ["Bought", "Trust", "1,406", "4.00", "0.5000", "Sold"] {
+        app.wait_for(&format!("{trades} >> text:{said}")).unwrap();
+    }
+    assert_eq!(asked_times(&network, HOLDERS), 0);
+    app.run_for(Duration::from_secs(65)).unwrap();
+    let before = asked_times(&network, TRADES);
+    assert!(before >= 3, "{before}");
+
+    // The holders' tab: their part of their side, and what it is worth.
+    app.press("id:ethos-market-lists-tab-holders").unwrap();
+    app.wait_for(&format!("{holders} >> text:Serpin Taxt"))
+        .unwrap();
+    for said in ["250.00", "25%", "228.00", "Distrust", "8.80"] {
+        app.wait_for(&format!("{holders} >> text:{said}")).unwrap();
+    }
+    assert!(reads(
+        &app,
+        "ethos-market-lists-note",
+        "Value at the current price, in WHUF"
+    ));
+    let before = asked_times(&network, TRADES);
+    app.run_for(Duration::from_secs(130)).unwrap();
+    assert_eq!(asked_times(&network, TRADES), before);
+    let held = asked_times(&network, HOLDERS);
+    assert!(held >= 3, "{held}");
+
+    // Back at the trades, the holders are let go; with no list, both are.
+    app.press("id:ethos-market-lists-tab-trades").unwrap();
+    app.wait_for(&format!("{trades} >> text:Brandon S"))
+        .unwrap();
+    app.run_for(Duration::from_secs(130)).unwrap();
+    assert_eq!(asked_times(&network, HOLDERS), held);
+    app.press("Widget settings").unwrap();
+    app.wait_for("id:ethos-market-settings").unwrap();
+    app.press("id:ethos-market-settings >> label:Below Plot")
+        .unwrap();
+    app.press("role:option[None]").unwrap();
+    app.wait_for_gone(trades, WAIT).unwrap();
+    let before = asked_times(&network, TRADES);
+    app.run_for(Duration::from_secs(130)).unwrap();
+    assert_eq!(asked_times(&network, TRADES), before);
+    assert_eq!(asked_times(&network, HOLDERS), held);
+}
+
+#[test]
+fn the_next_page_is_asked_for_at_the_end_of_the_rows() {
+    let (mut app, network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
+    let table = "id:ethos-market-trades-table";
+    app.wait_for(&format!("{table} >> text:Brandon S")).unwrap();
+    let older = |cursor: u64| format!("{TRADES}&cursor={cursor}");
+    // Scrolls to the end until the wallet of the trade `last` shows there.
+    let to_the_end = |app: &mut nsh_testing::Headless, last: &str| {
+        for _ in 0..100 {
+            app.wheel("id:ethos-market-trades-table", point(px(0.0), px(1.0e6)))
+                .unwrap();
+            app.wait(Duration::from_millis(20)).unwrap();
+            if app.shows(last) {
+                return;
+            }
+        }
+        panic!("{last} never showed");
+    };
+    assert_eq!(asked_times(&network, &older(71)), 0);
+    // The last of the 120 trades is two pages on, and names no other page.
+    to_the_end(&mut app, "0x0000…0077");
+    to_the_end(&mut app, "0x0000…0077");
+    let pages = asked(&network)
+        .into_iter()
+        .filter(|asked| asked.contains("cursor"))
+        .collect::<Vec<_>>();
+    assert_eq!(pages, [older(71), older(21)]);
+}
+
+#[test]
+fn a_press_on_a_person_opens_their_page_and_a_wallet_is_no_button() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
+    let table = "id:ethos-market-trades-table";
+    app.wait_for(&format!("{table} >> text:Brandon S")).unwrap();
+    app.press(&format!("{table} >> text:Brandon S")).unwrap();
+    app.wait_until("the page", WAIT, |screen| {
+        screen.opened_urls() == ["https://app.ethos.network/profile/x/TrenchmadeB"]
+    })
+    .unwrap();
+    // The two people's rows; the wallets' are plain rows.
+    assert_eq!(
+        app.screen().count(&format!("{table} >> role:button")),
+        Ok(2)
+    );
+}
+
+#[test]
+fn a_short_pane_is_all_plot_and_asks_for_no_list() {
+    let (mut app, network) = start_manual(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::routes(),
+    );
+    app.wait_for("id:ethos-market-trades-table >> text:Brandon S")
+        .unwrap();
+    app.drag(
+        "id:pane-resize-1",
+        point(px(0.0), px(-1000.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_for_gone("id:ethos-market-trades-table", WAIT)
+        .unwrap();
+    let before = asked_times(&network, TRADES);
+    app.run_for(Duration::from_secs(90)).unwrap();
+    assert_eq!(asked_times(&network, TRADES), before);
+}
+
+#[test]
+fn a_market_nobody_traded_and_trades_ethos_lost_say_so() {
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Untraded>(),
+        ethos_bench::routes(),
+    );
+    app.wait_for("No trades yet.").unwrap();
+    app.press("id:ethos-market-lists-tab-holders").unwrap();
+    app.wait_for("No holders yet.").unwrap();
+
+    let (mut app, _network) = start(
+        nsh_testing::windowed_root::<Charting>(),
+        ethos_bench::losing("markets/*/trades*", Duration::ZERO),
+    );
+    app.wait_for("id:ethos-market-warning >> text:Could not load the trades: not found on Ethos")
+        .unwrap();
+    app.wait_for("Trades are unavailable.").unwrap();
+    // The other list has none of its trouble.
+    app.press("id:ethos-market-lists-tab-holders").unwrap();
+    app.wait_for("id:ethos-market-holders-table >> text:Serpin Taxt")
+        .unwrap();
+    assert!(!app.shows("Could not load the trades"));
 }

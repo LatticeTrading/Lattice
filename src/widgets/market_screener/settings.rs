@@ -15,10 +15,14 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::columns::{Column, DEFAULT_METRICS, METRICS, ORDER};
+use super::columns::Column;
 use crate::{
     data::ferris::Product,
     link::{LinkColor, WidgetLink},
+    widgets::common::{
+        choice::Choice,
+        table::columns::{Arranging, ColumnChoice, ColumnOrder},
+    },
 };
 
 /// The products the screener can show, with their names in the settings.
@@ -42,14 +46,12 @@ pub(crate) struct ScreenerSettings {
     /// None at all is a real choice: the screener shows no rows.
     #[serde(rename = "visibleProducts", skip_serializing_if = "Option::is_none")]
     products: Option<Vec<Product>>,
-    /// The metric columns shown, in [`METRICS`] order, never empty; `None`
-    /// is [`DEFAULT_METRICS`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    columns: Option<Vec<Column>>,
-    /// Every column's place, hidden ones included so showing one again puts
-    /// it back where it was; `None` is [`ORDER`].
-    #[serde(rename = "columnOrder", skip_serializing_if = "Option::is_none")]
-    order: Option<Vec<Column>>,
+    /// The columns shown, besides those that always are.
+    #[serde(flatten)]
+    columns: ColumnChoice<Column>,
+    /// Every column's place.
+    #[serde(flatten)]
+    order: ColumnOrder<Column>,
     /// Widths the user set, in whole points. Once there are any, the table
     /// no longer grows to fill its pane.
     #[serde(rename = "columnWidths", skip_serializing_if = "BTreeMap::is_empty")]
@@ -85,16 +87,8 @@ impl From<Value> for ScreenerSettings {
                 settings = settings.with_products(chosen);
             }
         }
-        if let Some(Value::Array(columns)) = members.get("columns") {
-            let named = known_columns(columns);
-            let metrics: Vec<Column> = METRICS.into_iter().filter(|c| named.contains(c)).collect();
-            settings.columns =
-                (!metrics.is_empty() && metrics.as_slice() != DEFAULT_METRICS).then_some(metrics);
-        }
-        if let Some(Value::Array(order)) = members.get("columnOrder") {
-            settings.order = Some(complete_order(known_columns(order)))
-                .filter(|order| order.as_slice() != ORDER);
-        }
+        settings.columns = ColumnChoice::read(&members);
+        settings.order = ColumnOrder::read(&members);
         if let Some(Value::Object(widths)) = members.get("columnWidths") {
             for (id, width) in widths {
                 if let (Some(column), Some(width)) = (Column::from_id(id), width.as_f64())
@@ -109,27 +103,6 @@ impl From<Value> for ScreenerSettings {
     }
 }
 
-/// The columns `ids` name, each once, in their order.
-fn known_columns(ids: &[Value]) -> Vec<Column> {
-    let mut columns = Vec::new();
-    for column in ids.iter().filter_map(|id| Column::from_id(id.as_str()?)) {
-        if !columns.contains(&column) {
-            columns.push(column);
-        }
-    }
-    columns
-}
-
-/// `order` followed by every column it leaves out, in [`ORDER`].
-fn complete_order(mut order: Vec<Column>) -> Vec<Column> {
-    for column in ORDER {
-        if !order.contains(&column) {
-            order.push(column);
-        }
-    }
-    order
-}
-
 fn clamp_width(width: f32) -> u16 {
     width.round().clamp(MIN_WIDTH, MAX_WIDTH) as u16
 }
@@ -138,12 +111,12 @@ fn choices() -> impl Iterator<Item = Product> {
     PRODUCT_CHOICES.into_iter().map(|(product, _)| product)
 }
 
-/// Which side of a column another one is dropped on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Side {
-    Before,
-    After,
-}
+/// Its table's columns, which their titles move.
+pub(super) const ARRANGING: Arranging<ScreenerSettings, Column> = Arranging {
+    shown: ScreenerSettings::visible,
+    order: |settings| &settings.order,
+    with_order: |settings, order| ScreenerSettings { order, ..settings },
+};
 
 impl ScreenerSettings {
     /// The scope shown, `None` for every exchange.
@@ -173,66 +146,24 @@ impl ScreenerSettings {
         }
     }
 
-    /// The metric columns shown, in [`METRICS`] order.
+    /// The columns shown, besides those that always are.
     pub(super) fn metrics(&self) -> Vec<Column> {
-        self.columns
-            .clone()
-            .unwrap_or_else(|| DEFAULT_METRICS.to_vec())
+        self.columns.chosen()
     }
 
     /// `column` shown or hidden; `None` when that would hide the last
     /// metric column, or `column` always shows.
     pub(super) fn toggled(&self, column: Column) -> Option<Self> {
-        if column.fixed() {
-            return None;
-        }
-        let mut metrics = self.metrics();
-        if metrics.contains(&column) {
-            metrics.retain(|&shown| shown != column);
-        } else {
-            metrics.push(column);
-        }
-        if metrics.is_empty() {
-            return None;
-        }
-        let metrics: Vec<Column> = METRICS
-            .into_iter()
-            .filter(|c| metrics.contains(c))
-            .collect();
         Some(Self {
-            columns: (metrics.as_slice() != DEFAULT_METRICS).then_some(metrics),
+            columns: self.columns.toggled(column)?,
             ..self.clone()
         })
-    }
-
-    /// Every column's place, hidden ones included.
-    fn order(&self) -> Vec<Column> {
-        self.order.clone().unwrap_or_else(|| ORDER.to_vec())
     }
 
     /// The columns shown, in order: exchange, symbol and quote, and the
     /// metric columns chosen.
     pub(super) fn visible(&self) -> Vec<Column> {
-        let metrics = self.metrics();
-        self.order()
-            .into_iter()
-            .filter(|column| column.fixed() || metrics.contains(column))
-            .collect()
-    }
-
-    /// `source` moved to `side` of `target`; `None` when nothing moves.
-    pub(super) fn moved(&self, source: Column, target: Column, side: Side) -> Option<Self> {
-        let order = self.order();
-        if source == target || !order.contains(&target) {
-            return None;
-        }
-        let mut next: Vec<Column> = order.iter().copied().filter(|&c| c != source).collect();
-        let at = next.iter().position(|&c| c == target)? + usize::from(side == Side::After);
-        next.insert(at, source);
-        (next != order).then(|| Self {
-            order: (next.as_slice() != ORDER).then_some(next),
-            ..self.clone()
-        })
+        self.order.arranged(|column| self.columns.shows(column))
     }
 
     /// `column`'s width as the user set it, if they did.

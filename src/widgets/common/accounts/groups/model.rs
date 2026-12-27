@@ -125,9 +125,9 @@ impl AddressGroup {
     }
 }
 
-/// A name as a group has it: without the space around it, [`NAME_LENGTH`]
+/// A name as a group, or a wallet, has it: without the space around it, [`NAME_LENGTH`]
 /// characters at most. `None` when nothing is left.
-fn clean_name(name: &str) -> Option<String> {
+pub(super) fn clean_name(name: &str) -> Option<String> {
     let name: String = name.trim().chars().take(NAME_LENGTH).collect();
     let name = name.trim_end();
     (!name.is_empty()).then(|| name.to_owned())
@@ -242,6 +242,28 @@ impl Groups {
         }
         if let Some(group) = self.named_mut(name) {
             group.put(address);
+        }
+    }
+
+    /// Whether the group `name` watches `account`: its address, on its
+    /// venue.
+    pub fn holds(&self, name: &str, account: &Account) -> bool {
+        self.venues_of(name, &account.address)
+            .contains(&account.venue)
+    }
+
+    /// Watches `account` in the group `name` (`on`), or no longer: an
+    /// address watched on other venues too stays on those.
+    pub fn hold(&mut self, name: &str, account: &Account, on: bool) {
+        let Account { venue, address } = account;
+        if on {
+            let venues = vec![venue.clone()];
+            let address = address.clone();
+            self.put(name, GroupAddress { address, venues });
+        } else if self.venues_of(name, address) == [venue.as_str()] {
+            self.take(name, address);
+        } else {
+            self.watch(name, address, venue, false);
         }
     }
 
@@ -383,6 +405,21 @@ mod tests {
         );
         assert!(groups.venues_of("Desk", "0x02").is_empty());
         assert!(groups.venues_of("Gone", FIRST).is_empty());
+
+        // One account of an address leaves with its venue, the last with
+        // the address.
+        let account = |venue: &str| Account {
+            venue: venue.to_owned(),
+            address: SECOND.to_owned(),
+        };
+        assert!(groups.holds("Desk", &account("hyperliquid")));
+        groups.hold("Desk", &account("hyperliquid"), false);
+        assert_eq!(groups.venues_of("Desk", SECOND), ["lighterxyz"]);
+        assert!(!groups.holds("Desk", &account("hyperliquid")));
+        groups.hold("Desk", &account("lighterxyz"), false);
+        assert_eq!(groups.all()[0].addresses.len(), 1);
+        groups.hold("Desk", &account("lighterxyz"), true);
+        assert!(groups.holds("Desk", &account("lighterxyz")));
 
         groups.take("Desk", SECOND);
         assert_eq!(

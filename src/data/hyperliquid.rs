@@ -45,6 +45,10 @@
 //!   tokens are worth ([`prices`]). [`accounts`] gives them to the app in the
 //!   portfolio's shapes ([`AccountSource`](super::portfolio::AccountSource)),
 //!   which is all the widgets know of Hyperliquid.
+//! - What an account has on the exchanges others run on Hyperliquid
+//!   ([`builders`]): its positions there, and its open orders over all of
+//!   them at once, which is how the orders of an account that is only
+//!   watched are read.
 //! - What trading reads besides: what is traded and at what price
 //!   ([`meta`]), an account's open orders ([`orders`]), and how it is set
 //!   to trade an asset ([`leverage`]).
@@ -55,6 +59,7 @@
 
 mod accounts;
 mod agent;
+mod builders;
 mod exchange;
 mod fees;
 mod fills;
@@ -219,6 +224,9 @@ pub struct Hyperliquid {
     feeds: FeedHubs,
     /// What the accounts' trades are read with ([`history`]).
     histories: Rc<history::Histories>,
+    /// What asking again for open orders over every exchange may spend
+    /// ([`builders`]), of what the polls may.
+    orders: RateBudget,
 }
 
 /// What sends the requests: the HTTP client, and the budget each spends
@@ -294,6 +302,7 @@ impl Hyperliquid {
                 "hyperliquid.pages",
                 "Hyperliquid latest trades",
             ))),
+            orders: RateBudget::new(builders::ORDERS_WEIGHT, WEIGHT_WINDOW),
         })
     }
 

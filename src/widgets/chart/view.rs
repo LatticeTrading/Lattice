@@ -54,6 +54,7 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
     // the drawing tools do.
     let picker = indicators::Picker::new(session, tab, editor.clone());
     let pick = picker.pick();
+    let opened = indicators::Opened::new();
     let title = computed(move || saved.with(|settings| settings.charted().title()));
     // How far under the header the compared market's row and the indicators'
     // reach.
@@ -158,9 +159,10 @@ pub(super) fn chart_view(session: &Rc<ChartSession>, tab: &TabContext<ChartSetti
             session,
             tab,
             pick,
+            opened,
             compare::row(session, tab),
         ))
-        .child(indicators::pane_legends(session, tab, pick))
+        .child(indicators::pane_legends(session, tab, pick, opened))
         .child(more(saved, title, shown))
         .child(timeframe::badge(tab, move || lefts.get()[0]))
         .child(indicators::badge(tab, pick, short, move || lefts.get()[1]))

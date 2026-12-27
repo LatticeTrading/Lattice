@@ -45,7 +45,8 @@
 //!
 //! Linking: the widget has a link color ([`Widget::LINKING`]). A market
 //! sent to it takes the first market's place and the others stay, so a tape
-//! of one market follows its color, and one of several keeps the rest.
+//! of one market follows its color, and one of several keeps the rest. A
+//! print pressed sends its market to the color.
 
 mod panel;
 mod session;

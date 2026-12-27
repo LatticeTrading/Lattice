@@ -75,7 +75,13 @@ impl Widget for Watchlist {
             }
         });
         let watched = computed(move || settings.with(WatchlistSettings::keys));
-        Screener::new(scope, services.ferris.clone(), columns, Some(watched))
+        Screener::new(
+            scope,
+            services.ferris.clone(),
+            services.markets.finder(),
+            columns,
+            Some(watched),
+        )
     }
 
     fn view(screener: &Rc<Screener>, tab: &TabContext<WatchlistSettings>) -> View {

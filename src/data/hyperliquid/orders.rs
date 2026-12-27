@@ -30,6 +30,14 @@ use crate::data::{
 #[derive(Debug, Deserialize)]
 pub(super) struct FrontendOpenOrders(Vec<Order>);
 
+impl FrontendOpenOrders {
+    /// These orders and `other`'s, which rest on another exchange.
+    pub(super) fn and(mut self, other: Self) -> Self {
+        self.0.extend(other.0);
+        self
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Order {

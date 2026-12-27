@@ -26,6 +26,7 @@ use std::rc::Rc;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
+    super::card::opens_card,
     exchanges::{Venues, exchange_button, name_of},
     model::{GroupAddress, NAME_LENGTH},
     store::AddressGroups,
@@ -588,6 +589,7 @@ impl Manager {
     }
 
     /// The line of `address`, the `at`th of the group `group`: the address,
+    /// which opens the wallet's card,
     /// the exchanges it is watched on (which opens their checklist), and ×
     /// which takes it out of the group.
     fn address_line(&self, group: &str, address: String, at: usize) -> View {
@@ -639,24 +641,43 @@ impl Manager {
                 })
         };
         let whole = address.clone();
+        // On the first of the exchanges it is watched on: its card is of an
+        // account.
+        let venue = groups
+            .with_untracked(|groups| groups.venues_of(group, &address))
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let account = Account {
+            venue,
+            address: address.clone(),
+        };
+        let wallet = view()
+            .h_full()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .px(px(10.0))
+            .child(
+                text(address)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .tabular_nums()
+                    .text_color(theme::TEXT),
+            );
+        let wallet = opens_card(wallet, &account, format!("Wallet {short}"))
+            .test_id(&format!("address-group-wallet-{at}"))
+            .tooltip(ui::hint(move || whole.clone()));
         view()
             .h(px(LINE_HEIGHT))
             .w_full()
             .flex_row()
             .items_center()
-            .pl(px(10.0))
             .border_b_1()
             .border_color(theme::BORDER)
-            .child(
-                text(address)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .pr(px(8.0))
-                    .truncate()
-                    .tabular_nums()
-                    .text_color(theme::TEXT)
-                    .tooltip(ui::hint(move || whole.clone())),
-            )
+            .child(wallet)
             .child(exchanges)
             .child(remove)
     }

@@ -221,12 +221,12 @@ pub fn check_box(
 /// check mark while `checked`. Pressing it calls `on_toggle`; while
 /// `disabled` it takes no presses (an option that must stay on).
 pub fn check_row(
-    name: &'static str,
+    name: impl Into<String>,
     checked: impl Fn() -> bool + Copy + 'static,
     disabled: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
 ) -> View {
-    check_row_of(None, name, checked, disabled, on_toggle)
+    check_row_of(None, name.into(), checked, disabled, on_toggle)
 }
 
 /// A [`check_row`] with `icon` (an exchange's logo) before its name.
@@ -237,12 +237,12 @@ pub fn icon_check_row(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
 ) -> View {
-    check_row_of(Some(icon), name, checked, disabled, on_toggle)
+    check_row_of(Some(icon), name.to_owned(), checked, disabled, on_toggle)
 }
 
 fn check_row_of(
     icon: Option<View>,
-    name: &'static str,
+    name: String,
     checked: impl Fn() -> bool + Copy + 'static,
     disabled: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
@@ -282,7 +282,7 @@ fn check_row_of(
         .text_size(px(11.0))
         .text_color(theme::TEXT)
         .role(AccessibilityRole::Checkbox)
-        .label(name)
+        .label(name.clone())
         .disabled(disabled)
         .accessibility_state(move || AccessibilityState {
             checked: Some(if checked() {

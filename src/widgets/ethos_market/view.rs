@@ -12,6 +12,8 @@
 //!   menus of them ([`choice_badge`]); and under it, a line each: the
 //!   latest price and how far it moved over the series (green up, red
 //!   down);
+//! - the market's trades or its holders ([`lists`]), as the settings say,
+//!   in a pane tall enough;
 //! - a strip: what was traded in the market over the day, what it holds
 //!   and its person's score (its prices and amounts, in dollars too, in
 //!   its tooltip), then Ethos's credit, which opens the person's page
@@ -22,6 +24,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
+    lists::lists,
     picker,
     session::{self, EthosMarketSession, Readout},
     settings::{EthosMarketSettings, INTERVAL, SIDE},
@@ -55,6 +58,8 @@ pub(super) fn market_view(
     tab: &TabContext<EthosMarketSettings>,
 ) -> View {
     let (standing, listing) = (session.standing, session.listing);
+    let height = session.lists.height;
+    let of_lists = session.clone();
     view()
         .test_id(ID)
         .flex_1()
@@ -64,16 +69,19 @@ pub(super) fn market_view(
         .overflow_hidden()
         .bg(theme::BACKGROUND)
         .text_color(theme::TEXT)
-        // The history's trouble first; the markets' only while it has none.
+        .on_layout(move |bounds: &Bounds<Points>| height.set(bounds.size.height.0))
+        // The history's trouble first; the others' only while it has none.
         .child(
             access::warning(move || {
                 standing
                     .with(|standing| standing.warning(&ethos::WORDS, "price history"))
                     .or_else(|| listing.with(|listing| listing.warning(&ethos::WORDS, "markets")))
+                    .or_else(|| of_lists.lists.warning())
             })
             .test_id(&format!("{ID}-warning")),
         )
         .child(plot(session, tab))
+        .child(lists(session, tab))
         .child(strip(session, tab))
 }
 

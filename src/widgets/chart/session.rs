@@ -6,7 +6,8 @@
 //! its settings draw candles in ([`Style`], [`Redrawn`]), its
 //! indicators over that feed's bars ([`Computed`]) with the panes of the
 //! ones drawn under the bars (how tall each is, and with every scene what
-//! each shows), and when its series'
+//! each shows), what those show beside the bars ([`Histories`]), and when
+//! its series'
 //! slots are, which its drawings are placed by
 //! ([`ChartSession::with_times`]).
 
@@ -21,7 +22,8 @@ use super::{
     ChartSettings,
     compare::{self, Compare, Compared},
     fast::FastBars,
-    indicators::{self, Computed, Outside, Over},
+    histories::Histories,
+    indicators::{self, Computed, Over},
     key_levels::KeyLevels,
     pair::{Legs, Quotes},
     settings::{Charted, Interval},
@@ -29,7 +31,7 @@ use super::{
 };
 use crate::{
     data::{
-        SessionScope,
+        Markets, SessionScope,
         ferris::{Candle, CandleFeed, Ferris, MarketSelection, Timeframe, TradeFeed, Unit},
     },
     exchanges,
@@ -526,6 +528,7 @@ impl ChartSession {
     pub(super) fn new(
         scope: SessionScope,
         ferris: Ferris,
+        markets: &Markets,
         settings: Signal<ChartSettings>,
     ) -> Self {
         let plot = Plot::new(Mode::Candles, DEFAULT_CANDLES);
@@ -562,6 +565,18 @@ impl ChartSession {
         let interval = computed(move || settings.with(ChartSettings::interval));
         let fast =
             computed(move || settings.with(|settings| settings.fast() && settings.takes_fast()));
+        // Nothing one market says of itself is a pair's: none of it is asked for.
+        let listed = computed(move || settings.with(|settings| settings.indicators().to_vec()));
+        let market = computed(move || settings.with(ChartSettings::market));
+        let asking = computed(move || {
+            if charted.with(|charted| charted.second.is_some()) {
+                Vec::new()
+            } else {
+                listed.get()
+            }
+        });
+        let histories =
+            Histories::follow(&ferris, markets, market, interval, asking, changed.clone());
         {
             let (source, appended, plot) = (source.clone(), appended.clone(), plot.clone());
             let changed = changed.clone();
@@ -593,7 +608,6 @@ impl ChartSession {
 
         // The indicators follow the settings' too.
         {
-            let listed = computed(move || settings.with(|settings| settings.indicators().to_vec()));
             let plot = plot.clone();
             effect(move || {
                 // A pane each of them that is drawn below.
@@ -622,6 +636,12 @@ impl ChartSession {
                 let (stale, redrawn) = (stale.clone(), redrawn.clone());
                 let (key_levels, compare) = (key_levels.clone(), compare.clone());
                 let drawn = plot.clone();
+                let histories = histories.clone();
+                histories.show(true);
+                cleanup({
+                    let histories = histories.clone();
+                    move || histories.show(false)
+                });
                 plot.drive(move || {
                     let plot = &drawn;
                     let source = source.borrow();
@@ -647,7 +667,7 @@ impl ChartSession {
                                     step,
                                     ticks: step.is_none(),
                                     pair: figures.is_some(),
-                                    outside: &Outside::default(),
+                                    outside: &histories.outside(),
                                 };
                                 Shared::new(settings.with_untracked(|settings| {
                                     Computed::of(settings.indicators(), &over)
@@ -697,6 +717,8 @@ impl ChartSession {
                             let scales = indicators::scales(&computed.0, &scene);
                             let frame = (held, plot.paned(scene, scales));
                             let wants = computed.0.wants();
+                            let room = (frame.1.right - frame.1.left) * ROOM;
+                            histories.reach(bars, frame.1.left - room);
                             (
                                 frame,
                                 fresh,

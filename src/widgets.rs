@@ -16,6 +16,8 @@ pub(crate) mod common;
 mod host;
 pub(crate) mod picker;
 mod registry;
+#[cfg(test)]
+mod sending_tests;
 
 // The widgets, each listed once in the registry below.
 mod account_performance;
