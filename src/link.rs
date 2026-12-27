@@ -143,9 +143,10 @@ pub(crate) struct LaterLink {
 }
 
 impl LaterLink {
-    /// The link saved among `members`: what names no color is none.
-    pub fn read(members: &Map<String, Value>) -> Self {
-        let color = members.get("linkColor").and_then(Value::as_str);
+    /// The link `settings` save, read leniently: what names no color is
+    /// none.
+    pub fn read(settings: &Value) -> Self {
+        let color = settings.get("linkColor").and_then(Value::as_str);
         Self {
             color: color.and_then(LinkColor::from_id),
         }
@@ -165,30 +166,6 @@ impl WidgetLink {
                 .or(Self::default().color),
         };
         Self { color }
-    }
-}
-
-/// The link color of a widget that has none until it is given one, saved as
-/// `linkColor` by its id and left out for none. Settings hold one with
-/// `#[serde(flatten)]` beside their own members.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct ChosenLink {
-    #[serde(
-        rename = "linkColor",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "by_id"
-    )]
-    pub color: Option<LinkColor>,
-}
-
-impl ChosenLink {
-    /// The link `settings` save, read leniently: what names no color is
-    /// none.
-    pub fn read(settings: &Value) -> Self {
-        let id = settings.get("linkColor").and_then(Value::as_str);
-        Self {
-            color: id.and_then(LinkColor::from_id),
-        }
     }
 }
 

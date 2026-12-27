@@ -25,7 +25,7 @@ use crate::{
         outcomes::Topic,
     },
     format,
-    link::{ChosenLink, LinkColor},
+    link::{LaterLink, LinkColor},
     widgets::common::{
         choice::{self, Choice, Offer, save},
         table::{self, By, Sort, TableSettings},
@@ -195,7 +195,7 @@ pub(crate) struct OutcomeMarketsSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     history: Option<bool>,
     #[serde(flatten)]
-    link: ChosenLink,
+    link: LaterLink,
 }
 
 impl From<Value> for OutcomeMarketsSettings {
@@ -204,7 +204,7 @@ impl From<Value> for OutcomeMarketsSettings {
         let asset = value.get("asset").and_then(Value::as_str);
         Self {
             sorting: Sort::read(&value),
-            link: ChosenLink::read(&value),
+            link: LaterLink::read(&value),
             ..Self::default()
         }
         .with_group(choice::read(&value, "group", Group::default()))

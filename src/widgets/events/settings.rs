@@ -193,12 +193,10 @@ impl From<Value> for EventsSettings {
         settings.venues = words("venues")
             .filter(|venues| !venues.is_empty())
             .map(|venues| venues.into_iter().map(str::to_owned).collect());
-        if let Value::Object(members) = &value {
-            settings.link = LaterLink::read(members);
-            if settings.link.color.is_some() {
-                let market = members.get("market").and_then(MarketSelection::from_value);
-                settings.market = market.map(Box::new);
-            }
+        settings.link = LaterLink::read(&value);
+        if settings.link.color.is_some() {
+            let market = value.get("market").and_then(MarketSelection::from_value);
+            settings.market = market.map(Box::new);
         }
         settings
     }
