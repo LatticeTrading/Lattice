@@ -1,13 +1,16 @@
 //! The Funding Arb Finder's settings, saved in its tab's record: `feeBps`
-//! (what opening and closing both legs costs, in basis points of the
-//! position), `holdDays` (how long a pair is held, which that cost is
-//! spread over), `excludedVenues` (the exchanges left out), `assets` (the
-//! base assets shown; none is every asset), `selectedAsset` (the row
-//! picked) and `linkColor` (the link color the pane header's link button
-//! names).
+//! (the user's own total for opening and closing both legs, in basis points
+//! of the position), `sizeUsd` (what each leg is opened with), `holdDays`
+//! (how long a pair is held, which its cost is spread over), `minVolume`
+//! (the least a leg trades a day, in dollars, or `off`), `maxGap` (how far
+//! apart the two mark prices may be, in basis points), `excludedVenues` (the
+//! exchanges left out), `assets` (the base assets shown; none is every
+//! asset), `selectedAsset` (the row picked) and `linkColor` (the link color
+//! the pane header's link button names).
 //!
-//! Each is left out of the saved form while it holds its default (20 basis
-//! points over 30 days, every exchange, every asset, no row picked, linked
+//! Each is left out of the saved form while it holds its default (each
+//! exchange's own fees, 10,000 dollars a leg over 30 days, a million traded a
+//! day, 500 basis points, every exchange, every asset, no row picked, linked
 //! to the default color), and read leniently: a number outside its range is
 //! the nearest in it, a member of the wrong type its default, an entry of a
 //! list that is no name dropped and a repeated one kept once. The assets
@@ -18,30 +21,199 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::calc::{Cost, asset_of};
+use super::calc::{Terms, asset_of};
 use crate::{
     data::ferris::MarketSelection,
     link::{LinkColor, WidgetLink},
+    widgets::common::choice::{Choice, Offer, kept, read, save},
 };
 
 /// The round-trip fee a pair can be costed with, in basis points.
 pub(super) const FEE_BPS: RangeInclusive<u16> = 0..=1_000;
-/// Four taker fills at five basis points each.
-pub(super) const DEFAULT_FEE_BPS: u16 = 20;
+/// What a total of one's own starts at: four taker fills at five basis
+/// points each.
+pub(super) const OWN_FEE_BPS: u16 = 20;
 /// How many days a pair can be held.
 pub(super) const HOLD_DAYS: RangeInclusive<u16> = 1..=365;
 pub(super) const DEFAULT_HOLD_DAYS: u16 = 30;
+/// How far apart a pair's mark prices can be allowed to be, in basis points.
+pub(super) const GAP_BPS: RangeInclusive<u16> = 10..=10_000;
+pub(super) const DEFAULT_GAP_BPS: u16 = 500;
 /// The most assets a filter names.
 const MAX_ASSETS: usize = 50;
+
+/// Whose fees a pair is costed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeeSource {
+    /// What each exchange charges at its basic tier.
+    Exchange,
+    /// The user's own total.
+    Own,
+}
+
+impl Choice for FeeSource {
+    const ALL: &'static [Self] = &[Self::Exchange, Self::Own];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Exchange => "exchange",
+            Self::Own => "own",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Exchange => "Exchange rates",
+            Self::Own => "My total",
+        }
+    }
+}
+
+/// What each leg is opened with: the sizes Ferris reads a book for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LegSize {
+    K1,
+    K5,
+    #[default]
+    K10,
+    K25,
+    K50,
+    K100,
+}
+
+impl LegSize {
+    pub const fn usd(self) -> u32 {
+        match self {
+            Self::K1 => 1_000,
+            Self::K5 => 5_000,
+            Self::K10 => 10_000,
+            Self::K25 => 25_000,
+            Self::K50 => 50_000,
+            Self::K100 => 100_000,
+        }
+    }
+}
+
+impl Choice for LegSize {
+    const ALL: &'static [Self] = &[
+        Self::K1,
+        Self::K5,
+        Self::K10,
+        Self::K25,
+        Self::K50,
+        Self::K100,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::K1 => "1000",
+            Self::K5 => "5000",
+            Self::K10 => "10000",
+            Self::K25 => "25000",
+            Self::K50 => "50000",
+            Self::K100 => "100000",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::K1 => "$1k",
+            Self::K5 => "$5k",
+            Self::K10 => "$10k",
+            Self::K25 => "$25k",
+            Self::K50 => "$50k",
+            Self::K100 => "$100k",
+        }
+    }
+}
+
+/// The least a leg trades in 24 hours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum MinVolume {
+    Off,
+    K100,
+    #[default]
+    M1,
+    M10,
+}
+
+impl MinVolume {
+    /// It in dollars; none is any market.
+    pub const fn usd(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::K100 => Some(100_000),
+            Self::M1 => Some(1_000_000),
+            Self::M10 => Some(10_000_000),
+        }
+    }
+}
+
+impl Choice for MinVolume {
+    const ALL: &'static [Self] = &[Self::Off, Self::K100, Self::M1, Self::M10];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::K100 => "100000",
+            Self::M1 => "1000000",
+            Self::M10 => "10000000",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::K100 => "$100k",
+            Self::M1 => "$1M",
+            Self::M10 => "$10M",
+        }
+    }
+}
+
+/// What the panel offers of each.
+pub(super) const FEES: Offer<FundingArbSettings, FeeSource> = Offer {
+    name: "Fees",
+    choices: FeeSource::ALL,
+    read: FundingArbSettings::fee_source,
+    write: FundingArbSettings::with_fee_source,
+};
+pub(super) const SIZE: Offer<FundingArbSettings, LegSize> = Offer {
+    name: "Size",
+    choices: LegSize::ALL,
+    read: FundingArbSettings::size,
+    write: FundingArbSettings::with_size,
+};
+pub(super) const MIN_VOLUME: Offer<FundingArbSettings, MinVolume> = Offer {
+    name: "Minimum volume",
+    choices: MinVolume::ALL,
+    read: FundingArbSettings::min_volume,
+    write: FundingArbSettings::with_min_volume,
+};
 
 /// One Funding Arb Finder's settings. Every member is empty while it holds
 /// its default, which is what leaves it out of the saved form.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct FundingArbSettings {
+    /// The user's own total; none is each exchange's own fees.
     #[serde(rename = "feeBps", skip_serializing_if = "Option::is_none")]
-    fee_bps: Option<u16>,
+    own_fee_bps: Option<u16>,
+    #[serde(
+        rename = "sizeUsd",
+        serialize_with = "save",
+        skip_serializing_if = "Option::is_none"
+    )]
+    size: Option<LegSize>,
     #[serde(rename = "holdDays", skip_serializing_if = "Option::is_none")]
     hold_days: Option<u16>,
+    #[serde(
+        rename = "minVolume",
+        serialize_with = "save",
+        skip_serializing_if = "Option::is_none"
+    )]
+    min_volume: Option<MinVolume>,
+    #[serde(rename = "maxGap", skip_serializing_if = "Option::is_none")]
+    max_gap_bps: Option<u16>,
     /// The exchanges left out: their ids, lower case, each once, sorted.
     #[serde(rename = "excludedVenues", skip_serializing_if = "Vec::is_empty")]
     excluded: Vec<String>,
@@ -80,15 +252,20 @@ fn names(value: Option<&Value>) -> Vec<String> {
 
 impl From<Value> for FundingArbSettings {
     fn from(value: Value) -> Self {
-        let mut settings = Self::default();
+        let mut settings = Self::default()
+            .with_size(read(&value, "sizeUsd", LegSize::default()))
+            .with_min_volume(read(&value, "minVolume", MinVolume::default()));
         let Value::Object(members) = value else {
             return settings;
         };
         if let Some(fee) = whole(members.get("feeBps"), &FEE_BPS) {
-            settings = settings.with_fee_bps(fee);
+            settings = settings.with_own_fee_bps(fee);
         }
         if let Some(days) = whole(members.get("holdDays"), &HOLD_DAYS) {
             settings = settings.with_hold_days(days);
+        }
+        if let Some(gap) = whole(members.get("maxGap"), &GAP_BPS) {
+            settings = settings.with_max_gap_bps(gap);
         }
         for exchange in names(members.get("excludedVenues")) {
             settings = settings.with_venue(&exchange, false);
@@ -105,10 +282,32 @@ impl From<Value> for FundingArbSettings {
 }
 
 impl FundingArbSettings {
-    /// What opening and closing both legs costs, in basis points of the
-    /// position.
-    pub fn fee_bps(&self) -> u16 {
-        self.fee_bps.unwrap_or(DEFAULT_FEE_BPS)
+    /// The user's own total for the fees of opening and closing both legs,
+    /// in basis points of the position; none is each exchange's own fees.
+    pub fn own_fee_bps(&self) -> Option<u16> {
+        self.own_fee_bps
+    }
+
+    pub(super) fn fee_source(&self) -> FeeSource {
+        match self.own_fee_bps {
+            Some(_) => FeeSource::Own,
+            None => FeeSource::Exchange,
+        }
+    }
+
+    /// What each leg is opened with.
+    pub(super) fn size(&self) -> LegSize {
+        self.size.unwrap_or_default()
+    }
+
+    /// The least a leg trades a day.
+    pub(super) fn min_volume(&self) -> MinVolume {
+        self.min_volume.unwrap_or_default()
+    }
+
+    /// How far apart a pair's mark prices may be, in basis points.
+    pub fn max_gap_bps(&self) -> u16 {
+        self.max_gap_bps.unwrap_or(DEFAULT_GAP_BPS)
     }
 
     /// How many days a pair is held.
@@ -116,11 +315,14 @@ impl FundingArbSettings {
         self.hold_days.unwrap_or(DEFAULT_HOLD_DAYS)
     }
 
-    /// What a pair's spread is net of.
-    pub(super) fn cost(&self) -> Cost {
-        Cost {
-            fee_bps: self.fee_bps(),
+    /// What pairs are looked for and costed by.
+    pub(super) fn terms(&self) -> Terms {
+        Terms {
+            own_fee_bps: self.own_fee_bps(),
+            size_usd: self.size().usd(),
             hold_days: self.hold_days(),
+            min_volume_usd: self.min_volume().usd(),
+            max_gap_bps: self.max_gap_bps(),
         }
     }
 
@@ -149,11 +351,40 @@ impl FundingArbSettings {
         self.link.color
     }
 
-    /// These settings costing a pair `fee` basis points, as near as the
-    /// range has it.
-    pub fn with_fee_bps(mut self, fee: u16) -> Self {
-        let fee = fee.clamp(*FEE_BPS.start(), *FEE_BPS.end());
-        self.fee_bps = (fee != DEFAULT_FEE_BPS).then_some(fee);
+    /// These settings with a total of the user's own for a pair's fees,
+    /// `fee` basis points as near as the range has it.
+    pub fn with_own_fee_bps(mut self, fee: u16) -> Self {
+        self.own_fee_bps = Some(fee.clamp(*FEE_BPS.start(), *FEE_BPS.end()));
+        self
+    }
+
+    /// These settings with the fees of `source`; the user's own total starts
+    /// at [`OWN_FEE_BPS`].
+    pub(super) fn with_fee_source(mut self, source: FeeSource) -> Self {
+        self.own_fee_bps = match source {
+            FeeSource::Exchange => None,
+            FeeSource::Own => self.own_fee_bps.or(Some(OWN_FEE_BPS)),
+        };
+        self
+    }
+
+    /// These settings with `size` a leg.
+    pub(super) fn with_size(mut self, size: LegSize) -> Self {
+        self.size = kept(size, LegSize::default());
+        self
+    }
+
+    /// These settings with legs that trade at least `volume`.
+    pub(super) fn with_min_volume(mut self, volume: MinVolume) -> Self {
+        self.min_volume = kept(volume, MinVolume::default());
+        self
+    }
+
+    /// These settings with pairs marked no further apart than `gap` basis
+    /// points, as near as the range has it.
+    pub fn with_max_gap_bps(mut self, gap: u16) -> Self {
+        let gap = gap.clamp(*GAP_BPS.start(), *GAP_BPS.end());
+        self.max_gap_bps = (gap != DEFAULT_GAP_BPS).then_some(gap);
         self
     }
 

@@ -1,38 +1,55 @@
 //! The Funding Arb Finder's session ([`Arb`]): the statistics watches of
-//! the exchanges its settings take in, and the pairs its view shows (the
-//! widget's data, described in the parent module).
+//! the exchanges its settings take in, what its pairs cost (the exchanges'
+//! fees, the connected wallet's own on Hyperliquid, the best pairs' order
+//! books), and the pairs its view shows (the widget's data, described in the
+//! parent module).
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
-    calc::{Cost, Leg, Opportunity, Pair, Quote, asset_of, opportunities},
+    calc::{
+        Fee, Leg, Opportunity, Pair, Quote, Ranked, Slip, Terms, asset_of, opportunities, rank,
+    },
     settings::FundingArbSettings,
+    slippage::{Books, Slippage, Trouble, Wanted},
 };
 use crate::{
     data::{
-        Markets, SessionScope,
+        DataServices, SessionScope,
         ferris::{
             Capabilities, Ferris, MarketSelection, MarketStatsScope, Product, StatsFieldName,
             StatsSnapshot,
             market_stats::{FieldState, StatsField, StatsMarket},
             stats_scopes,
-            universe::FeedSnap,
+            universe::{FeedSnap, is_dollar},
         },
-        markets::{Directory, MarketsLease},
+        markets::{Directory, Listed, MarketsLease},
         net::{ApiError, QueryState, Watch},
+        portfolio,
     },
-    widgets::common::{Keyed, Shared},
+    widgets::common::{Keyed, Shared, accounts::follow_all},
 };
 
 /// Funding is a perpetual's: the only product asked for.
 pub(super) const PRODUCTS: [Product; 1] = [Product::Perp];
-/// The fields asked for: what a pair is made by, and what its two venues'
-/// prices are compared by.
-pub(super) const FIELDS: [StatsFieldName; 2] = [StatsFieldName::Funding, StatsFieldName::MarkPrice];
+/// The fields asked for: what a pair is made by, what its two venues'
+/// prices are compared by, and what each leg trades.
+pub(super) const FIELDS: [StatsFieldName; 3] = [
+    StatsFieldName::Funding,
+    StatsFieldName::MarkPrice,
+    StatsFieldName::Volume24h,
+];
 /// The pairs the table shows, at most: the best ones.
 pub(super) const MAX_ROWS: usize = 100;
+/// The pairs whose legs' books are read: the best after fees.
+pub(super) const MEASURED: usize = 25;
+/// The exchange a connected wallet's own rates are read from, and the taker
+/// rate everybody starts at there, in basis points: the wallet's share of it
+/// is its share of every perpetual's.
+const HYPERLIQUID: &str = "hyperliquid";
+const HYPERLIQUID_BASE_BPS: f64 = 4.5;
 
 /// Where the widget stands with what it needs before any statistics.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +74,9 @@ pub(super) struct Venues {
     pub offered: Vec<String>,
     /// Those that do not: no leg is ever on them.
     pub unserved: Vec<String>,
+    /// Those offered that say nothing of what their perpetuals trade: a
+    /// least volume leaves all of them out.
+    pub without_volume: Vec<String>,
 }
 
 impl Venues {
@@ -66,6 +86,14 @@ impl Venues {
         for scope in scopes {
             if !venues.offered.contains(&scope.exchange) {
                 venues.offered.push(scope.exchange.clone());
+            }
+        }
+        for exchange in &venues.offered {
+            let says = scopes.iter().any(|scope| {
+                scope.exchange == *exchange && scope.fields.contains(&StatsFieldName::Volume24h)
+            });
+            if !says {
+                venues.without_volume.push(exchange.clone());
             }
         }
         for listed in &capabilities.exchanges {
@@ -102,13 +130,18 @@ pub(super) struct Board {
     pub rows: Vec<Opportunity>,
     /// How many more pairs there are than the rows show.
     pub more: usize,
+    /// How many assets have no pair for what the settings leave out.
+    pub left_out: usize,
     /// The picked asset's pair, among the rows or not.
     pub selected: Option<Opportunity>,
+    /// The picked asset is one of those left out.
+    pub selected_left_out: bool,
     /// How many perpetuals have usable funding.
     pub legs: usize,
     /// Some scope has neither statistics nor an error yet.
     pub waiting: bool,
-    /// One line per scope whose latest request failed.
+    /// One line per scope whose latest request failed, and what of the costs
+    /// the server does not say.
     pub messages: Vec<String>,
 }
 
@@ -172,19 +205,21 @@ impl Arb {
     /// A session following `settings`, the session's copy of the tab's.
     pub(super) fn new(
         scope: SessionScope,
-        ferris: Ferris,
-        markets: &Markets,
+        services: &DataServices,
         settings: Signal<FundingArbSettings>,
     ) -> Self {
+        let ferris = services.ferris.clone();
         let discovery = ferris.watch_capabilities();
         let found = discovery.state();
-        let markets = markets.clone();
+        let markets = services.markets.clone();
         let directory = markets.lease();
         let listing = directory.directory();
         let feeds = signal(Vec::<Feed>::new());
         let venues = signal(None::<Rc<Venues>>);
         let excluded = computed(move || settings.with(|settings| settings.excluded().to_vec()));
-        follow_venues(scope, ferris, found, excluded, feeds, venues);
+        follow_venues(scope, ferris.clone(), found, excluded, feeds, venues);
+        let own_share = follow_own_share(scope, services);
+        let slippage = Rc::new(Slippage::new());
 
         let status = computed(move || {
             let pending = found.with(|state| match (&state.data, &state.error) {
@@ -211,6 +246,9 @@ impl Arb {
         let board = signal(Shared::new(Board::default()));
         scope.while_visible(move || {
             let markets = markets.clone();
+            let wanted = signal(Vec::<Wanted>::new());
+            slippage.follow(scope, ferris.clone(), listing, wanted);
+            let books = slippage.books;
             let inputs = computed(move || {
                 feeds.with(|feeds| {
                     feeds
@@ -229,7 +267,7 @@ impl Arb {
             let shaped = computed(move || {
                 settings.with(|settings| {
                     (
-                        settings.cost(),
+                        settings.terms(),
                         settings.assets().to_vec(),
                         settings.selected().map(str::to_owned),
                     )
@@ -248,9 +286,24 @@ impl Arb {
                         })
                         .collect()
                 });
-                let next = shaped.with(|(cost, assets, selected)| {
-                    board_of(&snaps, unix_ms(), *cost, assets, selected.as_deref())
+                let (next, asks) = shaped.with(|(terms, assets, selected)| {
+                    listing.with(|listing| {
+                        books.with(|books| {
+                            let costs = Costs {
+                                listing: &|exchange, id| listing_of(&listing.0, exchange, id),
+                                own_share: own_share.get(),
+                                books: &books.0,
+                            };
+                            let selected = selected.as_deref();
+                            board_of(&snaps, unix_ms(), terms, assets, selected, &costs)
+                        })
+                    })
                 });
+                // Its books are asked for again only when the pairs change,
+                // not each time their rates do.
+                if wanted.with_untracked(|wanted| *wanted != asks) {
+                    wanted.set(asks);
+                }
                 // A leg read out that the catalogs do not list has no market
                 // to link: it may be newer than its exchange's.
                 untracked(|| {
@@ -370,6 +423,102 @@ fn follow_venues(
     });
 }
 
+/// What the connected wallet's account pays on Hyperliquid of the taker rate
+/// everybody starts at (`0.8`: four fifths), while a wallet is connected and
+/// its rates have arrived.
+fn follow_own_share(session: SessionScope, services: &DataServices) -> Memo<Option<f64>> {
+    let wallet = services.wallet.clone();
+    let accounts = computed(move || {
+        let account = wallet.account().map(|account| portfolio::Account {
+            venue: HYPERLIQUID.to_owned(),
+            address: account.address_text(),
+        });
+        account.into_iter().collect::<Vec<_>>()
+    });
+    let portfolio = services.portfolio.clone();
+    let fees = follow_all(session, accounts, move |account| {
+        portfolio.watch_fees(account)
+    });
+    computed(move || {
+        let arrived = fees.arrived()?;
+        let (_, fees) = arrived.first()?;
+        own_share(fees.taker?)
+    })
+}
+
+/// `taker`, a fraction of what is traded, as a share of Hyperliquid's base
+/// rate; none for what is no rate to pay.
+pub(super) fn own_share(taker: f64) -> Option<f64> {
+    let share = taker * 10_000.0 / HYPERLIQUID_BASE_BPS;
+    (share.is_finite() && share > 0.0).then_some(share)
+}
+
+/// What the catalogs say of a perpetual's fee.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Listing {
+    /// Its exchange's catalog has not arrived.
+    Loading,
+    /// The catalog does not list it.
+    Missing,
+    /// It is listed by a server that says nothing of fees.
+    Unsaid,
+    /// It is listed, its taker rate in basis points when the exchange's is
+    /// known.
+    Taker(Option<f64>),
+}
+
+/// What `directory` says of the fee of `exchange`'s market `id`.
+fn listing_of(directory: &Directory, exchange: &str, id: &str) -> Listing {
+    if let Some(market) = directory.market(exchange, id) {
+        return market
+            .fees
+            .map_or(Listing::Unsaid, |fees| Listing::Taker(fees.taker_bps));
+    }
+    let of_exchange = |listed: &&Listed| listed.exchange == exchange;
+    match directory.exchanges.iter().find(of_exchange) {
+        Some(listed) if !listed.loading => Listing::Missing,
+        None if !directory.loading() => Listing::Missing,
+        _ => Listing::Loading,
+    }
+}
+
+/// What pairs are costed from, besides the statistics.
+pub(super) struct Costs<'a> {
+    pub listing: &'a dyn Fn(&str, &str) -> Listing,
+    /// The connected wallet's share of Hyperliquid's base rate.
+    pub own_share: Option<f64>,
+    pub books: &'a Books,
+}
+
+impl Costs<'_> {
+    fn fee(&self, exchange: &str, listing: Listing) -> Fee {
+        match (listing, self.own_share) {
+            (Listing::Loading, _) => Fee::Loading,
+            (Listing::Missing, _) => Fee::Unlisted,
+            (Listing::Unsaid | Listing::Taker(None), _) => Fee::Unknown,
+            (Listing::Taker(Some(bps)), Some(share)) if exchange == HYPERLIQUID => Fee::Taker {
+                bps: bps * share,
+                own: true,
+            },
+            (Listing::Taker(Some(bps)), _) => Fee::Taker { bps, own: false },
+        }
+    }
+
+    /// What a leg on `quote` loses to its book; `asked`: the pair is one of
+    /// those whose books are read.
+    fn slip(&self, quote: &Quote<'_>, terms: &Terms, asked: bool, now: f64) -> Slip {
+        match quote.fee {
+            // No request can name it.
+            Fee::Loading if asked => Slip::Loading,
+            Fee::Unlisted => Slip::NoBook("the exchange's catalog does not list it yet".into()),
+            _ => {
+                let (exchange, id) = (quote.exchange, quote.market_id);
+                self.books.slip(exchange, id, terms.size_usd, asked, now)
+            }
+        }
+    }
+}
+
 /// A decimal the API sent, as a number; none when it is not one.
 fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
@@ -379,7 +528,12 @@ fn number(text: &str) -> Option<f64> {
 /// while that is available or stale and the API restates it (the Funding
 /// Rates' rule for its 1Y column, and the same figure), with its mark price
 /// when it has one.
-fn quote_of<'a>(snap: &'a FeedSnap, market: &'a StatsMarket, now: f64) -> Option<Quote<'a>> {
+fn quote_of<'a>(
+    snap: &'a FeedSnap,
+    market: &'a StatsMarket,
+    now: f64,
+    costs: &Costs<'_>,
+) -> Option<Quote<'a>> {
     let field = market.fields.funding.as_ref()?;
     let state = snap.effective(Some(field.meta()), now);
     if !matches!(state, FieldState::Available | FieldState::Stale) {
@@ -405,13 +559,24 @@ fn quote_of<'a>(snap: &'a FeedSnap, market: &'a StatsMarket, now: f64) -> Option
         mark,
         interval_ms: funding.payment_interval_ms,
         stale: state == FieldState::Stale,
+        in_dollars: is_dollar(&market.quote),
+        volume: snap.dollar_volume(market, now),
+        fee: costs.fee(
+            &snap.scope.exchange,
+            (costs.listing)(&snap.scope.exchange, &market.market_id),
+        ),
     })
 }
 
 /// Every active perpetual of `snaps` with usable funding as of `now`, each
 /// once (an exchange's last listing of a market wins), of `assets` alone
 /// when it names any.
-pub(super) fn quotes_of<'a>(snaps: &'a [FeedSnap], now: f64, assets: &[String]) -> Vec<Quote<'a>> {
+pub(super) fn quotes_of<'a>(
+    snaps: &'a [FeedSnap],
+    now: f64,
+    assets: &[String],
+    costs: &Costs<'_>,
+) -> Vec<Quote<'a>> {
     let mut quotes: Vec<Quote<'a>> = Vec::new();
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for snap in snaps {
@@ -425,7 +590,7 @@ pub(super) fn quotes_of<'a>(snaps: &'a [FeedSnap], now: f64, assets: &[String]) 
             if !assets.is_empty() && !assets.iter().any(|a| *a == asset_of(&market.base)) {
                 continue;
             }
-            let Some(quote) = quote_of(snap, market, now) else {
+            let Some(quote) = quote_of(snap, market, now, costs) else {
                 continue;
             };
             let key = (snap.scope.exchange.as_str(), market.market_id.as_str());
@@ -441,30 +606,104 @@ pub(super) fn quotes_of<'a>(snaps: &'a [FeedSnap], now: f64, assets: &[String]) 
     quotes
 }
 
-/// What the view shows of `snaps` as of `now`: the pairs of `assets` (or
-/// of every asset) net of `cost`, and the pair of the asset `selected`.
+/// What the view shows of `snaps` as of `now`: the pairs of `assets` (or of
+/// every asset) that `terms` let through, after what `costs` says they cost,
+/// and the pair of the asset `selected`. With it the markets whose books are
+/// to be read: both legs of the best [`MEASURED`] pairs after fees.
 pub(super) fn board_of(
     snaps: &[FeedSnap],
     now: f64,
-    cost: Cost,
+    terms: &Terms,
     assets: &[String],
     selected: Option<&str>,
-) -> Board {
-    let quotes = quotes_of(snaps, now, assets);
-    let pairs = opportunities(&quotes, cost);
-    let selected = selected.and_then(|asset| pairs.iter().find(|pair| pair.asset == asset));
+    costs: &Costs<'_>,
+) -> (Board, Vec<Wanted>) {
+    let quotes = quotes_of(snaps, now, assets, costs);
+    let mut found = opportunities(&quotes, terms);
+    // The table is cut here, not once ranked: a pair whose size turns out not
+    // to fit is last of those shown, not gone without a word.
+    let shown = found.pairs.len().min(MAX_ROWS);
+    let rest = found.pairs.split_off(shown);
+    let more = rest.len();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let mut place = 0;
+    let ranked = rank(found.pairs, terms, |pair| {
+        // They come the best after fees first.
+        let asked = pair.after_fees.is_some() && place < MEASURED;
+        place += 1;
+        [&pair.long, &pair.short].map(|leg| {
+            if asked && !matches!(leg.fee, Fee::Loading | Fee::Unlisted) {
+                wanted.push(Wanted {
+                    exchange: leg.exchange.to_owned(),
+                    market_id: leg.market_id.to_owned(),
+                });
+            }
+            costs.slip(leg, terms, asked, now)
+        })
+    });
+    // In an order of their own, so the same pairs ranked anew are the same
+    // request.
+    wanted.sort_unstable();
+    let of_picked = |pair: &Pair<'_>| selected.is_some_and(|asset| pair.asset == asset);
+    let picked = match ranked.iter().find(|row| of_picked(&row.pair)) {
+        Some(row) => Some(row.keep()),
+        None => {
+            let rest = rest.into_iter().filter(of_picked).collect();
+            let row = rank(rest, terms, |pair| {
+                [&pair.long, &pair.short].map(|leg| costs.slip(leg, terms, false, now))
+            });
+            row.first().map(Ranked::keep)
+        }
+    };
     let answering = || snaps.iter().filter(|snap| !snap.absent());
-    Board {
-        rows: pairs.iter().take(MAX_ROWS).map(Pair::keep).collect(),
-        more: pairs.len().saturating_sub(MAX_ROWS),
-        selected: selected.map(Pair::keep),
+    let messages = answering()
+        .filter_map(|snap| {
+            let error = snap.error.as_ref()?;
+            Some(format!("{}: {}", snap.label, error.message))
+        })
+        .chain(unsaid(&quotes, terms, costs))
+        .collect();
+    let board = Board {
+        rows: ranked.iter().map(Ranked::keep).collect(),
+        more,
+        left_out: found.left_out.len(),
+        selected: picked,
+        selected_left_out: selected
+            .is_some_and(|asset| found.left_out.iter().any(|left| left == asset)),
         legs: quotes.len(),
         waiting: answering().any(|snap| snap.snapshot.is_none() && snap.error.is_none()),
-        messages: answering()
-            .filter_map(|snap| {
-                let error = snap.error.as_ref()?;
-                Some(format!("{}: {}", snap.label, error.message))
-            })
-            .collect(),
+        messages,
+    };
+    (board, wanted)
+}
+
+/// What the server does not say of the costs of `quotes`' pairs: a line
+/// each.
+fn unsaid(quotes: &[Quote<'_>], terms: &Terms, costs: &Costs<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut listed = quotes
+        .iter()
+        .map(|quote| (costs.listing)(quote.exchange, quote.market_id))
+        .filter(|listing| matches!(listing, Listing::Unsaid | Listing::Taker(_)))
+        .peekable();
+    if terms.own_fee_bps.is_none()
+        && listed.peek().is_some()
+        && listed.all(|listing| listing == Listing::Unsaid)
+    {
+        lines.push(
+            "Lattice's backend does not say the exchanges' fees yet, so no cost is known. The \
+             settings take a total of your own."
+                .to_owned(),
+        );
     }
+    match costs.books.trouble() {
+        Some(Trouble::Unserved) => lines.push(
+            "Lattice's backend cannot measure slippage yet: costs are fees alone (+).".to_owned(),
+        ),
+        Some(Trouble::Failed(error)) => lines.push(format!(
+            "Could not read the order books ({error}): costs marked + are fees alone."
+        )),
+        None => {}
+    }
+    lines
 }

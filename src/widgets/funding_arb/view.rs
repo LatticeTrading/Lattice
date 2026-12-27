@@ -1,7 +1,8 @@
 //! The Funding Arb Finder's view: what could not be read in strips at the
 //! top, then the table (a row per base asset, the best net first, titles
 //! that stay at the top while the rows scroll), and under it the picked
-//! pair's two markets and what the net is net of.
+//! pair's two markets, what the net is net of and how many pairs the
+//! settings leave out.
 //!
 //! - The table ([`fitted`](crate::widgets::common::table::fitted)) makes only
 //!   the rows near the ones in view; a column is as wide as its widest cell
@@ -10,6 +11,9 @@
 //!   down under the titles and what could not be read.
 //! - A leg's rate is written and colored as the Funding Rates writes its
 //!   1Y column ([`Rate::of`]); a stale one is dimmed.
+//! - A cost says what it leaves out: `20.0+` is the fees alone, `20.0 …` the
+//!   same while the books are being read, and its tooltip adds the parts up to
+//!   it ([`cost_hint`]).
 //! - Pressing a row picks its asset (pressing it again lets it go): the
 //!   row is tinted, and the strip under the table names its two markets as
 //!   the market directory lists them. The press sends the pair's market to
@@ -22,8 +26,8 @@ use std::rc::Rc;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    calc::{Leg, Opportunity},
-    session::{Arb, Board, MAX_ROWS, Status},
+    calc::{Cost, Fee, Fees, Leg, Net, Opportunity, Slip, Total},
+    session::{Arb, Board, MAX_ROWS, MEASURED, Status},
     settings::FundingArbSettings,
 };
 use crate::{
@@ -34,7 +38,9 @@ use crate::{
     widgets::{
         TabContext,
         common::{
-            Ground, LogoStyle, Shared, aimed, exchange_logo, sends,
+            Ground, LogoStyle, Shared, aimed,
+            choice::Choice,
+            exchange_logo, sends,
             table::fitted::{Columns, Fitted, every},
             tag_text,
         },
@@ -59,6 +65,8 @@ const INTERVAL_SIZE: f32 = 10.0;
 const ADVANCE: f32 = 0.6;
 /// What a cell with nothing to show reads.
 pub(super) const NONE: &str = "—";
+/// What stands for what is on its way.
+const WAITING: &str = "…";
 /// How the table draws exchange logos.
 const LOGO: LogoStyle = LogoStyle {
     size: 14.0,
@@ -97,19 +105,21 @@ enum Column {
     Venue(Side),
     Rate(Side),
     Spread,
+    Cost,
     Net,
     Gap,
 }
 
 impl Column {
     /// Every column, in the table's order.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Asset,
         Self::Venue(Side::Long),
         Self::Rate(Side::Long),
         Self::Venue(Side::Short),
         Self::Rate(Side::Short),
         Self::Spread,
+        Self::Cost,
         Self::Net,
         Self::Gap,
     ];
@@ -130,6 +140,7 @@ impl Column {
             Self::Venue(Side::Short) => "Short on",
             Self::Rate(Side::Short) => "Short APR",
             Self::Spread => "Spread APR",
+            Self::Cost => "Cost (bps)",
             Self::Net => "Net APR",
             Self::Gap => "Mark gap (bps)",
         }
@@ -140,17 +151,25 @@ impl Column {
         match self {
             Self::Asset => "The base asset, and how many exchanges list its perpetual",
             Self::Venue(Side::Long) => {
-                "The exchange with the lowest funding: where a long pays least"
+                "Where to be long: of the exchanges, the two that leave the most once fees are paid"
             }
             Self::Venue(Side::Short) => {
-                "The exchange with the highest funding: where a short earns most"
+                "Where to be short: of the exchanges, the two that leave the most once fees are paid"
             }
             Self::Rate(_) => {
                 "API-supplied annualized funding rate (simple APR, not compounded APY), and how \
                  often it is paid"
             }
             Self::Spread => "The short leg's APR less the long leg's",
-            Self::Net => "The spread less the fee, spread over the holding period",
+            Self::Cost => {
+                "Opening and closing both legs, in basis points of one: taker fees, and slippage \
+                 at the size in the settings. + is the fees alone: only the books of the best 25 \
+                 pairs are read"
+            }
+            Self::Net => {
+                "The spread less the cost, spread over the holding period. ≤ is before slippage: \
+                 the pair pays no more than this"
+            }
             Self::Gap => {
                 "The short exchange's mark price over the long exchange's, in basis points"
             }
@@ -179,6 +198,7 @@ impl Column {
                     + text(&leg.interval, INTERVAL_SIZE)
             }
             Self::Spread => text(&spread_text(row.spread), TEXT_SIZE),
+            Self::Cost => text(&cost_text(&row.cost), TEXT_SIZE),
             Self::Net => text(&net_text(row.net), TEXT_SIZE),
             Self::Gap => text(&gap_text(row.gap_bps), TEXT_SIZE),
         };
@@ -216,9 +236,128 @@ pub(super) fn spread_text(spread: f64) -> String {
     format!("{}%", format::grouped(spread, 2))
 }
 
-/// `+30.42%`: a net spread, signed, to two decimals.
-pub(super) fn net_text(net: f64) -> String {
-    format::signed_percent(net / 100.0)
+/// `+30.42%`: a net spread, signed, to two decimals; `≤ +30.42%` while it
+/// leaves something out.
+pub(super) fn net_text(net: Net) -> String {
+    match net {
+        Net::Of(net) => format::signed_percent(net / 100.0),
+        Net::AtMost(net) => format!("≤ {}", format::signed_percent(net / 100.0)),
+        Net::Loading => WAITING.to_owned(),
+        Net::Unknown => NONE.to_owned(),
+    }
+}
+
+/// `bps` to the tenth that is shown, so what is shown of a cost adds up.
+fn tenth(bps: f64) -> f64 {
+    (bps * 10.0).round() / 10.0
+}
+
+/// The fees of a pair as they are shown: each leg's to the tenth.
+fn fees_shown(fees: Fees) -> Option<f64> {
+    match fees {
+        Fees::Own(bps) => Some(bps),
+        Fees::Taker { long, short } => Some(tenth(long) + tenth(short)),
+        Fees::Loading | Fees::Unknown => None,
+    }
+}
+
+/// Both legs' slippage as it is shown, once both are known.
+fn slippage_shown(cost: &Cost) -> Option<f64> {
+    match (&cost.long, &cost.short) {
+        (Slip::Bps { bps: long, .. }, Slip::Bps { bps: short, .. }) => {
+            Some(tenth(*long) + tenth(*short))
+        }
+        _ => None,
+    }
+}
+
+/// `26.4`: what a pair costs in basis points; `20.0+` its fees alone,
+/// `20.0 …` those while the slippage is on its way.
+pub(super) fn cost_text(cost: &Cost) -> String {
+    let fees = fees_shown(cost.fees).unwrap_or_default();
+    match cost.total() {
+        Total::Whole(_) => format!("{:.1}", fees + slippage_shown(cost).unwrap_or_default()),
+        Total::Slipping(_) => format!("{fees:.1} {WAITING}"),
+        Total::Fees(_) => format!("{fees:.1}+"),
+        Total::Loading => WAITING.to_owned(),
+        Total::TooThin => "too thin".to_owned(),
+        Total::Unknown => NONE.to_owned(),
+    }
+}
+
+/// What a pair's cost is made of, a line each: the fees by leg, the slippage
+/// by leg at `size` a leg, and what they come to, or why they come to
+/// nothing.
+pub(super) fn cost_hint(row: &Opportunity, size: &str) -> String {
+    let cost = &row.cost;
+    let legs = [(&row.long, &cost.long), (&row.short, &cost.short)];
+    let name = |leg: &Leg| exchanges::display_name(&leg.exchange).to_owned();
+    let fees = match cost.fees {
+        Fees::Own(bps) => format!("Fees {bps:.1}: your own total"),
+        Fees::Taker { long, short } => {
+            let part = |leg: &Leg, bps: f64| {
+                let whose = match leg.fee {
+                    Fee::Taker { own: true, .. } => " at your rate",
+                    _ => "",
+                };
+                format!("{} {:.1}{whose}", name(leg), tenth(bps))
+            };
+            format!(
+                "Fees {:.1}: {} + {}",
+                tenth(long) + tenth(short),
+                part(&row.long, long),
+                part(&row.short, short)
+            )
+        }
+        Fees::Loading => "Fees: loading the exchanges' markets".to_owned(),
+        Fees::Unknown => {
+            let unknown: Vec<String> = legs
+                .iter()
+                .filter(|(leg, _)| matches!(leg.fee, Fee::Unknown | Fee::Unlisted))
+                .map(|(leg, _)| name(leg))
+                .collect();
+            format!("Fees: not known on {}", unknown.join(" and "))
+        }
+    };
+    let slippage = match slippage_shown(cost) {
+        Some(total) => {
+            let parts = legs.map(|(leg, slip)| match slip {
+                Slip::Bps { bps, .. } => format!("{} {:.1}", name(leg), tenth(*bps)),
+                _ => name(leg),
+            });
+            format!("Slippage {total:.1} at {size} a leg: {}", parts.join(" + "))
+        }
+        None => {
+            let said: Vec<String> = legs
+                .iter()
+                .filter_map(|(leg, slip)| match slip {
+                    Slip::TooThin => Some(format!("{size} does not fit {}'s book", name(leg))),
+                    Slip::NoBook(why) => Some(format!("{}: {why}", name(leg))),
+                    _ => None,
+                })
+                .collect();
+            if !said.is_empty() {
+                format!("Slippage: {}", said.join("; "))
+            } else if matches!(cost.total(), Total::Slipping(_)) {
+                format!("Slippage: reading the order books for {size} a leg")
+            } else {
+                format!("Slippage: not read (the best {MEASURED} pairs' books are)")
+            }
+        }
+    };
+    let total = match cost.total() {
+        Total::Whole(_) => format!("{} bps to open and close both legs", cost_text(cost)),
+        Total::Slipping(_) | Total::Fees(_) => {
+            "Slippage comes on top: the net is the most the pair can pay".to_owned()
+        }
+        Total::Loading => "What it costs is on its way".to_owned(),
+        Total::TooThin | Total::Unknown => "Without all of its cost there is no net".to_owned(),
+    };
+    let mut lines = vec![fees, slippage, total];
+    if cost.stale() {
+        lines.push("An exchange is not answering: its book is an older one".to_owned());
+    }
+    lines.join("\n")
 }
 
 /// `+50.0`: a mark gap in basis points, signed, to one decimal.
@@ -227,14 +366,24 @@ pub(super) fn gap_text(gap: Option<f64>) -> String {
 }
 
 /// What the strip under the table says the net is net of.
-pub(super) fn cost_text(settings: &FundingArbSettings) -> String {
-    let cost = settings.cost();
+pub(super) fn terms_text(settings: &FundingArbSettings) -> String {
+    let fees = match settings.own_fee_bps() {
+        Some(own) => format!("{own} bps of fees"),
+        None => "the exchanges' taker fees".to_owned(),
+    };
+    let days = settings.hold_days();
     format!(
-        "Net of {} bps over {} {} ({}% a year)",
-        cost.fee_bps,
-        cost.hold_days,
-        if cost.hold_days == 1 { "day" } else { "days" },
-        format::grouped(cost.annualized(), 2)
+        "Net of {fees} and slippage at {} a leg, over {days} {}",
+        settings.size().label(),
+        if days == 1 { "day" } else { "days" },
+    )
+}
+
+/// How many assets the settings leave without a pair.
+fn left_out_text(left_out: usize) -> String {
+    format!(
+        "{left_out} {} left out",
+        if left_out == 1 { "pair" } else { "pairs" }
     )
 }
 
@@ -280,6 +429,12 @@ pub(super) fn arb_view(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> V
                 Some("Waiting for funding statistics…".to_owned())
             } else if board.legs == 0 {
                 Some("No perpetual has a usable annualized funding rate.".to_owned())
+            } else if board.left_out > 0 {
+                Some(format!(
+                    "{}: too little traded, too far apart in price, or not quoted in dollars. \
+                     The limits are in the settings.",
+                    left_out_text(board.left_out)
+                ))
             } else if filtered.get() {
                 Some("None of the assets shown is listed on two exchanges.".to_owned())
             } else {
@@ -526,16 +681,33 @@ fn cell(
         Column::Spread => {
             cell.child(figure(text(move || row.with(|row| spread_text(row.spread)))).select_text())
         }
+        Column::Cost => cell
+            .tooltip(ui::hint(move || {
+                let size = saved.with(|settings| settings.size().label());
+                row.with(|row| cost_hint(row, size))
+            }))
+            .style_when(
+                move || row.with(|row| row.cost.stale()),
+                |s| s.opacity(0.55),
+            )
+            .child(
+                figure(text(move || row.with(|row| cost_text(&row.cost))))
+                    .select_text()
+                    .text_color(move || match row.with(|row| row.cost.total()) {
+                        Total::Whole(_) => theme::TEXT.get(),
+                        Total::TooThin => theme::WARNING.get(),
+                        _ => theme::TEXT_MUTED.get(),
+                    }),
+            ),
         Column::Net => cell.child(
             figure(text(move || row.with(|row| net_text(row.net))))
                 .select_text()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || {
-                    if row.with(|row| row.net > 0.0) {
-                        theme::POSITIVE.get()
-                    } else {
-                        theme::NEGATIVE.get()
-                    }
+                .text_color(move || match row.with(|row| row.net) {
+                    Net::Of(net) if net > 0.0 => theme::POSITIVE.get(),
+                    // One that pays nothing before slippage pays nothing after.
+                    Net::Of(net) | Net::AtMost(net) if net <= 0.0 => theme::NEGATIVE.get(),
+                    _ => theme::TEXT_MUTED.get(),
                 }),
         ),
         Column::Gap => cell.child(
@@ -551,7 +723,8 @@ fn cell(
 fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoElement {
     let (saved, board) = (tab.settings, arb.board);
     let asset = computed(move || saved.with(|settings| settings.selected().map(str::to_owned)));
-    let pair = computed(move || board.with(|board| board.0.selected.clone()));
+    let pair =
+        computed(move || board.with(|board| (board.0.selected.clone(), board.0.selected_left_out)));
     let (arb, tab) = (arb.clone(), tab.clone());
     dynamic(move || {
         let asset = asset.get()?;
@@ -563,7 +736,8 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                 .test_id("funding-arb-clear")
                 .on_press(move || tab.save(&saved.get_untracked().with_selected(None)))
         };
-        let lines = match pair.get() {
+        let (pair, left_out) = pair.get();
+        let lines = match pair {
             Some(pair) => view()
                 .flex_1()
                 .min_w(px(0.0))
@@ -576,9 +750,14 @@ fn picked(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> impl IntoEleme
                 .px(px(CELL_PADDING))
                 .py(px(5.0))
                 .child(
-                    text(format!(
-                        "{asset}: no funding spread between the exchanges taken in."
-                    ))
+                    text(if left_out {
+                        format!(
+                            "{asset}: no pair quoted in dollars trades enough and is marked \
+                             close enough for the settings."
+                        )
+                    } else {
+                        format!("{asset}: no funding spread between the exchanges taken in.")
+                    })
                     .text_size(px(11.0))
                     .text_color(theme::TEXT_MUTED),
                 ),
@@ -650,10 +829,38 @@ fn leg_line(side: Side, leg: &Leg, arb: &Arb, tab: &TabContext<FundingArbSetting
     sends(line, Ground::Bar, tab, move || market.clone())
 }
 
-/// The last strip: what the net is net of, and how many pairs the table
-/// leaves out.
+/// The last strip: what the net is net of, how many pairs the settings leave
+/// out, and how many the table does not show.
 fn footer(board: Signal<Shared<Board>>, saved: Memo<FundingArbSettings>) -> View {
-    let more = computed(move || board.with(|board| board.0.more));
+    let counts = computed(move || board.with(|board| (board.0.left_out, board.0.more)));
+    let said = computed(move || {
+        let (left_out, more) = counts.get();
+        let mut parts = vec![saved.with(terms_text)];
+        if left_out > 0 {
+            parts.push(left_out_text(left_out));
+        }
+        if more > 0 {
+            parts.push(format!("the best {MAX_ROWS} shown, {more} more"));
+        }
+        parts.join(" · ")
+    });
+    let explained = move || {
+        saved.with(|settings| {
+            let traded = match settings.min_volume().usd() {
+                None => String::new(),
+                Some(_) => format!(
+                    "whose legs trade under {} a day or do not say, ",
+                    settings.min_volume().label()
+                ),
+            };
+            format!(
+                "{}\nLeft out are the assets with no pair but those {traded}whose mark prices \
+                 are over {} bps apart or not known, or which are not quoted in dollars.",
+                said.get(),
+                settings.max_gap_bps()
+            )
+        })
+    };
     view()
         .flex_none()
         .px(px(CELL_PADDING))
@@ -664,14 +871,6 @@ fn footer(board: Signal<Shared<Board>>, saved: Memo<FundingArbSettings>) -> View
         .text_color(theme::TEXT_FAINT)
         .role(AccessibilityRole::Text)
         .test_id("funding-arb-cost")
-        .child(
-            text(move || {
-                let cost = saved.with(cost_text);
-                match more.get() {
-                    0 => cost,
-                    more => format!("{cost} · the best {MAX_ROWS} shown, {more} more left out"),
-                }
-            })
-            .number_of_lines(1),
-        )
+        .tooltip(ui::hint(explained))
+        .child(text(move || said.get()).number_of_lines(1))
 }
