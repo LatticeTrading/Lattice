@@ -43,7 +43,7 @@ use crate::{
             Ground, Shared,
             accounts::{account_frame, mark_view},
             sends,
-            table::fitted::{Above, Columns, Fitted, breadth},
+            table::fitted::{Above, Columns, Fitted, breadth, every},
         },
     },
 };
@@ -70,7 +70,7 @@ const POSITION_COLUMNS: &str = "minmax(max-content,17fr) minmax(max-content,7.5f
                                 minmax(max-content,8fr)";
 
 /// A column of the accounts' table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Standing {
     Account,
     Equity,
@@ -114,7 +114,7 @@ impl Standing {
 }
 
 /// A column of the positions' table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Market,
     Size,
@@ -235,8 +235,8 @@ fn tables(session: &Rc<RiskSession>, tab: &TabContext<RiskMonitorSettings>, empt
     let board = session.board;
     let last = Column::ALL.len() - 1;
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: None,
+        columns: every(&Column::ALL),
+        moved: None,
         rows: computed(move || Shared(board.with(|board| board.0.rows.clone()))),
         key: |row: &Row| row.key.clone(),
         template: Rc::new(|| POSITION_COLUMNS.to_owned()),
@@ -301,8 +301,8 @@ fn accounts_table(session: &Rc<RiskSession>) -> (View, View) {
     let board = session.board;
     let last = Standing::ALL.len() - 1;
     let columns = Columns {
-        columns: &Standing::ALL,
-        shows: None,
+        columns: every(&Standing::ALL),
+        moved: None,
         rows: computed(move || Shared(board.with(|board| board.0.accounts.clone()))),
         key: |row: &AccountRow| row.key.clone(),
         template: Rc::new(|| ACCOUNT_COLUMNS.to_owned()),

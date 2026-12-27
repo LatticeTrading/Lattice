@@ -27,11 +27,14 @@
 //! narrowest column grows to the average, every other with it, and so the
 //! average, without end. The table then never lays out, and shows nothing.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, hash::Hash, rc::Rc};
 
 use nsh_core::{TouchEvent, TouchPhase, prelude::*};
 
-use super::view::pane;
+use super::{
+    columns::{Dragged, Move, Moves, Places},
+    view::pane,
+};
 use crate::{ui::RowScroll, widgets::common::Shared};
 
 /// How wide `text` is in the app's monospace font, in characters of
@@ -45,10 +48,10 @@ pub(crate) fn breadth(text: &str, size: f32) -> f32 {
 /// The columns of a table and the rows it lists, of which each cell of a
 /// column `C` is made from a row `R`.
 pub(crate) struct Columns<C: 'static, R: 'static> {
-    pub columns: &'static [C],
-    /// Whether a column shows (tracked), when not every one always does. One
-    /// that does not has no place in the template.
-    pub shows: Option<Rc<dyn Fn(C) -> bool>>,
+    /// The columns shown, in order: as many as the template has.
+    pub columns: Memo<Vec<C>>,
+    /// Which columns their titles move, and what saves it.
+    pub moved: Option<Moved<C>>,
     pub rows: Memo<Shared<Vec<R>>>,
     /// What tells a row apart.
     pub key: fn(&R) -> Rc<str>,
@@ -64,11 +67,32 @@ pub(crate) struct Columns<C: 'static, R: 'static> {
     pub breadth: fn(C, &R) -> Option<f32>,
 }
 
+/// How a table's columns are moved by their titles.
+pub(crate) struct Moved<C: 'static> {
+    /// Whether a column's title moves it: a row's × has its place.
+    pub movable: fn(C) -> bool,
+    pub save: Move<C>,
+}
+
+impl<C> Clone for Moved<C> {
+    fn clone(&self) -> Self {
+        Self {
+            movable: self.movable,
+            save: self.save.clone(),
+        }
+    }
+}
+
+/// The columns of a table that always shows `all` of them.
+pub(crate) fn every<C: Clone + PartialEq>(all: &'static [C]) -> Memo<Vec<C>> {
+    computed(move || all.to_vec())
+}
+
 impl<C, R> Clone for Columns<C, R> {
     fn clone(&self) -> Self {
         Self {
             columns: self.columns,
-            shows: self.shows.clone(),
+            moved: self.moved.clone(),
             rows: self.rows,
             key: self.key,
             template: self.template.clone(),
@@ -80,8 +104,34 @@ impl<C, R> Clone for Columns<C, R> {
 }
 
 /// The columns' widths, as laid out.
-#[derive(Clone, Copy)]
-pub(crate) struct Widths(Signal<Vec<f32>>);
+pub(crate) struct Widths<C: Clone + 'static>(Signal<Vec<(C, f32)>>);
+
+impl<C: Clone> Clone for Widths<C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Clone> Copy for Widths<C> {}
+
+impl<C: Clone + PartialEq> Widths<C> {
+    fn of(self, column: &C) -> f32 {
+        self.0.with(|widths| {
+            let laid = widths.iter().find(|(laid, _)| laid == column);
+            laid.map_or(0.0, |(_, width)| *width)
+        })
+    }
+
+    fn set(self, column: C, width: f32) {
+        if untracked(|| self.of(&column)) == width {
+            return;
+        }
+        self.0.update(|widths| {
+            widths.retain(|(laid, _)| *laid != column);
+            widths.push((column, width));
+        });
+    }
+}
 
 /// `row`, made anew when it becomes another one (another key).
 fn one<R: Clone + PartialEq + 'static>(
@@ -96,13 +146,14 @@ fn one<R: Clone + PartialEq + 'static>(
     )
 }
 
-impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
+impl<C: Copy + Hash + Eq + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
     /// What sizes the columns, to be placed where the table's width comes
     /// from, and the widths they come to.
-    pub fn ruler(&self) -> (View, Widths) {
-        let widths = signal(vec![0.0; self.columns.len()]);
-        let cells = self.columns.iter().enumerate().map(|(at, &column)| {
-            let (rows, breadth, cell) = (self.rows, self.breadth, self.cell.clone());
+    pub fn ruler(&self) -> (View, Widths<C>) {
+        let widths = Widths(signal(Vec::new()));
+        let all = self.clone();
+        let cells = self.each(move |column| {
+            let (rows, breadth, cell) = (all.rows, all.breadth, all.cell.clone());
             // The first of the widest.
             let widest = computed(move || {
                 rows.with(|rows| {
@@ -116,23 +167,19 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
                     widest.map(|(_, row)| row.clone())
                 })
             });
-            let measured = view()
+            view()
                 .h(px(0.0))
                 .overflow_hidden()
                 .flex_col()
                 .on_layout(move |bounds: &Bounds<Points>| {
-                    let width = bounds.size.width.0;
-                    if widths.with_untracked(|widths| widths[at] != width) {
-                        widths.update(|widths| widths[at] = width);
-                    }
+                    widths.set(column, bounds.size.width.0);
                 })
-                .child((self.title)(column))
+                .child((all.title)(column))
                 .child(one(
                     move || widest.get(),
-                    self.key,
+                    all.key,
                     move |row| cell(column, row),
-                ));
-            self.shown(measured, column)
+                ))
         });
         let template = self.template.clone();
         let ruler = view()
@@ -143,41 +190,58 @@ impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Columns<C, R> {
             .grid_template_columns(move || template())
             .invisible()
             .accessibility_elements_hidden(true)
-            .children(cells);
-        (ruler, Widths(widths))
+            .child(cells);
+        (ruler, widths)
+    }
+
+    /// What `made` makes of each column shown, in order. A column moved
+    /// keeps its views.
+    fn each(&self, made: impl Fn(C) -> View + 'static) -> AnyElement {
+        each(
+            self.columns,
+            |column| *column,
+            move |column, _| made(column.get_untracked()),
+        )
     }
 
     /// The titles, side by side.
-    pub fn titles(&self, widths: Widths) -> View {
-        let titles = self.columns.iter().enumerate();
-        view().flex_none().flex_row().children(
-            titles.map(|(at, &column)| self.placed((self.title)(column), at, column, widths)),
-        )
+    pub fn titles(&self, widths: Widths<C>) -> View {
+        let title = self.title.clone();
+        let columns = self.columns;
+        let moves = self.moved.clone().map(|Moved { movable, save }| {
+            let places = move || {
+                let columns = columns.get().into_iter();
+                let laid = columns.map(|column| (column, widths.of(&column)));
+                Places::of(laid.filter(|(column, _)| movable(*column)))
+            };
+            (movable, Moves::new(places, |_| 0.0, save))
+        });
+        view()
+            .flex_none()
+            .flex_row()
+            .child(self.each(move |column| {
+                let title = placed(title(column), column, widths);
+                match &moves {
+                    Some((movable, moves)) if movable(column) => {
+                        moves.title(title, column, &Dragged::default())
+                    }
+                    _ => title,
+                }
+            }))
     }
 
     /// `row`'s cells, side by side.
-    pub fn line(&self, row: ReadSignal<R>, widths: Widths) -> View {
-        let cells = self.columns.iter().enumerate();
-        view().flex_row().children(
-            cells.map(|(at, &column)| self.placed((self.cell)(column, row), at, column, widths)),
-        )
+    pub fn line(&self, row: ReadSignal<R>, widths: Widths<C>) -> View {
+        let cell = self.cell.clone();
+        view()
+            .flex_row()
+            .child(self.each(move |column| placed(cell(column, row), column, widths)))
     }
+}
 
-    /// `cell` as wide as its column, the one at `at`, while that shows.
-    fn placed(&self, cell: View, at: usize, column: C, widths: Widths) -> View {
-        let width = move || widths.0.with(|widths| widths.get(at).copied());
-        self.shown(cell, column)
-            .flex_none()
-            .w(move || px(width().unwrap_or_default()))
-    }
-
-    /// `cell`, there while `column` shows.
-    fn shown(&self, cell: View, column: C) -> View {
-        match self.shows.clone() {
-            Some(shows) => cell.style_when(move || !shows(column), |s| s.hidden()),
-            None => cell,
-        }
-    }
+/// `cell` as wide as its `column`.
+fn placed<C: Copy + PartialEq + 'static>(cell: View, column: C, widths: Widths<C>) -> View {
+    cell.flex_none().w(move || px(widths.of(&column)))
 }
 
 /// What a table has over its titles, which then scroll with the rows.
@@ -211,7 +275,7 @@ pub(crate) struct Fitted<C: 'static, R: 'static> {
     pub untitled: bool,
 }
 
-impl<C: Copy + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
+impl<C: Copy + Hash + Eq + 'static, R: Clone + PartialEq + 'static> Fitted<C, R> {
     /// The table, which fills the room its widget's view leaves.
     pub fn view(self) -> View {
         let Self {
@@ -355,7 +419,7 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum Of {
         Name,
         Note,
@@ -384,8 +448,8 @@ mod tests {
         };
         let presses = arrive.clone();
         let columns = Columns {
-            columns: &[Of::Name, Of::Note, Of::Cancel],
-            shows: None,
+            columns: every(&[Of::Name, Of::Note, Of::Cancel]),
+            moved: None,
             rows: computed(move || lines.get()),
             key: |line: &Line| line.id.to_string().into(),
             template: Rc::new(|| "minmax(max-content,2fr) minmax(max-content,1fr) 30px".to_owned()),

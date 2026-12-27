@@ -190,6 +190,23 @@ impl<S: KindSettings> Clone for TabContext<S> {
 impl<S: KindSettings> TabContext<S> {
     /// The context of `tab`, whose kind's settings are `S`, linked as
     /// `linking` says.
+    /// A tab of a test's own, whose settings are `settings`: shown, with no
+    /// color.
+    #[cfg(test)]
+    pub fn holding(settings: Signal<S>) -> Self {
+        Self {
+            settings: computed(move || settings.get()),
+            shown: computed(|| true),
+            save: Rc::new(move |next: &S| settings.set(next.clone())),
+            link: computed(|| None),
+            send: Rc::new(|_: &MarketSelection| {}),
+            panel: SettingsPanel {
+                open: signal(false),
+                anchor: element_ref(),
+            },
+        }
+    }
+
     fn new(tab: TabHandle, linking: Option<Linking<S>>) -> Self {
         let TabHandle {
             read,

@@ -35,7 +35,7 @@ use crate::{
         TabContext,
         common::{
             Ground, LogoStyle, Shared, aimed, exchange_logo, sends,
-            table::fitted::{Columns, Fitted},
+            table::fitted::{Columns, Fitted, every},
             tag_text,
         },
         funding_rates::session::{Rate, Sign},
@@ -68,7 +68,7 @@ const LOGO: LogoStyle = LogoStyle {
 };
 
 /// A side of a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Side {
     Long,
     Short,
@@ -91,7 +91,7 @@ impl Side {
 }
 
 /// A column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Column {
     Asset,
     Venue(Side),
@@ -366,8 +366,8 @@ fn table(arb: &Rc<Arb>, tab: &TabContext<FundingArbSettings>) -> View {
     let board = arb.board;
     let (tab, arb) = (tab.clone(), arb.clone());
     let columns = Columns {
-        columns: &Column::ALL,
-        shows: None,
+        columns: every(&Column::ALL),
+        moved: None,
         rows: computed(move || board.with(|board| Shared::new(board.0.rows.clone()))),
         key: |row: &Opportunity| row.key().into(),
         template: Rc::new(move || board.with(|board| tracks(&board.0.rows))),

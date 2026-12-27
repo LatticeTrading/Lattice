@@ -12,7 +12,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{By, Column};
+use super::{By, Column, columns::Arranging};
 use crate::widgets::{
     common::choice::{self, Choice},
     host::KindSettings,
@@ -77,6 +77,10 @@ pub(crate) trait TableSettings: KindSettings {
     type Column: Column;
 
     fn sorting(&self) -> Sort<Self::Column>;
+
+    /// Where they hold the columns shown, for a table that does not show
+    /// every one in the order they start in.
+    const ARRANGING: Option<Arranging<Self, Self::Column>> = None;
 
     /// These settings ordered as `sorting` says.
     #[must_use]

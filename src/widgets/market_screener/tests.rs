@@ -7,9 +7,10 @@ use std::{
 };
 
 use nsh_core::prelude::*;
-use nsh_testing::{Headless, StubReply, StubResponse, StubRoute};
+use nsh_testing::{DragOptions, Headless, StubReply, StubResponse, StubRoute};
 use serde_json::json;
 
+use super::ScreenerSettings;
 use crate::{
     data::ferris::universe::testing::{capabilities, priced, reply, traded},
     layout,
@@ -17,7 +18,10 @@ use crate::{
     storage::StoredWorkspace,
     widgets::{
         WidgetKind,
-        common::ferris_bench::{FERRIS, answer, services, start_manual},
+        common::{
+            choice::Choice,
+            ferris_bench::{FERRIS, answer, services, start_manual},
+        },
         picker::Picker,
     },
 };
@@ -180,4 +184,80 @@ fn prices_that_went_stale_while_a_screener_was_hidden_say_so_when_it_shows() {
         "{:?}",
         app.screen().texts()
     );
+}
+
+/// The titles shown, from left to right.
+fn titles(app: &Headless) -> Vec<String> {
+    let mut titles: Vec<(f32, String)> =
+        ["Exchange", "Symbol", "Mark price", "Funding 8h", "Quote"]
+            .into_iter()
+            .map(|name| {
+                let title = app.screen().layout(&format!("label:Sort by {name}"));
+                (
+                    title.unwrap().expect(name).bounds.origin.x.0,
+                    name.to_owned(),
+                )
+            })
+            .collect();
+    titles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    titles.into_iter().map(|(_, name)| name).collect()
+}
+
+#[test]
+fn a_column_moves_by_its_title_and_its_cells_go_with_it() {
+    let (mut app, _bybit) = start();
+    let start = ["Exchange", "Symbol", "Mark price", "Funding 8h", "Quote"];
+    assert_eq!(titles(&app), start);
+    // The prices go on coming: the one that shows now.
+    let cell = |app: &Headless| {
+        let texts = app.screen().texts();
+        let price = texts.iter().find(|text| text.starts_with("70")).unwrap();
+        let layout = app.screen().layout(price).unwrap();
+        layout.unwrap().bounds.origin.x
+    };
+    let was = cell(&app);
+    // Past the last title: it goes after it, and does not sort by it.
+    app.drag(
+        "label:Sort by Mark price",
+        point(px(5000.0), px(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    let last = ["Exchange", "Symbol", "Funding 8h", "Quote", "Mark price"];
+    assert_eq!(titles(&app), last);
+    assert!(cell(&app) > was);
+    assert!(!app.shows("Mark price ↑"));
+    app.press("label:Sort by Mark price").unwrap();
+    assert!(app.shows("Mark price ↑"));
+}
+
+#[test]
+fn saved_columns_open_as_they_were() {
+    let saved = json!({
+        "columns": ["markPrice", "change24h", "fundingApr"],
+        "columnOrder": [
+            "symbol", "exchange", "fundingApr", "family", "markPrice", "lastPrice", "indexPrice",
+            "change24h", "funding1h", "funding8h", "funding1d", "settled1h", "volumeQuote",
+            "volumeUsd", "volumeBase", "oiBase", "oiQuote", "quote",
+        ],
+        "columnWidths": { "symbol": 180 },
+    });
+    let settings = ScreenerSettings::from(saved.clone());
+    assert_eq!(serde_json::to_value(&settings).unwrap(), saved);
+    let shown: Vec<&str> = settings.visible().into_iter().map(Choice::id).collect();
+    let order = [
+        "symbol",
+        "exchange",
+        "fundingApr",
+        "markPrice",
+        "change24h",
+        "quote",
+    ];
+    assert_eq!(shown, order);
+    // What is the default is not saved, and what is unknown is passed over.
+    let default = ScreenerSettings::default();
+    assert_eq!(serde_json::to_value(&default).unwrap(), json!({}));
+    let odd = json!({ "columns": ["gone"], "columnOrder": "symbol" });
+    assert_eq!(ScreenerSettings::from(odd), default);
 }

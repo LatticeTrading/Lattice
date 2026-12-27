@@ -7,6 +7,9 @@
 //!
 //! - [`sort`]: the order as settings save it ([`Sort`]), and how a
 //!   widget's settings hold it ([`TableSettings`]);
+//! - [`columns`]: which columns show and in what order, as settings save
+//!   it, and the titles that move them, for a table that states an
+//!   [`Arranging`](columns::Arranging);
 //! - [`order`]: a list's rows in order ([`order_of`], [`Table`]), made
 //!   again while the widget shows, once a reply ([`kept`]);
 //! - [`view`]: the table's view ([`Shown`]): titles that order the rows on
@@ -20,6 +23,7 @@
 //! made of more than text and columns as wide as what they hold: their
 //! tables are [`fitted`]'s.
 
+pub(crate) mod columns;
 pub(crate) mod fitted;
 mod order;
 mod sort;
