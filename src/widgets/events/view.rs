@@ -6,7 +6,7 @@
 //!   there is nothing to say;
 //! - the list, a line an event: when, its kind, the exchange or the coins it is
 //!   about, its title, and how long until it or since. Under a release a second
-//!   line says its figures. A press opens the event's page;
+//!   line says its figures, and under the Fed's next decision its odds. A press opens the event's page;
 //! - or, in their place, a line an exchange: how it says it is doing, since when
 //!   and how many of its coins cannot be moved. A press opens those below it;
 //! - its strip: how many show, and where they are from.
@@ -21,8 +21,8 @@ use nsh_core::prelude::*;
 use super::{
     ID,
     board::{
-        Board, ago_text, ahead_text, countdown, figures_text, is_ahead, left_text, said_text,
-        time_text,
+        Board, ago_text, ahead_text, countdown, figures_text, is_ahead, left_text, likeliest_text,
+        odds_says, odds_text, said_text, time_text,
     },
     session::{EventsSession, ends_text},
     settings::{EventsSettings, LIST, List},
@@ -115,6 +115,8 @@ enum Line {
     Event(Rc<Event>),
     /// What a release says, under its event.
     Figures(Rc<Event>, String),
+    /// The odds of a decision, under it.
+    Odds(Rc<Event>, String),
     /// How an exchange is doing, and whether its halted coins show under it.
     Exchange(Rc<ExchangeStatus>, bool),
     Halted(Halted),
@@ -130,7 +132,10 @@ fn lines(board: &Board, list: List, now: f64) -> Vec<Line> {
     let lines = events.iter().flat_map(|event| {
         let figures = figures_text(event, now);
         let figures = figures.map(|figures| Line::Figures(event.clone(), figures));
-        std::iter::once(Line::Event(event.clone())).chain(figures)
+        let odds = odds_text(event, now).map(|odds| Line::Odds(event.clone(), odds));
+        std::iter::once(Line::Event(event.clone()))
+            .chain(figures)
+            .chain(odds)
     });
     lines.collect()
 }
@@ -171,6 +176,8 @@ pub(super) fn event_says(event: &Event, events: &Events, now: f64, prefs: ClockP
     }
     said.extend(event.detail.clone());
     said.extend(figures_text(event, now));
+    said.extend(odds_text(event, now));
+    said.extend(odds_says(event, now));
     let source = events.source(&event.source);
     let source = source.map_or(event.source.as_str(), |source| &source.name);
     let published = event.published_at.map(|at| {
@@ -277,6 +284,12 @@ fn next_cell(session: &Rc<EventsSession>) -> View {
         ),
         Some(Next(Some(event))) => {
             let (counted, said) = (event.clone(), event.clone());
+            let likeliest = likeliest_text(&event, now.get_untracked()).map(|likeliest| {
+                text(likeliest)
+                    .flex_none()
+                    .number_of_lines(1)
+                    .text_color(theme::TEXT_MUTED)
+            });
             let left = text(move || countdown(&counted, now.get()))
                 .flex_none()
                 .tabular_nums()
@@ -297,7 +310,8 @@ fn next_cell(session: &Rc<EventsSession>) -> View {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(left);
+                .child(left)
+                .children(likeliest);
             Some(opening(cell, &event).tooltip(ui::hint(move || {
                 let prefs = clock.map(Clock::get).unwrap_or_default();
                 data_of(events.get()).map_or_else(String::new, |events| {
@@ -479,7 +493,17 @@ fn line_view(
 ) -> View {
     match line {
         Line::Event(event) => event_line(session, &event, list.get_untracked(), clock),
-        Line::Figures(event, said) => figures_line(session, &event, said, clock),
+        Line::Figures(event, said) => {
+            let hint = said.clone();
+            lit(opening(under_line(session, said, clock), &event))
+                .tooltip(ui::hint(move || hint.clone()))
+        }
+        Line::Odds(event, said) => {
+            let hint = odds_says(&event, session.now.get_untracked()).unwrap_or_default();
+            under_line(session, said, clock)
+                .test_id(&format!("{ID}-odds"))
+                .tooltip(ui::hint(move || hint.clone()))
+        }
         Line::Exchange(status, open) => exchange_line(session, &status, open, clock),
         Line::Halted(halted) => halted_line(&halted),
     }
@@ -494,7 +518,8 @@ fn event_line(
 ) -> View {
     let (now, events, width) = (session.now, session.events, session.width);
     let prefs = move || clock.map(Clock::get).unwrap_or_default();
-    let figures = figures_text(event, now.get_untracked()).is_some();
+    let at = now.get_untracked();
+    let more = figures_text(event, at).is_some() || odds_text(event, at).is_some();
     let (timed, left, said) = (event.clone(), event.clone(), event.clone());
     let time = cell(
         text(move || match list {
@@ -553,7 +578,7 @@ fn event_line(
         .flex_row()
         .items_center()
         .border_color(theme::BORDER)
-        .style_when(move || !figures, |s| s.border_b_1())
+        .style_when(move || !more, |s| s.border_b_1())
         .child(time)
         .child(kind)
         .child(who(event))
@@ -596,16 +621,11 @@ fn who(event: &Event) -> View {
         .children(coins)
 }
 
-/// The line under a release that says its figures.
-fn figures_line(
-    session: &Rc<EventsSession>,
-    event: &Event,
-    said: String,
-    clock: Option<Clock>,
-) -> View {
+/// The line under an event that says more of it: a release's figures, a
+/// decision's odds.
+fn under_line(session: &Rc<EventsSession>, said: String, clock: Option<Clock>) -> View {
     let width = session.width;
     let prefs = move || clock.map(Clock::get).unwrap_or_default();
-    let hint = said.clone();
     let inset = move || {
         let kind = if width.get() <= NO_KIND_WIDTH {
             0.0
@@ -614,7 +634,7 @@ fn figures_line(
         };
         px(time_width(prefs()) + kind + WHO_WIDTH + CELL_PADDING)
     };
-    let line = view()
+    view()
         .size_full()
         .flex_row()
         // Close under its event's title.
@@ -630,8 +650,7 @@ fn figures_line(
                 .truncate()
                 .tabular_nums()
                 .text_color(theme::TEXT_MUTED),
-        );
-    lit(opening(line, event)).tooltip(ui::hint(move || hint.clone()))
+        )
 }
 
 /// How many events show, and on hover where they are from.

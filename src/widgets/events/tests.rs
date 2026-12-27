@@ -9,7 +9,10 @@ use nsh_testing::{Headless, StubNetwork, StubReply, StubRoute, WAIT};
 use serde_json::{Value, json};
 
 use super::{
-    board::{Board, ago_text, ahead_text, countdown, figures_text, left_text, said_text},
+    board::{
+        Board, ago_text, ahead_text, countdown, figures_text, left_text, likeliest_text, odds_text,
+        said_text,
+    },
     session::{STATUS_UNAVAILABLE, UNAVAILABLE, ends_text, stale_text},
     settings::{Before, EventsSettings, List},
     status::{halted_text, ordered, state_color, state_text},
@@ -540,7 +543,7 @@ fn an_exchange_with_a_problem_comes_first_and_one_that_says_nothing_is_not_well(
     assert!(app.shows("USDT") && app.shows("TON"));
     app.press("id:events-exchange-kucoin").unwrap();
     app.wait_until("them hidden", WAIT, |screen| {
-        !screen.texts().iter().any(|text| *text == "No withdrawals")
+        !screen.texts().contains(&"No withdrawals")
     })
     .unwrap();
 
@@ -566,4 +569,56 @@ fn a_server_without_the_exchanges_status_still_has_its_events() {
     app.press("role:option[Upcoming]").unwrap();
     app.wait_for("id:events-list").unwrap();
     assert!(!app.shows(STATUS_UNAVAILABLE));
+}
+
+/// The Fed's decision a day ahead with `odds`, and the one after it.
+fn decisions(odds: Value) -> Value {
+    let decision = |id: &str, days: f64, odds: Value| {
+        let more = json!({ "importance": "high", "title": "Fed decision", "odds": odds });
+        event(id, "fed", NOW + days * DAY_MS, more)
+    };
+    json!({ "events": [
+        decision("next", 1.0, odds),
+        decision("later", 43.0, Value::Null),
+    ] })
+}
+
+#[test]
+fn a_decision_has_its_odds_under_it_and_one_without_has_no_line() {
+    let odds = |increase: f64, hold: Value, decrease: f64| json!({ "increase": increase, "hold": hold, "decrease": decrease, "source": "Hyperliquid" });
+    let read = |odds: Value| Events::read(&decisions(odds)).unwrap();
+    let priced = read(odds(0.891, json!(0.102), 0.007));
+    let (next, later) = (&priced.events[0], &priced.events[1]);
+    assert_eq!(
+        odds_text(next, NOW).unwrap(),
+        "Hike 89%  Hold 10%  Cut 1%  Hyperliquid"
+    );
+    assert_eq!(likeliest_text(next, NOW).unwrap(), "Hike 89%");
+    assert_eq!(
+        (odds_text(later, NOW), likeliest_text(later, NOW)),
+        (None, None)
+    );
+    // Once it is out there is nothing to bet on, and a way without a price
+    // leaves no odds of the others.
+    assert_eq!(odds_text(next, NOW + DAY_MS), None);
+    let unpriced = read(odds(0.9, Value::Null, 0.1));
+    assert_eq!(odds_text(&unpriced.events[0], NOW), None);
+    // What is not nothing is not said to be.
+    let sure = read(odds(0.997, json!(0.003), 0.0));
+    let sure = odds_text(&sure.events[0], NOW).unwrap();
+    assert_eq!(sure, "Hike 100%  Hold <1%  Cut 0%  Hyperliquid");
+
+    let shown = [
+        (odds(0.891, json!(0.102), 0.007), true),
+        (Value::Null, false),
+    ];
+    for (odds, has) in shown {
+        let (mut app, _) = open(nsh_testing::windowed_root::<Plain>(), 200, decisions(odds));
+        app.wait_for("id:events-list >> text:Fed decision").unwrap();
+        // The bar has the likeliest beside the countdown.
+        assert!(reads(&app, "events-next", "24:00:00"));
+        assert_eq!(reads(&app, "events-next", "Hike 89%"), has);
+        let line = "Hike 89%  Hold 10%  Cut 1%  Hyperliquid";
+        assert_eq!(reads(&app, "events-odds", line), has);
+    }
 }
