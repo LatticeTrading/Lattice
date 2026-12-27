@@ -1,6 +1,8 @@
 //! Date and symbol text helpers: contract expiries and their labels, ISO
 //! and compact days, settlement suffixes and plain pairs.
 
+use crate::format::{civil_date, civil_days};
+
 /// Month names as expiry labels and native ids spell them.
 const MONTHS: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
@@ -66,6 +68,35 @@ pub(super) fn derive_expiry(exchange_symbol: &str, explicit: Option<&str>) -> Op
     None
 }
 
+/// A day, in milliseconds, and when in it (UTC) the exchanges with dated
+/// futures settle them.
+const DAY_MS: f64 = 86_400_000.0;
+const SETTLES_MS: f64 = 8.0 * 3_600_000.0;
+
+/// A time in milliseconds since 1970 as the day it is in: `2026-12-25`.
+pub(super) fn day_of(ms: f64) -> Option<String> {
+    // Within the years a day is written with four figures.
+    if !(ms > 0.0 && ms < 253_402_300_800_000.0) {
+        return None;
+    }
+    let (year, month, day) = civil_date((ms / DAY_MS).floor() as i64);
+    Some(format!("{year}-{month:02}-{day:02}"))
+}
+
+/// When the contract its exchange calls `native` expires, in milliseconds
+/// since 1970: as Ferris says it (`stated`), else 08:00 UTC of the day its
+/// name has. None where the name has a month alone (`XBTMH27`), or nothing.
+pub fn expires_at(native: &str, stated: Option<f64>) -> Option<f64> {
+    if stated.is_some_and(|ms| ms.is_finite() && ms > 0.0) {
+        return stated;
+    }
+    let expiry = derive_expiry(native, None).filter(|expiry| is_iso_day(expiry))?;
+    let part = |range: std::ops::Range<usize>| expiry[range].parse::<i64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    ((1..=12).contains(&month) && (1..=31).contains(&day))
+        .then(|| civil_days(year, month, day) as f64 * DAY_MS + SETTLES_MS)
+}
+
 /// Text with no `/`, `:` or whitespace, and some of it.
 pub(super) fn is_bare(text: &str) -> bool {
     !text.is_empty()
@@ -127,5 +158,35 @@ pub(super) fn expiry_label(expiry: &str) -> Option<String> {
             Some(format!("{day} {name} {year}"))
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contract_expires_when_ferris_says_else_on_the_day_in_its_name() {
+        // 26 March 2027, 08:00 UTC.
+        const MARCH: f64 = 1_806_048_000_000.0;
+        for native in ["BTCUSDT_270326", "BTCUSD_270326", "BTCUSDT-26MAR27"] {
+            assert_eq!(expires_at(native, None), Some(MARCH), "{native}");
+        }
+        // A month code has no day until Ferris says it.
+        for native in ["XBTMH27", "BTCUSDH27"] {
+            assert_eq!(expires_at(native, None), None, "{native}");
+            assert_eq!(expires_at(native, Some(0.0)), None, "{native}");
+            assert_eq!(expires_at(native, Some(MARCH)), Some(MARCH), "{native}");
+        }
+        // Ferris's word goes before the name's.
+        let later = MARCH + 3_600_000.0;
+        assert_eq!(expires_at("BTCUSDT_270326", Some(later)), Some(later));
+        // A perpetual, and what is no day.
+        assert_eq!(expires_at("BTCUSDT", None), None);
+        assert_eq!(expires_at("BTCUSDT_271399", None), None);
+
+        assert_eq!(day_of(MARCH).as_deref(), Some("2027-03-26"));
+        assert_eq!(day_of(f64::NAN), None);
+        assert_eq!(day_of(-1.0), None);
     }
 }

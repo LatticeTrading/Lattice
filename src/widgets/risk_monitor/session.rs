@@ -33,7 +33,7 @@ use crate::{
     widgets::{
         common::{
             Shared,
-            accounts::{AccountSettings, Mark, NONE, Reports, follow_all, shown},
+            accounts::{AccountSettings, Mark, NONE, Reports, WalletNames, follow_all, shown},
         },
         positions::session::{Heard, follow_prices},
     },
@@ -62,8 +62,9 @@ pub(super) struct Row {
     /// What tells the row apart: its account, its instrument and which way
     /// it faces.
     pub key: Rc<str>,
-    /// Whose it is.
+    /// Whose it is, and what that is called.
     pub account: Rc<Mark>,
+    pub whose: String,
     /// Whether the row says whose it is: the widget shows several accounts.
     pub marked: bool,
     pub instrument: String,
@@ -92,6 +93,8 @@ pub(super) struct Row {
 pub(super) struct AccountRow {
     pub key: Rc<str>,
     pub account: Rc<Mark>,
+    /// What it is called: its exchange, then its wallet's name or address.
+    pub whose: String,
     pub equity: String,
     /// The margin its positions hold, with how much of its equity that is
     /// (`$1,224.97 (9.34%)`).
@@ -107,7 +110,7 @@ pub(super) struct AccountRow {
 }
 
 impl AccountRow {
-    fn of(mark: &Rc<Mark>, stands: &Health, nearest: Option<f64>, limits: Thresholds) -> Self {
+    fn of(part: &Part, stands: &Health, nearest: Option<f64>, limits: Thresholds) -> Self {
         let margin = match (stands.margin_used, stands.margin_share) {
             (Some(used), Some(share)) => {
                 format!("{} ({})", format::usd(used), percent_text(share * 100.0))
@@ -116,8 +119,9 @@ impl AccountRow {
             (None, _) => NONE.to_owned(),
         };
         Self {
-            key: Mark::key(Some(mark), ""),
-            account: mark.clone(),
+            key: Mark::key(Some(&part.mark), ""),
+            account: part.mark.clone(),
+            whose: part.whose.clone(),
             equity: shown(stands.equity, format::usd),
             margin,
             leverage: shown(stands.leverage, leverage_text),
@@ -143,8 +147,9 @@ pub(super) struct Board {
 
 /// One account's report, as [`board_of`] takes it.
 pub(super) struct Part<'a> {
-    /// Whose it is.
+    /// Whose it is, and what that is called ([`Mark::called`]).
     pub mark: Rc<Mark>,
+    pub whose: String,
     pub margin: &'a MarginAccount,
     /// What its exchange marks an instrument at now, for those a price was
     /// heard of since the report was made: a position in one shows as it
@@ -209,6 +214,7 @@ pub(super) fn board_of(
             let row = Row {
                 key,
                 account: part.mark.clone(),
+                whose: part.whose.clone(),
                 marked: several,
                 instrument: position.instrument.clone(),
                 direction: position.direction,
@@ -234,9 +240,9 @@ pub(super) fn board_of(
             listed.push((row, position.value.unwrap_or(f64::NEG_INFINITY)));
         }
         if !stands.reported() {
-            notes.push(format!("{} reports no margin summary.", part.mark.named));
+            notes.push(format!("{} reports no margin summary.", part.whose));
         }
-        accounts.push(AccountRow::of(&part.mark, &stands, nearest, limits));
+        accounts.push(AccountRow::of(part, &stands, nearest, limits));
     }
     let unmeasured = listed
         .iter()
@@ -282,7 +288,7 @@ pub(super) fn notice(row: &Row, band: Band, limits: Thresholds) -> Notice {
     )
     .body(format!(
         "{}: mark {}, liquidation {}. Inside the {name} band ({limit}%).",
-        row.account.named, row.mark, row.liquidation
+        row.whose, row.mark, row.liquidation
     ))
     .origin(ORIGIN)
 }
@@ -329,6 +335,7 @@ impl RiskSession {
         // A position is liquidated on its exchange's mark, so that is the
         // price it is measured at.
         let pricing = computed(|| PriceKind::Mark);
+        let names = WalletNames::get();
         let board = signal(Shared::new(Board::default()));
         // The band each position is held in, kept while the widget is
         // hidden too: what crossed is told once, shown or not.
@@ -383,10 +390,14 @@ impl RiskSession {
                             let marks = marks.borrow();
                             let parts: Vec<Part> = arrived
                                 .iter()
-                                .map(|(account, margin)| Part {
-                                    mark: Mark::of(&portfolio, account),
-                                    margin: margin.as_ref(),
-                                    prices: marks.get(&account.venue),
+                                .map(|(account, margin)| {
+                                    let mark = Mark::of(&portfolio, account);
+                                    Part {
+                                        whose: mark.called(names),
+                                        mark,
+                                        margin: margin.as_ref(),
+                                        prices: marks.get(&account.venue),
+                                    }
                                 })
                                 .collect();
                             board_of(&parts, several, limits, linked.as_deref())

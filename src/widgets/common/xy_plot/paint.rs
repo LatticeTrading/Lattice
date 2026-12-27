@@ -33,9 +33,7 @@ const CLEAR: f32 = 0.7;
 const QUIET: f32 = 0.25;
 const TAIL: f32 = 1.5;
 const KNOT: f64 = 1.5;
-/// How far the corners' names and a marker's label are from what they are
-/// at.
-const INSET: f64 = 8.0;
+/// How far a marker's label is from its line.
 const BESIDE: f64 = 4.0;
 /// What is under text on the plot, so it reads over what is drawn there.
 const GROUND: Role = theme::BACKGROUND.opacity(0.75);
@@ -63,7 +61,8 @@ pub(super) fn paint(
     for (at, layer) in figure.layers.iter().enumerate() {
         match layer {
             Layer::Band(held) => band(&mut pen, figure, frame, held, ink),
-            Layer::Bars(held) => bars(&mut pen, figure, frame, held, ink),
+            Layer::Bars(held) => bars(&mut pen, figure, frame, std::slice::from_ref(held), ink),
+            Layer::Stack(held) => bars(&mut pen, figure, frame, held, ink),
             Layer::Line(held) => line(&mut pen, figure, frame, held, ink),
             // Over the plot's edge: one that is beyond an axis' end sits
             // there whole.
@@ -152,20 +151,11 @@ fn axes(pen: &mut Pen, figure: &Figure, frame: &Frame, top: f64, ink: Ink) {
 }
 
 fn corners(pen: &mut Pen, figure: &Figure, frame: &Frame, ink: Ink) {
-    let Some([top_left, top_right, bottom_right, bottom_left]) = figure.corners else {
-        return;
-    };
-    let (right, bottom) = (frame.width - INSET, frame.height - INSET - LINE / 2.0);
-    let top = INSET + LINE / 2.0;
     pen.font(SMALL_FONT);
     pen.fill(ink(theme::TEXT_FAINT));
-    pen.align(CanvasTextAlign::Left);
-    pen.text(top_left, INSET, top);
-    pen.text(bottom_left, INSET, bottom);
-    pen.align(CanvasTextAlign::Right);
-    pen.text(top_right, right, top);
-    pen.text(bottom_right, right, bottom);
-    pen.align(CanvasTextAlign::Left);
+    for corner in frame.corners(figure) {
+        pen.text(corner.text, corner.left, corner.middle);
+    }
 }
 
 fn band(pen: &mut Pen, figure: &Figure, frame: &Frame, band: &Band, ink: Ink) {
@@ -186,11 +176,14 @@ fn band(pen: &mut Pen, figure: &Figure, frame: &Frame, band: &Band, ink: Ink) {
     }
 }
 
-fn bars(pen: &mut Pen, figure: &Figure, frame: &Frame, bars: &Bars, ink: Ink) {
-    pen.fill(ink(bars.ink));
+/// The bars of `stack`, each on the ones before it.
+fn bars(pen: &mut Pen, figure: &Figure, frame: &Frame, stack: &[Bars], ink: Ink) {
+    let Some(first) = stack.first() else {
+        return;
+    };
     // As wide as the nearest two of all places leave room for, those
     // without a value too.
-    let mut lefts: Vec<f64> = bars
+    let mut lefts: Vec<f64> = first
         .points
         .iter()
         .filter_map(|(x, _)| frame.left(&figure.across, *x))
@@ -202,14 +195,18 @@ fn bars(pen: &mut Pen, figure: &Figure, frame: &Frame, bars: &Bars, ink: Ink) {
         .filter(|apart| *apart > 0.0)
         .fold(f64::INFINITY, f64::min);
     let width = (apart * BAR).clamp(1.0, BAR_WIDEST);
-    let base = frame.top(&figure.up, 0.0).unwrap_or(frame.height);
-    for (x, value) in &bars.points {
-        let place = value.and_then(|value| {
-            let left = frame.left(&figure.across, *x)?;
-            Some((left, frame.top(&figure.up, value)?))
-        });
-        if let Some((left, top)) = place {
-            pen.rect(left - width / 2.0, top.min(base), width, (base - top).abs());
+    let top = |value: f64| frame.top(&figure.up, value).unwrap_or(frame.height);
+    // How high the ones drawn so far stand at each place.
+    let mut under = vec![0.0; first.points.len()];
+    for bars in stack {
+        pen.fill(ink(bars.ink));
+        for ((x, value), under) in bars.points.iter().zip(&mut under) {
+            let (Some(value), Some(left)) = (value, frame.left(&figure.across, *x)) else {
+                continue;
+            };
+            let (from, to) = (top(*under), top(*under + value));
+            pen.rect(left - width / 2.0, to.min(from), width, (from - to).abs());
+            *under += value;
         }
     }
 }

@@ -40,6 +40,10 @@
 //!   funding and depth as Ferris last recorded them, and how far its open
 //!   interest and price moved over an hour up to a week, one shared query
 //!   per set of exchanges ([`Ferris::recorder_query`]).
+//! - The census ([`census`]): the positions of the large accounts Ferris
+//!   follows on the exchanges that publish them, with their liquidation
+//!   prices, and how much of the open interest they are
+//!   ([`Ferris::census_query`], [`Ferris::census_positions_query`]).
 //! - Order books ([`order_book`]): one market's bids and asks at a depth,
 //!   a live topic and a snapshot shared by every widget showing them
 //!   ([`Ferris::order_book`]).
@@ -52,6 +56,9 @@
 //! - New York's close ([`us_close`]): the mark price of each of an
 //!   exchange's markets when the stock exchanges there last closed
 //!   ([`Ferris::us_close_query`]).
+//! - Hyperliquid's wallets and vaults ranked by what they earn
+//!   ([`rankings`]): the top of either list in one order, each a shared
+//!   query ([`Ferris::watch_ranked`]).
 //! - DefiLlama ([`defillama`]): protocols and what is locked in them
 //!   (TVL), which Ferris proxies and caches: the protocol list, a shared
 //!   query ([`Ferris::defillama_protocols_query`]).
@@ -90,6 +97,8 @@ pub mod bitcoin;
 pub mod candles;
 mod capabilities;
 pub mod catalog;
+pub mod census;
+pub mod coin;
 #[cfg(test)]
 mod comeback;
 pub mod correlations;
@@ -107,6 +116,7 @@ pub mod market_totals;
 pub mod order_book;
 pub mod price_pair;
 mod protocol;
+pub mod rankings;
 pub mod recorder;
 mod reply;
 pub mod sectors;
@@ -134,7 +144,7 @@ pub use catalog::{
 pub use liquidations::{
     Began, Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind, RecordedPage,
 };
-pub use market::{MarketKey, MarketSelection, MarketType, RestTarget};
+pub use market::{MarketKey, MarketSelection, MarketType, RestTarget, expires_at};
 pub use market_history::{History, HistoryFeed, HistoryInterval, HistoryPoint, Metric, Past};
 pub use market_stats::{
     AssetClass, Filed, MarketStatsScope, StatsFieldName, StatsSnapshot, stats_scopes,

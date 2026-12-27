@@ -577,7 +577,7 @@ impl Source {
             tape.borrow_mut()
                 .read(&mut self.reader.borrow_mut(), &self.market, rows, rule)
         });
-        untracked(|| notice(&loud, rule, |taker| traders.called(taker)))
+        untracked(|| notice(&loud, rule, |taker| traders.called(taker).text))
     }
 
     /// Keeps what it remembers of the prints its rule lets in now.

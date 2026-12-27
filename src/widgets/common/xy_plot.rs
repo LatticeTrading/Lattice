@@ -8,7 +8,7 @@
 //!   or fixed ([`Ends`]);
 //! - [`figure`]: what a widget has it draw ([`Figure`]): lines with gaps,
 //!   dots of any size with a tail behind them, bars up and down from zero,
-//!   filled bands, upright markers with a label, and the corners' names;
+//!   alone or on each other, filled bands, upright markers with a label, and the corners' names;
 //! - [`frame`]: where that goes on a plot of some size, and which item is
 //!   nearest the pointer ([`Hit`], as [`Aim`] says);
 //! - [`paint`]: the drawing;

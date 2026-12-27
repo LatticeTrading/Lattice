@@ -41,7 +41,7 @@ use crate::{
         TabContext,
         common::{
             Ground, Shared,
-            accounts::{account_frame, mark_logo, mark_view, opens_card},
+            accounts::{WalletNames, account_frame, mark_logo, mark_view, opens_card},
             sends,
             table::fitted::{Above, Columns, Fitted, breadth, every},
         },
@@ -103,7 +103,7 @@ impl Standing {
 
     fn figure(self, row: &AccountRow) -> String {
         match self {
-            Self::Account => row.account.named.clone(),
+            Self::Account => row.whose.clone(),
             Self::Equity => row.equity.clone(),
             Self::Margin => row.margin.clone(),
             Self::Leverage => row.leverage.clone(),
@@ -348,14 +348,18 @@ fn account_cell(column: Standing, row: ReadSignal<AccountRow>) -> View {
         Standing::Account => {
             // A line keeps its account: it is its key.
             let mark = row.with_untracked(|row| row.account.clone());
+            let (names, whole) = (WalletNames::get(), mark.account.address.clone());
+            let color = {
+                let address = whole.clone();
+                move || names.called(&address).color()
+            };
             let cell = boxed(ROW_HEIGHT, true, false)
                 .gap(px(8.0))
                 .child(mark_logo(&mark))
-                .child(figure.min_w(px(0.0)).truncate());
+                .child(figure.min_w(px(0.0)).truncate().text_color(color));
             // The whole cell is the wallet, and opens its card.
-            let whole = mark.account.address.clone();
-            opens_card(cell, &mark.account, mark.named.clone())
-                .tooltip(ui::hint(move || whole.clone()))
+            let whose = move || row.with(|row| row.whose.clone());
+            opens_card(cell, &mark.account, whose).tooltip(ui::hint(move || names.spelled(&whole)))
         }
         Standing::Nearest => {
             let color = move || band_color(row.with(|row| row.band));

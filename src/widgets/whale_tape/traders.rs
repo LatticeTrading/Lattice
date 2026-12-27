@@ -29,7 +29,7 @@ use crate::{
     widgets::common::{
         Shared,
         access::{Said, Voice},
-        accounts::{AddressGroups, WalletCard, WalletNames, follow_all},
+        accounts::{AddressGroups, Called, WalletCard, WalletNames, follow_all},
     },
 };
 
@@ -183,18 +183,21 @@ impl Traders {
         }
     }
 
-    /// The name the user gave `party`'s wallet, if any (tracked).
-    pub fn name(&self, party: Party) -> Option<String> {
-        self.names.name_of(&self.address(party)?)
+    /// What `party` is called (tracked): what its wallet is, or its number
+    /// while whose it is is not known.
+    pub fn called(&self, party: Party) -> Called {
+        self.address(party).map_or_else(
+            || Called {
+                text: number_text(party),
+                yours: false,
+            },
+            |address| self.names.called(&address),
+        )
     }
 
-    /// What `party` is called (tracked): its name, its address in short, or
-    /// its number while whose it is is not known.
-    pub fn called(&self, party: Party) -> String {
-        self.name(party).unwrap_or_else(|| {
-            self.address(party)
-                .map_or_else(|| number_text(party), |address| short_address(&address))
-        })
+    /// What a tooltip says of the wallet at `address` (tracked).
+    pub fn spelled(&self, address: &str) -> String {
+        self.names.spelled(address)
     }
 
     /// Opens `card` on the wallet of `party`, which traded on `venue`; a

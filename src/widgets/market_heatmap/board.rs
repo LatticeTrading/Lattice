@@ -147,11 +147,13 @@ impl Cell {
         }
     }
 
-    /// How strongly its tile is colored, from 0 to 1: full at
-    /// [`FULL_CHANGE`], and rising fastest near nothing, where most days'
-    /// changes are (a square root), so one percent is told from three.
-    pub fn strength(&self) -> f64 {
-        strength(self.change.unwrap_or(0.0))
+    /// How far its change is of a full one either way ([`FULL_CHANGE`]):
+    /// what colors its tile. One that shows as none colors nothing.
+    pub fn part(&self) -> f64 {
+        match self.tone() {
+            Tone::Up | Tone::Down => self.change.unwrap_or(0.0) / FULL_CHANGE,
+            Tone::Flat | Tone::Unknown => 0.0,
+        }
     }
 
     pub fn price_text(&self) -> String {
@@ -167,14 +169,6 @@ impl Cell {
         };
         figure.map_or_else(|| NONE.to_owned(), format::compact_usd)
     }
-}
-
-/// How strongly a change of `change` colors a tile, from 0 to 1.
-pub(super) fn strength(change: f64) -> f64 {
-    if !change.is_finite() {
-        return 0.0;
-    }
-    (change.abs() / FULL_CHANGE).min(1.0).sqrt()
 }
 
 /// The markets shown that are in one sector.

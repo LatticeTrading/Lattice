@@ -56,8 +56,8 @@ use crate::{
             Ground, LogoStyle,
             access::{Voice, said_strip, stacked, strip, venue_rows, wallet_rows},
             accounts::{
-                NONE, Standing, account_rows, counted, described, logos, mark_view, spelled,
-                venue_name,
+                NONE, Standing, WalletNames, account_rows, counted, described, logos, mark_view,
+                spelled, venue_name,
             },
             exchange_logo, sends,
             table::fitted::{Columns, Fitted, breadth},
@@ -373,6 +373,7 @@ fn followed_cell(
             followed.iter().map(named).collect()
         })
     });
+    let names = WalletNames::get();
     let count = {
         let session = session.clone();
         computed(move || match session.followed_count() {
@@ -392,10 +393,10 @@ fn followed_cell(
         .border_r_1()
         .border_color(theme::BORDER)
         .role(AccessibilityRole::Button)
-        .label(move || accounts.with(|accounts| described(accounts)))
+        .label(move || accounts.with(|accounts| described(accounts, names)))
         .test_id(&format!("{ID}-account"))
         .tooltip(ui::hint(move || {
-            accounts.with(|accounts| spelled(accounts))
+            accounts.with(|accounts| spelled(accounts, names))
         }))
         .hover(|s| s.bg(theme::PANEL))
         .active(|s| s.bg(theme::BORDER))
@@ -403,7 +404,7 @@ fn followed_cell(
         .on_press(move || tab.open_settings())
         .child(logos(accounts))
         .child(
-            text(move || accounts.with(|accounts| counted(accounts)))
+            text(move || accounts.with(|accounts| counted(accounts, names)))
                 .flex_none()
                 .number_of_lines(1)
                 .tabular_nums()

@@ -35,7 +35,7 @@ use super::{
 use crate::data::{
     net::{Queries, QuerySpec, Subject, Urgency},
     portfolio::{
-        ALERT_REFRESH, AccountSource, AddressError, Balances, Fees, Fills, MarginAccount,
+        ALERT_REFRESH, AccountSource, AddressError, Balances, Fees, Fills, Links, MarginAccount,
         MarketNames, Performance, Prices, Staking, Vaults, evm_address, short_address,
     },
     trading::OpenOrders,
@@ -116,6 +116,10 @@ impl AccountSource for Hyperliquid {
 
     fn builder_margin_query(&self, address: &str) -> Option<QuerySpec<MarginAccount>> {
         Some(self.builder_positions_query(address))
+    }
+
+    fn links_query(&self, address: &str) -> Option<QuerySpec<Links>> {
+        Some(self.linked_query(address))
     }
 
     fn open_orders_query(&self, address: &str) -> Option<QuerySpec<OpenOrders>> {

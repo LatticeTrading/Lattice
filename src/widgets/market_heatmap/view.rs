@@ -27,7 +27,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use super::{
-    board::{Board, Cell, FULL_CHANGE, Group, Label, OTHER, Tone, strength},
+    board::{Board, Cell, FULL_CHANGE, Group, Label, OTHER, Tone},
     session::{Heatmap, Status},
     settings::{HeatmapSettings, Measure, product_label},
     treemap::{Rect, squarify},
@@ -40,7 +40,7 @@ use crate::{
         common::{
             Shared,
             access::{Voice, strip},
-            aimed, tag_text,
+            aimed, heat, tag_text,
         },
     },
 };
@@ -58,17 +58,6 @@ const FIGURE_WIDTH: f32 = 104.0;
 /// colored and sized by: the price, the other measure and the color scale
 /// hide.
 const NARROW: f32 = 500.0;
-/// A swatch of the color scale.
-const SWATCH_WIDTH: f32 = 12.0;
-const SWATCH_HEIGHT: f32 = 10.0;
-/// The changes the color scale shows, as parts of a full one.
-const SCALE: [f64; 6] = [-1.0, -0.4, -0.1, 0.1, 0.4, 1.0];
-/// How much of its color a tile is filled with: from the least a change
-/// that shows gets, to a full one's. Text stays readable on the most, on a
-/// dark background and a light one.
-const MIN_TINT: f32 = 0.14;
-const MAX_TINT: f32 = 0.62;
-
 /// A sector's title, the line under it included, and its text: its size,
 /// what a character of it takes, and the room at its sides and between its
 /// name and its change.
@@ -182,17 +171,6 @@ fn title(group: &Group, block: &Rect) -> Option<Title> {
         width: block.width() as f32,
         both: name + TITLE_PADDING + wide(&group.change_text()) <= room,
     })
-}
-
-/// What a tile of `tone` is filled with, `strength` (0 to 1) of the way
-/// from the faintest tint to the fullest.
-fn fill(tone: Tone, strength: f64) -> AdaptiveColor {
-    let tint = MIN_TINT + (MAX_TINT - MIN_TINT) * strength as f32;
-    match tone {
-        Tone::Up => theme::POSITIVE.opacity(tint).get(),
-        Tone::Down => theme::NEGATIVE.opacity(tint).get(),
-        Tone::Flat | Tone::Unknown => theme::SURFACE.get(),
-    }
 }
 
 /// The heatmap of `session`, as its tab's settings say.
@@ -353,47 +331,9 @@ fn summary(saved: Memo<HeatmapSettings>, board: Signal<Shared<Board>>) -> View {
 
 /// The color scale: from a full fall to a full rise.
 fn scale() -> View {
-    let full = format::signed_percent(FULL_CHANGE);
-    let end = |text: Text| text.flex_none().text_size(px(10.0)).tabular_nums();
-    let swatches = SCALE.map(|part| {
-        let tint = MIN_TINT + (MAX_TINT - MIN_TINT) * strength(part * FULL_CHANGE) as f32;
-        let role = if part > 0.0 {
-            theme::POSITIVE
-        } else {
-            theme::NEGATIVE
-        };
-        view()
-            .w(px(SWATCH_WIDTH))
-            .h(px(SWATCH_HEIGHT))
-            .flex_none()
-            .bg(role.opacity(tint))
-    });
-    view()
-        .h_full()
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .px(px(CELL_PADDING))
-        .border_l_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::TEXT_FAINT)
-        .role(AccessibilityRole::Image)
-        .label(format!(
-            "Tile color: from {} in 24 hours to {full}",
-            format::signed_percent(-FULL_CHANGE)
-        ))
-        .test_id("market-heatmap-scale")
-        .child(end(text(format::signed_percent(-FULL_CHANGE))))
-        // On what the tiles are on, so a swatch is a tile's color.
-        .child(
-            view()
-                .flex_none()
-                .flex_row()
-                .bg(theme::BACKGROUND)
-                .children(swatches),
-        )
-        .child(end(text(full.clone())))
+    let ends = [-FULL_CHANGE, FULL_CHANGE].map(format::signed_percent);
+    let label = format!("Tile color: from {} in 24 hours to {}", ends[0], ends[1]);
+    heat::scale(ends, label).test_id("market-heatmap-scale")
 }
 
 /// The market read out: its pair, then its tags.
@@ -752,7 +692,7 @@ fn tile(
             placed.with(|placed| {
                 placed.as_ref().map_or_else(
                     || theme::SURFACE.get(),
-                    |placed| fill(placed.cell.tone(), placed.cell.strength()),
+                    |placed| heat::fill(placed.cell.part(), false),
                 )
             })
         })

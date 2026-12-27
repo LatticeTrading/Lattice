@@ -257,7 +257,7 @@ pub(super) fn paid_text(paid: Option<f64>) -> String {
 pub(super) fn record_text(record: &Record, row: &Opportunity) -> String {
     let days = match record {
         Record::Loading => "Reading what it paid by day…".to_owned(),
-        Record::Missing(why) => format!("Paid by day: {why}"),
+        Record::Missing(why) => format!("Paid by day: {}", why.trim_end_matches('.')),
         Record::Days {
             known,
             positive,

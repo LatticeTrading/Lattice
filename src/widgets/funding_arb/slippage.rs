@@ -4,14 +4,20 @@
 //!
 //! The pairs change with every rate, one or two at a time, so each reply is
 //! kept by market and only the markets without a figure, or with one older
-//! than Ferris keeps, are asked for: one request at a time, of as many as it
-//! may name, and none while the finder is hidden. A figure is let go once it
+//! than Ferris keeps, are asked for: a request an exchange, one at a time, so
+//! that one whose books take long holds up no other, and none while the finder
+//! is hidden. A book Ferris did not wait for is asked for again soon. A figure is let go once it
 //! is too old to go by ([`KEPT`]), so a server that stops answering leaves
 //! rows without slippage, not with an old one. A figure is as old as the book
 //! it was read from: Ferris goes on answering with its last one while an
 //! exchange is down.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    time::Duration,
+};
 
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -35,6 +41,10 @@ const TICK: Duration = Duration::from_secs(5);
 /// such route.
 const RETRY: Duration = Duration::from_secs(30);
 const RETRY_UNSERVED: Duration = Duration::from_secs(10 * 60);
+/// How long after a reply that came without a market's book it is asked for
+/// again, and for how long that is taken to be on its way.
+const SOON: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(120);
 /// How old a figure may grow, and the book it is of.
 const KEPT: Duration = Duration::from_secs(5 * 60);
 
@@ -75,6 +85,10 @@ impl Trouble {
 struct Read {
     at_ms: f64,
     impact: Impact,
+    /// When it is asked for again.
+    due_ms: f64,
+    /// Since when its book has been late, while it is.
+    late_ms: Option<f64>,
 }
 
 /// Whether something from `at` is younger than `age` as of `now` (Unix
@@ -88,8 +102,9 @@ fn within(at: f64, age: Duration, now: f64) -> bool {
 pub(super) struct Books {
     /// By exchange, then catalog id.
     read: HashMap<String, HashMap<String, Read>>,
-    /// What the latest request met, and when; none once one is answered.
-    trouble: Option<(Trouble, f64)>,
+    /// What each exchange's latest request met, and when; none once one is
+    /// answered.
+    trouble: BTreeMap<String, (Trouble, f64)>,
 }
 
 impl Books {
@@ -103,6 +118,11 @@ impl Books {
         let read = self
             .of(exchange, market_id)
             .filter(|read| within(read.at_ms, KEPT, now));
+        // Its book is on its way still.
+        let late = read.and_then(|read| read.late_ms);
+        if late.is_some_and(|since| within(since, PATIENCE, now)) {
+            return if asked { Slip::Loading } else { Slip::Unread };
+        }
         let old = |read: &&Read| {
             let fetched = read.impact.fetched_at_ms;
             !fetched.is_some_and(|at| within(at, KEPT, now))
@@ -116,62 +136,87 @@ impl Books {
             Some((Depth::Costs(bps), stale)) => Slip::Bps { bps, stale },
             Some((Depth::TooThin, _)) => Slip::TooThin,
             Some((Depth::Unknown(why), _)) => Slip::NoBook(why.into()),
-            None if asked && self.trouble.is_none() => Slip::Loading,
+            None if asked && !self.trouble.contains_key(exchange) => Slip::Loading,
             None => Slip::Unread,
         }
     }
 
-    pub fn trouble(&self) -> Option<&Trouble> {
-        self.trouble.as_ref().map(|(trouble, _)| trouble)
+    /// What went wrong, by exchange.
+    pub fn troubles(&self) -> impl Iterator<Item = (&str, &Trouble)> {
+        let troubles = self.trouble.iter();
+        troubles.map(|(exchange, (trouble, _))| (exchange.as_str(), trouble))
     }
 
-    /// Takes in what `markets` answered at `at`, and lets go of what is too
-    /// old by `now`.
+    /// Takes in what `markets`, all of one exchange, answered at `at`, and lets
+    /// go of what is too old by `now`.
     pub fn take_in(&mut self, markets: &[Wanted], impacts: &[Impact], at: f64, now: f64) {
-        self.trouble = None;
+        if let Some(market) = markets.first() {
+            self.trouble.remove(&market.exchange);
+        }
         for (market, impact) in markets.iter().zip(impacts) {
-            self.read
-                .entry(market.exchange.clone())
-                .or_default()
-                .insert(
-                    market.market_id.clone(),
-                    Read {
+            let read = self.read.entry(market.exchange.clone()).or_default();
+            let held = read.get_mut(&market.market_id);
+            let soon = at + SOON.as_secs_f64() * 1_000.0;
+            let since = held.as_ref().and_then(|held| held.late_ms).unwrap_or(at);
+            match held {
+                // What was read before stands until it is too old.
+                Some(held) if impact.late && held.late_ms.is_none() => held.due_ms = soon,
+                _ => {
+                    let waits = impact.late && within(since, PATIENCE, at);
+                    let next = Read {
                         at_ms: at,
                         impact: impact.clone(),
-                    },
-                );
+                        due_ms: if waits {
+                            soon
+                        } else {
+                            at + impact::REFRESH.as_secs_f64() * 1_000.0
+                        },
+                        late_ms: impact.late.then_some(since),
+                    };
+                    read.insert(market.market_id.clone(), next);
+                }
+            }
         }
         for markets in self.read.values_mut() {
             markets.retain(|_, read| within(read.at_ms, KEPT, now));
         }
     }
 
-    pub fn fail(&mut self, error: &ApiError, now: f64) {
-        self.trouble = Some((Trouble::of(error), now));
+    /// Takes the failure of a request to `exchange`.
+    pub fn fail(&mut self, exchange: &str, error: &ApiError, now: f64) {
+        let trouble = (Trouble::of(error), now);
+        self.trouble.insert(exchange.to_owned(), trouble);
     }
 
     /// Those of `wanted` to ask for as of `now`, in its order.
     pub fn due(&self, wanted: &[Wanted], now: f64) -> Vec<Wanted> {
-        let waits = self
-            .trouble
-            .as_ref()
-            .is_some_and(|(trouble, at)| within(*at, trouble.retry(), now));
-        if waits {
+        // A server without the route has it for no exchange.
+        let unserved = self.trouble.values().any(|(trouble, at)| {
+            *trouble == Trouble::Unserved && within(*at, trouble.retry(), now)
+        });
+        if unserved {
             return Vec::new();
         }
+        let waits = |exchange: &str| {
+            let trouble = self.trouble.get(exchange);
+            trouble.is_some_and(|(trouble, at)| within(*at, trouble.retry(), now))
+        };
         wanted
             .iter()
             .filter(|market| {
-                self.of(&market.exchange, &market.market_id)
-                    .is_none_or(|read| !within(read.at_ms, impact::REFRESH, now))
+                !waits(&market.exchange)
+                    && self
+                        .of(&market.exchange, &market.market_id)
+                        .is_none_or(|read| read.due_ms <= now)
             })
             .cloned()
             .collect()
     }
 }
 
-/// The request that is out, and the markets it names.
+/// An exchange's request that is out, and the markets it names.
 struct Asking {
+    exchange: String,
     markets: Vec<Wanted>,
     watch: Watch<Vec<Impact>>,
 }
@@ -180,14 +225,15 @@ struct Asking {
 /// long as its session.
 pub(super) struct Slippage {
     pub books: Signal<Shared<Books>>,
-    asking: RefCell<Option<Asking>>,
+    /// At most one an exchange.
+    asking: RefCell<Vec<Asking>>,
 }
 
 impl Slippage {
     pub fn new() -> Self {
         Self {
             books: signal(Shared::new(Books::default())),
-            asking: RefCell::new(None),
+            asking: RefCell::default(),
         }
     }
 
@@ -207,76 +253,88 @@ impl Slippage {
                 tick.try_set(tick.get_untracked().wrapping_add(1));
             }
         });
-        // The session holds the watch: hidden with a request out, it would be
-        // asked again for as long as the widget is there.
+        // The session holds the watches: hidden with a request out, it would
+        // be asked again for as long as the widget is there.
         let hidden = self.clone();
-        cleanup(move || {
-            let asking = hidden.asking.take();
-            drop(asking);
-        });
+        cleanup(move || drop(hidden.asking.take()));
         let slippage = self.clone();
         effect(move || {
             tick.get();
             let wanted = wanted.get();
-            if !slippage.settle() {
-                return;
-            }
+            slippage.settle();
             let now = unix_ms();
             let due = untracked(|| slippage.books.with(|books| books.0.due(&wanted, now)));
-            let (markets, targets): (Vec<Wanted>, Vec<RestTarget>) = untracked(|| {
+            let mut asks: BTreeMap<String, (Vec<Wanted>, Vec<RestTarget>)> = BTreeMap::new();
+            untracked(|| {
                 listing.with(|listing| {
-                    due.into_iter()
-                        .filter_map(|market| {
-                            let listed = listing.0.market(&market.exchange, &market.market_id)?;
-                            let target = listed.selection.rest_target().ok()?;
-                            Some((market, target))
-                        })
-                        .take(impact::MOST)
-                        .unzip()
-                })
+                    for market in due {
+                        if slippage.is_out(&market.exchange) {
+                            continue;
+                        }
+                        let listed = listing.0.market(&market.exchange, &market.market_id);
+                        let target = listed.and_then(|listed| listed.selection.rest_target().ok());
+                        let Some(target) = target else {
+                            continue;
+                        };
+                        let (markets, targets) = asks.entry(market.exchange.clone()).or_default();
+                        if markets.len() < impact::MOST {
+                            markets.push(market);
+                            targets.push(target);
+                        }
+                    }
+                });
             });
-            if markets.is_empty() {
+            if asks.is_empty() {
                 return;
             }
-            // Under the session, not this run of the effect.
-            let watch = session.run(|| ferris.queries().watch(ferris.impact_query(targets)));
-            *slippage.asking.borrow_mut() = Some(Asking { markets, watch });
-            // Another finder may have asked the same a moment ago; else the
+            for (exchange, (markets, targets)) in asks {
+                // Under the session, not this run of the effect.
+                let watch = session.run(|| ferris.queries().watch(ferris.impact_query(targets)));
+                slippage.asking.borrow_mut().push(Asking {
+                    exchange,
+                    markets,
+                    watch,
+                });
+            }
+            // Another finder may have asked the same a moment ago; else each
             // answer runs this again.
             slippage.settle();
         });
     }
 
-    /// Takes in the answer to the request that is out, if there is one
-    /// (tracked). Whether none is out now.
-    fn settle(&self) -> bool {
-        let settled = {
-            let asking = self.asking.borrow();
-            let Some(asking) = &*asking else {
-                return true;
-            };
+    /// Whether a request to `exchange` is out.
+    fn is_out(&self, exchange: &str) -> bool {
+        let asking = self.asking.borrow();
+        asking.iter().any(|asking| asking.exchange == exchange)
+    }
+
+    /// Takes in the answers that came to the requests that are out (tracked).
+    fn settle(&self) {
+        let now = unix_ms();
+        let mut books: Option<Books> = None;
+        let mut asking = self.asking.take();
+        asking.retain(|asking| {
             asking.watch.state().with(|state| {
-                if state.fetching {
-                    return None;
+                if state.fetching || (state.error.is_none() && state.data.is_none()) {
+                    return true;
                 }
-                let now = unix_ms();
-                let mut books = untracked(|| self.books.with(|books| (*books.0).clone()));
+                let books = books.get_or_insert_with(|| {
+                    untracked(|| self.books.with(|books| (*books.0).clone()))
+                });
                 match (&state.error, &state.data) {
-                    (Some(error), _) => books.fail(error, now),
                     (None, Some(impacts)) => {
                         let at = state.updated_at_ms.unwrap_or(now);
                         books.take_in(&asking.markets, impacts, at, now);
                     }
-                    (None, None) => return None,
+                    (Some(error), _) => books.fail(&asking.exchange, error, now),
+                    (None, None) => {}
                 }
-                Some(books)
+                false
             })
-        };
-        let Some(books) = settled else {
-            return false;
-        };
-        *self.asking.borrow_mut() = None;
-        self.books.set(Shared::new(books));
-        true
+        });
+        *self.asking.borrow_mut() = asking;
+        if let Some(books) = books {
+            self.books.set(Shared::new(books));
+        }
     }
 }

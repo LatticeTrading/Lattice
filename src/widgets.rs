@@ -39,8 +39,11 @@ mod ethos_markets;
 mod ethos_score;
 mod fear_greed;
 mod funding_arb;
+mod funding_heatmap;
 mod funding_rates;
+mod futures_curve;
 mod liquidation_feed;
+mod liquidation_map;
 mod market_data;
 mod market_heatmap;
 mod market_screener;
@@ -55,6 +58,7 @@ mod price_alerts;
 mod price_delta_monitor;
 mod relative_performance;
 mod risk_monitor;
+mod top_traders;
 mod trade_history;
 mod trade_panel;
 mod trade_stream;
@@ -84,8 +88,11 @@ registry::registry! {
     ethos_score::EthosScore,
     fear_greed::FearGreed,
     funding_arb::FundingArb,
+    funding_heatmap::FundingHeatmap,
     funding_rates::FundingRates,
+    futures_curve::FuturesCurve,
     liquidation_feed::LiquidationFeed,
+    liquidation_map::LiquidationMap,
     market_data::MarketData,
     market_heatmap::MarketHeatmap,
     market_screener::MarketScreener,
@@ -101,6 +108,7 @@ registry::registry! {
     price_delta_monitor::PriceDeltaMonitor,
     relative_performance::RelativePerformance,
     risk_monitor::RiskMonitor,
+    top_traders::TopTraders,
     trade_history::TradeHistory,
     trade_panel::TradePanel,
     trade_stream::TradeStream,

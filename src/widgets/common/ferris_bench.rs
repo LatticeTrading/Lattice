@@ -22,7 +22,11 @@ use crate::{
     layout,
     shell::clock::Clock as BarClock,
     storage::StoredWorkspace,
-    widgets::{WidgetKind, WidgetSettings, picker::Picker},
+    widgets::{
+        WidgetKind, WidgetSettings,
+        common::accounts::{AddressGroups, WalletCard, WalletNames},
+        picker::Picker,
+    },
 };
 
 /// A Ferris no test reaches: its HTTP is the test's stub network, and
@@ -76,6 +80,9 @@ pub(crate) fn services() -> DataServices {
 pub(crate) fn workspace(arrange: impl FnOnce(&mut StoredWorkspace)) -> impl IntoElement {
     let services = services();
     provide_context(BarClock::restore());
+    AddressGroups::provide();
+    WalletNames::provide();
+    let card = WalletCard::provide();
     let mut workspace = StoredWorkspace::default();
     layout::normalize(&mut workspace);
     arrange(&mut workspace);
@@ -89,6 +96,7 @@ pub(crate) fn workspace(arrange: impl FnOnce(&mut StoredWorkspace)) -> impl Into
         .flex_col()
         .child(layout::workspace(workspace, picker))
         .child(picker.view(workspace))
+        .child(card.view(workspace, services.portfolio.clone()))
 }
 
 /// A [`workspace`] of one `kind` widget with `saved` as its settings

@@ -233,6 +233,34 @@ fn a_line_leaves_a_gap_for_a_missing_value() {
 }
 
 #[test]
+fn a_name_keeps_off_the_corners() {
+    let ends = || linear(Ends::Fixed(-1.0, 1.0));
+    let named = |x: f64, y: f64| Dot {
+        name: Some("Market".to_owned()),
+        ..dot(x, y)
+    };
+    let dots = [(0.9, 0.93), (-0.9, 0.93), (0.9, -0.93), (-0.9, -0.93)];
+    let dots = dots.map(|(x, y)| named(x, y)).to_vec();
+    let figure = Figure {
+        corners: Some(["Top left", "Top right", "Low right", "Low left"]),
+        ..figure(ends(), ends(), vec![Layer::Dots(dots)])
+    };
+    let frame = Frame::of(&figure, SIZE, None);
+    let (names, corners) = (frame.names(&figure), frame.corners(&figure));
+    assert_eq!((names.len(), corners.len()), (4, 4));
+    for name in &names {
+        for corner in &corners {
+            let beside =
+                name.left >= corner.left + corner.width || corner.left >= name.left + name.width;
+            assert!(
+                beside || (name.middle - corner.middle).abs() >= 14.0,
+                "{name:?} is on {corner:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn names_keep_off_each_other() {
     let close = |at: f64| Dot {
         name: Some(format!("Market {at}")),
@@ -305,13 +333,32 @@ fn a_zoom_keeps_the_place_under_the_pointer() {
     assert_eq!(back, None);
 }
 
+#[test]
+fn stacked_bars_are_read_once_at_the_height_of_all() {
+    let bars = |points| Bars {
+        points,
+        ink: theme::BID,
+    };
+    let figure = figure(
+        linear(Ends::Fixed(0.0, 4.0)),
+        linear(Ends::Fit),
+        vec![Layer::Stack(vec![
+            bars(vec![(1.0, Some(2.0)), (2.0, None), (3.0, None)]),
+            bars(vec![(1.0, Some(3.0)), (2.0, Some(1.0)), (3.0, None)]),
+        ])],
+    );
+    let frame = Frame::of(&figure, SIZE, None);
+    let read: Vec<(usize, f64)> = frame.spots.iter().map(|s| (s.item, s.y)).collect();
+    // A place none of them has a value at is not there to read.
+    assert_eq!(read, [(0, 5.0), (1, 1.0)]);
+    assert!(near(frame.up.0, 0.0) && near(frame.up.1, 5.0 * 1.06));
+}
+
 /// A figure with every kind of layer, over strikes 90 to 110.
 fn every_layer() -> Figure {
-    let bars = |sign: f64, ink| {
-        Layer::Bars(Bars {
-            points: vec![(90.0, Some(sign)), (100.0, None), (110.0, Some(sign * 2.0))],
-            ink,
-        })
+    let up = Bars {
+        points: vec![(90.0, Some(1.0)), (100.0, None), (110.0, Some(2.0))],
+        ink: theme::BID,
     };
     let marker = |x, label: &str| Marker {
         x,
@@ -338,8 +385,17 @@ fn every_layer() -> Figure {
                     ],
                     ink: theme::POSITIVE,
                 }),
-                bars(1.0, theme::BID),
-                bars(-1.0, theme::ASK),
+                Layer::Bars(up),
+                Layer::Stack(vec![
+                    Bars {
+                        points: vec![(90.0, Some(-0.5)), (100.0, None), (110.0, Some(-1.0))],
+                        ink: theme::ASK,
+                    },
+                    Bars {
+                        points: vec![(90.0, Some(-0.5)), (100.0, None), (110.0, Some(-0.5))],
+                        ink: theme::WARNING,
+                    },
+                ]),
             ],
         )
     }
@@ -365,8 +421,11 @@ fn Painted() -> impl IntoElement {
     for (bar, wanted) in bars.iter().zip([
         [88.0, 50.0, 24.0, 50.0],
         [288.0, 0.0, 24.0, 100.0],
-        [88.0, 100.0, 24.0, 50.0],
-        [288.0, 100.0, 24.0, 100.0],
+        // Stacked: each starts where the one before it ends.
+        [88.0, 100.0, 24.0, 25.0],
+        [288.0, 100.0, 24.0, 50.0],
+        [88.0, 125.0, 24.0, 25.0],
+        [288.0, 150.0, 24.0, 25.0],
     ]) {
         assert!(close(bar, wanted), "{bars:?}");
     }

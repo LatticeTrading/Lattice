@@ -158,6 +158,7 @@ fn rows_say_each_order_as_its_cells_read() {
     );
     let rows = rows_of(&[Part {
         mark: None,
+        whose: whose.short_address(),
         account: &whose,
         own: true,
         cancels: true,
@@ -227,6 +228,7 @@ fn several_exchanges_orders_are_one_table_each_marked_with_its_exchange() {
     fn part<'a>(portfolio: &Portfolio, account: &'a Account, orders: &'a [OpenOrder]) -> Part<'a> {
         Part {
             mark: Some(Mark::of(portfolio, account)),
+            whose: account.short_address(),
             account,
             own: true,
             cancels: true,
@@ -244,7 +246,7 @@ fn several_exchanges_orders_are_one_table_each_marked_with_its_exchange() {
     // An exchange after another, each one's orders in its own order.
     let listed: Vec<(&str, &str)> = rows
         .iter()
-        .map(|row| (row.mark.as_ref().unwrap().named.as_str(), row.id.as_str()))
+        .map(|row| (row.mark.as_ref().unwrap().unnamed(), row.id.as_str()))
         .collect();
     assert_eq!(
         listed,
@@ -1116,6 +1118,7 @@ fn a_rows_key_is_its_order_after_its_account() {
     let orders = [order("7")];
     let rows = rows_of(&[Part {
         mark: Some(mark),
+        whose: whose.short_address(),
         account: &whose,
         own: true,
         cancels: true,
@@ -1154,6 +1157,7 @@ fn an_order_only_read_is_no_row_to_cancel_and_a_whole_position_says_its_size() {
     let row = |cancels: bool, positions: Vec<Position>| {
         let part = Part {
             mark: None,
+            whose: whose.short_address(),
             account: &whose,
             own: cancels,
             cancels,

@@ -31,6 +31,6 @@ mod tests;
 pub(crate) use self::{
     manager::{Use, group_manager},
     model::NAME_LENGTH,
-    names::WalletNames,
+    names::{Called, WalletNames},
     store::AddressGroups,
 };

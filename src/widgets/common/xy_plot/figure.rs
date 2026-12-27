@@ -26,6 +26,10 @@ pub(crate) struct Figure {
 pub(crate) enum Layer {
     Band(Band),
     Bars(Bars),
+    /// Bars on each other, the first ones on zero and each on the ones before
+    /// it: values one way from zero, at the same places across in the same
+    /// order. The pointer reads a place once, at the height of all of them.
+    Stack(Vec<Bars>),
     Line(Line),
     Dots(Vec<Dot>),
 }
@@ -90,6 +94,17 @@ pub(crate) struct Marker {
     pub ink: Role,
 }
 
+/// How high the bars of `stack` are together at each place; none where none
+/// of them has a value.
+pub(super) fn heights(stack: &[Bars]) -> Vec<(f64, Option<f64>)> {
+    let places = stack.first().map_or(&[][..], |first| &first.points);
+    let height = |(at, (x, _)): (usize, &(f64, Option<f64>))| {
+        let values = stack.iter().filter_map(|bars| bars.points.get(at)?.1);
+        (*x, values.reduce(|sum, value| sum + value))
+    };
+    places.iter().enumerate().map(height).collect()
+}
+
 impl Figure {
     /// Every value drawn: where it is across and up.
     pub(super) fn values(&self) -> Vec<(f64, f64)> {
@@ -105,6 +120,7 @@ impl Figure {
                     }
                 }
                 Layer::Bars(bars) => values.extend(bars.points.iter().filter_map(some)),
+                Layer::Stack(stack) => values.extend(heights(stack).iter().filter_map(some)),
                 Layer::Line(line) => values.extend(line.points.iter().filter_map(some)),
                 Layer::Dots(dots) => {
                     for dot in dots {
@@ -120,6 +136,6 @@ impl Figure {
     /// Whether it draws bars, which stand on zero.
     pub(super) fn has_bars(&self) -> bool {
         let mut layers = self.layers.iter();
-        layers.any(|layer| matches!(layer, Layer::Bars(_)))
+        layers.any(|layer| matches!(layer, Layer::Bars(_) | Layer::Stack(_)))
     }
 }

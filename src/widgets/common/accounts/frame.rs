@@ -22,7 +22,7 @@
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{
-    AccountSettings, Standing, account_rows,
+    AccountSettings, Standing, WalletNames, account_rows,
     badge::{counted, described, exchange_names, logos, spelled, watched},
 };
 use crate::{
@@ -167,18 +167,25 @@ pub(crate) fn said(standing: &Standing, venue: &str, what: &str) -> Option<(bool
 
 /// The accounts' strip, which opens the widget's settings.
 fn strip<S: AccountSettings>(tab: &TabContext<S>, accounts: Memo<Vec<(String, Account)>>) -> View {
-    // One account: its exchange, then its address. Several: how many, then
+    // One account: its exchange, then what it is called. Several: how many, then
     // the exchanges they are on.
+    let names = WalletNames::get();
     let said = move || {
         accounts.with(|accounts| match &accounts[..] {
             [(exchange, _)] => exchange.clone(),
-            several => counted(several),
+            several => counted(several, names),
         })
     };
     let detail = move || {
         accounts.with(|accounts| match &accounts[..] {
-            [(_, account)] => account.short_address(),
+            [(_, account)] => names.called(&account.address).text,
             several => exchange_names(several),
+        })
+    };
+    let color = move || {
+        accounts.with(|accounts| match &accounts[..] {
+            [(_, account)] => names.called(&account.address).color(),
+            _ => theme::TEXT_MUTED.get(),
         })
     };
     let tab = tab.clone();
@@ -194,10 +201,10 @@ fn strip<S: AccountSettings>(tab: &TabContext<S>, accounts: Memo<Vec<(String, Ac
         .border_color(theme::BORDER)
         .text_size(px(11.0))
         .role(AccessibilityRole::Button)
-        .label(move || accounts.with(|accounts| described(accounts)))
+        .label(move || accounts.with(|accounts| described(accounts, names)))
         .test_id(&format!("{}-account", S::TEST_ID))
         .tooltip(ui::hint(move || {
-            accounts.with(|accounts| spelled(accounts))
+            accounts.with(|accounts| spelled(accounts, names))
         }))
         .hover(|s| s.bg(theme::PANEL))
         .active(|s| s.bg(theme::BORDER))
@@ -214,7 +221,7 @@ fn strip<S: AccountSettings>(tab: &TabContext<S>, accounts: Memo<Vec<(String, Ac
                 .min_w(px(0.0))
                 .truncate()
                 .tabular_nums()
-                .text_color(theme::TEXT_MUTED),
+                .text_color(color),
         )
 }
 
