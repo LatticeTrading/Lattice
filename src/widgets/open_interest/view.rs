@@ -141,7 +141,8 @@ impl Column {
             Self::Price(_) => Some("The price's change over the window, from five-minute candles"),
             Self::Tag(_) => Some(
                 "Price up and OI up: longs opening. Price down and OI up: shorts opening. \
-                 Price down and OI down: longs closing. Price up and OI down: shorts covering",
+                 Price down and OI down: longs closing. Price up and OI down: shorts covering. \
+                 Both as the server last recorded them",
             ),
             Self::Market | Self::Remove => None,
         }

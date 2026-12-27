@@ -19,7 +19,7 @@ use crate::{
             Candle, CandleFeed, Capabilities, Ferris, MarketKey, MarketSelection, MarketStatsScope,
             MarketType, Product, StatsFieldName, StatsSnapshot, Timeframe,
             market_stats::{FieldState, OpenInterest, StatsMarket},
-            recorder::{self, Missing, Recorded, RecordedMarket},
+            recorder::{self, Missing, Recorded, RecordedMarket, Span},
             stats_scopes,
             universe::FeedSnap,
         },
@@ -586,10 +586,13 @@ pub(super) struct Row {
     pub stale: bool,
 }
 
+/// Reads one of a recorded market's changes over a span.
+type ReadChange = fn(&Recorded, &RecordedMarket, Span, f64) -> Result<f64, Missing>;
+
 /// `watched`'s row as of `now` (Unix milliseconds): its open interest from
 /// the statistics `polled`, its changes from its `past`, its price's from
 /// its `bars` (and from its past while they do not reach), and its tag over
-/// `tag_window`.
+/// `tag_window` from its past alone, but for a price that has none there.
 pub(super) fn row(
     watched: &Watched,
     polled: &Polled,
@@ -600,29 +603,33 @@ pub(super) fn row(
 ) -> Row {
     let market = &watched.market;
     let reading = reading(market, polled, now);
-    let recorded = |window: Window, of: fn(&RecordedMarket) -> [Option<f64>; 4]| {
-        let span = window.span();
-        match past {
-            Ok(Some((recorded, market))) => recorded
-                .change(of(market)[span as usize], span, now)
-                .map_or_else(Change::Unknown, Change::Moved),
-            Ok(None) => Change::Loading,
-            Err(missing) => Change::Unknown(missing.clone()),
+    let recorded = |window: Window, read: ReadChange| match past {
+        Ok(Some((recorded, market))) => {
+            read(recorded, market, window.span(), now).map_or_else(Change::Unknown, Change::Moved)
         }
+        Ok(None) => Change::Loading,
+        Err(missing) => Change::Unknown(missing.clone()),
     };
-    let interest = Window::ALL.map(|window| recorded(window, |market| market.interest));
+    let interest = Window::ALL.map(|window| recorded(window, Recorded::interest));
     let price = Window::ALL.map(|window| {
         let charted = match bars {
             Bars::Known(bars) => bars_change(bars, window, now),
             Bars::Loading | Bars::Missing => None,
         };
-        match (charted, recorded(window, |market| market.price)) {
+        match (charted, recorded(window, Recorded::price)) {
             (Some(fraction), _) => Change::Moved(fraction),
             (None, moved @ Change::Moved(_)) => moved,
             (None, _) if matches!(bars, Bars::Loading) => Change::Loading,
             (None, change) => change,
         }
     });
+    // Both of the tag's changes end at the same time, the recorder's last
+    // round: a price that turned since is not paired with the open interest
+    // from before it.
+    let together = match recorded(tag_window, Recorded::price) {
+        moved @ Change::Moved(_) => moved,
+        _ => price[tag_window.index()].clone(),
+    };
     let at = tag_window.index();
     let shown = reading.interest.as_ref();
     let coins = shown.and_then(|interest| {
@@ -648,7 +655,7 @@ pub(super) fn row(
         linked: watched.linked,
         coins: coins.unwrap_or_else(|| NONE.to_owned()),
         worth: worth.unwrap_or_else(|| NONE.to_owned()),
-        tag: Tag::of(&price[at], &interest[at]),
+        tag: Tag::of(&together, &interest[at]),
         interest,
         price,
         stale: shown.is_some_and(|interest| !interest.fresh),
