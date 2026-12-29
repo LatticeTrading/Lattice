@@ -92,6 +92,9 @@ pub(crate) struct StoredSettings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub custom_intervals: Vec<String>,
+    /// Who the layouts this device shares are by, as typed the last time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<String>,
 }
 
 /// The texts of a list, and none of anything else: a member of the wrong type
@@ -226,6 +229,48 @@ pub(crate) fn save_market_ranks(ranks: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+const SHARED_LAYOUTS_KEY: &str = "lattice.shared-layouts.v1";
+
+/// A layout this device shared (`crate::data::ferris::layouts`).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredShare {
+    pub code: String,
+    /// Its name in links.
+    pub slug: String,
+    pub name: String,
+    /// Whether Community lists it.
+    pub public: bool,
+    /// When it was shared, in Unix milliseconds.
+    pub created: f64,
+    /// The secret that removes it, which the server says once: whoever has it
+    /// can take the layout from everybody, and do nothing else with it.
+    pub key: String,
+}
+
+/// The layouts this device shared, newest first; none when none are saved or
+/// what is saved is no list. An entry that cannot be read is left out alone.
+pub(crate) fn load_shared_layouts() -> Vec<StoredShare> {
+    let Some(contents) = Storage::get_item(SHARED_LAYOUTS_KEY) else {
+        return Vec::new();
+    };
+    let saved: Vec<serde_json::Value> = serde_json::from_str(&contents).unwrap_or_else(|error| {
+        log::warn!("Lattice: ignoring malformed shared layouts: {error}");
+        Vec::new()
+    });
+    let mut shares: Vec<StoredShare> = saved
+        .into_iter()
+        .filter_map(|share| serde_json::from_value(share).ok())
+        .collect();
+    shares.sort_by(|a, b| b.created.total_cmp(&a.created));
+    shares
+}
+
+pub(crate) fn save_shared_layouts(shares: &[StoredShare]) -> Result<()> {
+    let contents = serde_json::to_string(shares).context("serializing shared layouts")?;
+    Storage::set_item(SHARED_LAYOUTS_KEY, contents).context("saving shared layouts")?;
+    Ok(())
+}
+
 /// Where what `venue` keeps to trade between runs is saved.
 fn trading_key(venue: &str) -> String {
     format!("lattice.trading.{venue}.v1")
@@ -260,6 +305,10 @@ pub(crate) fn save_trading_keys(venue: &str, keys: Option<&serde_json::Value>) -
 
 #[cfg(test)]
 mod tests {
+    use nsh_core::prelude::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::{Headless, MemoryStorage};
+
     use super::*;
 
     #[test]
@@ -279,6 +328,51 @@ mod tests {
         );
         let untouched = serde_json::to_value(StoredSettings::default()).expect("settings");
         assert_eq!(untouched.get("custom_intervals"), None);
+    }
+
+    /// Nothing but what it is given: the platform's storage.
+    #[component]
+    fn Shares() -> impl IntoElement {
+        let share = |code: &str, created: f64| StoredShare {
+            code: code.to_owned(),
+            slug: "desk".to_owned(),
+            name: "Desk".to_owned(),
+            public: false,
+            created,
+            key: "secret".to_owned(),
+        };
+        let read = || {
+            let shares = load_shared_layouts().into_iter();
+            let shares: Vec<_> = shares
+                .map(|share| format!("{} {}", share.code, share.key))
+                .collect();
+            shares.join(", ")
+        };
+        let mut said = vec![read()];
+        save_shared_layouts(&[share("AAAAAA", 1.0), share("BBBBBB", 2.0)]).unwrap();
+        said.push(read());
+        // One entry damaged, by hand or by a newer build.
+        let saved = Storage::get_item(SHARED_LAYOUTS_KEY).unwrap();
+        let mut saved: Vec<serde_json::Value> = serde_json::from_str(&saved).unwrap();
+        saved[1]["key"] = serde_json::json!(7);
+        saved.push(serde_json::Value::Null);
+        let damaged = serde_json::to_string(&saved).unwrap();
+        Storage::set_item(SHARED_LAYOUTS_KEY, damaged).unwrap();
+        said.push(read());
+        Storage::set_item(SHARED_LAYOUTS_KEY, "{}".to_owned()).unwrap();
+        said.push(read());
+        text(format!("Shares [{}]", said.join("] [")))
+    }
+
+    #[test]
+    fn shared_layouts_are_kept_newest_first_and_a_damaged_one_is_lost_alone() {
+        let mut app = Headless::start(EngineConfig {
+            storage: Some(MemoryStorage::new([])),
+            ..EngineConfig::new(nsh_testing::windowed_root::<Shares>())
+        })
+        .unwrap();
+        app.wait_for("Shares [] [BBBBBB secret, AAAAAA secret] [AAAAAA secret] []")
+            .unwrap();
     }
 
     #[test]

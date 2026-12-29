@@ -29,9 +29,14 @@
 //! dragged goes to another place among its pane's tabs, or into another pane
 //! of its page (`layout/tab_drag.rs`), as the same widget: its content is
 //! made again there, attached to the session it had.
+//!
+//! What a layout is to others, and what one of theirs may do here, is
+//! [`shared`]'s. A workspace read from outside the app, saved, pasted or
+//! shared, goes through [`normalize`] before anything else sees it.
 
 mod grid;
 mod kept;
+pub(crate) mod shared;
 mod tab_drag;
 pub(crate) mod templates;
 #[cfg(test)]
@@ -53,7 +58,7 @@ use crate::{
         picker::{Picker, Target},
     },
 };
-use grid::{GAP, Pane, ROW_STEP, Tab, TabWidget, breakpoint, column_step, columns};
+use grid::{GAP, LAST_ID, Pane, ROW_STEP, Tab, TabWidget, breakpoint, column_step, columns};
 use nsh_core::{element::ImageSrc, prelude::*};
 use tab_drag::{PaneDrag, TabDrags};
 
@@ -104,21 +109,21 @@ fn workspace_width() -> f32 {
     (window().width.0 - 16.0).max(1.0)
 }
 
-/// Repair a loaded workspace and ensure it always has one real page.
+/// The most pages a workspace keeps: far past what the bar has room for.
+const MOST_PAGES: usize = 1_000;
+
+/// Repair a loaded workspace and ensure it always has one real page. What
+/// the app saved stays as it was; anything else becomes a workspace that every
+/// change holds on ([`Grid::repair`]).
 pub(crate) fn normalize(workspace: &mut StoredWorkspace) {
+    workspace.pages.truncate(MOST_PAGES);
     if workspace.pages.is_empty() {
         workspace.pages.push(StoredPage {
             id: workspace.active_page_id.max(1),
             grid: Grid::default(),
         });
     }
-    if !workspace
-        .pages
-        .iter()
-        .any(|page| page.id == workspace.active_page_id)
-    {
-        workspace.active_page_id = workspace.pages[0].id;
-    }
+    part_page_ids(workspace);
     workspace.next_page_id = workspace
         .pages
         .iter()
@@ -128,10 +133,37 @@ pub(crate) fn normalize(workspace: &mut StoredWorkspace) {
         .saturating_add(1)
         .max(workspace.next_page_id);
     for page in &mut workspace.pages {
-        page.grid.repair_counters();
+        page.grid.repair();
         page.grid.retitle_blank_tabs();
         page.grid.unify_widgets();
     }
+}
+
+/// Gives a page whose id another has, or is past [`LAST_ID`], one of its own,
+/// and makes the active page one of the pages.
+fn part_page_ids(workspace: &mut StoredWorkspace) {
+    if workspace.next_page_id > LAST_ID {
+        workspace.next_page_id = 0;
+    }
+    let ids = workspace.pages.iter().map(|page| page.id);
+    let mut last = ids
+        .clone()
+        .filter(|id| *id <= LAST_ID)
+        .max()
+        .unwrap_or(0)
+        .max(workspace.next_page_id);
+    let active = ids
+        .clone()
+        .position(|id| id == workspace.active_page_id)
+        .unwrap_or(0);
+    let mut taken = HashSet::new();
+    for page in &mut workspace.pages {
+        if page.id > LAST_ID || !taken.insert(page.id) {
+            last += 1;
+            page.id = last;
+        }
+    }
+    workspace.active_page_id = workspace.pages[active].id;
 }
 
 /// Every widget in the workspace, on every page: what keeps a session.
@@ -234,6 +266,18 @@ pub(crate) fn add_page(workspace: &mut StoredWorkspace) {
         grid: Grid::default(),
     });
     workspace.active_page_id = id;
+}
+
+/// Shows `grid` as a page of its own: the active page when it has no pane, a
+/// new page otherwise, which becomes the active one, so no page loses what it
+/// had. True when the active page was the one used.
+pub(crate) fn open_page(workspace: &mut StoredWorkspace, grid: Grid) -> bool {
+    let blank = active_grid(workspace).is_blank();
+    if !blank {
+        add_page(workspace);
+    }
+    *active_grid_mut(workspace) = grid;
+    blank
 }
 
 /// The Layout Manager's "Clear": delete a page and its widgets, selecting the

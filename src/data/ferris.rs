@@ -108,6 +108,11 @@
 //!   the latest reading, the ones a day, a week and a month before it, and
 //!   every day's since 2018, one shared query
 //!   ([`Ferris::fear_greed_query`]).
+//! - Shared layouts ([`layouts`]): workspaces people share under a short code,
+//!   those listed in Community, a shared query ([`Ferris::community_layouts_query`]),
+//!   and sharing one, fetching one, saying it was opened and removing it, each
+//!   asked once ([`Ferris::share_layout`], [`Ferris::shared_layout`],
+//!   [`Ferris::layout_opened`], [`Ferris::remove_layout`]).
 //! - Bitcoin's network ([`bitcoin`]): fees, the mempool, mining pools,
 //!   hashrate and difficulty as mempool.space reports them, which Ferris
 //!   proxies and caches, each a shared query ([`Ferris::watch_bitcoin_fees`],
@@ -143,6 +148,7 @@ pub mod funding_history;
 pub mod hyperliquid_apps;
 pub mod hyperliquid_network;
 pub mod impact;
+pub mod layouts;
 pub mod liquidations;
 mod market;
 pub mod market_history;
@@ -181,6 +187,10 @@ pub use capabilities::{
 pub use catalog::{
     Catalog, CatalogMarket, CatalogScope, Fees, SymbolQuery, catalog_scopes,
     merge as merge_catalogs,
+};
+pub use layouts::{
+    CommunityLayouts, CommunityQuery, LayoutOrder, LayoutPreview, LayoutSummary, NewLayout, Period,
+    PreviewPane, SharedLayout, Sharing,
 };
 pub use liquidations::{
     Began, Liquidation, LiquidationFeed, LiquidationRow, PositionSide, PriceKind, RecordedPage,

@@ -1,21 +1,27 @@
-//! The Layout Manager's default layouts (the old app's Community Layouts
-//! panel): a gallery of the templates ([`templates::ALL`]), each a preview
-//! of where its widgets go, its name and what it is for. Pressing one
-//! starts a page from it ([`templates::apply`]) and closes the panel: the
-//! active page when it has no widget, a new page otherwise, so no page
-//! loses what it had.
+//! The Layout Manager's browser of layouts, in two parts ([`Part`]): what
+//! people share ([`super::community`]), and the default layouts (the old app's
+//! Community Layouts panel): a gallery of the templates ([`templates::ALL`]),
+//! each a preview of where its widgets go, its name and what it is for.
+//! Pressing one starts a page from it ([`templates::apply`]) and closes the
+//! panel: the active page when it has no widget, a new page otherwise, so no
+//! page loses what it had.
 //!
 //! It takes the Layout Manager's place below the bar; "Back" returns to
 //! the manager.
+//!
+//! [`preview`] is how any layout is drawn small, a shared one too
+//! ([`shared_preview`]).
 
 use nsh_core::{LineHeight, prelude::*};
 
-use super::{BAR_HEIGHT, Manager, persist};
+use super::{BAR_HEIGHT, Manager, back_row, community, persist};
 use crate::{
+    data::ferris::LayoutPreview,
     layout::templates::{self, Template},
     storage::StoredWorkspace,
     theme,
-    ui::{self, Side, Tone},
+    ui::{self, Side},
+    widgets::WidgetKind,
 };
 
 /// The old panel's width: two previews side by side.
@@ -23,29 +29,62 @@ const PANEL_WIDTH: Points = px(620.0);
 /// Windows narrower than this get one preview a row, in a panel as wide as
 /// the Layout Manager.
 pub(super) const NARROW_BELOW: f32 = 640.0;
-const PREVIEW_HEIGHT: Points = px(112.0);
+pub(super) const PREVIEW_HEIGHT: Points = px(112.0);
 /// What is above and below the gallery's scrolling part when the panel is
-/// where it opens: the shell's padding, the bar, the panel's title and
-/// "Back", and as much again as the padding under the panel.
-const AROUND_GALLERY: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + ui::ROW_HEIGHT.0 + 12.0;
+/// where it opens: the shell's padding, the bar, the panel's title,
+/// "Back", the two parts, and as much again as the padding under the panel.
+const AROUND_GALLERY: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 2.0 * ui::ROW_HEIGHT.0 + 12.0;
 
-/// The gallery, below `anchor`; `narrow` for a window with room for one
-/// preview a row.
+/// The two parts of the browser.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Part {
+    #[default]
+    Default,
+    Community,
+}
+
+/// The browser at the part shown last, below `anchor`; `narrow` for a window
+/// with room for one preview a row.
 pub(super) fn panel(
     workspace: Signal<StoredWorkspace>,
     manager: Manager,
     narrow: bool,
     anchor: &ElementRef,
 ) -> Overlay {
-    let back = ui::button("‹ Back to Layout Manager", Tone::Normal)
-        .h(ui::ROW_HEIGHT)
-        .w_full()
-        .flex_none()
-        .border_b_1()
-        .border_color(theme::BORDER)
-        .label("Back to Layout Manager")
-        .on_press(move || manager.browse(false));
+    let part = manager.community.part;
+    let parts = community::choices(
+        "Layouts",
+        &[(Part::Default, "Default"), (Part::Community, "Community")],
+        move || part.get(),
+        move |picked| {
+            manager.feedback.set(None);
+            part.set(picked);
+        },
+    );
+    let body = view()
+        .flex_col()
+        .child(back_row(manager))
+        .child(parts)
+        .child(dynamic(move || match part.get() {
+            Part::Default => defaults(workspace, manager, narrow),
+            Part::Community => community::gallery(manager, narrow),
+        }));
+    ui::floating_panel(
+        anchor,
+        Side::Left,
+        if narrow {
+            super::PANEL_WIDTH
+        } else {
+            PANEL_WIDTH
+        },
+        "Browse Layouts",
+        move || manager.close(),
+        body,
+    )
+}
 
+/// The default layouts' gallery.
+fn defaults(workspace: Signal<StoredWorkspace>, manager: Manager, narrow: bool) -> View {
     let intro = view().p(px(10.0)).text_color(theme::TEXT_MUTED).child(
         text(
             "Choose a layout to open on a new page, or on the current page if it has no \
@@ -92,29 +131,15 @@ pub(super) fn panel(
         gallery = gallery.child(card(template, apply));
     }
 
-    let body = view()
+    view()
         .test_id("default-layouts")
         .flex_col()
         .text_size(px(11.0))
-        .child(back)
         .child(
             scroll()
                 .max_h(move || px((window().height.0 - AROUND_GALLERY).max(160.0)))
                 .child(view().flex_col().child(intro).child(error).child(gallery)),
-        );
-
-    ui::floating_panel(
-        anchor,
-        Side::Left,
-        if narrow {
-            super::PANEL_WIDTH
-        } else {
-            PANEL_WIDTH
-        },
-        "Default Layouts",
-        move || manager.close(),
-        body,
-    )
+        )
 }
 
 /// The workspace's height: the window's, less the shell's padding around
@@ -137,7 +162,15 @@ fn card(template: &'static Template, on_apply: impl Fn(&'static Template) + 'sta
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .on_press(move || on_apply(template))
-        .child(preview(template, hovered))
+        .child(preview(
+            &format!("default-layout-{}-preview", template.id),
+            [templates::COLUMNS, templates::ROWS],
+            template
+                .panels
+                .iter()
+                .map(|panel| ([panel.x, panel.y, panel.w, panel.h], panel.label)),
+            move || hovered.get(),
+        ))
         .child(
             view()
                 .pt(px(8.0))
@@ -153,47 +186,85 @@ fn card(template: &'static Template, on_apply: impl Fn(&'static Template) + 'sta
         )
 }
 
-/// The template's design, a box per widget where the widget goes.
-fn preview(template: &Template, hovered: Signal<bool>) -> View {
-    let line = |edge: u32| i16::try_from(edge + 1).unwrap_or(i16::MAX);
-    let mut preview = view()
-        .test_id(&format!("default-layout-{}-preview", template.id))
+/// A layout drawn small: a box for each of `panes`, `[x, y, w, h]` on the
+/// design's columns and rows, called what stands beside it. The panes lie
+/// within the design. Its edge lights while `lit`; `id` is its test id.
+pub(super) fn preview<'a>(
+    id: &str,
+    [columns, rows]: [u32; 2],
+    panes: impl IntoIterator<Item = ([u32; 4], &'a str)>,
+    lit: impl Fn() -> bool + 'static,
+) -> View {
+    /// Between two boxes, and half as much again around them all.
+    const GAP: f32 = 4.0;
+    const AROUND: f32 = 6.0;
+    // A box ends a gap before its cells do, so what holds them reaches a gap
+    // further than they show. Shares of its size and no grid tracks: a design
+    // can have more rows than the preview has points.
+    let share = |edge: u32, of: u32| relative(edge as f32 / of.max(1) as f32);
+    let boxes = panes.into_iter().map(|([x, y, w, h], label)| {
+        view()
+            .absolute()
+            .left(share(x, columns))
+            .right(share(columns.saturating_sub(x + w), columns))
+            .top(share(y, rows))
+            .bottom(share(rows.saturating_sub(y + h), rows))
+            .mr(px(GAP))
+            .mb(px(GAP))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme::BORDER)
+            .bg(theme::SURFACE)
+            .text_size(px(10.0))
+            .text_color(theme::TEXT_MUTED)
+            .child(
+                text(label.to_owned())
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .px(px(2.0))
+                    .number_of_lines(1),
+            )
+    });
+    view()
+        .test_id(id)
+        .relative()
         .w_full()
         .h(PREVIEW_HEIGHT)
-        .grid()
-        .grid_cols(templates::COLUMNS as u16)
-        .grid_rows(templates::ROWS as u16)
-        .gap(px(4.0))
-        .p(px(6.0))
         .border_1()
         .border_color(theme::BORDER)
-        .style_when(
-            move || hovered.get(),
-            |style| style.border_color(theme::ACCENT),
-        )
-        .bg(theme::BACKGROUND);
-    for panel in template.panels {
-        preview = preview.child(
+        .style_when(lit, |style| style.border_color(theme::ACCENT))
+        .bg(theme::BACKGROUND)
+        .child(
             view()
-                .col_start(line(panel.x))
-                .col_end(line(panel.x + panel.w))
-                .row_start(line(panel.y))
-                .row_end(line(panel.y + panel.h))
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme::BORDER)
-                .bg(theme::SURFACE)
-                .text_size(px(10.0))
-                .text_color(theme::TEXT_MUTED)
-                .child(text(panel.label).number_of_lines(1)),
-        );
-    }
-    preview
+                .absolute()
+                .left(px(AROUND))
+                .top(px(AROUND))
+                .right(px(AROUND - GAP))
+                .bottom(px(AROUND - GAP))
+                .children(boxes),
+        )
+}
+
+/// The [`preview`] of a shared layout, its widgets called by their names.
+pub(super) fn shared_preview(
+    id: &str,
+    design: &LayoutPreview,
+    lit: impl Fn() -> bool + 'static,
+) -> View {
+    let panes = design
+        .panes
+        .iter()
+        .map(|pane| ([pane.x, pane.y, pane.w, pane.h], kind_label(&pane.kind)));
+    preview(id, [design.columns, design.rows], panes, lit)
+}
+
+/// What the widget a shared layout names `kind` is called: a dash for one this
+/// build does not know.
+pub(super) fn kind_label(kind: &str) -> &'static str {
+    WidgetKind::from_id(kind).map_or("–", WidgetKind::title)
 }
 
 #[cfg(test)]
@@ -260,7 +331,7 @@ mod tests {
     fn browse(app: &mut Headless) {
         app.press("Layout manager").unwrap();
         app.wait_for(MANAGER).unwrap();
-        app.press("Browse default layouts").unwrap();
+        app.press("Browse layouts").unwrap();
         app.wait_for(GALLERY).unwrap();
         assert!(!app.screen().matches(MANAGER).unwrap());
     }
@@ -329,7 +400,7 @@ mod tests {
         assert!(!app.screen().matches(GALLERY).unwrap());
 
         browse_again(&mut app);
-        app.press("Close Default Layouts").unwrap();
+        app.press("Close Browse Layouts").unwrap();
         app.wait_for_gone(GALLERY, WAIT).unwrap();
         assert!(!app.screen().matches(MANAGER).unwrap());
 
@@ -374,9 +445,11 @@ mod tests {
             );
             let column = (preview.bounds.size.width.0 - 14.0 + 4.0) / templates::COLUMNS as f32;
             let row = (preview.bounds.size.height.0 - 14.0 + 4.0) / templates::ROWS as f32;
+            let within = nodes.iter().find(|node| node.parent == preview.id);
+            let within = within.expect("the preview holds its boxes").id;
             let boxes: Vec<_> = nodes
                 .iter()
-                .filter(|node| node.parent == preview.id)
+                .filter(|node| node.parent == within)
                 .map(|node| node.bounds)
                 .collect();
             assert_eq!(boxes.len(), template.panels.len(), "{id}");
@@ -395,7 +468,7 @@ mod tests {
 
     /// From the open manager to the gallery.
     fn browse_again(app: &mut Headless) {
-        app.press("Browse default layouts").unwrap();
+        app.press("Browse layouts").unwrap();
         app.wait_for(GALLERY).unwrap();
     }
 }

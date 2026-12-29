@@ -10,6 +10,13 @@
 	@page path / /index.html /manifest.webmanifest
 	header @page Cache-Control "no-cache"
 
+	# The link to a shared layout, a code or a name: the app reads it from the
+	# page's own address (src/shell/everything_bar/links.rs), because the page
+	# names its files relative to itself.
+	@layout path_regexp layout ^/l/([A-Za-z0-9-]{1,48})/?$
+	header @layout Cache-Control "no-store"
+	redir @layout /?layout={re.layout.1} 302
+
 	file_server {
 		precompressed br gzip
 	}

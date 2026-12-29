@@ -61,8 +61,22 @@ pub struct Request {
 impl Request {
     /// A `GET` of `path` (from `/`, under the client's origin).
     pub fn get(path: impl Into<String>) -> Self {
+        Self::bare("GET", path)
+    }
+
+    /// A `POST` to `path` that says all there is to say: it has no body.
+    pub fn post(path: impl Into<String>) -> Self {
+        Self::bare("POST", path)
+    }
+
+    /// A `DELETE` of `path`.
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self::bare("DELETE", path)
+    }
+
+    fn bare(method: &'static str, path: impl Into<String>) -> Self {
         Self {
-            method: "GET",
+            method,
             path: path.into(),
             body: None,
             headers: Vec::new(),
@@ -185,6 +199,27 @@ impl HttpClient {
     /// reads them, else `HTTP_ERROR`. Dropping the future abandons the
     /// request.
     pub async fn send<T: DeserializeOwned>(&self, request: Request) -> Result<T, ApiError> {
+        let (status, body) = self.exchange(request).await?;
+        serde_json::from_slice(&body).map_err(|error| {
+            match (self.0.options.decode_error)(status, &body) {
+                Some((code, message)) => ApiError::api(Some(status), code, message),
+                None => ApiError {
+                    status: Some(status),
+                    ..ApiError::invalid_response(format!("unexpected reply: {error}"))
+                },
+            }
+        })
+    }
+
+    /// [`Self::send`] for a request whose success says it all: what the reply
+    /// holds, if anything (a `204` has no body), is not read.
+    pub async fn send_unread(&self, request: Request) -> Result<(), ApiError> {
+        self.exchange(request).await.map(|_| ())
+    }
+
+    /// Sends `request`: a success's status and body, or the error it failed
+    /// with.
+    async fn exchange(&self, request: Request) -> Result<(u16, Vec<u8>), ApiError> {
         let Inner { origin, options } = &*self.0;
         if !request.path.starts_with('/') {
             return Err(ApiError::invalid_request(format!(
@@ -218,20 +253,19 @@ impl HttpClient {
         let status = response.status();
 
         if response.ok() {
-            return serde_json::from_slice(&response.body).map_err(|error| {
-                match (options.decode_error)(status, &response.body) {
-                    Some((code, message)) => ApiError::api(Some(status), code, message),
-                    None => ApiError {
-                        status: Some(status),
-                        ..ApiError::invalid_response(format!("unexpected reply: {error}"))
-                    },
-                }
-            });
+            return Ok((status, response.body));
         }
+        let retry_after = response
+            .header("retry-after")
+            .and_then(|seconds| seconds.trim().parse().ok())
+            .map(Duration::from_secs);
         let (code, message) = (options.decode_error)(status, &response.body).unwrap_or_else(|| {
             let text = format!("HTTP {status} {}", response.head.status_text);
             (HTTP_ERROR.to_owned(), text.trim().to_owned())
         });
-        Err(ApiError::api(Some(status), code, message))
+        Err(ApiError {
+            retry_after,
+            ..ApiError::api(Some(status), code, message)
+        })
     }
 }

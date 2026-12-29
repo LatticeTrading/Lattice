@@ -142,8 +142,8 @@ fn clear_asks_first_then_deletes_and_finally_empties_the_last_page() {
 fn generated_codes_import_after_confirmation() {
     let mut app = start();
     open(&mut app);
-    app.press("Generate layout code").unwrap();
-    app.wait_for("Layout code generated and copied.").unwrap();
+    app.press("Generate backup code").unwrap();
+    app.wait_for("Backup code generated and copied.").unwrap();
     let code = app.screen().input_text(CODE).unwrap().unwrap().to_owned();
     assert!(code.starts_with("LATTICE1."));
     assert_eq!(app.screen().clipboard(), Some(code.as_str()));
@@ -168,15 +168,16 @@ fn the_code_field_is_editable_and_rejects_invalid_codes() {
     assert!(!app.screen().enabled("Import layout").unwrap());
 
     // Return in the field imports, like the button.
-    app.type_text(CODE, "nope\n").unwrap();
-    assert_eq!(app.screen().input_text(CODE).unwrap(), Some("nope"));
-    app.wait_for("Code must start with LATTICE1.").unwrap();
+    let refused = "This is not a layout’s code or link. A code looks like K7QX2M; a backup starts \
+                   with LATTICE1.";
+    app.type_text(CODE, "no code\n").unwrap();
+    assert_eq!(app.screen().input_text(CODE).unwrap(), Some("no code"));
+    app.wait_for(refused).unwrap();
     assert!(app.screen().enabled("Import layout").unwrap());
 
     // Editing again clears the error.
     app.type_text(CODE, "!").unwrap();
-    app.wait_for_gone("Code must start with LATTICE1.", WAIT)
-        .unwrap();
+    app.wait_for_gone(refused, WAIT).unwrap();
 
     app.clear(CODE).unwrap();
     app.next_change(WAIT).ok();
