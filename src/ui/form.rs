@@ -247,31 +247,6 @@ fn check_row_of(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
 ) -> View {
-    let mark = view()
-        .size(px(12.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(move || {
-            if checked() {
-                theme::ACCENT.get()
-            } else {
-                theme::TEXT_FAINT.get()
-            }
-        })
-        .bg(move || {
-            if checked() {
-                theme::ACCENT.get()
-            } else {
-                theme::BACKGROUND.get()
-            }
-        })
-        .text_size(px(9.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme::BACKGROUND)
-        .child(text(move || if checked() { "✓" } else { "" }.to_owned()));
     view()
         .h(px(28.0))
         .w_full()
@@ -304,5 +279,35 @@ fn check_row_of(
                 .min_w(px(0.0))
                 .child(text(name).number_of_lines(1)),
         )
-        .child(mark)
+        .child(check_mark(checked))
+}
+
+/// The box of a [`check_row`], with a check mark in it while `checked`: for a
+/// row that has more to press than its option.
+pub fn check_mark(checked: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .size(px(12.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(move || {
+            if checked() {
+                theme::ACCENT.get()
+            } else {
+                theme::TEXT_FAINT.get()
+            }
+        })
+        .bg(move || {
+            if checked() {
+                theme::ACCENT.get()
+            } else {
+                theme::BACKGROUND.get()
+            }
+        })
+        .text_size(px(9.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme::BACKGROUND)
+        .child(text(move || if checked() { "✓" } else { "" }.to_owned()))
 }
