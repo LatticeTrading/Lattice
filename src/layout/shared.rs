@@ -51,27 +51,24 @@ const MOST_BYTES: usize = 250 * 1024;
 /// page opens, and a page of a thousand would open again at every start.
 const MOST_WIDGETS: usize = 200;
 
-/// The document that shares the page `page` of `workspace`, or with `None` all
-/// of them, as the very text that is sent ([`crate::data::ferris::NewLayout`]):
-/// a wallet signs that text and no other. An error, for people, when no widget is
-/// on them, or they hold more than can be shared.
+/// The document that shares the pages `selected` (their ids) of `workspace`, in
+/// the workspace's order, as the very text that is sent
+/// ([`crate::data::ferris::NewLayout`]): a wallet signs that text and no other. An
+/// error, for people, when no widget is on them, or they hold more than can be
+/// shared.
 pub(crate) fn shareable(
     workspace: &StoredWorkspace,
-    page: Option<usize>,
+    selected: &[usize],
 ) -> Result<Box<RawValue>, String> {
     let grids = workspace
         .pages
         .iter()
-        .filter(|saved| page.is_none_or(|page| page == saved.id))
+        .filter(|saved| selected.contains(&saved.id))
         .map(|saved| cleaned(saved.grid.clone()))
         .filter(|grid| !grid.is_blank())
         .collect::<Vec<_>>();
     if grids.is_empty() {
-        return Err(match page {
-            Some(_) => "There is no widget on this page to share.",
-            None => "There is no widget to share.",
-        }
-        .to_owned());
+        return Err("There is no widget to share.".to_owned());
     }
     checked(&grids).map_err(|over| format!("This is too much to share: {over}."))?;
     let pages = grids
@@ -95,13 +92,19 @@ pub(crate) fn shareable(
     Ok(document)
 }
 
-/// Whether a widget of the page `page` of `workspace`, or with `None` of any of
-/// them, watches the wallet `address`: what is shared then says whose it is.
-pub(crate) fn watches(workspace: &StoredWorkspace, page: Option<usize>, address: &str) -> bool {
+/// Whether there is a widget in `grid`, and so something to share.
+pub(crate) fn has_widgets(grid: &Grid) -> bool {
+    let mut panes = grid.layouts.iter().flatten();
+    panes.any(|pane| !pane.tabs.is_empty())
+}
+
+/// Whether a widget on the pages `selected` of `workspace` watches the wallet
+/// `address`: what is shared then says whose it is.
+pub(crate) fn watches(workspace: &StoredWorkspace, selected: &[usize], address: &str) -> bool {
     let mut tabs = workspace
         .pages
         .iter()
-        .filter(|saved| page.is_none_or(|page| page == saved.id))
+        .filter(|saved| selected.contains(&saved.id))
         .flat_map(|saved| saved.grid.layouts.iter().flatten())
         .flat_map(|pane| &pane.tabs);
     tabs.any(|tab| match &tab.settings {
