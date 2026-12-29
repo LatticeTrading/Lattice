@@ -325,8 +325,6 @@ fn linked(link: &str) -> Option<String> {
         .filter(|part| !part.is_empty());
     let (first, second, more) = (path.next(), path.next(), path.next());
     match (url.scheme(), first, second, more) {
-        // Its host is what comes first: `lattice://layout/K7QX2M`.
-        ("lattice", Some(id), None, None) if host.eq_ignore_ascii_case("layout") => named(id),
         ("http" | "https", ..) if !HOSTS.contains(&host) || url.port().is_some() => None,
         ("http" | "https", Some("l"), Some(id), None) => named(id),
         ("http" | "https", None, None, None) => url

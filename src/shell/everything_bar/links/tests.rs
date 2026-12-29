@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use nsh_core::platform::{Idiom, Os};
+use nsh_core::platform::Idiom;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute, WAIT};
 use serde_json::json;
@@ -73,9 +73,9 @@ fn layout_named(name: &str) -> String {
     .to_string()
 }
 
-/// The bar on `os`, claiming Lattice's scheme as `nsh.json` does, over a Ferris
-/// that has two layouts.
-fn app_on(os: Os) -> (EngineConfig, Arc<StubNetwork>) {
+/// The app on the web, as the page at `address`, over a Ferris that has two
+/// layouts.
+fn page(address: &str) -> (Headless, Arc<StubNetwork>) {
     let route = |id: &str, name: &str| {
         let path = format!("GET {FERRIS}/v1/layouts/{id}");
         let mut answer = StubResponse::default();
@@ -87,19 +87,11 @@ fn app_on(os: Os) -> (EngineConfig, Arc<StubNetwork>) {
         route("K7QX2M", "Scalping Desk"),
         route("night-desk", "Night Desk"),
     ]));
-    let root = nsh_testing::windowed_root::<Harness>().url_schemes(["lattice"]);
-    let mut config = EngineConfig::new(root);
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.storage = Some(MemoryStorage::new([]));
     config.network = Some(network.clone());
-    config.environment.os = os;
     config.environment.idiom = Idiom::Desktop;
-    (config, network)
-}
-
-/// The app on the web, as the page at `address`.
-fn page(address: &str) -> (Headless, Arc<StubNetwork>) {
-    let (config, network) = app_on(Os::Web);
     let mut app = Headless::start_at_page(config, address).unwrap();
     app.wait_for(EMPTY).unwrap();
     (app, network)
@@ -119,60 +111,11 @@ fn assert_nothing_happened(app: &mut Headless, network: &StubNetwork) {
 }
 
 #[test]
-fn the_link_the_app_is_launched_with_shows_the_layout_and_opens_nothing() {
-    let (config, _network) = app_on(Os::Linux);
-    let mut app = Headless::start_with_link(config, "lattice://layout/k7qx2m").unwrap();
-    app.wait_for("Scalping Desk").unwrap();
-    app.wait(SETTLE).unwrap();
-    assert!(app.shows(EMPTY));
-    app.press("Open layout").unwrap();
-    app.wait_for("Pages 1 widgets 1").unwrap();
-    app.wait_for_gone(FOUND, WAIT).unwrap();
-}
-
-#[test]
-fn of_links_that_come_while_it_runs_the_last_shows() {
-    let (config, _network) = app_on(Os::Linux);
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for(EMPTY).unwrap();
-    app.press("Layout manager").unwrap();
-    app.wait_for(MANAGER).unwrap();
-    app.send_url_scheme("lattice://layout/K7QX2M");
-    app.send_url_scheme("lattice://layout/night-desk");
-    // Leads to nothing, and takes nothing away.
-    app.send_url_scheme("lattice://settings/night-desk");
-    app.wait_for("Night Desk").unwrap();
-    app.wait(SETTLE).unwrap();
-    assert!(app.shows("Night Desk") && !app.shows("Scalping Desk"));
-    assert!(app.shows(EMPTY));
-
-    // And one more, after the panel was left.
-    app.press("Close Shared Layout").unwrap();
-    app.wait_for_gone(FOUND, WAIT).unwrap();
-    app.open_with_url("lattice://layout/K7QX2M").unwrap();
-    app.wait_for("Scalping Desk").unwrap();
-}
-
-#[test]
 fn a_link_to_anything_but_a_shared_layout_does_nothing() {
     let mut saved = StoredWorkspace::default();
     layout::normalize(&mut saved);
     layout::spawn(&mut saved, WidgetKind::Chart);
     let backup = layout::export_code(&saved).unwrap();
-
-    let (config, network) = app_on(Os::Linux);
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for(EMPTY).unwrap();
-    for link in [
-        format!("lattice://layout/{backup}"),
-        format!("lattice:{backup}"),
-        format!("lattice://layout?layout={backup}"),
-        "lattice://layout/K7QX2M/open".to_owned(),
-        "lattice://layout/".to_owned(),
-    ] {
-        app.open_with_url(&link).unwrap();
-    }
-    assert_nothing_happened(&mut app, &network);
 
     let address = format!("https://www.latticeterminal.com/?layout={backup}");
     let (mut app, network) = page(&address);
@@ -184,6 +127,7 @@ fn the_page_a_link_leads_to_asks_once_and_keeps_the_rest_of_its_address() {
     // Wherever it is served.
     let (mut app, _network) = page("http://127.0.0.1:8080/?theme=a%20b&layout=k7qx2m&x#top");
     app.wait_for("Scalping Desk").unwrap();
+    assert!(app.shows(EMPTY));
     // A reload before the answer asks again.
     assert!(address(&mut app).contains("layout=k7qx2m"));
     app.press("Open layout").unwrap();

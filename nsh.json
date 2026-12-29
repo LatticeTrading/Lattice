@@ -7,7 +7,6 @@
   "rust": ".",
   "root": "App",
   "appearance": "dark",
-  "schemes": ["lattice"],
   "updater": {
     "github": "LatticeTrading/Lattice",
     "publicKey": "qoYOg2HxIkZ3mMp2OZI8I0SiFVI1Nn2vh2YPDbCRr1A="

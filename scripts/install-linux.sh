@@ -107,9 +107,8 @@ rm -rf "$app.old"
 ln -sfn "$app/$name" "$bin/$command"
 cp "$app/$id.png" "$icon"
 if [ -f "$app/$id.metainfo.xml" ]; then cp "$app/$id.metainfo.xml" "$metainfo"; fi
-# Started by its full path: a launcher's PATH may lack ~/.local/bin. %u is the
-# lattice:// link it was opened by, if any.
-sed -e "s|^Exec=.*|Exec=\"$app/$name\" %u|" \
+# Started by its full path: a launcher's PATH may lack ~/.local/bin.
+sed -e "s|^Exec=.*|Exec=\"$app/$name\"|" \
     -e "/^Name=/a GenericName=Trading Terminal\nComment=Charts, order books and trading across crypto exchanges\nKeywords=trading;crypto;charts;orderbook;perpetuals;" \
     "$app/$id.desktop" > "$entry"
 refresh

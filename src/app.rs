@@ -3,12 +3,6 @@
 //! `nsh run` and `nsh package` generate the corresponding NSH runner and web
 //! runtime from the same `crate::App` root. This module only exists so
 //! `cargo run` remains a useful local desktop smoke check.
-//!
-//! It does not claim `nsh.json`'s `schemes`. On Linux and Windows an app with
-//! schemes registers itself as what opens them each time it starts, which must
-//! stay the installed app and not a build from `target`; and on Linux it runs
-//! once, so that `cargo run` beside the installed app would only show that one.
-//! A `lattice://` link is tried with what `nsh package` makes.
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub fn run() -> impl std::process::Termination {

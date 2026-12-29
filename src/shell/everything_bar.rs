@@ -8,7 +8,7 @@
 //! Left to right: the wordmark, the wallet ([`wallet`]), the Layout
 //! Manager's button (its panel also leads to the default layouts,
 //! [`layouts`], and shows a shared layout looked up by its code or link,
-//! [`found`], which a link the app was opened with leads to, [`links`]) and
+//! [`found`], which a link leads the web's page to, [`links`]) and
 //! the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
 //! Widget; then a newer version's button while there is one ([`update`]),
