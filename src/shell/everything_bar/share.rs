@@ -278,7 +278,7 @@ impl Manager {
         if written == ClipboardWrite::Failed {
             self.report(
                 true,
-                format!("“{name}” is shared. The clipboard did not take its link; copy it below."),
+                format!("“{name}” is shared. The clipboard did not take its link; copy it above."),
             );
         } else {
             self.report(false, format!("“{name}” is shared, and its link copied."));

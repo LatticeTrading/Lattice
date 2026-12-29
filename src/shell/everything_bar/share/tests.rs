@@ -269,7 +269,7 @@ fn what_the_clipboard_refuses_is_said_and_shown_to_be_copied() {
     bench.fill("Scalping Desk");
     bench.send();
     let app = &mut bench.app;
-    app.wait_for("“Scalping Desk” is shared. The clipboard did not take its link; copy it below.")
+    app.wait_for("“Scalping Desk” is shared. The clipboard did not take its link; copy it above.")
         .unwrap();
     app.press("Copy the link").unwrap();
     app.wait_for(&format!(
