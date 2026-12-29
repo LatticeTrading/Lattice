@@ -17,6 +17,21 @@ pub const ROW_STEP: f32 = ROW + GAP;
 /// move, close) and, beside them, room for its first tab. The rest of its
 /// tabs scroll.
 pub const MIN_PANE_WIDTH: f32 = 320.;
+/// The fewest and the most rows a pane is resized to.
+const PANE_ROWS: (u32, u32) = (6, 4096);
+
+// What a grid holds at most, which nobody comes near by hand: a layout can
+// come from a stranger ([`Grid::repair`]).
+
+/// The most panes at one breakpoint: moving one among them stays quick.
+const MOST_PANES: usize = 400;
+/// The most tabs in the panes of one breakpoint.
+const MOST_TABS: usize = 1_000;
+/// The lowest row a pane starts at, which that many of the tallest reach.
+const LAST_ROW: u32 = MOST_PANES as u32 * PANE_ROWS.1;
+/// The largest id a page, a pane or a tab keeps: counting on from it never
+/// ends, on a 32-bit platform either.
+pub(super) const LAST_ID: usize = 1 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
@@ -194,6 +209,20 @@ pub fn column_step(width: f32, columns: u32) -> f32 {
     ((width + GAP) / columns as f32).max(1.)
 }
 
+impl Rect {
+    /// The rectangle made to lie within `columns`, with a size a pane can
+    /// have; itself, when it does.
+    fn within(self, columns: u32) -> Self {
+        let w = self.w.clamp(1, columns);
+        Self {
+            x: self.x.min(columns - w),
+            y: self.y.min(LAST_ROW),
+            w,
+            h: self.h.clamp(PANE_ROWS.0, PANE_ROWS.1),
+        }
+    }
+}
+
 pub fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
@@ -247,7 +276,9 @@ pub fn resized(rect: Rect, dx: f32, dy: f32, width: f32, cols: u32) -> Rect {
         w: (rect.w as f32 + dx / column_step(width, cols))
             .round()
             .clamp(min_w.min(cols - rect.x) as f32, (cols - rect.x) as f32) as u32,
-        h: (rect.h as f32 + dy / ROW_STEP).round().clamp(6., 4096.) as u32,
+        h: (rect.h as f32 + dy / ROW_STEP)
+            .round()
+            .clamp(PANE_ROWS.0 as f32, PANE_ROWS.1 as f32) as u32,
         ..rect
     }
 }
@@ -291,6 +322,123 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Makes a grid read from outside the app (a saved workspace, a code, a
+    /// stranger's layout) one that every operation here holds on: a grid the
+    /// app made stays as it is. Every pane lies within its breakpoint's
+    /// columns with a size to it, over no other; every pane and tab has an id
+    /// of its own, the same at every breakpoint, that can be counted on from;
+    /// the active tab is one of its pane's; and there are no more of them than
+    /// can be shown.
+    pub fn repair(&mut self) {
+        for layout in &mut self.layouts {
+            layout.truncate(MOST_PANES);
+            let mut room = MOST_TABS;
+            for pane in layout {
+                pane.tabs.truncate(room);
+                room -= pane.tabs.len();
+            }
+        }
+        self.part_ids();
+        self.repair_counters();
+        for (breakpoint, layout) in self.layouts.iter_mut().enumerate() {
+            let columns = columns(breakpoint);
+            let mut moved = false;
+            for pane in layout.iter_mut() {
+                let held = pane.rect.within(columns);
+                moved |= held != pane.rect;
+                pane.rect = held;
+            }
+            let covered = |(at, pane): (usize, &Pane)| {
+                layout[..at]
+                    .iter()
+                    .any(|other| overlaps(pane.rect, other.rect))
+            };
+            if moved || layout.iter().enumerate().any(covered) {
+                compact(layout, None);
+            }
+        }
+    }
+
+    /// Gives a pane whose id another of its breakpoint has, or is past
+    /// [`LAST_ID`], one of its own, and a tab whose id another of the grid has
+    /// the same way; each gets the one its copies at the other breakpoints
+    /// get. A pane's active tab is then one of its tabs.
+    fn part_ids(&mut self) {
+        let kept = |ids: &mut dyn Iterator<Item = usize>, last: usize| {
+            ids.chain([last])
+                .filter(|id| *id <= LAST_ID)
+                .max()
+                .unwrap_or(0)
+        };
+        let panes = || self.layouts.iter().flatten();
+        let mut last_pane = kept(&mut panes().map(|pane| pane.id), self.next_id);
+        let mut last_tab = kept(
+            &mut panes().flat_map(|pane| pane.tabs.iter().map(|tab| tab.id)),
+            self.next_tab_id,
+        );
+        (self.next_id, self.next_tab_id) = (last_pane, last_tab);
+
+        // What an id that cannot stay becomes, by the id and which of those
+        // that have it: a tab's by its pane too.
+        let mut new_panes = HashMap::new();
+        let mut new_tabs = HashMap::new();
+        // The pane each tab id is of.
+        let mut owners = HashMap::new();
+        for layout in &mut self.layouts {
+            let mut panes = HashMap::new();
+            for pane in layout {
+                let nth = self::nth(&mut panes, pane.id);
+                if nth > 0 || pane.id > LAST_ID {
+                    pane.id = *new_panes.entry((pane.id, nth)).or_insert_with(|| {
+                        last_pane += 1;
+                        last_pane
+                    });
+                }
+                let mut tabs = HashMap::new();
+                let mut active = None;
+                for tab in &mut pane.tabs {
+                    let was = tab.id;
+                    let nth = self::nth(&mut tabs, was);
+                    let own = nth == 0
+                        && was <= LAST_ID
+                        && *owners.entry(was).or_insert(pane.id) == pane.id;
+                    if !own {
+                        tab.id = *new_tabs.entry((pane.id, was, nth)).or_insert_with(|| {
+                            last_tab += 1;
+                            last_tab
+                        });
+                    }
+                    if nth == 0 && was == pane.active_tab {
+                        active = Some(tab.id);
+                    }
+                }
+                let first = pane.tabs.first().map(|tab| tab.id);
+                pane.active_tab = active.or(first).unwrap_or(0);
+            }
+        }
+    }
+
+    /// Numbers its panes and its tabs from one, as if they were added in the
+    /// order they are in: a grid that says nothing of what was in it before.
+    pub fn renumber(&mut self) {
+        let (mut panes, mut tabs) = (HashMap::new(), HashMap::new());
+        for pane in self.layouts.iter_mut().flatten() {
+            let next = panes.len() + 1;
+            pane.id = *panes.entry(pane.id).or_insert(next);
+            for tab in &mut pane.tabs {
+                let next = tabs.len() + 1;
+                tab.id = *tabs.entry(tab.id).or_insert(next);
+            }
+            pane.active_tab = tabs.get(&pane.active_tab).copied().unwrap_or(0);
+        }
+        (self.next_id, self.next_tab_id) = (panes.len(), tabs.len());
+    }
+
+    /// Whether it has no pane at any breakpoint.
+    pub fn is_blank(&self) -> bool {
+        self.layouts.iter().all(Vec::is_empty)
+    }
+
     /// Repair counters after loading a workspace written by an older build.
     /// Layout contents remain authoritative; IDs are only advanced, never
     /// regenerated, so saved tabs keep their identity.
@@ -549,6 +697,13 @@ impl Grid {
         }
         moved
     }
+}
+
+/// How many times `id` was seen before, seeing it once more.
+fn nth(seen: &mut HashMap<usize, usize>, id: usize) -> usize {
+    let times = seen.entry(id).or_default();
+    *times += 1;
+    *times - 1
 }
 
 #[cfg(test)]

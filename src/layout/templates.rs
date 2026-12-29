@@ -18,8 +18,8 @@
 use serde_json::Value;
 
 use super::{
-    active_grid, active_grid_mut, add_page,
     grid::{GAP, Grid, Pane, ROW_STEP, Rect, Tab, TabWidget, columns},
+    open_page,
 };
 use crate::{
     data::WidgetId,
@@ -245,12 +245,7 @@ fn unit(height: f32) -> u32 {
 /// active one, so no page loses what it had. True when the active page was
 /// the one used.
 pub(crate) fn apply(workspace: &mut StoredWorkspace, template: &Template, height: f32) -> bool {
-    let blank = active_grid(workspace).layouts.iter().all(Vec::is_empty);
-    if !blank {
-        add_page(workspace);
-    }
-    *active_grid_mut(workspace) = template.grid(unit(height));
-    blank
+    open_page(workspace, template.grid(unit(height)))
 }
 
 #[cfg(test)]

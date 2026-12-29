@@ -7,7 +7,8 @@
 //!
 //! Left to right: the wordmark, the wallet ([`wallet`]), the Layout
 //! Manager's button (its panel also leads to the default layouts,
-//! [`layouts`]) and the pages;
+//! [`layouts`], and shows a shared layout looked up by its code or link,
+//! [`found`]) and the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
 //! Widget; then a newer version's button while there is one ([`update`]),
 //! the clock, the connection status ([`connections`]), the notifications'
@@ -29,7 +30,7 @@ use super::{
 };
 use crate::{
     data::DataServices,
-    layout,
+    layout::{self, shared::Asked},
     notify::Notifications,
     storage,
     storage::StoredWorkspace,
@@ -41,6 +42,7 @@ use crate::{
 
 mod bell;
 mod connections;
+mod found;
 mod layouts;
 mod search;
 #[cfg(test)]
@@ -67,14 +69,28 @@ struct Feedback {
     message: String,
 }
 
+/// What the Layout Manager's open panel shows. One more is a line here and its
+/// panel in [`bar`]; what it shows it of is in its variant, or in a state of
+/// its own beside [`Manager::found`].
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Face {
+    /// The manager itself, at which every opening starts.
+    #[default]
+    Manager,
+    /// The default layouts' gallery ([`layouts`]).
+    Layouts,
+    /// A shared layout that was looked up ([`found`]).
+    Found,
+}
+
 /// The Layout Manager's state. It lives as long as the bar, so a pasted or
 /// generated code survives closing and reopening the panel.
 #[derive(Clone, Copy)]
 struct Manager {
     open: Signal<bool>,
-    /// Whether the open panel is the default layouts' gallery ([`layouts`])
-    /// rather than the manager itself. Every opening starts at the manager.
-    browsing: Signal<bool>,
+    face: Signal<Face>,
+    /// The shared layout looked up last.
+    found: found::Lookup,
     code: Signal<String>,
     pending: Signal<Option<Pending>>,
     feedback: Signal<Option<Feedback>>,
@@ -84,7 +100,8 @@ impl Manager {
     fn new() -> Self {
         Self {
             open: signal(false),
-            browsing: signal(false),
+            face: signal(Face::default()),
+            found: found::Lookup::new(),
             code: signal(String::new()),
             pending: signal(None),
             feedback: signal(None),
@@ -93,17 +110,16 @@ impl Manager {
 
     fn close(self) {
         self.open.set(false);
-        self.browsing.set(false);
-        self.pending.set(None);
-        self.feedback.set(None);
+        self.show(Face::default());
     }
 
-    /// Shows the default layouts in the manager's place, or the manager
-    /// again. What either was asking or saying goes with it.
-    fn browse(self, browsing: bool) {
+    /// Shows `face` in the panel. What the one before it was asking, saying or
+    /// waiting for goes with it.
+    fn show(self, face: Face) {
         self.pending.set(None);
         self.feedback.set(None);
-        self.browsing.set(browsing);
+        self.found.forget();
+        self.face.set(face);
     }
 
     fn toggle(self) {
@@ -126,10 +142,12 @@ impl Manager {
         self.pending.set(Some(pending));
     }
 
-    /// Validates the pasted code, then asks before replacing anything.
+    /// Reads what was pasted: a backup is asked about before it replaces
+    /// anything, a shared layout's code or link looked up.
     fn request_import(self) {
-        match layout::import_code(&self.code.get_untracked()) {
-            Ok(imported) => self.ask(Pending::Import(Box::new(imported))),
+        match Asked::read(&self.code.get_untracked()) {
+            Ok(Asked::Backup(imported)) => self.ask(Pending::Import(imported)),
+            Ok(Asked::Layout(id)) => self.look_up(id),
             Err(error) => {
                 self.pending.set(None);
                 self.report(true, error);
@@ -531,10 +549,10 @@ pub fn bar(
             if !manager.open.get() {
                 return None;
             }
-            Some(if manager.browsing.get() {
-                layouts::panel(workspace, manager, narrow.get(), &bar_ref)
-            } else {
-                layout_manager(workspace, manager, &bar_ref)
+            Some(match manager.face.get() {
+                Face::Manager => layout_manager(workspace, manager, &bar_ref),
+                Face::Layouts => layouts::panel(workspace, manager, narrow.get(), &bar_ref),
+                Face::Found => found::panel(workspace, manager, &bar_ref),
             })
         }))
         .child(dynamic(move || {
@@ -628,7 +646,7 @@ fn layout_manager(
     let code_input = ui::text_field(manager.code)
         .test_id("layout-code")
         .flex_1()
-        .placeholder("Paste import key...")
+        .placeholder("Layout code, link or LATTICE1. code")
         .label("Layout code")
         .on_change(move |_: &str| {
             manager.pending.set(None);
@@ -723,7 +741,7 @@ fn layout_manager(
         .h(ui::ROW_HEIGHT)
         .w_full()
         .label("Browse default layouts")
-        .on_press(move || manager.browse(true))
+        .on_press(move || manager.show(Face::Layouts))
         .child(view().flex_1())
         .child(text("›").text_color(theme::TEXT_FAINT));
 
@@ -777,6 +795,18 @@ fn layout_manager(
         move || manager.close(),
         body,
     )
+}
+
+/// The row at the top of a panel the Layout Manager led to, which leads back.
+fn back_row(manager: Manager) -> View {
+    ui::button("‹ Back to Layout Manager", Tone::Normal)
+        .h(ui::ROW_HEIGHT)
+        .w_full()
+        .flex_none()
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .label("Back to Layout Manager")
+        .on_press(move || manager.show(Face::Manager))
 }
 
 /// The 1-based number the bar shows for a page.

@@ -168,15 +168,16 @@ fn the_code_field_is_editable_and_rejects_invalid_codes() {
     assert!(!app.screen().enabled("Import layout").unwrap());
 
     // Return in the field imports, like the button.
-    app.type_text(CODE, "nope\n").unwrap();
-    assert_eq!(app.screen().input_text(CODE).unwrap(), Some("nope"));
-    app.wait_for("Code must start with LATTICE1.").unwrap();
+    let refused = "This is not a layout’s code or link. A code looks like K7QX2M; a backup starts \
+                   with LATTICE1.";
+    app.type_text(CODE, "no code\n").unwrap();
+    assert_eq!(app.screen().input_text(CODE).unwrap(), Some("no code"));
+    app.wait_for(refused).unwrap();
     assert!(app.screen().enabled("Import layout").unwrap());
 
     // Editing again clears the error.
     app.type_text(CODE, "!").unwrap();
-    app.wait_for_gone("Code must start with LATTICE1.", WAIT)
-        .unwrap();
+    app.wait_for_gone(refused, WAIT).unwrap();
 
     app.clear(CODE).unwrap();
     app.next_change(WAIT).ok();
