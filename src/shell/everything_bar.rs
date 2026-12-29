@@ -279,9 +279,10 @@ pub fn bar(
 
     // Made once, outside every `dynamic`: its panel hangs from it. None for
     // a bar rendered on its own, which has no wallet to show.
-    let wallet = services
-        .as_ref()
-        .map(|services| wallet::WalletCell::new(services.wallet.clone(), services.trading.clone()));
+    let wallet = services.as_ref().map(|services| {
+        let (wallet, trading) = (services.wallet.clone(), services.trading.clone());
+        wallet::WalletCell::new(wallet, trading, manager.share.wallet_open)
+    });
     let wallet_button = wallet.as_ref().map(wallet::WalletCell::button);
 
     let layouts = dynamic(move || {

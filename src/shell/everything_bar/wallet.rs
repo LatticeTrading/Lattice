@@ -49,11 +49,12 @@ pub(super) struct WalletCell {
 }
 
 impl WalletCell {
-    pub(super) fn new(wallet: Wallet, trading: Trading) -> Self {
+    /// The cell, whose panel shows while `open`.
+    pub(super) fn new(wallet: Wallet, trading: Trading, open: Signal<bool>) -> Self {
         Self {
             wallet,
             trading,
-            open: signal(false),
+            open,
             anchor: element_ref(),
         }
     }

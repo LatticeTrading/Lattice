@@ -25,8 +25,9 @@
 
 use std::{rc::Rc, time::Duration};
 
+use alloy::primitives::{Address, keccak256};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::{
     Ferris,
@@ -47,10 +48,10 @@ pub const WRONG_KEY: &str = "WRONG_KEY";
 pub const RATE_LIMITED: &str = "RATE_LIMITED";
 /// The code of a layout that is too large to be stored.
 pub const TOO_LARGE: &str = "LAYOUT_TOO_LARGE";
-/// The longest a layout's name, its author's and its description are, in
-/// characters.
+/// The code of a signature that is not the address's, or too old.
+pub const BAD_SIGNATURE: &str = "BAD_SIGNATURE";
+/// The longest a layout's name and its description are, in characters.
 pub const NAME_LIMIT: usize = 48;
-pub const AUTHOR_LIMIT: usize = 32;
 pub const DESCRIPTION_LIMIT: usize = 280;
 
 /// The most panes a preview draws, which is the most a page can be shared with.
@@ -103,8 +104,8 @@ impl Default for LayoutOrder {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CommunityQuery {
     pub order: LayoutOrder,
-    /// What is typed to find one by: part of its name, its author's, its code
-    /// or a widget's kind; every layout while there is nothing in it.
+    /// What is typed to find one by: part of its name, its code, a widget's
+    /// kind or the address that signed it; every layout while there is nothing in it.
     pub search: String,
     /// How many come before the page.
     pub offset: usize,
@@ -200,8 +201,9 @@ pub struct LayoutSummary {
     /// Its name in links; its code, for one that says none.
     pub slug: String,
     pub name: String,
-    pub author: Option<String>,
     pub description: Option<String>,
+    /// The wallet that signed it as it was shared, which Ferris checked.
+    pub signed_by: Option<Address>,
     /// Whether Community lists it.
     pub public: bool,
     /// When it was shared, in Unix milliseconds.
@@ -228,8 +230,8 @@ impl LayoutSummary {
                 .unwrap_or_else(|| code.clone()),
             code,
             name: words(value, "name", NAME_LIMIT)?,
-            author: words(value, "author", AUTHOR_LIMIT),
             description: words(value, "description", DESCRIPTION_LIMIT),
+            signed_by: string(value, "signedBy").and_then(|address| address.parse().ok()),
             public: value.get("public").and_then(Value::as_bool) == Some(true),
             created_ms: number(value, "createdAt"),
             uses: count(value, "uses").unwrap_or(0),
@@ -330,17 +332,43 @@ impl SharedLayout {
 }
 
 /// A layout to share.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct NewLayout {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Whether Community lists it; else only its code and its link find it.
     pub public: bool,
-    /// What `crate::layout::shared::shareable` made of the workspace.
-    pub layout: Value,
+    /// What `crate::layout::shared::shareable` made of the workspace: sent as the
+    /// text it is, since that is what is signed.
+    pub layout: Box<RawValue>,
+    /// Who signs it, when somebody does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed: Option<Signed>,
+}
+
+/// A wallet's signature of a layout to share.
+#[derive(Clone, Debug, Serialize)]
+pub struct Signed {
+    pub address: Address,
+    /// The time in the text that was signed, in Unix milliseconds.
+    pub time: u64,
+    /// The 65 bytes in hexadecimal.
+    pub signature: String,
+}
+
+impl NewLayout {
+    /// What a wallet signs (`personal_sign`) to sign this layout at `time`, in
+    /// Unix milliseconds. Ferris makes the same text of what it is sent.
+    pub fn message(&self, time: u64) -> String {
+        format!(
+            "Share this layout on Lattice\n\nName: {}\nListed in Community: {}\nLayout: {}\nTime: \
+             {time}",
+            self.name,
+            if self.public { "yes" } else { "no" },
+            keccak256(self.layout.get()),
+        )
+    }
 }
 
 /// What sharing a layout gave.

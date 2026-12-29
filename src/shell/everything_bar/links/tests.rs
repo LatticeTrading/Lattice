@@ -58,7 +58,7 @@ fn layout_named(name: &str) -> String {
         "tabs": [{ "id": 1, "title": "", "kind": kind }],
     }]);
     json!({
-        "code": "K7QX2M", "slug": "a-desk", "name": name, "author": null,
+        "code": "K7QX2M", "slug": "a-desk", "name": name, "signedBy": null,
         "description": null, "public": false, "createdAt": 0, "uses": 0, "pages": 1,
         "widgets": [kind], "widgetCount": 1,
         "preview": { "columns": 48, "rows": 30, "panes": [

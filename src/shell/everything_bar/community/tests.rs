@@ -53,7 +53,7 @@ struct Server {
 fn shared(at: usize) -> Value {
     json!({
         "code": code(at), "slug": code(at).to_lowercase(), "name": format!("Desk {at}"),
-        "author": "krishna", "description": "For the open.", "public": true,
+        "signedBy": "0x52908400098527886E0F7030069857D2E4169EE7", "description": "For the open.", "public": true,
         "createdAt": unix_ms() - 2.5 * 86_400_000.0,
         "uses": 1000 - at, "usesInPeriod": 100_usize.saturating_sub(at), "pages": 1,
         "widgets": ["chart"], "widgetCount": 1,
@@ -333,8 +333,8 @@ fn page(layouts: &[Value], total: usize) -> CommunityLayouts {
             code: layout["code"].as_str().unwrap().to_owned(),
             slug: String::new(),
             name: String::new(),
-            author: None,
             description: None,
+            signed_by: None,
             public: true,
             created_ms: None,
             uses: layout["uses"].as_u64().unwrap(),
@@ -471,11 +471,10 @@ fn without_a_connection_what_was_loaded_stays() {
 fn what_a_stranger_wrote_pushes_no_card() {
     let mut long = shared(0);
     long["name"] = json!("W".repeat(48));
-    long["author"] = json!("M".repeat(32));
     long["description"] = json!("long ".repeat(56));
     long["pages"] = json!(10);
     let mut bare = shared(1);
-    bare["author"] = Value::Null;
+    bare["signedBy"] = Value::Null;
     bare["description"] = Value::Null;
     let server = Server::with(vec![long, bare, shared(2), shared(3)]);
     for width in [1280.0, 480.0] {

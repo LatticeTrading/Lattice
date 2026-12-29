@@ -71,6 +71,14 @@ pub enum Unavailable {
     NotReported,
 }
 
+/// Whether `address` is one of `source`'s, as it writes them. A saved one may
+/// have come with a layout somebody shared, and would be put in a request.
+fn is_address(source: &dyn AccountSource, address: &str) -> bool {
+    source
+        .parse_address(address)
+        .is_ok_and(|parsed| parsed == address)
+}
+
 /// The app's account sources, by venue. Cloning is cheap and shares them.
 #[derive(Clone)]
 pub struct Portfolio(Rc<[Rc<dyn AccountSource>]>);
@@ -135,7 +143,9 @@ impl Portfolio {
         since_ms: u64,
         urgency: Urgency,
     ) -> Option<Rc<Fills>> {
-        let source = self.source(&account.venue)?;
+        let source = self
+            .source(&account.venue)
+            .filter(|source| is_address(source.as_ref(), &account.address))?;
         let spec = source.fills_since_query(&account.address, since_ms)?;
         source.queries().get(spec.urgency(urgency)).await.ok()
     }
@@ -273,6 +283,9 @@ impl Portfolio {
         let source = self
             .source(&account.venue)
             .ok_or(Unavailable::UnknownVenue)?;
+        if !is_address(source.as_ref(), &account.address) {
+            return Err(Unavailable::NotReported);
+        }
         let spec = spec(source.as_ref(), &account.address).ok_or(Unavailable::NotReported)?;
         Ok(source.queries().watch(spec))
     }

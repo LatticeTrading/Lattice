@@ -92,9 +92,6 @@ pub(crate) struct StoredSettings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub custom_intervals: Vec<String>,
-    /// Who the layouts this device shares are by, as typed the last time.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shared_by: Option<String>,
 }
 
 /// The texts of a list, and none of anything else: a member of the wrong type

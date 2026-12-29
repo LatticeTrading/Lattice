@@ -61,6 +61,10 @@ pub(crate) use self::{
 };
 use crate::data::ferris::MarketSelection;
 
+/// The most drawings a chart keeps: each is painted again as the plot moves, and
+/// settings also come with layouts strangers share.
+const MOST: usize = 500;
+
 /// A point of a drawing: a time (Unix seconds, as a bar's) and a price.
 /// Both are numbers ([`Anchor::at`] makes no other), so two anchors are
 /// equal or they are not.
@@ -315,9 +319,13 @@ impl Drawing {
         Self::new(kind, market, points)
     }
 
-    /// The drawings saved as the list `saved`, leaving out what is none.
+    /// The drawings saved as the list `saved`, leaving out what is none, and all
+    /// but the [`MOST`] made last.
     pub fn read_all(saved: Option<&Value>) -> Vec<Self> {
         let saved = saved.and_then(Value::as_array);
-        saved.map_or_else(Vec::new, |all| all.iter().filter_map(Self::read).collect())
+        let read = saved.into_iter().flatten().rev().filter_map(Self::read);
+        let mut kept: Vec<_> = read.take(MOST).collect();
+        kept.reverse();
+        kept
     }
 }

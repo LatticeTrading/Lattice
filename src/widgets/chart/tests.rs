@@ -1152,6 +1152,59 @@ fn each_kind_is_painted_where_its_points_are() {
 }
 
 #[test]
+fn drawings_of_a_stranger_ask_nothing_of_the_canvas_beyond_the_plot() {
+    let (bars, scene) = plotted();
+    let scale = Scale::new(&scene, Timeline::new(&bars, Some(60.0)));
+    let ink = ink();
+    let places = [
+        point(3_600.0, 158.0),
+        point(f64::MAX, f64::MAX),
+        point(f64::MIN, f64::MIN),
+        point(4_800.0, f64::MIN),
+        point(f64::MAX, 0.0),
+        point(3_600.0, 1e-300),
+    ];
+    for kind in Kind::ALL {
+        for at in 0..places.len().pow(3) {
+            let points = [at, at / places.len(), at / places.len().pow(2)];
+            let points = points.map(|at| places[at % places.len()]);
+            let item = Item {
+                kind,
+                points: points[..kind.anchors()].to_vec(),
+                emphasis: Emphasis::Picked,
+            };
+            let painted = Record::of(&paint(&scale, &[item], &ink).finish());
+            let lines = painted
+                .lines
+                .iter()
+                .flat_map(|line| [line.from.0, line.from.1]);
+            let texts = painted.texts.iter().flat_map(|text| [text.x, text.y]);
+            let boxes = painted.boxes.iter().flat_map(|(sides, _)| *sides);
+            for number in lines.chain(boxes) {
+                assert!(number.abs() <= 520.0, "{kind:?} {points:?}: {number}");
+            }
+            for number in texts {
+                // One that begins before the plot may reach into it.
+                assert!(
+                    number.is_finite() && number <= 520.0,
+                    "{kind:?} {points:?}: {number}"
+                );
+            }
+        }
+    }
+    // Nor are there more of them, or of indicators, than are drawn in time.
+    let line = |price: usize| json!({ "type": "hline", "market": "m", "points": [[1, price]] });
+    let settings = ChartSettings::from(json!({
+        "drawings": (0..5_000).map(line).collect::<Vec<_>>(),
+        "indicators": vec![json!({ "type": "ema" }); 5_000],
+    }));
+    let drawings = settings.drawings();
+    assert_eq!(drawings.len(), 500);
+    assert_eq!(drawings[499].points(), [point(1.0, 4_999.0)]);
+    assert_eq!(settings.indicators().len(), 50);
+}
+
+#[test]
 fn a_press_takes_a_point_or_a_line_and_a_drag_moves_what_it_took() {
     let (bars, scene) = plotted();
     let scale = Scale::new(&scene, Timeline::new(&bars, Some(60.0)));

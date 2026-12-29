@@ -43,81 +43,92 @@ fn personal() -> Value {
     })
 }
 
-/// The settings of every tab of a document, in every breakpoint.
-fn settings_in(document: &Value) -> Vec<&Value> {
-    let mut found = Vec::new();
-    for page in document["pages"].as_array().unwrap() {
-        for layout in page["grid"]["layouts"].as_array().unwrap() {
-            for pane in layout.as_array().unwrap() {
-                found.extend(
-                    pane["tabs"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|tab| &tab["settings"]),
-                );
-            }
-        }
-    }
-    found
+/// What [`shareable`] makes of `workspace`, as whoever fetches it reads it.
+fn sent(workspace: &StoredWorkspace, page: Option<usize>) -> Result<Value, String> {
+    shareable(workspace, page).map(|text| serde_json::from_str(text.get()).unwrap())
+}
+
+/// The settings each widget of `workspace` saves, at the widest.
+fn saved_in(workspace: &StoredWorkspace) -> Vec<Value> {
+    let panes = workspace
+        .pages
+        .iter()
+        .flat_map(|page| &page.grid.layouts[4]);
+    panes
+        .flat_map(|pane| &pane.tabs)
+        .map(|tab| match &tab.settings {
+            TabWidget::Known(settings) => settings.to_value(),
+            TabWidget::Unknown { settings, .. } => settings.clone().unwrap_or_default(),
+        })
+        .collect()
 }
 
 #[test]
-fn no_widget_there_is_shares_what_is_its_users_own() {
-    let mut held = 0;
+fn every_widget_arrives_as_it_was_but_that_it_asks_before_an_order() {
+    let (mut held, mut unasked) = (0, 0);
     for &kind in WidgetKind::ALL {
-        let mut workspace = blank();
-        layout::spawn_with(&mut workspace, WidgetSettings::read(kind, personal()));
+        let mut theirs = blank();
+        layout::spawn_with(&mut theirs, WidgetSettings::read(kind, personal()));
         // As the wallet's card opens it, whatever the widget saves it as.
         if let Some(showing) = WidgetSettings::showing(kind, &account(SOLANA)) {
-            layout::spawn_with(&mut workspace, showing);
+            layout::spawn_with(&mut theirs, showing);
         }
-        let before = serde_json::to_string(&workspace).unwrap();
-        let personal = [ADDRESS, SOLANA, "62000", "confirmOrders", "drawings"];
-        held += usize::from(personal.iter().any(|own| before.contains(own)));
+        let mut expected = saved_in(&theirs);
+        let before = json!(expected).to_string();
+        let own = [ADDRESS, SOLANA, "62000", "drawings"];
+        held += usize::from(own.iter().any(|own| before.contains(own)));
+        for settings in &mut expected {
+            if let Some(members) = settings.as_object_mut() {
+                unasked += usize::from(members.remove("confirmOrders").is_some());
+            }
+        }
 
-        let shared = shareable(&workspace, None).unwrap().to_string();
-        for own in personal {
-            assert!(!shared.contains(own), "{kind:?} shares {own}: {shared}");
-        }
-        let short = |text: &str| text.contains("0x") || text.contains("venue\":\"hyperliquid");
-        assert!(!short(&shared), "{kind:?}: {shared}");
+        let mut mine = blank();
+        open(&mut mine, &sent(&theirs, None).unwrap()).unwrap();
+        assert_eq!(saved_in(&mine), expected, "{kind:?}");
     }
     // The settings above are ones the widgets do save: the seven that watch
-    // accounts, the Ethos Score, the alerts, the chart and the Trade Panel.
-    assert!(held >= 11, "only {held} widgets held anything");
+    // accounts, the Ethos Score, the alerts and the chart; and the Trade Panel.
+    assert!(held >= 10, "only {held} widgets held anything");
+    assert_eq!(unasked, 1);
 }
 
 #[test]
-fn an_address_is_left_out_by_any_name_and_a_market_keeps_its_own() {
-    let mut market = json!(MarketSelection::bybit_btc_usdt());
-    // Extended's settles in an asset named by its contract.
-    let asset = "0x2893294412a4c8f915f75892b395ebbf6859ec246ec365c3b1f56f47c3a0a5d";
-    market["settlementAssetId"] = json!(asset);
-    let mut deep = json!("bottom");
-    for _ in 0..200 {
-        deep = json!({ "in": deep });
-    }
-    let kept = carried(
-        &json!({
-            "market": market,
-            "following": ADDRESS,
-            "wallets": [SOLANA, "Desk", { "venue": "x", "address": "12" }],
-            ADDRESS: "named",
-            "note": format!("mine: {ADDRESS}."),
-            "columns": ["wallet", "market"],
-            "deep": deep,
-            "days": 30,
-        }),
-        DEPTH,
-    )
-    .unwrap();
-    assert_eq!(kept["market"], market);
-    assert_eq!(kept["wallets"], json!(["Desk"]));
-    assert_eq!(kept["columns"], json!(["wallet", "market"]));
-    assert_eq!(kept["days"], 30);
-    let said = kept.to_string();
-    assert!(!said.contains(ADDRESS) && !said.contains(SOLANA) && !said.contains("bottom"));
+fn what_goes_along_is_told_of_the_pages_that_go() {
+    let mut workspace = blank();
+    let mut spawn = |kind, settings| {
+        layout::spawn_with(&mut workspace, WidgetSettings::read(kind, settings));
+    };
+    spawn(
+        WidgetKind::Positions,
+        json!({ "accounts": [account(ADDRESS), account(SOLANA)] }),
+    );
+    spawn(
+        WidgetKind::TradeHistory,
+        json!({ "account": account(&ADDRESS.to_lowercase()) }),
+    );
+    let first = workspace.active_page_id;
+    layout::add_page(&mut workspace);
+    layout::spawn_with(
+        &mut workspace,
+        WidgetSettings::read(WidgetKind::TradePanel, personal()),
+    );
+    let second = workspace.active_page_id;
+    let along = |page| Along::of(&workspace, page);
+    let wallets = BTreeSet::from([ADDRESS, SOLANA].map(str::to_lowercase));
+    assert_eq!(
+        (&along(Some(first)).wallets, along(Some(first)).unasked),
+        (&wallets, false)
+    );
+    assert!(along(Some(second)).wallets.is_empty() && along(Some(second)).unasked);
+    assert_eq!(
+        along(None),
+        Along {
+            wallets,
+            unasked: true
+        }
+    );
+    assert_eq!(Along::of(&blank(), None), Along::default());
 }
 
 #[test]
@@ -146,7 +157,7 @@ fn a_document_holds_one_page_or_all_of_them_and_nothing_of_before() {
 
     // The blank page and the empty pane are dropped, ids begin at one and a
     // title says what the widget is.
-    let all = shareable(&workspace, None).unwrap();
+    let all = sent(&workspace, None).unwrap();
     assert_eq!(all["version"], 1);
     assert_eq!(
         (&all["active_page_id"], &all["next_page_id"]),
@@ -169,10 +180,10 @@ fn a_document_holds_one_page_or_all_of_them_and_nothing_of_before() {
     assert_eq!(panes[1]["tabs"][0]["settings"], chart);
     assert_eq!(pages[1]["grid"]["layouts"][4].as_array().unwrap().len(), 1);
 
-    let one = shareable(&workspace, Some(first)).unwrap();
+    let one = sent(&workspace, Some(first)).unwrap();
     assert_eq!(one["pages"], json!([pages[0]]));
     assert!(shareable(&workspace, Some(empty)).is_err());
-    assert!(shareable(&blank(), None).is_err());
+    assert!(sent(&blank(), None).is_err());
     assert_eq!(workspace, unchanged);
 }
 
@@ -182,14 +193,14 @@ fn more_than_ferris_takes_is_said_before_it_is_sent() {
     for _ in 0..=MOST_PANES {
         layout::spawn(&mut workspace, WidgetKind::Chart);
     }
-    let error = shareable(&workspace, None).unwrap_err();
+    let error = sent(&workspace, None).unwrap_err();
     assert!(error.contains("60 panes"), "{error}");
     let mut workspace = blank();
     for _ in 0..=MOST_PAGES {
         layout::spawn(&mut workspace, WidgetKind::Chart);
         layout::add_page(&mut workspace);
     }
-    assert!(shareable(&workspace, None).is_err());
+    assert!(sent(&workspace, None).is_err());
     assert!(shareable(&workspace, Some(1)).is_ok());
 }
 
@@ -275,7 +286,7 @@ fn a_shared_layout_opens_as_pages_of_its_own() {
     layout::spawn(&mut theirs, WidgetKind::Chart);
     layout::add_page(&mut theirs);
     layout::spawn(&mut theirs, WidgetKind::OrderBook);
-    let document = shareable(&theirs, None).unwrap();
+    let document = sent(&theirs, None).unwrap();
 
     // The active page is used when it is empty.
     let mut mine = blank();
@@ -308,15 +319,17 @@ fn pane(id: usize, tab: usize, rect: [u32; 4]) -> Value {
 }
 
 #[test]
-fn what_may_not_be_shared_does_not_arrive_either() {
+fn a_strangers_layout_turns_off_no_question_and_brings_no_name() {
     let mut chart = pane(1, 1, [0, 0, 24, 30]);
     chart["tabs"][0]["settings"] = personal();
     let mut orders = pane(2, 2, [24, 0, 24, 30]);
     orders["tabs"][0] = json!({ "id": 2, "title": "<b>", "kind": WidgetKind::TradePanel.id(),
                                "settings": { "confirmOrders": false, "instrument": "ETH" } });
     let mut newer = pane(3, 3, [0, 30, 24, 30]);
-    newer["tabs"][0] = json!({ "id": 3, "title": "Free money", "kind": "moon-phase",
-                              "settings": { "account": account(ADDRESS) } });
+    newer["tabs"][0] = json!({ "id": 3, "title": "Free money", "kind": "moon-phase", "settings": {
+        "account": account(ADDRESS), "confirmOrders": false,
+        "panels": [[{ "confirmOrders": false, "size": 2 }]],
+    } });
     let theirs = document(&json!([chart, orders, newer]));
     assert_eq!(unknown_widgets(&theirs), 1);
 
@@ -324,26 +337,34 @@ fn what_may_not_be_shared_does_not_arrive_either() {
     open(&mut mine, &theirs).unwrap();
     let saved = serde_json::to_value(&mine).unwrap();
     let said = saved.to_string();
-    for own in [
-        ADDRESS,
-        SOLANA,
-        "62000",
-        "confirmOrders",
-        "Mine",
-        "<b>",
-        "Free money",
-    ] {
+    for own in ["confirmOrders", "Mine", "<b>", "Free money"] {
         assert!(!said.contains(own), "{own}");
     }
-    let settings = settings_in(&saved);
-    assert_eq!(settings.len(), 15);
-    assert_eq!(settings[1], &json!({ "instrument": "ETH" }));
-    // A widget of a newer Lattice keeps its place until this one is newer.
-    let kept = &saved["pages"][0]["grid"]["layouts"][4][2]["tabs"][0];
+    let settings = saved_in(&mine);
     assert_eq!(
-        (&kept["kind"], &kept["settings"]),
-        (&json!("moon-phase"), &Value::Null)
+        settings[0]["drawings"][0]["points"],
+        json!([[1.0, 62_000.0]])
     );
+    assert_eq!(settings[1], json!({ "instrument": "ETH" }));
+    // A widget of a newer Lattice keeps its place, and what it saved, until
+    // this one is newer.
+    let kept = &saved["pages"][0]["grid"]["layouts"][4][2]["tabs"][0];
+    assert_eq!(kept["kind"], "moon-phase");
+    assert_eq!(
+        settings[2],
+        json!({ "account": account(ADDRESS), "panels": [[{ "size": 2 }]] })
+    );
+}
+
+#[test]
+fn more_than_ferris_sends_is_not_opened() {
+    let mut theirs = pane(1, 1, [0, 0, 24, 30]);
+    theirs["tabs"][0]["kind"] = json!("moon-phase");
+    theirs["tabs"][0]["settings"] = json!("x".repeat(MOST_SENT));
+    let mut mine = blank();
+    let error = open(&mut mine, &document(&json!([theirs]))).unwrap_err();
+    assert_eq!(error, "This layout is too large to be opened.");
+    assert_eq!(mine, blank());
 }
 
 /// Everything somebody may do next to each page of `workspace`, at every
@@ -593,7 +614,7 @@ fn every_page_a_stranger_made_can_be_shown() {
 }
 
 #[test]
-fn settings_deeper_than_any_widgets_are_cut_off() {
+fn settings_deeper_than_any_widgets_do_no_harm() {
     let mut deep = Map::new();
     // As deep as JSON is read at all, inside a document.
     for _ in 0..110 {

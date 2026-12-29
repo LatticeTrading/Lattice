@@ -33,11 +33,13 @@ use crate::{
             layouts::{PAGE, Period},
         },
         net::{ApiError, QueryState},
+        portfolio::short_address,
     },
     theme,
     ui::{self, RowScroll, Tone},
     widgets::common::{
         access::{Voice, strip},
+        accounts::WalletNames,
         bitcoin::counted,
         search_picker::DEBOUNCE,
     },
@@ -469,6 +471,7 @@ fn cards(manager: Manager, columns: usize) -> View {
 /// preview's edge under the pointer, as a default layout's does.
 fn card(manager: Manager, layout: &LayoutSummary, order: LayoutOrder) -> View {
     let hovered = signal(false);
+    let names = WalletNames::get();
     let code = layout.code.clone();
     let line = |said: String| {
         text(said)
@@ -477,10 +480,12 @@ fn card(manager: Manager, layout: &LayoutSummary, order: LayoutOrder) -> View {
             .min_w(px(0.0))
             .number_of_lines(1)
     };
-    let author = match &layout.author {
-        Some(author) => format!("by {author}"),
-        None => "No author".to_owned(),
-    };
+    let signed = layout.signed_by.map(|address| {
+        let address = format!("{address:#x}");
+        let called = names.name_of(&address);
+        let called = called.unwrap_or_else(|| short_address(&address));
+        line(format!("Signed by {called}")).flex_1()
+    });
     view()
         .w_full()
         .flex_col()
@@ -513,7 +518,7 @@ fn card(manager: Manager, layout: &LayoutSummary, order: LayoutOrder) -> View {
                 .h(px(LINE))
                 .flex_row()
                 .gap(px(8.0))
-                .child(line(author).flex_1())
+                .children(signed)
                 .child(line(held(layout)).flex_none()),
         )
         .child(line(opened(layout, order, unix_ms())))

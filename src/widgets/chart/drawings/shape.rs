@@ -13,9 +13,11 @@ use nsh_core::prelude::*;
 use super::Anchor;
 use crate::{
     theme,
-    widgets::common::{Pen, plot::Figures},
+    widgets::common::{Pen, plot::Figures, width_of},
 };
 
+/// The size the names of drawings are written in ([`SMALL_FONT`](crate::widgets::common::SMALL_FONT)).
+const TEXT: f64 = 10.0;
 /// How far past the plot's edges a line is drawn, so its end never shows.
 const MARGIN: f64 = 8.0;
 
@@ -166,8 +168,14 @@ impl Brush<'_> {
 
     /// `text` in `color` from `x`, its middle at `y`.
     pub fn text(&mut self, text: &str, x: f64, y: f64, color: Hsla) {
-        self.pen.fill(color);
-        self.pen.text(text, x, y);
+        // A point may be anywhere, and one of a shared layout at any number.
+        let near = (-MARGIN..=self.height + MARGIN).contains(&y)
+            && x <= self.width
+            && x + width_of(text, TEXT) >= 0.0;
+        if near {
+            self.pen.fill(color);
+            self.pen.text(text, x, y);
+        }
     }
 }
 
@@ -262,6 +270,8 @@ fn cropped(corners: &[(f64, f64)], width: f64, height: f64) -> Vec<(f64, f64)> {
             }
         }
     }
+    // Two corners as far apart as numbers go have no number between them.
+    kept.retain(|(x, y)| x.is_finite() && y.is_finite());
     kept
 }
 

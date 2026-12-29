@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use alloy::{
+    primitives::hex,
+    signers::{SignerSync, local::PrivateKeySigner},
+};
 use nsh_core::prelude::*;
 use nsh_engine::{HttpBody, HttpRequest};
 use nsh_testing::{Headless, StubReply, StubResponse, StubRoute};
@@ -13,8 +17,8 @@ use crate::{
 
 fn summary() -> Value {
     json!({
-        "code": "K7QX2M", "slug": "scalping-desk", "name": "Scalping Desk", "author": "krishna",
-        "description": null, "public": true, "createdAt": 1_798_500_000_000_u64, "uses": 12,
+        "code": "K7QX2M", "slug": "scalping-desk", "name": "Scalping Desk",
+        "signedBy": "0x52908400098527886E0F7030069857D2E4169EE7", "description": null, "public": true, "createdAt": 1_798_500_000_000_u64, "uses": 12,
         "usesInPeriod": 3, "pages": 1, "widgets": ["chart", "order-book"], "widgetCount": 4,
         "preview": { "columns": 48, "rows": 42, "panes": [
             { "x": 0, "y": 0, "w": 24, "h": 28, "kind": "chart" },
@@ -133,10 +137,10 @@ fn Asking() -> impl IntoElement {
             Box::pin(async move {
                 let layout = NewLayout {
                     name: "Scalping Desk".to_owned(),
-                    author: None,
                     description: None,
                     public: false,
-                    layout: json!({ "version": 1 }),
+                    layout: RawValue::from_string("{\"version\":1}".to_owned()).unwrap(),
+                    signed: None,
                 };
                 let shared = ferris.share_layout(&layout).await?;
                 Ok(format!("{} {}", shared.summary.code, shared.key))
@@ -240,4 +244,52 @@ fn a_layout_is_shared_fetched_counted_and_removed() {
         json!({ "name": "Scalping Desk", "public": false, "layout": { "version": 1 } })
     );
     assert_eq!(header(requests[2], "content-type"), None);
+}
+
+/// A layout signed with a throwaway key, which Ferris's tests verify too. What
+/// is escaped in it stays as it is written: the text is what is signed.
+const SIGNING_KEY: &str = "0x1a77ce1a77ce1a77ce1a77ce1a77ce1a77ce1a77ce1a77ce1a77ce1a77ce0001";
+const SIGNED_LAYOUT: &str = r#"{"version":1,"active_page_id":1,"next_page_id":2,"pages":[{"id":1,"grid":{"layouts":[[{"id":1,"rect":{"x":0,"y":0,"w":8,"h":30},"tabs":[{"id":1,"title":"Chart","kind":"chart","settings":{"timeframe":"15m","note":"5\u00b0 \"é\""}}],"active_tab":1}],[{"id":1,"rect":{"x":0,"y":0,"w":16,"h":30},"tabs":[{"id":1,"title":"Chart","kind":"chart","settings":{"timeframe":"15m","note":"5\u00b0 \"é\""}}],"active_tab":1}],[{"id":1,"rect":{"x":0,"y":0,"w":24,"h":30},"tabs":[{"id":1,"title":"Chart","kind":"chart","settings":{"timeframe":"15m","note":"5\u00b0 \"é\""}}],"active_tab":1}],[{"id":1,"rect":{"x":0,"y":0,"w":40,"h":30},"tabs":[{"id":1,"title":"Chart","kind":"chart","settings":{"timeframe":"15m","note":"5\u00b0 \"é\""}}],"active_tab":1}],[{"id":1,"rect":{"x":0,"y":0,"w":48,"h":30},"tabs":[{"id":1,"title":"Chart","kind":"chart","settings":{"timeframe":"15m","note":"5\u00b0 \"é\""}}],"active_tab":1}]],"next_id":1,"next_tab_id":1}}]}"#;
+const SIGNATURE: &str = "0x77ef740d8ef4f3fe0acf4dd87ed08b380dff377b3c7bf60826c27b8906d31c7c\
+                         31b2a89a0cda167357c9d3e39cb0130c7dbe9d3eaac03caae07435e53c6038c21b";
+
+#[test]
+fn a_layout_is_signed_as_the_text_that_is_sent() {
+    let key: PrivateKeySigner = SIGNING_KEY.parse().unwrap();
+    let mut layout = NewLayout {
+        name: "Desk \"Früh\" 1".to_owned(),
+        description: None,
+        public: true,
+        layout: RawValue::from_string(SIGNED_LAYOUT.to_owned()).unwrap(),
+        signed: None,
+    };
+    let time = 1_798_560_000_000;
+    let message = layout.message(time);
+    let signature = hex::encode_prefixed(
+        key.sign_message_sync(message.as_bytes())
+            .unwrap()
+            .as_bytes(),
+    );
+    assert_eq!(
+        message,
+        "Share this layout on Lattice\n\nName: Desk \"Früh\" 1\nListed in Community: yes\nLayout: \
+         0xafd620d8434cd72b840668abdd8b69a14ff38be57dd844ce4a8fcf14381a2528\nTime: \
+         1798560000000"
+    );
+    assert_eq!(signature, SIGNATURE);
+    assert_eq!(
+        key.address().to_string(),
+        "0xD608D69109809E934e298285EA969efD74fC08dF"
+    );
+    layout.signed = Some(Signed {
+        address: key.address(),
+        time,
+        signature,
+    });
+    let sent = serde_json::to_string(&layout).unwrap();
+    assert!(sent.contains(&format!(
+        "\"layout\":{SIGNED_LAYOUT},\"signed\":{{\"address\":\"0x"
+    )));
+    layout.public = false;
+    assert!(layout.message(time).contains("\nListed in Community: no\n"));
 }

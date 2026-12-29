@@ -2,11 +2,16 @@
 //! shared so far.
 //!
 //! - [`panel`] is the form ([`Manager::begin_sharing`]): what is shared, its
-//!   name, who shares it and what it is for, and whether Community lists it.
-//!   Once it is shared the same panel shows its code and its link, which is
-//!   copied right away.
+//!   name and what it is for, whether Community lists it, and whether the
+//!   connected wallet signs it. Once it is shared the same panel shows its code
+//!   and its link, which is copied right away.
 //! - [`list`] is what this device shared ([`Manager::open_shares`]), each with
 //!   its link to copy and a × that takes it from everybody.
+//!
+//! Every setting of the layout's widgets goes with it ([`shared::Along`] is what
+//! the form says of that), and nobody's name: a wallet may sign it instead. It is
+//! asked for before anything is sent, and only while the form shows: leaving it
+//! ends the asking, and nothing is shared.
 //!
 //! The key that removes a layout is said once, in the answer to sharing it. So
 //! the request belongs to nobody's view: it goes on when the panel closes, and
@@ -17,7 +22,11 @@
 
 use std::{collections::BTreeMap, future::Future, time::Duration};
 
-use nsh_core::{prelude::*, time::unix_ms};
+use alloy::{
+    primitives::{Address, hex},
+    signers::Signer,
+};
+use nsh_core::{LineHeight, prelude::*, time::unix_ms};
 
 use super::{BAR_HEIGHT, Face, Manager, PANEL_WIDTH, back_row, page_number};
 use crate::{
@@ -26,18 +35,21 @@ use crate::{
         ferris::{
             Ferris, LayoutSummary, NewLayout,
             layouts::{
-                AUTHOR_LIMIT, DESCRIPTION_LIMIT, NAME_LIMIT, NOT_FOUND, RATE_LIMITED, TOO_LARGE,
-                WRONG_KEY,
+                BAD_SIGNATURE, DESCRIPTION_LIMIT, NAME_LIMIT, NOT_FOUND, RATE_LIMITED, Signed,
+                TOO_LARGE, WRONG_KEY,
             },
         },
         net::{ApiError, ErrorKind, TaskHandle, sanitize},
+        portfolio::short_address,
+        wallet::{Reach, Wallet, describe_signing},
     },
-    layout::shared,
+    layout::shared::{self, Along},
     storage::{self, StoredShare, StoredWorkspace},
     theme,
     ui::{self, Side, Tone},
     widgets::common::{
         access::{Voice, stacked, strip},
+        accounts::WalletNames,
         bitcoin::counted,
     },
 };
@@ -46,8 +58,8 @@ use crate::{
 const DESCRIPTION_HEIGHT: Points = px(68.0);
 /// The row of a layout's code, once it is shared.
 const CODE_HEIGHT: Points = px(56.0);
-/// The cell at a row's far edge that copies what the row shows.
-const COPY_WIDTH: Points = px(60.0);
+/// The cell at a row's far edge.
+const END_WIDTH: Points = px(60.0);
 /// A layout this device shared: its name and code over how it stands.
 const SHARE_HEIGHT: Points = px(44.0);
 /// The × that removes one.
@@ -72,19 +84,37 @@ enum Standing {
     Gone,
 }
 
+/// How far sharing a layout has come: there is one at a time.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// The form is being filled.
+    Form,
+    /// The wallet is asking its user to sign it.
+    Signing,
+    /// It is on its way, and nothing stops it.
+    Sending,
+}
+
 /// The form, what was shared with it last, and what this device shared.
 #[derive(Clone, Copy)]
 pub(super) struct Share {
     /// None for a bar rendered on its own, which can ask nobody.
     ferris: Stored<Option<Ferris>>,
+    /// None there too.
+    wallet: Stored<Option<Wallet>>,
+    /// Whether the bar's wallet panel is open, where one is connected.
+    pub(super) wallet_open: Signal<bool>,
     /// The id of the page the form shares; `None` shares them all.
     page: Signal<Option<usize>>,
     name: Signal<String>,
-    author: Signal<String>,
     description: Signal<String>,
     listed: Signal<bool>,
-    /// Whether the layout is on its way: there is one at a time.
-    sending: Signal<bool>,
+    /// The account it is to be signed by: nobody's until the user says so, nor
+    /// another's once the wallet changes accounts.
+    signs: Signal<Option<Address>>,
+    stage: Signal<Stage>,
+    /// The asking of the wallet.
+    signing: Stored<Option<TaskHandle>>,
     /// The layout just shared, which the panel shows in place of the form.
     shared: Signal<Option<LayoutSummary>>,
     /// What this device shared, newest first.
@@ -100,14 +130,18 @@ pub(super) struct Share {
 
 impl Share {
     pub(super) fn new() -> Self {
+        let services = DataServices::try_get();
         Self {
-            ferris: stored(DataServices::try_get().map(|services| services.ferris)),
+            ferris: stored(services.as_ref().map(|services| services.ferris.clone())),
+            wallet: stored(services.map(|services| services.wallet)),
+            wallet_open: signal(false),
             page: signal(None),
             name: signal(String::new()),
-            author: signal(storage::load_settings().shared_by.unwrap_or_default()),
             description: signal(String::new()),
             listed: signal(false),
-            sending: signal(false),
+            signs: signal(None),
+            stage: signal(Stage::Form),
+            signing: stored(None),
             shared: signal(None),
             kept: signal(storage::load_shared_layouts()),
             standing: signal(BTreeMap::new()),
@@ -118,11 +152,20 @@ impl Share {
     }
 
     /// The panel shows something else, or nothing. What is typed stays, and
-    /// what is on its way goes on.
+    /// what is on its way goes on; the wallet is no longer waited for.
     pub(super) fn leave(self) {
+        self.stop_signing();
         self.shared.set(None);
         self.doubted.set(None);
         drop(self.counting.replace(None));
+    }
+
+    /// Waits for the wallet no longer, if it does: nothing is shared.
+    fn stop_signing(self) {
+        if self.stage.get_untracked() == Stage::Signing {
+            self.stage.set(Stage::Form);
+        }
+        drop(self.signing.replace(None));
     }
 
     /// How many layouts this device shared (tracked).
@@ -130,11 +173,23 @@ impl Share {
         self.kept.with(Vec::len)
     }
 
-    /// Empties the form of what was of one layout. Who shares stays.
+    /// The connected account, when it is to sign what is shared (tracked).
+    fn signer(self) -> Option<Address> {
+        let connected = self.wallet.with(|wallet| wallet.as_ref()?.account())?;
+        (self.signs.get() == Some(connected.address)).then_some(connected.address)
+    }
+
+    /// Whether the form can be filled, and sent (tracked).
+    fn is_open(self) -> bool {
+        self.stage.get() == Stage::Form
+    }
+
+    /// Empties the form of what was of one layout.
     fn empty(self) {
         self.name.set(String::new());
         self.description.set(String::new());
         self.listed.set(false);
+        self.signs.set(None);
     }
 
     /// Asks how often what this device shared was opened, in place of any
@@ -171,7 +226,7 @@ impl Manager {
         batch(|| {
             self.show(Face::Share);
             let share = self.share;
-            if share.sending.get_untracked() {
+            if share.stage.get_untracked() == Stage::Sending {
                 return;
             }
             if share.page.get_untracked() != page {
@@ -193,11 +248,11 @@ impl Manager {
         });
     }
 
-    /// Shares what the form says.
+    /// Shares what the form says, once the wallet signed it when it is to.
     fn send_shared(self, workspace: Signal<StoredWorkspace>) {
         let share = self.share;
         let name = one_line(share.name, NAME_LIMIT);
-        if name.is_empty() || share.sending.get_untracked() {
+        if name.is_empty() || !untracked(|| share.is_open()) {
             return;
         }
         let page = share.page.get_untracked();
@@ -205,22 +260,50 @@ impl Manager {
             Ok(layout) => layout,
             Err(error) => return self.report(true, error),
         };
-        let Some(ferris) = share.ferris.get() else {
-            return self.report(true, NO_CONNECTION);
-        };
-        let filled = |text: String| (!text.is_empty()).then_some(text);
-        let author = filled(one_line(share.author, AUTHOR_LIMIT));
-        remember_author(author.as_deref());
-        let layout = NewLayout {
+        let description = one_line(share.description, DESCRIPTION_LIMIT);
+        let mut layout = NewLayout {
             name,
-            author,
-            description: filled(one_line(share.description, DESCRIPTION_LIMIT)),
+            description: (!description.is_empty()).then_some(description),
             public: share.listed.get_untracked(),
             layout,
+            signed: None,
+        };
+        let signs = untracked(|| share.signer());
+        let Some(wallet) = share.wallet.get().filter(|_| signs.is_some()) else {
+            return self.post(layout);
         };
         batch(|| {
             self.feedback.set(None);
-            share.sending.set(true);
+            share.stage.set(Stage::Signing);
+        });
+        // Dropped as the form is left, so an answer to that shares nothing.
+        let signing = TaskHandle::spawn(async move {
+            match signature(&wallet, &layout).await {
+                Ok(signed) => {
+                    layout.signed = Some(signed);
+                    self.post(layout);
+                }
+                Err(why) => batch(|| {
+                    share.stage.set(Stage::Form);
+                    self.report(true, format!("{why} Nothing was shared."));
+                }),
+            }
+        });
+        share.signing.replace(Some(signing));
+    }
+
+    /// Sends `layout`, whose answer is waited for whatever becomes of the panel.
+    fn post(self, layout: NewLayout) {
+        let share = self.share;
+        let Some(ferris) = share.ferris.get() else {
+            return batch(|| {
+                share.stage.set(Stage::Form);
+                self.report(true, NO_CONNECTION);
+            });
+        };
+        batch(|| {
+            self.feedback.set(None);
+            share.stage.set(Stage::Sending);
         });
         outliving(async move {
             let answer = ferris.share_layout(&layout).await;
@@ -235,14 +318,14 @@ impl Manager {
             let shows = self.face.get_untracked() == Face::Share;
             match answer {
                 Err(error) => batch(|| {
-                    share.sending.set(false);
+                    share.stage.set(Stage::Form);
                     self.report(true, not_shared(&layout.name, &error));
                 }),
                 Ok((summary, kept, saved)) => {
                     let (name, code) = (summary.name.clone(), summary.code.clone());
                     let link = link_of(&summary.slug, &code);
                     batch(|| {
-                        share.sending.set(false);
+                        share.stage.set(Stage::Form);
                         share.empty();
                         share.kept.set(kept);
                         if shows {
@@ -343,6 +426,33 @@ impl Manager {
     }
 }
 
+/// The signature of `layout` by the account connected to `wallet`, which asks
+/// its user; why there is none, for people.
+async fn signature(wallet: &Wallet, layout: &NewLayout) -> Result<Signed, String> {
+    let signer = wallet
+        .signer()
+        .ok_or("The wallet is no longer connected.")?;
+    let time = unix_ms() as u64;
+    let message = layout.message(time);
+    let signature = signer
+        .sign_message(message.as_bytes())
+        .await
+        .map_err(|error| describe_signing(&error))?;
+    let address = signer.address();
+    // What Ferris would refuse: a contract's wallet signs with another key.
+    let signed_by = signature.recover_address_from_msg(message.as_bytes()).ok();
+    if signed_by != Some(address) {
+        return Err(
+            "The signature is not this account's. A contract wallet cannot sign.".to_owned(),
+        );
+    }
+    Ok(Signed {
+        address,
+        time,
+        signature: hex::encode_prefixed(signature.as_bytes()),
+    })
+}
+
 /// Runs `future` to its end, whatever becomes of the view that started it.
 fn outliving(future: impl Future<Output = ()> + 'static) {
     drop(Owner::detached().run(|| spawn(future)));
@@ -360,18 +470,6 @@ fn one_line(field: Signal<String>, most: usize) -> String {
         words.join(" ")
     });
     sanitize(&words, most)
-}
-
-/// Saves who shares, for the next time.
-fn remember_author(author: Option<&str>) {
-    let mut settings = storage::load_settings();
-    if settings.shared_by.as_deref() == author {
-        return;
-    }
-    settings.shared_by = author.map(str::to_owned);
-    if let Err(error) = storage::save_settings(&settings) {
-        log::warn!("Lattice: unable to save settings: {error}");
-    }
 }
 
 /// Saves the layout just shared with its `key`: what this device shared now,
@@ -431,6 +529,10 @@ fn not_shared(name: &str, error: &ApiError) -> String {
             format!("Too many layouts were shared. {next}")
         }
         TOO_LARGE => format!("“{name}” is too large to share."),
+        // Its time is this device's.
+        BAD_SIGNATURE => "The server did not take the signature. Nothing was shared. Check this \
+                          device's clock, and try again."
+            .to_owned(),
         // It may have arrived, and only the answer not.
         _ if matches!(error.kind, ErrorKind::Timeout | ErrorKind::InvalidResponse) => {
             format!("Lattice's server gave no clear answer. “{name}” may be shared all the same.")
@@ -488,7 +590,6 @@ pub(super) fn panel(
 
 fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
     let share = manager.share;
-    let sending = share.sending;
     let field = |value: Signal<String>, name: &'static str, most: usize| {
         ui::text_field(value)
             .flex_1()
@@ -496,27 +597,47 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
             .border_color(theme::BORDER)
             .label(name)
             .max_length(most as u32)
-            .readonly(move || sending.get())
+            .readonly(move || !share.is_open())
             .on_change(move |_: &str| manager.feedback.set(None))
     };
     let row = |name| ui::label_column_row(name).h(ui::ROW_HEIGHT + px(1.0));
     let send = dynamic(move || {
-        let sending = sending.get();
-        ui::button(
-            if sending {
-                "Sharing…"
-            } else {
-                "Share layout"
-            },
-            Tone::Accent,
-        )
-        .h(ui::ROW_HEIGHT)
-        .w_full()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .test_id("share-send")
-        .disabled(move || sending || share.name.with(|name| name.trim().is_empty()))
-        .on_press(move || manager.send_shared(workspace))
+        let stage = share.stage.get();
+        let says = match stage {
+            Stage::Form => "Share layout",
+            Stage::Signing => "Waiting for the wallet…",
+            Stage::Sending => "Sharing…",
+        };
+        ui::button(says, Tone::Accent)
+            .h(ui::ROW_HEIGHT)
+            .w_full()
+            .border_t_1()
+            .border_color(theme::BORDER)
+            .test_id("share-send")
+            .disabled(move || {
+                stage != Stage::Form || share.name.with(|name| name.trim().is_empty())
+            })
+            .on_press(move || manager.send_shared(workspace))
+    });
+    // The account that was to sign is gone, whatever its wallet still answers.
+    effect(move || {
+        if share.stage.get() == Stage::Signing && share.signer().is_none() {
+            untracked(|| {
+                share.stop_signing();
+                manager.report(
+                    true,
+                    "The wallet was disconnected or changed accounts. Nothing was shared.",
+                );
+            });
+        }
+    });
+    let along = computed(move || {
+        let page = share.page.get();
+        workspace.with(|state| Along::of(state, page))
+    });
+    let connected = computed(move || {
+        let account = share.wallet.with(|wallet| wallet.as_ref()?.account())?;
+        Some(account.address)
     });
     let rows = stacked(vec![
         ui::label_column_row("Shares").child(
@@ -535,12 +656,6 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
                 .test_id("share-name")
                 .on_submit(move |_: &str| manager.send_shared(workspace)),
         ),
-        row("By").child(
-            field(share.author, "By", AUTHOR_LIMIT)
-                .placeholder("Your name, if you like")
-                .test_id("share-author")
-                .on_submit(move |_: &str| manager.send_shared(workspace)),
-        ),
         row("About").h(DESCRIPTION_HEIGHT + px(1.0)).child(
             field(share.description, "Description", DESCRIPTION_LIMIT)
                 .multiline(true)
@@ -552,7 +667,7 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
         ui::check_row(
             "List in Community",
             move || share.listed.get(),
-            move || sending.get(),
+            move || !share.is_open(),
             move || share.listed.update(|listed| *listed = !*listed),
         )
         .h(ui::ROW_HEIGHT + px(1.0))
@@ -560,16 +675,129 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
             "Everybody can find it there. When off, only people with its code or link can."
                 .to_owned()
         })),
-        strip(
-            "Your watched wallets, price alerts and chart drawings stay on this device.",
-            Voice::Plain,
-        ),
     ]);
+    let goes = view()
+        .w_full()
+        .px(px(10.0))
+        .py(px(5.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .text_size(px(11.0))
+        .text_color(theme::TEXT_MUTED)
+        .test_id("share-along")
+        .child(
+            text(move || along.with(|along| goes_along(along, connected.get())))
+                .line_height(LineHeight::Multiple(1.5)),
+        );
     view()
         .flex_col()
         .child(rows)
+        .child(sign_row(share, connected))
+        .child(goes)
+        .child(asked(share))
         .child(feedback(manager))
         .child(send)
+}
+
+/// The row that has the `connected` account sign what is shared; without one,
+/// the row that leads to connecting it. Nothing in a bar on its own.
+fn sign_row(share: Share, connected: Memo<Option<Address>>) -> impl IntoElement {
+    let names = WalletNames::get();
+    dynamic(move || {
+        if share.wallet.with(|wallet| wallet.is_none()) {
+            return None;
+        }
+        let row = match connected.get() {
+            Some(address) => {
+                let text = format!("{address:#x}");
+                let called = names.name_of(&text).unwrap_or_else(|| short_address(&text));
+                ui::check_row(
+                    format!("Sign as {called}"),
+                    move || share.signs.get() == Some(address),
+                    move || !share.is_open(),
+                    move || {
+                        share.signs.update(|signs| {
+                            *signs = (*signs != Some(address)).then_some(address);
+                        });
+                    },
+                )
+                .tooltip(ui::hint(move || {
+                    format!(
+                        "{address}\nYour wallet signs that you shared it, and everybody sees this \
+                         address with it. It costs nothing and sends nothing."
+                    )
+                }))
+            }
+            None => view()
+                .w_full()
+                .flex_row()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .px(px(10.0))
+                        .text_size(px(11.0))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(text("A connected wallet can sign it.").truncate()),
+                )
+                .child(
+                    end_cell("Connect")
+                        .label("Connect a wallet to sign the layout")
+                        .on_press(move || share.wallet_open.set(true)),
+                ),
+        };
+        Some(
+            row.h(ui::ROW_HEIGHT + px(1.0))
+                .border_t_1()
+                .border_color(theme::BORDER)
+                .test_id("share-sign"),
+        )
+    })
+}
+
+/// What the wallet is waited for, while it is.
+fn asked(share: Share) -> impl IntoElement {
+    dynamic(move || {
+        if share.stage.get() != Stage::Signing {
+            return None;
+        }
+        let wallet = share.wallet.get()?;
+        let name = wallet.connected()?.wallet.name;
+        let asks = match wallet.reach() {
+            Reach::Page => format!("Sign the message in {name}."),
+            Reach::Browser => format!("Sign the message in {name}, in your browser."),
+        };
+        Some(
+            strip(asks, Voice::Waiting)
+                .border_t_1()
+                .border_color(theme::BORDER),
+        )
+    })
+}
+
+/// What goes with the layout and what does not, for people; `connected` is the
+/// address of the wallet connected here, which its user may not think of.
+fn goes_along(along: &Along, connected: Option<Address>) -> String {
+    let mut said = "All settings of its widgets go with it.".to_owned();
+    let mine = connected.is_some_and(|address| along.wallets.contains(&format!("{address:#x}")));
+    let wallets = along.wallets.len();
+    if wallets > 0 {
+        let counted = counted(wallets as f64, "watched wallet", "watched wallets");
+        let go = if wallets == 1 { "goes" } else { "go" };
+        let which = match (mine, wallets) {
+            (false, _) => "",
+            (true, 1) => ": the connected one",
+            (true, _) => ", the connected one among them",
+        };
+        said.push_str(&format!(" {counted} {go} too{which}."));
+    }
+    if along.unasked {
+        said.push_str(" Order confirmation stays on for whoever opens it.");
+    }
+    said
 }
 
 /// What the form shares of `state`, for people.
@@ -599,7 +827,7 @@ fn done(manager: Manager, summary: &LayoutSummary) -> View {
         .to_owned();
     let whole = link.clone();
     let copies = |what: &'static str, copied: String| {
-        copy_cell("Copy")
+        end_cell("Copy")
             .label(format!("Copy the {what}"))
             .on_press(move || manager.copy(what.to_owned(), copied.clone()))
     };
@@ -658,10 +886,10 @@ fn done(manager: Manager, summary: &LayoutSummary) -> View {
         .child(shares_row(manager))
 }
 
-/// The cell at a row's far edge that copies something.
-fn copy_cell(says: &'static str) -> View {
+/// The cell at a row's far edge that copies something, or leads somewhere.
+fn end_cell(says: &'static str) -> View {
     ui::button(says, Tone::Normal)
-        .min_w(COPY_WIDTH)
+        .min_w(END_WIDTH)
         .flex_none()
         .justify_center()
         .border_l_1()
@@ -771,7 +999,7 @@ fn line(manager: Manager, entry: &StoredShare) -> View {
     };
     let copy = {
         let (name, link) = (name.clone(), link_of(&entry.slug, code));
-        copy_cell("Copy link")
+        end_cell("Copy link")
             .label(format!("Copy the link of {name}"))
             .on_press(move || manager.copy(format!("link of “{name}”"), link.clone()))
     };
