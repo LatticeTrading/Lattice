@@ -44,8 +44,13 @@ fn personal() -> Value {
 }
 
 /// What [`shareable`] makes of `workspace`, as whoever fetches it reads it.
-fn sent(workspace: &StoredWorkspace, page: Option<usize>) -> Result<Value, String> {
-    shareable(workspace, page).map(|text| serde_json::from_str(text.get()).unwrap())
+fn sent(workspace: &StoredWorkspace, selected: &[usize]) -> Result<Value, String> {
+    shareable(workspace, selected).map(|text| serde_json::from_str(text.get()).unwrap())
+}
+
+/// Every page of `workspace`.
+fn all_of(workspace: &StoredWorkspace) -> Vec<usize> {
+    workspace.pages.iter().map(|page| page.id).collect()
 }
 
 /// The settings each widget of `workspace` saves, at the widest.
@@ -84,7 +89,7 @@ fn every_widget_arrives_as_it_was_but_that_it_asks_before_an_order() {
         }
 
         let mut mine = blank();
-        open(&mut mine, &sent(&theirs, None).unwrap()).unwrap();
+        open(&mut mine, &sent(&theirs, &all_of(&theirs)).unwrap()).unwrap();
         assert_eq!(saved_in(&mine), expected, "{kind:?}");
     }
     // The settings above are ones the widgets do save: the seven that watch
@@ -106,9 +111,10 @@ fn a_wallet_is_watched_where_a_widget_names_its_account() {
     layout::spawn(&mut workspace, WidgetKind::Chart);
     let second = workspace.active_page_id;
     let mine = ADDRESS.to_lowercase();
-    let on = |page| watches(&workspace, page, &mine);
-    assert!(on(None) && on(Some(first)) && !on(Some(second)));
-    assert!(!watches(&workspace, None, "0x00"));
+    let on = |selected: &[usize]| watches(&workspace, selected, &mine);
+    assert!(on(&[first, second]) && on(&[first]));
+    assert!(!on(&[second]) && !on(&[]));
+    assert!(!watches(&workspace, &[first, second], "0x00"));
 }
 
 #[test]
@@ -137,7 +143,7 @@ fn a_document_holds_one_page_or_all_of_them_and_nothing_of_before() {
 
     // The blank page and the empty pane are dropped, ids begin at one and a
     // title says what the widget is.
-    let all = sent(&workspace, None).unwrap();
+    let all = sent(&workspace, &all_of(&workspace)).unwrap();
     assert_eq!(all["version"], 1);
     assert_eq!(
         (&all["active_page_id"], &all["next_page_id"]),
@@ -160,10 +166,14 @@ fn a_document_holds_one_page_or_all_of_them_and_nothing_of_before() {
     assert_eq!(panes[1]["tabs"][0]["settings"], chart);
     assert_eq!(pages[1]["grid"]["layouts"][4].as_array().unwrap().len(), 1);
 
-    let one = sent(&workspace, Some(first)).unwrap();
+    let one = sent(&workspace, &[first]).unwrap();
     assert_eq!(one["pages"], json!([pages[0]]));
-    assert!(shareable(&workspace, Some(empty)).is_err());
-    assert!(sent(&blank(), None).is_err());
+    // In the workspace's order, whatever theirs.
+    let mut backwards = all_of(&workspace);
+    backwards.reverse();
+    assert_eq!(sent(&workspace, &backwards).unwrap(), all);
+    assert!(shareable(&workspace, &[empty]).is_err());
+    assert!(sent(&blank(), &all_of(&blank())).is_err());
     assert_eq!(workspace, unchanged);
 }
 
@@ -173,15 +183,15 @@ fn more_than_ferris_takes_is_said_before_it_is_sent() {
     for _ in 0..=MOST_PANES {
         layout::spawn(&mut workspace, WidgetKind::Chart);
     }
-    let error = sent(&workspace, None).unwrap_err();
+    let error = sent(&workspace, &all_of(&workspace)).unwrap_err();
     assert!(error.contains("60 panes"), "{error}");
     let mut workspace = blank();
     for _ in 0..=MOST_PAGES {
         layout::spawn(&mut workspace, WidgetKind::Chart);
         layout::add_page(&mut workspace);
     }
-    assert!(sent(&workspace, None).is_err());
-    assert!(shareable(&workspace, Some(1)).is_ok());
+    assert!(sent(&workspace, &all_of(&workspace)).is_err());
+    assert!(shareable(&workspace, &[1]).is_ok());
 }
 
 #[test]
@@ -266,7 +276,7 @@ fn a_shared_layout_opens_as_pages_of_its_own() {
     layout::spawn(&mut theirs, WidgetKind::Chart);
     layout::add_page(&mut theirs);
     layout::spawn(&mut theirs, WidgetKind::OrderBook);
-    let document = sent(&theirs, None).unwrap();
+    let document = sent(&theirs, &all_of(&theirs)).unwrap();
 
     // The active page is used when it is empty.
     let mut mine = blank();

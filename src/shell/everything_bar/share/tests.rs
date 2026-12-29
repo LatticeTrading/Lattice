@@ -24,7 +24,7 @@ use crate::{
     theme::ActiveTheme,
     widgets::{
         WidgetKind, WidgetSettings,
-        common::ferris_bench::{FERRIS, Routes, answer, asked_times, reads},
+        common::ferris_bench::{FERRIS, Routes, answer, asked_times},
         picker::Picker,
     },
 };
@@ -35,10 +35,9 @@ const LIST: &str = "id:shared-layouts";
 const NAME: &str = "id:share-name";
 /// The option that has the connected wallet sign.
 const SIGN: &str = "role:checkbox[Publish under wallet identity]";
-/// What the selector shows, and an item of it once it is open.
-const SELECTOR: &str = "role:combobox[What to share]";
-fn item(name: &str) -> String {
-    format!("role:option[{name}]")
+/// The cell of the layout `number`.
+fn cell(number: usize) -> String {
+    format!("role:checkbox[Layout {number}]")
 }
 const ACCOUNT: &str = "0x14791697260E4c9A71f18484C9f997B308e59325";
 /// Where what makes the wallet act is, clear of the panels.
@@ -72,6 +71,15 @@ fn personal() -> StoredWorkspace {
 /// The bar over a page that is the user's own, and beside it an empty one when
 /// `pages` is two, with a wallet to connect and buttons that make it act.
 fn harness(pages: usize) -> View {
+    let mut saved = personal();
+    if pages == 2 {
+        layout::add_page(&mut saved);
+    }
+    over(saved)
+}
+
+/// The bar over `saved`.
+fn over(saved: StoredWorkspace) -> View {
     let wallets = StandIn::new(Reach::Page, &["Rabby Wallet"]);
     let services = DataServices::provide_with(DataConfig {
         ferris: FerrisConfig {
@@ -84,10 +92,6 @@ fn harness(pages: usize) -> View {
         },
         ..DataConfig::default()
     });
-    let mut saved = personal();
-    if pages == 2 {
-        layout::add_page(&mut saved);
-    }
     let workspace = signal(saved);
     let acts = |label: &'static str, act: Box<dyn Fn(&StandIn)>| {
         let wallets = wallets.clone();
@@ -131,6 +135,17 @@ fn harness(pages: usize) -> View {
                 }),
         )
         .child(
+            ui::button("a page more", Tone::Normal)
+                .ml(BESIDE)
+                .h(px(24.0))
+                .on_press(move || {
+                    workspace.update(|state| {
+                        layout::add_page(state);
+                        layout::spawn(state, WidgetKind::Chart);
+                    });
+                }),
+        )
+        .child(
             ui::button("remove page 2", Tone::Normal)
                 .ml(BESIDE)
                 .h(px(24.0))
@@ -154,6 +169,13 @@ fn OnePage() -> impl IntoElement {
 }
 
 #[component]
+fn NoWidget() -> impl IntoElement {
+    let mut saved = StoredWorkspace::default();
+    layout::normalize(&mut saved);
+    over(saved)
+}
+
+#[component]
 fn TwoPages() -> impl IntoElement {
     harness(2)
 }
@@ -162,6 +184,23 @@ fn TwoPages() -> impl IntoElement {
 fn checked(screen: &nsh_testing::Screen) -> bool {
     let state = screen.accessibility_state(SIGN).unwrap();
     state.checked == Some(Checked::True)
+}
+
+const ON: Option<bool> = Some(true);
+const OFF: Option<bool> = Some(false);
+/// One without a widget.
+const EMPTY: Option<bool> = None;
+
+/// The layouts offered: whether each is selected, when it can be.
+fn picks_on(screen: &nsh_testing::Screen) -> Vec<Option<bool>> {
+    let states = (1..).map_while(|number| screen.accessibility_state(&cell(number)).ok());
+    states
+        .map(|state| {
+            let on = state.checked == Some(Checked::True);
+            assert!(!(on && state.disabled), "an empty layout is not on");
+            (!state.disabled).then_some(on)
+        })
+        .collect()
 }
 
 struct Bench {
@@ -207,22 +246,26 @@ impl Bench {
         self.app.type_text(NAME, name).unwrap();
     }
 
-    /// Picks `name` in the selector.
-    fn pick(&mut self, name: &str) {
-        self.app.press(SELECTOR).unwrap();
-        self.app.press(&item(name)).unwrap();
-        self.app.wait_for_gone(&item(name), WAIT).unwrap();
-        assert!(reads(&self.app, "share-layout", name), "{name}");
+    /// Turns the layout `number` on or off.
+    fn toggle(&mut self, number: usize) {
+        let was = self.picks()[number - 1];
+        self.app.press(&cell(number)).unwrap();
+        self.app
+            .wait_until("toggled", WAIT, |screen| {
+                picks_on(screen)[number - 1] != was
+            })
+            .unwrap();
     }
 
-    /// The items of the selector, which it opens and closes.
-    fn items(&mut self) -> Vec<String> {
-        self.app.press(SELECTOR).unwrap();
-        self.app.wait_for(&item("Layout 1")).unwrap();
-        let items = self.app.screen().match_texts("role:option").unwrap();
-        self.app.press_key("Escape").unwrap();
-        self.app.wait_for_gone(&item("Layout 1"), WAIT).unwrap();
-        items
+    fn picks(&self) -> Vec<Option<bool>> {
+        picks_on(self.app.screen())
+    }
+
+    /// Waits until the layouts are offered as `picks`.
+    fn wait_for_picks(&mut self, picks: &[Option<bool>]) {
+        self.app
+            .wait_until("the layouts", WAIT, |screen| picks_on(screen) == picks)
+            .unwrap();
     }
 
     /// Whether the wallet is to sign what is shared.
@@ -324,9 +367,8 @@ fn a_layout_is_shared_as_the_form_says_with_every_setting() {
         vec![stub("POST /v1/layouts", 201, sharing())],
     );
     bench.fill("  Scalping   Desk ");
-    // The page that shows is the second, which is empty.
-    assert!(reads(&bench.app, "share-layout", "Layout 2"));
-    bench.pick("Layout 1");
+    // The second page is empty, and does not go.
+    assert_eq!(bench.picks(), [ON, EMPTY]);
     let app = &mut bench.app;
     app.type_text("id:share-description", "For the open.")
         .unwrap();
@@ -340,7 +382,7 @@ fn a_layout_is_shared_as_the_form_says_with_every_setting() {
 
     let mut own = personal();
     layout::add_page(&mut own);
-    let layout = shared::shareable(&own, Some(1)).unwrap();
+    let layout = shared::shareable(&own, &[1]).unwrap();
     let read: Value = serde_json::from_str(layout.get()).unwrap();
     assert_eq!(
         bench.sent(),
@@ -362,13 +404,12 @@ fn a_layout_is_shared_as_the_form_says_with_every_setting() {
     app.wait_for("Copied the code.").unwrap();
     assert_eq!(app.screen().clipboard(), Some("K7QX2M"));
 
-    // The next form is empty, and at the page that shows.
+    // The next form is empty, with every layout on.
     app.press("Back to Layout Manager").unwrap();
     app.wait_for(MANAGER).unwrap();
     app.press("Share layouts").unwrap();
-    app.wait_for("There is no widget on this page to share.")
-        .unwrap();
-    assert!(reads(app, "share-layout", "Layout 2"));
+    app.wait_for(FORM).unwrap();
+    assert_eq!(picks_on(app.screen()), [ON, EMPTY]);
     let typed = |id: &str| app.screen().input_text(id).unwrap().unwrap_or_default();
     assert_eq!(typed(NAME), "");
     assert_eq!(typed("id:share-description"), "");
@@ -411,73 +452,138 @@ fn what_the_clipboard_refuses_is_said_and_shown_to_be_copied() {
 }
 
 #[test]
-fn the_selector_offers_the_layouts_there_are() {
-    let mut bench = launch(nsh_testing::windowed_root::<OnePage>(), None, Vec::new());
-    bench.open_manager();
-    // There is no list of what was never shared.
-    let shares = "label:Shared from this device";
-    assert!(!bench.app.screen().matches(shares).unwrap());
-    bench.app.press("Close Layout Manager").unwrap();
-    bench.open_form();
-    assert_eq!(bench.items(), ["Layout 1"]);
-    // A page added while the form shows, and what is selected stays.
-    bench.app.press("Add layout page").unwrap();
-    assert_eq!(bench.items(), ["Layout 1", "Layout 2", "All 2 layouts"]);
-    assert!(reads(&bench.app, "share-layout", "Layout 1"));
-
-    // What is empty is said at once, and goes with another pick.
-    let empty = "There is no widget on this page to share.";
-    bench.pick("Layout 2");
-    bench.app.wait_for(empty).unwrap();
-    bench.pick("All 2 layouts");
-    bench.app.wait_for_gone(empty, WAIT).unwrap();
-    assert!(bench.app.shows("1 of 2 layouts, the others are empty."));
-    bench.pick("Layout 1");
-    assert!(!bench.app.shows("1 of 2 layouts, the others are empty."));
-}
-
-#[test]
-fn a_selected_page_that_goes_gives_way_to_the_one_that_shows() {
-    for picked in ["Layout 2", "All 2 layouts"] {
-        let mut bench = launch(nsh_testing::windowed_root::<TwoPages>(), None, Vec::new());
-        bench.fill("Scalping Desk");
-        bench.pick(picked);
-        bench.app.press("remove page 2").unwrap();
-        bench
-            .app
-            .wait_until("the page that is left", WAIT, |screen| {
-                screen.matches("id:share-layout >> text:Layout 1").unwrap()
-            })
-            .unwrap();
-        assert_eq!(bench.items(), ["Layout 1"]);
-        // The page that went was the empty one, and so is what was said of it.
-        assert!(!bench.app.shows("There is no widget on this page to share."));
-        let typed = bench.app.screen().input_text(NAME).unwrap();
-        assert_eq!(typed, Some("Scalping Desk"));
+fn every_layout_with_a_widget_goes_until_it_is_turned_off() {
+    let mut bench = launch(
+        nsh_testing::windowed_root::<OnePage>(),
+        None,
+        vec![stub("POST /v1/layouts", 201, sharing())],
+    );
+    for _ in 0..2 {
+        bench.app.press("a page more").unwrap();
     }
+    bench.fill("Scalping Desk");
+    assert_eq!(bench.picks(), [ON, ON, ON]);
+    let group = "role:group[Layouts to share]";
+    assert!(bench.app.screen().matches(group).unwrap());
+    bench.app.wait_for("Share layouts").unwrap();
+    bench.toggle(2);
+    bench.app.wait_for("Share layouts").unwrap();
+    bench.toggle(1);
+    // One goes, then none, which is said by nothing but the row that shares.
+    bench.app.wait_for("Share layout").unwrap();
+    bench.toggle(3);
+    assert!(bench.app.shows("Share layout"));
+    assert!(!bench.app.screen().enabled("id:share-send").unwrap());
+    assert!(!bench.app.screen().matches("role:alert").unwrap());
+    assert!(bench.sent().is_empty());
+
+    // What is on goes in the bar's order, not in that of the presses.
+    bench.toggle(3);
+    bench.toggle(1);
+    assert_eq!(bench.picks(), [ON, OFF, ON]);
+    bench.send();
+    bench.app.wait_for("id:shared-code").unwrap();
+    let sent = &bench.sent()[0]["layout"]["pages"];
+    let widgets = |page: usize| sent[page]["grid"]["layouts"][4].as_array().unwrap().len();
+    assert_eq!(sent.as_array().unwrap().len(), 2);
+    assert_eq!((widgets(0), widgets(1)), (2, 1));
+
+    // Once they are shared, all are on again.
+    bench.app.press("Back to Layout Manager").unwrap();
+    bench.app.press("Share layouts").unwrap();
+    bench.wait_for_picks(&[ON, ON, ON]);
 }
 
 #[test]
-fn a_pick_changes_what_is_sent_and_nothing_else_of_the_form() {
+fn the_layouts_offered_are_those_there_are() {
     let mut bench = launch(
         nsh_testing::windowed_root::<TwoPages>(),
         None,
         vec![stub("POST /v1/layouts", 201, sharing())],
     );
+    bench.open_manager();
+    // There is no list of what was never shared.
+    let shares = "label:Shared from this device";
+    assert!(!bench.app.screen().matches(shares).unwrap());
+    bench.app.press("Close Layout Manager").unwrap();
+    bench.fill("Scalping Desk");
+    // One without a widget takes no press, and says why.
+    assert_eq!(bench.picks(), [ON, EMPTY]);
+    assert!(bench.app.press(&cell(2)).is_err());
+    bench.app.hover(&cell(2)).unwrap();
+    bench.app.wait_for("Layout 2 is empty.").unwrap();
+    // With one it is on, as a page made meanwhile is.
+    bench.app.press("add a chart to page 2").unwrap();
+    bench.wait_for_picks(&[ON, ON]);
+    bench.toggle(1);
+    bench.app.press("a page more").unwrap();
+    bench.wait_for_picks(&[OFF, ON, ON]);
+    bench.app.press("remove page 2").unwrap();
+    bench.wait_for_picks(&[OFF, ON]);
+
+    // Turned off stays off while something is typed, though the form was left.
+    bench.app.press("Close Share Layout").unwrap();
+    bench.app.wait_for_gone(FORM, WAIT).unwrap();
+    bench.open_form();
+    assert_eq!(bench.picks(), [OFF, ON]);
+    assert_eq!(
+        bench.app.screen().input_text(NAME).unwrap(),
+        Some("Scalping Desk")
+    );
+    bench.app.clear(NAME).unwrap();
+    bench.app.press("Close Share Layout").unwrap();
+    bench.app.wait_for_gone(FORM, WAIT).unwrap();
+    bench.open_form();
+    assert_eq!(bench.picks(), [ON, ON]);
+}
+
+#[test]
+fn nothing_but_empty_layouts_is_said_at_once() {
+    let mut bench = launch(nsh_testing::windowed_root::<NoWidget>(), None, Vec::new());
+    bench.fill("Scalping Desk");
+    let empty = "There is no widget to share.";
+    bench.app.wait_for(empty).unwrap();
+    assert!(!bench.app.screen().enabled("id:share-send").unwrap());
+    bench.app.press("a page more").unwrap();
+    bench.wait_for_picks(&[EMPTY, ON]);
+    bench.app.wait_for_gone(empty, WAIT).unwrap();
+}
+
+#[test]
+fn many_layouts_are_all_in_reach_and_more_than_can_go_is_said() {
+    let mut bench = launch(nsh_testing::windowed_root::<OnePage>(), None, Vec::new());
+    for _ in 1..14 {
+        bench.app.press("a page more").unwrap();
+    }
+    bench.fill("Scalping Desk");
+    assert_eq!(bench.picks(), [ON; 14]);
+    let much = "This is too much to share: it has more than 10 pages.";
+    bench.app.wait_for(much).unwrap();
+    for number in [14, 9, 8] {
+        bench.toggle(number);
+        assert!(bench.app.shows(much));
+    }
+    bench.toggle(1);
+    bench.app.wait_for_gone(much, WAIT).unwrap();
+    bench.toggle(9);
+    bench.app.wait_for(much).unwrap();
+}
+
+#[test]
+fn turning_layouts_off_leaves_the_rest_of_the_form() {
+    let mut bench = launch(
+        nsh_testing::windowed_root::<OnePage>(),
+        None,
+        vec![stub("POST /v1/layouts", 201, sharing())],
+    );
+    bench.app.press("a page more").unwrap();
     bench.fill("Scalping Desk");
     bench.sign();
     let app = &mut bench.app;
     app.type_text("id:share-description", "For the open.")
         .unwrap();
     app.press("List in Community").unwrap();
-    app.press("add a chart to page 2").unwrap();
-    bench.pick("Layout 1");
-    // Closing keeps it with what is typed for it.
-    bench.app.press("Close Share Layout").unwrap();
-    bench.app.wait_for_gone(FORM, WAIT).unwrap();
-    bench.open_form();
-    assert!(reads(&bench.app, "share-layout", "Layout 1"));
-    bench.pick("All 2 layouts");
+    bench.toggle(2);
     assert!(bench.signs());
     // Return in the second field sends, as in the first.
     bench.app.type_text("id:share-description", "\n").unwrap();
@@ -487,7 +593,7 @@ fn a_pick_changes_what_is_sent_and_nothing_else_of_the_form() {
     assert_eq!(sent["description"], "For the open.");
     assert_eq!(sent["public"], true);
     assert!(sent["signed"]["address"].is_string());
-    assert_eq!(sent["layout"]["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(sent["layout"]["pages"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -563,18 +669,18 @@ fn what_wallet_identity_is_can_be_read_without_choosing_it() {
 #[test]
 fn only_the_connected_wallet_is_said_to_go_along() {
     let said = "Your connected wallet is watched in it, so its address is shared too.";
-    let mut bench = launch(nsh_testing::windowed_root::<TwoPages>(), None, Vec::new());
+    let mut bench = launch(nsh_testing::windowed_root::<OnePage>(), None, Vec::new());
+    bench.app.press("a page more").unwrap();
     bench.fill("Scalping Desk");
-    bench.pick("Layout 1");
     bench.app.press("connect").unwrap();
     bench.app.wait_for(SIGN).unwrap();
     // The page watches somebody else.
     assert!(!bench.app.shows(said));
     bench.app.press("switch").unwrap();
     bench.app.wait_for(said).unwrap();
-    bench.pick("Layout 2");
+    bench.toggle(1);
     bench.app.wait_for_gone(said, WAIT).unwrap();
-    bench.pick("All 2 layouts");
+    bench.toggle(1);
     bench.app.wait_for(said).unwrap();
 }
 
@@ -605,8 +711,16 @@ fn the_key_is_kept_though_the_panel_closed_while_it_was_on_its_way() {
     bench.send();
     bench.app.wait_for("Sharing…").unwrap();
     assert!(!bench.app.screen().enabled("id:share-send").unwrap());
-    assert!(!bench.app.screen().matches(SELECTOR).unwrap());
-    assert!(reads(&bench.app, "share-going", "Layout 1"));
+    // The layouts on their way show as they left, whatever comes after.
+    let on_its_way = |app: &Headless| {
+        let state = app.screen().accessibility_state(&cell(1)).unwrap();
+        state.checked == Some(Checked::True) && state.disabled
+    };
+    bench.app.press("a page more").unwrap();
+    bench.app.wait_for("text:2").unwrap();
+    assert!(on_its_way(&bench.app));
+    assert!(!bench.app.screen().matches(&cell(2)).unwrap());
+    assert!(bench.app.press(&cell(1)).is_err());
     // Nor can what is on its way be typed over, or sent by Return again.
     assert!(bench.app.type_text(NAME, "\n").is_err());
     bench.app.press("Close Share Layout").unwrap();

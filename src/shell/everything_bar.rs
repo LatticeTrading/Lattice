@@ -300,20 +300,10 @@ pub fn bar(
             .enumerate()
             .map(|(index, &id)| {
                 let selected = id == active;
-                segment(&(index + 1).to_string(), page_width)
+                page_cell(index + 1, page_width, move || selected)
                     .accessibility_state(move || AccessibilityState {
                         selected,
                         ..Default::default()
-                    })
-                    .text_color(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_MUTED
-                    })
-                    .bg(if selected {
-                        theme::ACCENT.opacity(0.10)
-                    } else {
-                        theme::SURFACE
                     })
                     .on_press(move || {
                         workspace.update(|state| {
@@ -877,6 +867,26 @@ fn fit(width: Signal<f32>, bounds: &Bounds<Points>) {
 
 fn segment(label: &str, width: f32) -> View {
     icon_segment(width).child(text(label.to_owned()))
+}
+
+/// A page by its `number`, pressed in while `selected`: in the bar the page that
+/// shows, in the form that shares those that go.
+fn page_cell(number: usize, width: f32, selected: impl Fn() -> bool + Copy + 'static) -> View {
+    segment(&number.to_string(), width)
+        .text_color(move || {
+            if selected() {
+                theme::ACCENT.get()
+            } else {
+                theme::TEXT_MUTED.get()
+            }
+        })
+        .bg(move || {
+            if selected() {
+                theme::ACCENT.opacity(0.10).get()
+            } else {
+                theme::SURFACE.get()
+            }
+        })
 }
 
 fn fitted_segment(label: &str) -> View {
