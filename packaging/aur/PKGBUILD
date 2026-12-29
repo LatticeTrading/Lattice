@@ -22,7 +22,7 @@ package() {
   ln -s /opt/Lattice/Lattice "$pkgdir/usr/bin/lattice"
   install -Dm644 "Lattice/$id.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$id.png"
   install -Dm644 "Lattice/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
-  sed -e 's|^Exec=.*|Exec=/opt/Lattice/Lattice|' \
+  sed -e 's|^Exec=.*|Exec=/opt/Lattice/Lattice %u|' \
       -e '/^Name=/a GenericName=Trading Terminal\nComment=Charts, order books and trading across crypto exchanges\nKeywords=trading;crypto;charts;orderbook;perpetuals;' \
       "Lattice/$id.desktop" > "$srcdir/$id.desktop"
   install -Dm644 "$srcdir/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"

@@ -8,7 +8,8 @@
 //! Left to right: the wordmark, the wallet ([`wallet`]), the Layout
 //! Manager's button (its panel also leads to the default layouts,
 //! [`layouts`], and shows a shared layout looked up by its code or link,
-//! [`found`]) and the pages;
+//! [`found`], which a link the app was opened with leads to, [`links`]) and
+//! the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
 //! Widget; then a newer version's button while there is one ([`update`]),
 //! the clock, the connection status ([`connections`]), the notifications'
@@ -44,6 +45,7 @@ mod bell;
 mod connections;
 mod found;
 mod layouts;
+mod links;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -193,6 +195,7 @@ pub fn bar(
     picker: Picker,
 ) -> impl IntoElement {
     let manager = Manager::new();
+    links::follow(manager);
     let now = clock::ticking_seconds();
     let settings_open = signal(false);
     // None for a bar rendered on its own, as some tests do: the indicator
