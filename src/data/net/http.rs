@@ -255,10 +255,17 @@ impl HttpClient {
         if response.ok() {
             return Ok((status, response.body));
         }
+        let retry_after = response
+            .header("retry-after")
+            .and_then(|seconds| seconds.trim().parse().ok())
+            .map(Duration::from_secs);
         let (code, message) = (options.decode_error)(status, &response.body).unwrap_or_else(|| {
             let text = format!("HTTP {status} {}", response.head.status_text);
             (HTTP_ERROR.to_owned(), text.trim().to_owned())
         });
-        Err(ApiError::api(Some(status), code, message))
+        Err(ApiError {
+            retry_after,
+            ..ApiError::api(Some(status), code, message)
+        })
     }
 }

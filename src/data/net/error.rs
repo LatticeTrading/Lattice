@@ -35,6 +35,9 @@ pub struct ApiError {
     pub message: String,
     /// The HTTP status, when the API answered.
     pub status: Option<u16>,
+    /// How long until it is worth asking again, when the API said so
+    /// (`Retry-After`, in seconds).
+    pub retry_after: Option<Duration>,
 }
 
 /// The code of an error status whose body the API's decoder does not read.
@@ -52,6 +55,7 @@ impl ApiError {
             code: sanitize(code.as_ref(), CODE_LIMIT),
             message: sanitize(message.as_ref(), MESSAGE_LIMIT),
             status: None,
+            retry_after: None,
         }
     }
 

@@ -67,10 +67,6 @@ const MOST_WIDGETS: usize = 200;
 /// The document that shares the page `page` of `workspace`, or with `None` all
 /// of them: what [`crate::data::ferris::NewLayout::layout`] is. An error, for
 /// people, when no widget is on them, or they hold more than can be shared.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the form that shares, which is made next")
-)]
 pub(crate) fn shareable(workspace: &StoredWorkspace, page: Option<usize>) -> Result<Value, String> {
     let grids = workspace
         .pages
@@ -305,6 +301,11 @@ impl Asked {
         };
         Ok(Self::Layout(id))
     }
+}
+
+/// The link to the shared layout `id` names, which [`Asked::read`] reads.
+pub(crate) fn link_to(id: &str) -> String {
+    format!("{SITE}/l/{id}")
 }
 
 /// The id in `link`, when it is one to a layout of this site.

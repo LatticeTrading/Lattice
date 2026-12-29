@@ -7,8 +7,8 @@
 //!
 //! Left to right: the wordmark, the wallet ([`wallet`]), the Layout
 //! Manager's button (its panel also leads to the default layouts,
-//! [`layouts`], and shows a shared layout looked up by its code or link,
-//! [`found`]) and the pages;
+//! [`layouts`], shows a shared layout looked up by its code or link,
+//! [`found`], and shares one, [`share`]) and the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
 //! Widget; then a newer version's button while there is one ([`update`]),
 //! the clock, the connection status ([`connections`]), the notifications'
@@ -45,6 +45,7 @@ mod connections;
 mod found;
 mod layouts;
 mod search;
+mod share;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -81,6 +82,10 @@ enum Face {
     Layouts,
     /// A shared layout that was looked up ([`found`]).
     Found,
+    /// The form that shares a layout, and then what it shared ([`share`]).
+    Share,
+    /// What this device shared ([`share`]).
+    Shares,
 }
 
 /// The Layout Manager's state. It lives as long as the bar, so a pasted or
@@ -91,6 +96,8 @@ struct Manager {
     face: Signal<Face>,
     /// The shared layout looked up last.
     found: found::Lookup,
+    /// The form that shares, and what this device shared.
+    share: share::Share,
     code: Signal<String>,
     pending: Signal<Option<Pending>>,
     feedback: Signal<Option<Feedback>>,
@@ -102,6 +109,7 @@ impl Manager {
             open: signal(false),
             face: signal(Face::default()),
             found: found::Lookup::new(),
+            share: share::Share::new(),
             code: signal(String::new()),
             pending: signal(None),
             feedback: signal(None),
@@ -119,6 +127,7 @@ impl Manager {
         self.pending.set(None);
         self.feedback.set(None);
         self.found.forget();
+        self.share.leave();
         self.face.set(face);
     }
 
@@ -553,6 +562,8 @@ pub fn bar(
                 Face::Manager => layout_manager(workspace, manager, &bar_ref),
                 Face::Layouts => layouts::panel(workspace, manager, narrow.get(), &bar_ref),
                 Face::Found => found::panel(workspace, manager, &bar_ref),
+                Face::Share => share::panel(workspace, manager, &bar_ref),
+                Face::Shares => share::list(manager, &bar_ref),
             })
         }))
         .child(dynamic(move || {
@@ -599,19 +610,35 @@ fn layout_manager(
             .map(|(index, page)| {
                 let (number, id) = (index + 1, page.id);
                 let active = id == saved.active_page_id;
+                let line = if index == 0 { 0.0 } else { 1.0 };
                 view()
-                    .h(px(32.0))
+                    .h(px(32.0 + line))
                     .w_full()
                     .flex()
                     .items_center()
                     .pl(px(10.0))
+                    .border_t(px(line))
+                    .border_color(theme::BORDER)
                     .text_size(px(11.0))
                     .text_color(theme::TEXT)
                     .child(text(format!("Layout {number}")))
                     .child(text(if active { " · active" } else { "" }).text_color(theme::ACCENT))
                     .child(view().flex_1())
                     .child(
+                        ui::button("Share", Tone::Normal)
+                            .border_l_1()
+                            .border_color(theme::BORDER)
+                            .label(format!("Share layout {number}"))
+                            .on_press(move || {
+                                workspace.with_untracked(|state| {
+                                    manager.begin_sharing(state, Some(id));
+                                });
+                            }),
+                    )
+                    .child(
                         ui::button("Clear", Tone::Quiet)
+                            .border_l_1()
+                            .border_color(theme::BORDER)
                             .label(format!("Clear layout {number}"))
                             .on_press(move || manager.ask(Pending::Clear(id))),
                     )
@@ -619,23 +646,44 @@ fn layout_manager(
             .collect::<Vec<_>>()
     });
 
-    let generate = ui::button("Generate layout code", Tone::Normal)
+    let several = computed(move || workspace.with(|state| state.pages.len() > 1));
+    let share_all = dynamic(move || {
+        several.get().then(|| {
+            ui::button("Share all layouts", Tone::Normal)
+                .h(ui::ROW_HEIGHT + px(1.0))
+                .w_full()
+                .border_t_1()
+                .border_color(theme::BORDER)
+                .label("Share all layouts")
+                .on_press(move || {
+                    workspace.with_untracked(|state| manager.begin_sharing(state, None));
+                })
+        })
+    });
+    let any_shared = computed(move || manager.share.count() > 0);
+    let shares = dynamic(move || any_shared.get().then(|| share::shares_row(manager)));
+
+    const BACKUP: &str = "Holds all your layouts, watched wallets included: for your own devices \
+                          only. To give a layout to others, use Share.";
+    let generate = ui::button("Generate backup code", Tone::Normal)
         .h(ui::ROW_HEIGHT)
         .w_full()
+        .hint(BACKUP)
+        .tooltip(ui::hint(|| BACKUP.to_owned()))
         .on_press(
             move || match layout::export_code(&workspace.get_untracked()) {
                 Ok(code) => {
                     let copied = set_clipboard_text(code.clone());
                     manager.code.set(code);
                     manager.pending.set(None);
-                    manager.report(false, "Layout code generated.");
+                    manager.report(false, "Backup code generated.");
                     // Since NSH 0.7 the clipboard says whether it took the
                     // code; a refusal (another app holding it) is not a copy.
                     spawn(async move {
                         if copied.await == ClipboardWrite::Failed {
-                            manager.report(true, "Layout code generated; copy it from the field.");
+                            manager.report(true, "Backup code generated; copy it from the field.");
                         } else {
-                            manager.report(false, "Layout code generated and copied.");
+                            manager.report(false, "Backup code generated and copied.");
                         }
                     });
                 }
@@ -747,17 +795,17 @@ fn layout_manager(
 
     let body = view()
         .test_id("layout-manager")
-        .max_h(px(520.0))
+        .max_h(px(594.0))
         .flex_col()
         .child(
             scroll()
                 .max_h(px(240.0))
-                .pt(px(4.0))
-                .pb(px(4.0))
                 .role(AccessibilityRole::List)
                 .label("Layout pages")
                 .child(pages),
         )
+        .child(share_all)
+        .child(shares)
         .child(
             view()
                 .w_full()

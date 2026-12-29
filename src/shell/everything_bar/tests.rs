@@ -142,8 +142,8 @@ fn clear_asks_first_then_deletes_and_finally_empties_the_last_page() {
 fn generated_codes_import_after_confirmation() {
     let mut app = start();
     open(&mut app);
-    app.press("Generate layout code").unwrap();
-    app.wait_for("Layout code generated and copied.").unwrap();
+    app.press("Generate backup code").unwrap();
+    app.wait_for("Backup code generated and copied.").unwrap();
     let code = app.screen().input_text(CODE).unwrap().unwrap().to_owned();
     assert!(code.starts_with("LATTICE1."));
     assert_eq!(app.screen().clipboard(), Some(code.as_str()));

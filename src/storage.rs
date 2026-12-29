@@ -92,6 +92,9 @@ pub(crate) struct StoredSettings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub custom_intervals: Vec<String>,
+    /// Who the layouts this device shares are by, as typed the last time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<String>,
 }
 
 /// The texts of a list, and none of anything else: a member of the wrong type
@@ -246,10 +249,6 @@ pub(crate) struct StoredShare {
 
 /// The layouts this device shared, newest first; none when none are saved or
 /// what is saved is no list. An entry that cannot be read is left out alone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the form that shares, which is made next")
-)]
 pub(crate) fn load_shared_layouts() -> Vec<StoredShare> {
     let Some(contents) = Storage::get_item(SHARED_LAYOUTS_KEY) else {
         return Vec::new();
@@ -266,10 +265,6 @@ pub(crate) fn load_shared_layouts() -> Vec<StoredShare> {
     shares
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the form that shares, which is made next")
-)]
 pub(crate) fn save_shared_layouts(shares: &[StoredShare]) -> Result<()> {
     let contents = serde_json::to_string(shares).context("serializing shared layouts")?;
     Storage::set_item(SHARED_LAYOUTS_KEY, contents).context("saving shared layouts")?;
