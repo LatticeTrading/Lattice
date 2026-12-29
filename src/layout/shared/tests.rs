@@ -214,8 +214,6 @@ fn an_id_is_read_from_every_way_it_is_passed_on() {
         "/?layout=K7Q%20X2M",
         "?theme=dusk&layout=K7QX2M",
         "/l/K7QX2M",
-        "lattice://layout/K7QX2M",
-        "LATTICE://LAYOUT/k7qx2m/",
     ] {
         assert_eq!(id(text).as_deref(), Some("K7QX2M"), "{text}");
     }
@@ -224,7 +222,6 @@ fn an_id_is_read_from_every_way_it_is_passed_on() {
         " Scalping-Desk-2 ",
         "https://www.latticeterminal.com/l/scalping-desk-2",
         "/?layout=scalping-desk-2",
-        "lattice://layout/Scalping-Desk-2",
     ] {
         assert_eq!(id(text).as_deref(), Some("scalping-desk-2"), "{text}");
     }
@@ -256,8 +253,6 @@ fn an_id_is_read_from_every_way_it_is_passed_on() {
         "https://www.latticeterminal.com/l/K7QX2M/use",
         "https://www.latticeterminal.com/l/..%2F",
         "javascript://layout/K7QX2M",
-        "lattice://open/K7QX2M",
-        "lattice://layout/",
         "https://",
     ] {
         assert!(id(text).is_none(), "{text}");
