@@ -240,6 +240,7 @@ impl Manager {
                 }),
                 Ok((summary, kept, saved)) => {
                     let (name, code) = (summary.name.clone(), summary.code.clone());
+                    let link = link_of(&summary.slug, &code);
                     batch(|| {
                         share.sending.set(false);
                         share.empty();
@@ -254,17 +255,17 @@ impl Manager {
                         }
                     });
                     if shows {
-                        self.copy_shared(&name, &code, saved).await;
+                        self.copy_shared(&name, &code, link, saved).await;
                     }
                 }
             }
         });
     }
 
-    /// Copies the link of the layout just shared, and says so, unless there
+    /// Copies the `link` of the layout just shared, and says so, unless there
     /// is worse to say (its key is not `saved`).
-    async fn copy_shared(self, name: &str, code: &str, saved: bool) {
-        let written = set_clipboard_text(shared::link_to(code)).await;
+    async fn copy_shared(self, name: &str, code: &str, link: String, saved: bool) {
+        let written = set_clipboard_text(link).await;
         let shows = self
             .share
             .shared
@@ -345,6 +346,11 @@ impl Manager {
 /// Runs `future` to its end, whatever becomes of the view that started it.
 fn outliving(future: impl Future<Output = ()> + 'static) {
     drop(Owner::detached().run(|| spawn(future)));
+}
+
+/// The link to a layout: by its name in links, or by its code when it has none.
+fn link_of(slug: &str, code: &str) -> String {
+    shared::link_to(if slug.is_empty() { code } else { slug })
 }
 
 /// What is typed in a field, on one line of `most` characters.
@@ -586,11 +592,12 @@ fn what_is_shared(state: &StoredWorkspace, page: Option<usize>) -> String {
 /// it.
 fn done(manager: Manager, summary: &LayoutSummary) -> View {
     let code = summary.code.clone();
-    let link = shared::link_to(&code);
+    let link = link_of(&summary.slug, &code);
     let shown = link
         .strip_prefix("https://")
         .unwrap_or(link.as_str())
         .to_owned();
+    let whole = link.clone();
     let copies = |what: &'static str, copied: String| {
         copy_cell("Copy")
             .label(format!("Copy the {what}"))
@@ -634,9 +641,10 @@ fn done(manager: Manager, summary: &LayoutSummary) -> View {
                         .flex_1()
                         .min_w(px(0.0))
                         .px(px(10.0))
-                        .number_of_lines(1)
+                        .truncate()
                         .text_size(px(11.0))
                         .select_text()
+                        .tooltip(ui::hint(move || whole.clone()))
                         .test_id("shared-link"),
                 )
                 .child(copies("link", link)),
@@ -762,7 +770,7 @@ fn line(manager: Manager, entry: &StoredShare) -> View {
         }
     };
     let copy = {
-        let (name, link) = (name.clone(), shared::link_to(code));
+        let (name, link) = (name.clone(), link_of(&entry.slug, code));
         copy_cell("Copy link")
             .label(format!("Copy the link of {name}"))
             .on_press(move || manager.copy(format!("link of “{name}”"), link.clone()))

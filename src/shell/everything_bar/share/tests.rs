@@ -24,7 +24,7 @@ const MANAGER: &str = "id:layout-manager";
 const FORM: &str = "id:share-layout";
 const LIST: &str = "id:shared-layouts";
 const NAME: &str = "id:share-name";
-const LINK: &str = "https://www.latticeterminal.com/l/K7QX2M";
+const LINK: &str = "https://www.latticeterminal.com/l/scalping-desk";
 const ADDRESS: &str = "0x5D2F4460Ac3514AdA79f5D9838916E508Ab39Bb7";
 const SAVED: &str = "lattice.shared-layouts.v1";
 
@@ -177,7 +177,7 @@ fn sharing() -> Value {
 
 fn kept(code: &str, name: &str, public: bool) -> Value {
     json!({
-        "code": code, "slug": "desk", "name": name, "public": public,
+        "code": code, "slug": "scalping-desk", "name": name, "public": public,
         "created": 1_798_500_000_000.0, "key": format!("key of {code}"),
     })
 }
@@ -447,7 +447,9 @@ fn why_it_was_not_shared_is_said_and_what_was_typed_stays() {
 
 #[test]
 fn a_layout_is_removed_by_its_key_once_that_is_confirmed() {
-    let saved = json!([kept("K7QX2M", "Desk", true), kept("AAAAAA", "Other", false)]);
+    let mut nameless = kept("AAAAAA", "Other", false);
+    nameless["slug"] = json!("");
+    let saved = json!([kept("K7QX2M", "Desk", true), nameless]);
     let mut opened = sharing();
     opened["uses"] = json!(12);
     opened["layout"] = json!({});
@@ -483,6 +485,12 @@ fn a_layout_is_removed_by_its_key_once_that_is_confirmed() {
     app.press("Copy the link of Desk").unwrap();
     app.wait_for("Copied the link of “Desk”.").unwrap();
     assert_eq!(app.screen().clipboard(), Some(LINK));
+
+    // One without a name in links goes by its code.
+    app.press("Copy the link of Other").unwrap();
+    app.wait_for("Copied the link of “Other”.").unwrap();
+    let by_code = "https://www.latticeterminal.com/l/AAAAAA";
+    assert_eq!(app.screen().clipboard(), Some(by_code));
 
     let question = "Remove “Desk”? Its code and link stop working for everybody.";
     app.press("Remove Desk").unwrap();
