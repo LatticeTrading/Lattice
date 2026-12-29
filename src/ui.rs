@@ -18,7 +18,7 @@ mod panel;
 mod row_scroll;
 
 pub use form::{
-    check_box, check_row, compact_dropdown, dropdown, icon_check_row, label_column_row,
+    check_box, check_mark, check_row, compact_dropdown, dropdown, icon_check_row, label_column_row,
     label_edge_list_row, label_edge_row, select_from, sized_label_column_row,
 };
 pub use link::link_button;

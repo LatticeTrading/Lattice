@@ -635,17 +635,6 @@ fn layout_manager(
                     .child(text(if active { " · active" } else { "" }).text_color(theme::ACCENT))
                     .child(view().flex_1())
                     .child(
-                        ui::button("Share", Tone::Normal)
-                            .border_l_1()
-                            .border_color(theme::BORDER)
-                            .label(format!("Share layout {number}"))
-                            .on_press(move || {
-                                workspace.with_untracked(|state| {
-                                    manager.begin_sharing(state, Some(id));
-                                });
-                            }),
-                    )
-                    .child(
                         ui::button("Clear", Tone::Quiet)
                             .border_l_1()
                             .border_color(theme::BORDER)
@@ -656,25 +645,20 @@ fn layout_manager(
             .collect::<Vec<_>>()
     });
 
-    let several = computed(move || workspace.with(|state| state.pages.len() > 1));
-    let share_all = dynamic(move || {
-        several.get().then(|| {
-            ui::button("Share all layouts", Tone::Normal)
-                .h(ui::ROW_HEIGHT + px(1.0))
-                .w_full()
-                .border_t_1()
-                .border_color(theme::BORDER)
-                .label("Share all layouts")
-                .on_press(move || {
-                    workspace.with_untracked(|state| manager.begin_sharing(state, None));
-                })
-        })
-    });
+    let share = ui::button("Share layouts", Tone::Normal)
+        .h(ui::ROW_HEIGHT + px(1.0))
+        .w_full()
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .label("Share layouts")
+        .on_press(move || manager.begin_sharing(workspace))
+        .child(view().flex_1())
+        .child(text("›").text_color(theme::TEXT_FAINT));
     let any_shared = computed(move || manager.share.count() > 0);
     let shares = dynamic(move || any_shared.get().then(|| share::shares_row(manager)));
 
     const BACKUP: &str = "Holds all your layouts, watched wallets included: for your own devices \
-                          only. To give a layout to others, use Share.";
+                          only. To give a layout to others, use Share layouts.";
     let generate = ui::button("Generate backup code", Tone::Normal)
         .h(ui::ROW_HEIGHT)
         .w_full()
@@ -814,7 +798,7 @@ fn layout_manager(
                 .label("Layout pages")
                 .child(pages),
         )
-        .child(share_all)
+        .child(share)
         .child(shares)
         .child(
             view()

@@ -1,8 +1,8 @@
 //! Layouts that go to others and come from them.
 //!
 //! - [`shareable`] is what leaves the device: one page or all of them, with
-//!   every setting of their widgets but one ([`LEFT_OUT`]). [`Along`] is what of
-//!   it people may want to know before it goes.
+//!   every setting of their widgets but one ([`LEFT_OUT`]). [`watches`] is whether
+//!   a wallet is watched in it.
 //! - [`Asked::read`] is what somebody meant by what they pasted: a backup code,
 //!   or a shared layout by its code, its name in links or its link.
 //! - [`open`] puts a shared layout in the workspace as pages of its own. It
@@ -16,7 +16,7 @@
 //! much of a list a widget takes from its settings (accounts, alerts, drawings)
 //! is its settings' own to say, where they are read.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use serde::Deserialize as _;
 use serde_json::{Value, value::RawValue};
@@ -95,54 +95,38 @@ pub(crate) fn shareable(
     Ok(document)
 }
 
-/// What goes along with the pages [`shareable`] shares, as far as it is not only
-/// the layout's: whose accounts it shows, and what does not go.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Along {
-    /// The addresses its widgets watch, each once, in lower case.
-    pub wallets: BTreeSet<String>,
-    /// Whether a Trade Panel sends orders without asking, which stays behind.
-    pub unasked: bool,
+/// Whether a widget of the page `page` of `workspace`, or with `None` of any of
+/// them, watches the wallet `address`: what is shared then says whose it is.
+pub(crate) fn watches(workspace: &StoredWorkspace, page: Option<usize>, address: &str) -> bool {
+    let mut tabs = workspace
+        .pages
+        .iter()
+        .filter(|saved| page.is_none_or(|page| page == saved.id))
+        .flat_map(|saved| saved.grid.layouts.iter().flatten())
+        .flat_map(|pane| &pane.tabs);
+    tabs.any(|tab| match &tab.settings {
+        TabWidget::Known(settings) => {
+            !settings.is_default() && names_account(&settings.to_value(), address)
+        }
+        TabWidget::Unknown { settings, .. } => settings
+            .as_ref()
+            .is_some_and(|settings| names_account(settings, address)),
+    })
 }
 
-impl Along {
-    /// What goes along with the page `page` of `workspace`, or with `None` with
-    /// all of them.
-    pub fn of(workspace: &StoredWorkspace, page: Option<usize>) -> Self {
-        let mut along = Self::default();
-        let pages = workspace.pages.iter();
-        let tabs = pages
-            .filter(|saved| page.is_none_or(|page| page == saved.id))
-            .flat_map(|saved| saved.grid.layouts.iter().flatten())
-            .flat_map(|pane| &pane.tabs);
-        for tab in tabs {
-            match &tab.settings {
-                TabWidget::Known(settings) if !settings.is_default() => {
-                    along.add(&settings.to_value());
-                }
-                TabWidget::Unknown {
-                    settings: Some(settings),
-                    ..
-                } => along.add(settings),
-                TabWidget::Known(_) | TabWidget::Unknown { .. } => {}
-            }
+/// Whether an account in `settings`, whatever its member is called, is
+/// `address`'s.
+fn names_account(settings: &Value, address: &str) -> bool {
+    match settings {
+        Value::Array(items) => items.iter().any(|item| names_account(item, address)),
+        Value::Object(members) => {
+            Account::from_value(settings)
+                .is_some_and(|account| account.address.eq_ignore_ascii_case(address))
+                || members
+                    .values()
+                    .any(|member| names_account(member, address))
         }
-        along
-    }
-
-    /// Adds what is in `settings`, whatever the members are called.
-    fn add(&mut self, settings: &Value) {
-        match settings {
-            Value::Array(items) => items.iter().for_each(|item| self.add(item)),
-            Value::Object(members) => {
-                if let Some(account) = Account::from_value(settings) {
-                    self.wallets.insert(account.address.to_ascii_lowercase());
-                }
-                self.unasked |= members.get(LEFT_OUT) == Some(&Value::Bool(false));
-                members.values().for_each(|member| self.add(member));
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 

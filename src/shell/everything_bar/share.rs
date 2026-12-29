@@ -1,15 +1,16 @@
 //! Sharing a layout from the Layout Manager's panel, and what this device
 //! shared so far.
 //!
-//! - [`panel`] is the form ([`Manager::begin_sharing`]): what is shared, its
-//!   name and what it is for, whether Community lists it, and whether the
+//! - [`panel`] is the form ([`Manager::begin_sharing`]): which layout is shared,
+//!   or all of them, its name and what it is for, whether Community lists it, and whether the
 //!   connected wallet signs it. Once it is shared the same panel shows its code
 //!   and its link, which is copied right away.
 //! - [`list`] is what this device shared ([`Manager::open_shares`]), each with
 //!   its link to copy and a × that takes it from everybody.
 //!
-//! Every setting of the layout's widgets goes with it ([`shared::Along`] is what
-//! the form says of that), and nobody's name: a wallet may sign it instead. It is
+//! Every setting of the layout's widgets goes with it. The form says so of one
+//! alone: that the connected wallet is watched in it ([`shared::watches`]), which
+//! tells everybody whose it is. No name goes: a wallet may sign it instead. It is
 //! asked for before anything is sent, and only while the form shows: leaving it
 //! ends the asking, and nothing is shared.
 //!
@@ -26,7 +27,8 @@ use alloy::{
     primitives::{Address, hex},
     signers::Signer,
 };
-use nsh_core::{LineHeight, prelude::*, time::unix_ms};
+use nsh_base::{SelectItem, tooltip};
+use nsh_core::{Checked, prelude::*, time::unix_ms};
 
 use super::{BAR_HEIGHT, Face, Manager, PANEL_WIDTH, back_row, page_number};
 use crate::{
@@ -40,10 +42,9 @@ use crate::{
             },
         },
         net::{ApiError, ErrorKind, TaskHandle, sanitize},
-        portfolio::short_address,
         wallet::{Reach, Wallet, describe_signing},
     },
-    layout::shared::{self, Along},
+    layout::shared,
     storage::{self, StoredShare, StoredWorkspace},
     theme,
     ui::{self, Side, Tone},
@@ -54,12 +55,12 @@ use crate::{
     },
 };
 
-/// The description's field: three lines of it.
-const DESCRIPTION_HEIGHT: Points = px(68.0);
 /// The row of a layout's code, once it is shared.
 const CODE_HEIGHT: Points = px(56.0);
 /// The cell at a row's far edge.
 const END_WIDTH: Points = px(60.0);
+/// The cell that explains the wallet identity.
+const QUESTION_WIDTH: Points = px(28.0);
 /// A layout this device shared: its name and code over how it stands.
 const SHARE_HEIGHT: Points = px(44.0);
 /// The × that removes one.
@@ -75,6 +76,9 @@ const MOST_COUNTED: usize = 24;
 const STORE_OFF: &str = "RECORDER_OFF";
 const NOT_AVAILABLE: &str = "Shared layouts are not available yet.";
 const NO_CONNECTION: &str = "No connection to Lattice's server.";
+
+/// What the selector knows all layouts by; a page goes by its id.
+const ALL: &str = "all";
 
 /// How a layout this device shared stands on the server.
 #[derive(Clone, Copy, PartialEq)]
@@ -106,6 +110,8 @@ pub(super) struct Share {
     pub(super) wallet_open: Signal<bool>,
     /// The id of the page the form shares; `None` shares them all.
     page: Signal<Option<usize>>,
+    /// What the selector called what is on its way, as it left.
+    going: Signal<String>,
     name: Signal<String>,
     description: Signal<String>,
     listed: Signal<bool>,
@@ -136,6 +142,7 @@ impl Share {
             wallet: stored(services.map(|services| services.wallet)),
             wallet_open: signal(false),
             page: signal(None),
+            going: signal(String::new()),
             name: signal(String::new()),
             description: signal(String::new()),
             listed: signal(false),
@@ -184,7 +191,13 @@ impl Share {
         self.stage.get() == Stage::Form
     }
 
-    /// Empties the form of what was of one layout.
+    /// Whether something is typed that is worth keeping.
+    fn is_filled(self) -> bool {
+        let has = |field: Signal<String>| field.with_untracked(|text| !text.trim().is_empty());
+        has(self.name) || has(self.description)
+    }
+
+    /// Empties the form of what was of the layout just shared.
     fn empty(self) {
         self.name.set(String::new());
         self.description.set(String::new());
@@ -220,21 +233,34 @@ impl Share {
 }
 
 impl Manager {
-    /// Opens the form for the page `page` of `workspace`, or with `None` for
-    /// all of them; while a layout is on its way, the form of that one.
-    pub(super) fn begin_sharing(self, workspace: &StoredWorkspace, page: Option<usize>) {
+    /// Opens the form at the active page, or at what was selected before when
+    /// something is typed for it; while a layout is on its way, at that one.
+    pub(super) fn begin_sharing(self, workspace: Signal<StoredWorkspace>) {
         batch(|| {
             self.show(Face::Share);
             let share = self.share;
             if share.stage.get_untracked() == Stage::Sending {
                 return;
             }
-            if share.page.get_untracked() != page {
-                share.empty();
-                share.page.set(page);
-            }
-            // Before anything is typed for a layout that cannot go.
-            if let Err(error) = shared::shareable(workspace, page) {
+            let page = workspace.with_untracked(|state| {
+                if share.is_filled() {
+                    existing(state, share.page.get_untracked())
+                } else {
+                    Some(state.active_page_id)
+                }
+            });
+            self.select(workspace, page);
+        });
+    }
+
+    /// Has the form share the page `page`, or with `None` all of them, and says
+    /// at once when that cannot go. What is typed stays.
+    fn select(self, workspace: Signal<StoredWorkspace>, page: Option<usize>) {
+        batch(|| {
+            self.feedback.set(None);
+            self.share.page.set(page);
+            let shareable = workspace.with_untracked(|state| shared::shareable(state, page));
+            if let Err(error) = shareable {
                 self.report(true, error);
             }
         });
@@ -260,6 +286,9 @@ impl Manager {
             Ok(layout) => layout,
             Err(error) => return self.report(true, error),
         };
+        share
+            .going
+            .set(workspace.with_untracked(|state| called(state, page)));
         let description = one_line(share.description, DESCRIPTION_LIMIT);
         let mut layout = NewLayout {
             name,
@@ -631,38 +660,31 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
             });
         }
     });
-    let along = computed(move || {
+    // What was selected may go while the form shows.
+    effect(move || {
         let page = share.page.get();
-        workspace.with(|state| Along::of(state, page))
+        let exists = workspace.with(|state| existing(state, page));
+        if share.is_open() && exists != page {
+            untracked(|| manager.select(workspace, exists));
+        }
     });
     let connected = computed(move || {
         let account = share.wallet.with(|wallet| wallet.as_ref()?.account())?;
         Some(account.address)
     });
     let rows = stacked(vec![
-        ui::label_column_row("Shares").child(
-            text(move || {
-                let page = share.page.get();
-                workspace.with(|state| what_is_shared(state, page))
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .px(px(10.0))
-            .number_of_lines(1),
-        ),
+        ui::label_column_row("Shares").child(selector(workspace, manager)),
         row("Name").child(
             field(share.name, "Name", NAME_LIMIT)
                 .placeholder("Required")
                 .test_id("share-name")
                 .on_submit(move |_: &str| manager.send_shared(workspace)),
         ),
-        row("About").h(DESCRIPTION_HEIGHT + px(1.0)).child(
+        row("About").child(
             field(share.description, "Description", DESCRIPTION_LIMIT)
-                .multiline(true)
-                .h(DESCRIPTION_HEIGHT)
-                .py(px(10.0))
                 .placeholder("What it is for, if you like")
-                .test_id("share-description"),
+                .test_id("share-description")
+                .on_submit(move |_: &str| manager.send_shared(workspace)),
         ),
         ui::check_row(
             "List in Community",
@@ -676,85 +698,263 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
                 .to_owned()
         })),
     ]);
-    let goes = view()
-        .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .text_size(px(11.0))
-        .text_color(theme::TEXT_MUTED)
-        .test_id("share-along")
-        .child(
-            text(move || along.with(|along| goes_along(along, connected.get())))
-                .line_height(LineHeight::Multiple(1.5)),
-        );
     view()
         .flex_col()
         .child(rows)
-        .child(sign_row(share, connected))
-        .child(goes)
+        .child(identity(share, connected))
+        .child(notes(workspace, share, connected))
         .child(asked(share))
         .child(feedback(manager))
         .child(send)
 }
 
-/// The row that has the `connected` account sign what is shared; without one,
-/// the row that leads to connecting it. Nothing in a bar on its own.
-fn sign_row(share: Share, connected: Memo<Option<Address>>) -> impl IntoElement {
-    let names = WalletNames::get();
+/// What is shared: each layout there is, by its number in the bar, and all of
+/// them when there are several. While one is on its way it is only named.
+fn selector(workspace: Signal<StoredWorkspace>, manager: Manager) -> impl IntoElement {
+    let share = manager.share;
+    let open = computed(move || share.is_open());
     dynamic(move || {
-        if share.wallet.with(|wallet| wallet.is_none()) {
-            return None;
+        if !open.get() {
+            return view()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .px(px(10.0))
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .text_color(theme::TEXT_MUTED)
+                .test_id("share-going")
+                .child(text(move || share.going.get()).number_of_lines(1))
+                .into_element();
         }
-        let row = match connected.get() {
-            Some(address) => {
-                let text = format!("{address:#x}");
-                let called = names.name_of(&text).unwrap_or_else(|| short_address(&text));
-                ui::check_row(
-                    format!("Sign as {called}"),
-                    move || share.signs.get() == Some(address),
-                    move || !share.is_open(),
-                    move || {
-                        share.signs.update(|signs| {
-                            *signs = (*signs != Some(address)).then_some(address);
-                        });
-                    },
-                )
-                .tooltip(ui::hint(move || {
-                    format!(
-                        "{address}\nYour wallet signs that you shared it, and everybody sees this \
-                         address with it. It costs nothing and sends nothing."
-                    )
-                }))
-            }
-            None => view()
-                .w_full()
-                .flex_row()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .px(px(10.0))
-                        .text_size(px(11.0))
-                        .text_color(theme::TEXT_MUTED)
-                        .child(text("A connected wallet can sign it.").truncate()),
-                )
-                .child(
-                    end_cell("Connect")
-                        .label("Connect a wallet to sign the layout")
-                        .on_press(move || share.wallet_open.set(true)),
-                ),
-        };
-        Some(
-            row.h(ui::ROW_HEIGHT + px(1.0))
+        ui::dropdown(
+            move || {
+                workspace.with(|state| {
+                    let pages = state.pages.iter().map(|page| Some(page.id));
+                    pages
+                        .chain((state.pages.len() > 1).then_some(None))
+                        .map(|page| SelectItem::new(item_of(page), called(state, page)))
+                        .collect()
+                })
+            },
+            move || item_of(share.page.get()).into(),
+            move || workspace.with(|state| called(state, share.page.get())),
+            move |item| {
+                let page = item.parse().ok();
+                if page.is_some() || item == ALL {
+                    manager.select(workspace, page);
+                }
+            },
+            "What to share",
+        )
+        .into_element()
+    })
+}
+
+/// What the selector knows `page` by, or all of them.
+fn item_of(page: Option<usize>) -> String {
+    page.map_or_else(|| ALL.to_owned(), |id| id.to_string())
+}
+
+/// What the selector calls `page` of `state`, or all of them.
+fn called(state: &StoredWorkspace, page: Option<usize>) -> String {
+    match page {
+        None => format!("All {} layouts", state.pages.len()),
+        Some(id) => page_number(state, id)
+            .map(|number| format!("Layout {number}"))
+            .unwrap_or_default(),
+    }
+}
+
+/// `page` while `state` has it, or several for all of them; else its active one.
+fn existing(state: &StoredWorkspace, page: Option<usize>) -> Option<usize> {
+    let exists = match page {
+        None => state.pages.len() > 1,
+        Some(id) => page_number(state, id).is_some(),
+    };
+    if exists {
+        page
+    } else {
+        Some(state.active_page_id)
+    }
+}
+
+/// The row that has the `connected` account sign what is shared: its name and
+/// its mark are one option, with a cell between them that explains it. Without
+/// an account the mark's place leads to connecting one. Nothing in a bar on its
+/// own.
+fn identity(share: Share, connected: Memo<Option<Address>>) -> impl IntoElement {
+    const NAME: &str = "Publish under wallet identity";
+    let names = WalletNames::get();
+    let explains = move || {
+        const WHY: &str = "Sign with a connected wallet to attribute this listing to your public \
+                           wallet address. Users can find all layouts you share to the community \
+                           with this address and know they are actually yours.";
+        connected.get().map_or_else(
+            || WHY.to_owned(),
+            |address| {
+                let who = names
+                    .name_of(&format!("{address:#x}"))
+                    .unwrap_or_else(|| address.to_string());
+                format!("{who}\n{WHY}")
+            },
+        )
+    };
+    let explained = signal(false);
+    let question = ui::button("?", Tone::Normal)
+        .w(QUESTION_WIDTH)
+        .flex_none()
+        .justify_center()
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .text_color(theme::TEXT_MUTED)
+        .style_when(
+            move || explained.get(),
+            |style| style.text_color(theme::ACCENT),
+        )
+        .label("What is wallet identity?")
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(explained.get()),
+            ..Default::default()
+        })
+        // Hovering reads it; a press, which touch and keyboard have too, keeps
+        // it open below the row, and then once is enough.
+        .tooltip(
+            tooltip()
+                .disabled(move || explained.get())
+                .child(ui::hint(explains)),
+        )
+        .on_press(move || explained.update(|explained| *explained = !*explained));
+    let name = move || {
+        view()
+            .h_full()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .px(px(10.0))
+            .child(text(NAME).number_of_lines(1))
+    };
+    let row = view()
+        .h(ui::ROW_HEIGHT + px(1.0))
+        .w_full()
+        .flex_row()
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .text_size(px(11.0))
+        .test_id("share-identity");
+    let hovered = signal(false);
+    let row = row
+        .child(dynamic(move || {
+            let Some(address) = connected.get() else {
+                return name().text_color(theme::TEXT_MUTED);
+            };
+            option_cell(name(), share, address, hovered)
+                .role(AccessibilityRole::Checkbox)
+                .label(NAME)
+                .accessibility_state(move || AccessibilityState {
+                    checked: Some(if share.signs.get() == Some(address) {
+                        Checked::True
+                    } else {
+                        Checked::False
+                    }),
+                    disabled: !share.is_open(),
+                    ..Default::default()
+                })
+        }))
+        .child(question)
+        .child(dynamic(move || {
+            let edge = |cell: View| cell.border_l_1().border_color(theme::BORDER);
+            let Some(address) = connected.get() else {
+                return end_cell("Connect")
+                    .label("Connect a wallet to sign the layout")
+                    .on_press(move || share.wallet_open.set(true));
+            };
+            let mark = view()
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(10.0))
+                .child(ui::check_mark(move || share.signs.get() == Some(address)));
+            // The name is the one stop of the keyboard for both.
+            edge(option_cell(mark, share, address, hovered))
+                .focusable(false)
+                .test_id("share-identity-mark")
+        }));
+    view()
+        .flex_col()
+        .style_when(
+            move || share.wallet.with(|wallet| wallet.is_none()),
+            |style| style.hidden(),
+        )
+        .child(row)
+        .child(dynamic(move || {
+            explained.get().then(|| {
+                strip(explains(), Voice::Plain)
+                    .border_t_1()
+                    .border_color(theme::BORDER)
+                    .test_id("share-identity-why")
+            })
+        }))
+}
+
+/// One of the two cells whose press has `address` sign, or no longer: they light
+/// up together, while either is `hovered`.
+fn option_cell(cell: View, share: Share, address: Address, hovered: Signal<bool>) -> View {
+    cell.on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .style_when(
+            move || hovered.get() && share.is_open(),
+            |style| style.bg(theme::SURFACE),
+        )
+        .active(|style| style.bg(theme::BORDER))
+        .disabled(move || !share.is_open())
+        .disabled_style(|style| style.opacity(0.5))
+        .on_press(move || {
+            share.signs.update(|signs| {
+                *signs = (*signs != Some(address)).then_some(address);
+            });
+        })
+}
+
+/// What there is to know of what is selected before it goes, when there is
+/// anything: that not all layouts have something in them, and that the
+/// `connected` wallet is watched in it, which its user may not think of.
+fn notes(
+    workspace: Signal<StoredWorkspace>,
+    share: Share,
+    connected: Memo<Option<Address>>,
+) -> impl IntoElement {
+    let empty = computed(move || {
+        let all = share.page.get().is_none();
+        workspace.with(|state| {
+            let pages = state.pages.len();
+            let filled = state.pages.iter().filter(|page| !page.grid.is_blank());
+            let filled = filled.count();
+            (all && (1..pages).contains(&filled))
+                .then(|| format!("{filled} of {pages} layouts, the others are empty."))
+        })
+    });
+    let watched = computed(move || {
+        let (page, address) = (share.page.get(), connected.get());
+        address.is_some_and(|address| {
+            workspace.with(|state| shared::watches(state, page, &format!("{address:#x}")))
+        })
+    });
+    dynamic(move || {
+        let note = |said: String| {
+            strip(said, Voice::Plain)
                 .border_t_1()
                 .border_color(theme::BORDER)
-                .test_id("share-sign"),
-        )
+        };
+        let watched = watched.get().then(|| {
+            "Your connected wallet is watched in it, so its address is shared too.".to_owned()
+        });
+        let notes: Vec<_> = empty.get().into_iter().chain(watched).map(note).collect();
+        notes
     })
 }
 
@@ -776,44 +976,6 @@ fn asked(share: Share) -> impl IntoElement {
                 .border_color(theme::BORDER),
         )
     })
-}
-
-/// What goes with the layout and what does not, for people; `connected` is the
-/// address of the wallet connected here, which its user may not think of.
-fn goes_along(along: &Along, connected: Option<Address>) -> String {
-    let mut said = "All settings of its widgets go with it.".to_owned();
-    let mine = connected.is_some_and(|address| along.wallets.contains(&format!("{address:#x}")));
-    let wallets = along.wallets.len();
-    if wallets > 0 {
-        let counted = counted(wallets as f64, "watched wallet", "watched wallets");
-        let go = if wallets == 1 { "goes" } else { "go" };
-        let which = match (mine, wallets) {
-            (false, _) => "",
-            (true, 1) => ": the connected one",
-            (true, _) => ", the connected one among them",
-        };
-        said.push_str(&format!(" {counted} {go} too{which}."));
-    }
-    if along.unasked {
-        said.push_str(" Order confirmation stays on for whoever opens it.");
-    }
-    said
-}
-
-/// What the form shares of `state`, for people.
-fn what_is_shared(state: &StoredWorkspace, page: Option<usize>) -> String {
-    let Some(id) = page else {
-        let all = state.pages.len();
-        let filled = state.pages.iter().filter(|page| !page.grid.is_blank());
-        return match filled.count() {
-            filled if filled == all => format!("All {all} layouts"),
-            filled => format!("{filled} of {all} layouts, the others are empty"),
-        };
-    };
-    page_number(state, id).map_or_else(
-        || "A layout that is gone".to_owned(),
-        |number| format!("Layout {number}"),
-    )
 }
 
 /// The layout just shared: how it is found, each way with a cell that copies

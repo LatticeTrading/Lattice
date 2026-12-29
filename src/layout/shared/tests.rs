@@ -94,41 +94,21 @@ fn every_widget_arrives_as_it_was_but_that_it_asks_before_an_order() {
 }
 
 #[test]
-fn what_goes_along_is_told_of_the_pages_that_go() {
+fn a_wallet_is_watched_where_a_widget_names_its_account() {
     let mut workspace = blank();
-    let mut spawn = |kind, settings| {
-        layout::spawn_with(&mut workspace, WidgetSettings::read(kind, settings));
-    };
-    spawn(
-        WidgetKind::Positions,
-        json!({ "accounts": [account(ADDRESS), account(SOLANA)] }),
-    );
-    spawn(
-        WidgetKind::TradeHistory,
-        json!({ "account": account(&ADDRESS.to_lowercase()) }),
+    let positions = json!({ "accounts": [account(SOLANA), account(ADDRESS)] });
+    layout::spawn_with(
+        &mut workspace,
+        WidgetSettings::read(WidgetKind::Positions, positions),
     );
     let first = workspace.active_page_id;
     layout::add_page(&mut workspace);
-    layout::spawn_with(
-        &mut workspace,
-        WidgetSettings::read(WidgetKind::TradePanel, personal()),
-    );
+    layout::spawn(&mut workspace, WidgetKind::Chart);
     let second = workspace.active_page_id;
-    let along = |page| Along::of(&workspace, page);
-    let wallets = BTreeSet::from([ADDRESS, SOLANA].map(str::to_lowercase));
-    assert_eq!(
-        (&along(Some(first)).wallets, along(Some(first)).unasked),
-        (&wallets, false)
-    );
-    assert!(along(Some(second)).wallets.is_empty() && along(Some(second)).unasked);
-    assert_eq!(
-        along(None),
-        Along {
-            wallets,
-            unasked: true
-        }
-    );
-    assert_eq!(Along::of(&blank(), None), Along::default());
+    let mine = ADDRESS.to_lowercase();
+    let on = |page| watches(&workspace, page, &mine);
+    assert!(on(None) && on(Some(first)) && !on(Some(second)));
+    assert!(!watches(&workspace, None, "0x00"));
 }
 
 #[test]
