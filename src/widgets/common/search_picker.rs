@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// How long a search waits after a keystroke before it asks.
-const DEBOUNCE: Duration = Duration::from_millis(250);
+pub(crate) const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The panel's width: the widgets' settings panels'.
 const PANEL_WIDTH: Points = px(340.0);
 /// A line of the list, with the line under it.

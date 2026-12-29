@@ -75,6 +75,8 @@ pub(super) struct Lookup {
     id: Signal<String>,
     answer: Signal<Answer>,
     asking: Stored<Option<TaskHandle>>,
+    /// The face it was asked for at, which "Back" leads to.
+    from: Signal<Face>,
 }
 
 impl Lookup {
@@ -84,6 +86,7 @@ impl Lookup {
             id: signal(String::new()),
             answer: signal(Answer::Looking),
             asking: stored(None),
+            from: signal(Face::default()),
         }
     }
 
@@ -124,10 +127,23 @@ impl Manager {
     /// links as [`shared::Asked::Layout`] holds it, and looks it up.
     pub(super) fn look_up(self, id: String) {
         batch(|| {
+            let from = self.face.get_untracked();
+            if from != Face::Found {
+                self.found.from.set(from);
+            }
             self.show(Face::Found);
             self.found.ask(id);
             self.open.set(true);
         });
+    }
+
+    /// Where "Back" leads from the face shown, and what that is called.
+    pub(super) fn back(self) -> (Face, &'static str) {
+        let found = self.face.get_untracked() == Face::Found;
+        match self.found.from.get_untracked() {
+            Face::Layouts if found => (Face::Layouts, "Browse Layouts"),
+            _ => (Face::Manager, "Layout Manager"),
+        }
     }
 
     /// Adds the pages of `layout` to the workspace and closes the panel; says

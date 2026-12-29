@@ -23,7 +23,7 @@
 //! ([`SharedLayout::layout`]): what of it may be opened is the workspace's to
 //! say (`crate::layout::shared`).
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -284,7 +284,7 @@ fn length(value: &Value, name: &str) -> Option<u32> {
 /// A page of what Community lists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommunityLayouts {
-    pub layouts: Vec<LayoutSummary>,
+    pub layouts: Vec<Rc<LayoutSummary>>,
     /// How many there are on every page together.
     pub total: u64,
 }
@@ -296,7 +296,11 @@ impl CommunityLayouts {
             .get("layouts")
             .and_then(Value::as_array)
             .ok_or_else(|| ApiError::invalid_response("the reply lists no layouts"))?;
-        let layouts: Vec<_> = rows.iter().filter_map(LayoutSummary::read).collect();
+        let layouts: Vec<_> = rows
+            .iter()
+            .filter_map(LayoutSummary::read)
+            .map(Rc::new)
+            .collect();
         Ok(Self {
             total: count(reply, "total").unwrap_or(layouts.len() as u64),
             layouts,

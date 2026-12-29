@@ -7,8 +7,8 @@
 //!
 //! Left to right: the wordmark, the wallet ([`wallet`]), the Layout
 //! Manager's button (its panel also leads to the default layouts,
-//! [`layouts`], and shows a shared layout looked up by its code or link,
-//! [`found`]) and the pages;
+//! [`layouts`], and to those people share, [`community`], and shows a
+//! shared layout looked up by its code or link, [`found`]) and the pages;
 //! in the middle the link button, the symbol search ([`search`]) and New
 //! Widget; then a newer version's button while there is one ([`update`]),
 //! the clock, the connection status ([`connections`]), the notifications'
@@ -41,6 +41,7 @@ use crate::{
 };
 
 mod bell;
+mod community;
 mod connections;
 mod found;
 mod layouts;
@@ -77,7 +78,7 @@ enum Face {
     /// The manager itself, at which every opening starts.
     #[default]
     Manager,
-    /// The default layouts' gallery ([`layouts`]).
+    /// The default layouts and Community's ([`layouts`]).
     Layouts,
     /// A shared layout that was looked up ([`found`]).
     Found,
@@ -91,6 +92,8 @@ struct Manager {
     face: Signal<Face>,
     /// The shared layout looked up last.
     found: found::Lookup,
+    /// The layouts browsed.
+    community: community::Community,
     code: Signal<String>,
     pending: Signal<Option<Pending>>,
     feedback: Signal<Option<Feedback>>,
@@ -102,6 +105,7 @@ impl Manager {
             open: signal(false),
             face: signal(Face::default()),
             found: found::Lookup::new(),
+            community: community::Community::new(),
             code: signal(String::new()),
             pending: signal(None),
             feedback: signal(None),
@@ -120,6 +124,9 @@ impl Manager {
         self.feedback.set(None);
         self.found.forget();
         self.face.set(face);
+        if face == Face::Manager {
+            self.community.leave();
+        }
     }
 
     fn toggle(self) {
@@ -233,8 +240,7 @@ pub fn bar(
 
     // The old app's breakpoint for compact controls.
     let compact = computed(|| window().width.0 <= 768.0);
-    // Whether the default layouts' gallery has room for one preview a row
-    // only.
+    // Whether the browser of layouts has room for one preview a row only.
     let narrow = computed(|| window().width.0 < layouts::NARROW_BELOW);
     // The pages and the active one are all the bar shows of the workspace:
     // a widget's settings being saved rebuilds nothing here.
@@ -737,10 +743,10 @@ fn layout_manager(
         })
     });
 
-    let browse = ui::button("Browse Default Layouts", Tone::Normal)
+    let browse = ui::button("Browse Layouts", Tone::Normal)
         .h(ui::ROW_HEIGHT)
         .w_full()
-        .label("Browse default layouts")
+        .label("Browse layouts")
         .on_press(move || manager.show(Face::Layouts))
         .child(view().flex_1())
         .child(text("›").text_color(theme::TEXT_FAINT));
@@ -797,16 +803,18 @@ fn layout_manager(
     )
 }
 
-/// The row at the top of a panel the Layout Manager led to, which leads back.
+/// The row at the top of a panel the Layout Manager led to, which leads back
+/// ([`Manager::back`]).
 fn back_row(manager: Manager) -> View {
-    ui::button("‹ Back to Layout Manager", Tone::Normal)
+    let (face, name) = manager.back();
+    ui::button(format!("‹ Back to {name}"), Tone::Normal)
         .h(ui::ROW_HEIGHT)
         .w_full()
         .flex_none()
         .border_b_1()
         .border_color(theme::BORDER)
-        .label("Back to Layout Manager")
-        .on_press(move || manager.show(Face::Manager))
+        .label(format!("Back to {name}"))
+        .on_press(move || manager.show(face))
 }
 
 /// The 1-based number the bar shows for a page.
