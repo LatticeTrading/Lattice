@@ -228,6 +228,16 @@ impl RowScroll {
         true
     }
 
+    /// Where the rows are scrolled to (tracked).
+    pub fn offset(self) -> f32 {
+        self.target.get()
+    }
+
+    /// Whether the rows have a viewport to be scrolled in yet (tracked).
+    pub fn is_laid_out(self) -> bool {
+        self.viewport.get() > 0.0
+    }
+
     /// Whether the rows are scrolled away from the first (tracked).
     pub fn scrolled(self) -> bool {
         self.target.get() > 0.0

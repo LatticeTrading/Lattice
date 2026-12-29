@@ -1,9 +1,10 @@
-//! The Layout Manager's default layouts (the old app's Community Layouts
-//! panel): a gallery of the templates ([`templates::ALL`]), each a preview
-//! of where its widgets go, its name and what it is for. Pressing one
-//! starts a page from it ([`templates::apply`]) and closes the panel: the
-//! active page when it has no widget, a new page otherwise, so no page
-//! loses what it had.
+//! The Layout Manager's browser of layouts, in two parts ([`Part`]): what
+//! people share ([`super::community`]), and the default layouts (the old app's
+//! Community Layouts panel): a gallery of the templates ([`templates::ALL`]),
+//! each a preview of where its widgets go, its name and what it is for.
+//! Pressing one starts a page from it ([`templates::apply`]) and closes the
+//! panel: the active page when it has no widget, a new page otherwise, so no
+//! page loses what it had.
 //!
 //! It takes the Layout Manager's place below the bar; "Back" returns to
 //! the manager.
@@ -13,7 +14,7 @@
 
 use nsh_core::{LineHeight, prelude::*};
 
-use super::{BAR_HEIGHT, Manager, back_row, persist};
+use super::{BAR_HEIGHT, Manager, back_row, community, persist};
 use crate::{
     data::ferris::LayoutPreview,
     layout::templates::{self, Template},
@@ -28,20 +29,62 @@ const PANEL_WIDTH: Points = px(620.0);
 /// Windows narrower than this get one preview a row, in a panel as wide as
 /// the Layout Manager.
 pub(super) const NARROW_BELOW: f32 = 640.0;
-const PREVIEW_HEIGHT: Points = px(112.0);
+pub(super) const PREVIEW_HEIGHT: Points = px(112.0);
 /// What is above and below the gallery's scrolling part when the panel is
-/// where it opens: the shell's padding, the bar, the panel's title and
-/// "Back", and as much again as the padding under the panel.
-const AROUND_GALLERY: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + ui::ROW_HEIGHT.0 + 12.0;
+/// where it opens: the shell's padding, the bar, the panel's title,
+/// "Back", the two parts, and as much again as the padding under the panel.
+const AROUND_GALLERY: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 2.0 * ui::ROW_HEIGHT.0 + 12.0;
 
-/// The gallery, below `anchor`; `narrow` for a window with room for one
-/// preview a row.
+/// The two parts of the browser.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Part {
+    #[default]
+    Default,
+    Community,
+}
+
+/// The browser at the part shown last, below `anchor`; `narrow` for a window
+/// with room for one preview a row.
 pub(super) fn panel(
     workspace: Signal<StoredWorkspace>,
     manager: Manager,
     narrow: bool,
     anchor: &ElementRef,
 ) -> Overlay {
+    let part = manager.community.part;
+    let parts = community::choices(
+        "Layouts",
+        &[(Part::Default, "Default"), (Part::Community, "Community")],
+        move || part.get(),
+        move |picked| {
+            manager.feedback.set(None);
+            part.set(picked);
+        },
+    );
+    let body = view()
+        .flex_col()
+        .child(back_row(manager))
+        .child(parts)
+        .child(dynamic(move || match part.get() {
+            Part::Default => defaults(workspace, manager, narrow),
+            Part::Community => community::gallery(manager, narrow),
+        }));
+    ui::floating_panel(
+        anchor,
+        Side::Left,
+        if narrow {
+            super::PANEL_WIDTH
+        } else {
+            PANEL_WIDTH
+        },
+        "Browse Layouts",
+        move || manager.close(),
+        body,
+    )
+}
+
+/// The default layouts' gallery.
+fn defaults(workspace: Signal<StoredWorkspace>, manager: Manager, narrow: bool) -> View {
     let intro = view().p(px(10.0)).text_color(theme::TEXT_MUTED).child(
         text(
             "Choose a layout to open on a new page, or on the current page if it has no \
@@ -88,29 +131,15 @@ pub(super) fn panel(
         gallery = gallery.child(card(template, apply));
     }
 
-    let body = view()
+    view()
         .test_id("default-layouts")
         .flex_col()
         .text_size(px(11.0))
-        .child(back_row(manager))
         .child(
             scroll()
                 .max_h(move || px((window().height.0 - AROUND_GALLERY).max(160.0)))
                 .child(view().flex_col().child(intro).child(error).child(gallery)),
-        );
-
-    ui::floating_panel(
-        anchor,
-        Side::Left,
-        if narrow {
-            super::PANEL_WIDTH
-        } else {
-            PANEL_WIDTH
-        },
-        "Default Layouts",
-        move || manager.close(),
-        body,
-    )
+        )
 }
 
 /// The workspace's height: the window's, less the shell's padding around
@@ -193,6 +222,7 @@ pub(super) fn preview<'a>(
             .text_color(theme::TEXT_MUTED)
             .child(
                 text(label.to_owned())
+                    .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .px(px(2.0))
                     .number_of_lines(1),
@@ -301,7 +331,7 @@ mod tests {
     fn browse(app: &mut Headless) {
         app.press("Layout manager").unwrap();
         app.wait_for(MANAGER).unwrap();
-        app.press("Browse default layouts").unwrap();
+        app.press("Browse layouts").unwrap();
         app.wait_for(GALLERY).unwrap();
         assert!(!app.screen().matches(MANAGER).unwrap());
     }
@@ -370,7 +400,7 @@ mod tests {
         assert!(!app.screen().matches(GALLERY).unwrap());
 
         browse_again(&mut app);
-        app.press("Close Default Layouts").unwrap();
+        app.press("Close Browse Layouts").unwrap();
         app.wait_for_gone(GALLERY, WAIT).unwrap();
         assert!(!app.screen().matches(MANAGER).unwrap());
 
@@ -438,7 +468,7 @@ mod tests {
 
     /// From the open manager to the gallery.
     fn browse_again(app: &mut Headless) {
-        app.press("Browse default layouts").unwrap();
+        app.press("Browse layouts").unwrap();
         app.wait_for(GALLERY).unwrap();
     }
 }
