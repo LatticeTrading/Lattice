@@ -9,12 +9,16 @@
 //! member that is not such an object reads as no account, and a list keeps
 //! the accounts it can read, each once. An account on a venue this build
 //! has no source for is kept as saved (a newer build's), and the widget
-//! says it cannot be shown.
+//! says it cannot be shown. A widget watches [`MOST`] at most: settings also
+//! come with layouts strangers share, and each account is requests of its own.
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value};
 
 use crate::{data::portfolio::Account, widgets::host::KindSettings};
+
+/// The most accounts a widget watches.
+const MOST: usize = 100;
 
 /// The accounts a widget watches, in the order they were added: none, one,
 /// or the several it shows together.
@@ -62,11 +66,14 @@ impl Watched {
         self
     }
 
-    /// Watching `accounts`, each once.
+    /// Watching `accounts`, each once: the first [`MOST`] of them.
     #[must_use]
     pub fn with_accounts(mut self, accounts: impl IntoIterator<Item = Account>) -> Self {
         self.accounts.clear();
         for account in accounts {
+            if self.accounts.len() == MOST {
+                break;
+            }
             if !self.accounts.contains(&account) {
                 self.accounts.push(account);
             }
@@ -159,6 +166,18 @@ mod tests {
             none.clone().with_account(Some(second.clone()))
         );
         assert_eq!(both.with_account(None), none);
+    }
+
+    #[test]
+    fn a_widget_watches_no_more_than_it_can_ask_for() {
+        let many: Vec<_> = (0..5_000)
+            .map(|number| account("hyperliquid", &format!("0x{number:040x}")))
+            .collect();
+        let watched = read(json!({ "accounts": many }));
+        assert_eq!(watched.accounts(), &many[..MOST]);
+        // Nor is what is no address of any chain kept at any length.
+        let endless = json!({ "venue": "hyperliquid", "address": "0".repeat(100_000) });
+        assert_eq!(read(json!({ "account": endless })), Watched::default());
     }
 
     #[test]

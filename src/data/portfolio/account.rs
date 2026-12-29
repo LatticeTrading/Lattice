@@ -3,6 +3,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+/// The longest a venue's id and an address are read, far past any there is.
+const TEXT_LIMIT: usize = 128;
+
 /// An account a widget watches: an address on a venue. Public data: the
 /// address is what the venue reports the account by, and nothing here can
 /// act for it.
@@ -18,12 +21,15 @@ pub struct Account {
 
 impl Account {
     /// The account a saved member names (`{ "venue", "address" }`); `None`
-    /// unless it names both. The address is kept as saved: the venue's
-    /// source wrote it.
+    /// unless it names both, neither longer than [`TEXT_LIMIT`]. The address is
+    /// kept as saved: the venue's source wrote it, or whoever shared the layout
+    /// it came with, so [`super::Portfolio`] asks for none that is not one.
     pub fn from_value(value: &Value) -> Option<Self> {
         let member = |name: &str| {
             let text = value.get(name)?.as_str()?.trim();
-            (!text.is_empty()).then(|| text.to_owned())
+            (1..=TEXT_LIMIT)
+                .contains(&text.len())
+                .then(|| text.to_owned())
         };
         Some(Self {
             venue: member("venue")?,

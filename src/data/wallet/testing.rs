@@ -33,6 +33,9 @@ struct Inner {
     chain_id: Cell<u64>,
     /// Whether the user turns down what the wallet asks them.
     rejecting: Cell<bool>,
+    /// Whether messages to sign wait for the user, and those that do.
+    waiting: Cell<bool>,
+    unanswered: RefCell<Vec<Call>>,
     /// Whether what is signed is signed by somebody else's key.
     impostor: Cell<bool>,
     /// Every method asked, in order.
@@ -58,6 +61,8 @@ impl StandIn {
             key: KEY.parse().expect("the key is one"),
             chain_id: Cell::new(42_161),
             rejecting: Cell::new(false),
+            waiting: Cell::new(false),
+            unanswered: RefCell::new(Vec::new()),
             impostor: Cell::new(false),
             asked: RefCell::new(Vec::new()),
             events: RefCell::new(None),
@@ -72,6 +77,19 @@ impl StandIn {
     /// Has the user turn down (or approve again) what the wallets ask them.
     pub(crate) fn reject(&self, rejecting: bool) {
         self.0.rejecting.set(rejecting);
+    }
+
+    /// Has the user think about the messages to sign from now on.
+    pub(crate) fn think(&self) {
+        self.0.waiting.set(true);
+    }
+
+    /// Has the user answer what they thought about.
+    pub(crate) fn decide(&self) {
+        for call in self.0.unanswered.take() {
+            let answer = self.0.answer(&call);
+            let _ = call.reply.send(answer);
+        }
     }
 
     /// Has the wallets sign with a key that is not the account's.
@@ -108,6 +126,10 @@ impl Connector for StandIn {
             }
             events(Event::Wallets(inner.wallets.clone()));
             while let Some(call) = calls.recv().await {
+                if inner.waiting.get() && call.method == "personal_sign" {
+                    inner.unanswered.borrow_mut().push(call);
+                    continue;
+                }
                 let answer = inner.answer(&call);
                 let _ = call.reply.send(answer);
             }

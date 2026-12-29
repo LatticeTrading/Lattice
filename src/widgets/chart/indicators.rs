@@ -1050,12 +1050,18 @@ impl Indicator {
         })
     }
 
-    /// The indicators saved as the list `saved`, leaving out what is none.
+    /// The indicators saved as the list `saved`, leaving out what is none: the
+    /// first [`MOST`] of them.
     pub fn read_all(saved: Option<&Value>) -> Vec<Self> {
         let saved = saved.and_then(Value::as_array);
-        saved.map_or_else(Vec::new, |all| all.iter().filter_map(Self::read).collect())
+        let read = saved.into_iter().flatten().filter_map(Self::read);
+        read.take(MOST).collect()
     }
 }
+
+/// The most indicators a chart reads: each is worked out again with every bar,
+/// and settings also come with layouts strangers share.
+const MOST: usize = 50;
 
 /// Saved as its kind (`type`), each input under its id (a whole one as a
 /// whole number, a choice as its name), its color's id, `hidden` while it

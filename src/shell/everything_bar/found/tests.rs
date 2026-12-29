@@ -66,7 +66,7 @@ fn layout_named(name: &str) -> Value {
         pane(2, 4, "moon-phase")
     ]);
     json!({
-        "code": "K7QX2M", "slug": "scalping-desk", "name": name, "author": "krishna",
+        "code": "K7QX2M", "slug": "scalping-desk", "name": name, "signedBy": "0x52908400098527886E0F7030069857D2E4169EE7",
         "description": "For the open.", "public": false, "createdAt": 0, "uses": 12, "pages": 1,
         "widgets": [WidgetKind::OrderBook.id(), "moon-phase"], "widgetCount": 2,
         "preview": { "columns": 48, "rows": 30, "panes": [
@@ -137,7 +137,12 @@ fn a_link_shows_the_layout_and_only_a_press_opens_it() {
     ]);
     paste(&mut app, "https://www.latticeterminal.com/l/K7QX2M");
     app.wait_for("Scalping Desk").unwrap();
-    for said in ["krishna", "12 times", "1 page, 2 widgets", "For the open."] {
+    for said in [
+        "0x5290…9ee7",
+        "12 times",
+        "1 page, 2 widgets",
+        "For the open.",
+    ] {
         assert!(app.shows(said), "{said}");
     }
     assert!(app.shows("1 widget needs a newer Lattice, and will say so in place."));

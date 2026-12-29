@@ -3,7 +3,7 @@
 //!
 //! [`Manager::look_up`] opens the panel at it, from the manager's field as from
 //! a link. It says how the asking stands ([`Answer`]) and then what the layout
-//! is: where its widgets are, whose it is, how often it was opened. `Open
+//! is: where its widgets are, who signed it, how often it was opened. `Open
 //! layout` adds its pages to the workspace ([`shared::open`]), closes the panel
 //! and tells Ferris that it was opened; nothing opens without that press.
 //!
@@ -12,14 +12,16 @@
 
 use std::rc::Rc;
 
+use alloy::primitives::Address;
 use nsh_core::{LineHeight, prelude::*};
 
 use super::{BAR_HEIGHT, Face, Manager, PANEL_WIDTH, back_row, layouts, persist};
 use crate::{
     data::{
         DataServices,
-        ferris::{Ferris, LayoutSummary, SharedLayout, layouts::NOT_FOUND},
+        ferris::{Ferris, LayoutSummary, SharedLayout, layouts::NOT_FOUND, rankings},
         net::{ApiError, TaskHandle},
+        portfolio::Account,
     },
     layout::shared,
     storage::StoredWorkspace,
@@ -27,6 +29,7 @@ use crate::{
     ui::{self, Side, Tone},
     widgets::common::{
         access::{Voice, stacked, strip},
+        accounts::{WalletNames, opens_card},
         bitcoin::counted,
     },
 };
@@ -246,9 +249,7 @@ fn shown(
             .font_weight(FontWeight::SEMIBOLD)
             .child(text(summary.name.clone())),
     ];
-    if let Some(author) = &summary.author {
-        rows.push(fact("Author", author.clone()));
-    }
+    rows.extend(summary.signed_by.map(signed));
     rows.push(fact("Opened", times(summary)));
     rows.push(fact("Holds", held(summary)));
     if let Some(description) = &summary.description {
@@ -295,6 +296,39 @@ fn shown(
         )
         .child(error)
         .child(open)
+}
+
+/// Who signed it: the wallet, as every other that shows, whose card a press
+/// opens. It says no more than that.
+fn signed(address: Address) -> View {
+    // As the exchanges its card asks write it.
+    let account = Account {
+        venue: rankings::VENUE.to_owned(),
+        address: format!("{address:#x}"),
+    };
+    let names = WalletNames::get();
+    let (named, whole) = (account.address.clone(), account.address.clone());
+    let called = move || names.called(&named);
+    let row = ui::label_column_row("Signed by").child(
+        text({
+            let called = called.clone();
+            move || called().text
+        })
+        .flex_1()
+        .min_w(px(0.0))
+        .pr(px(10.0))
+        .truncate()
+        .tabular_nums()
+        .text_color({
+            let called = called.clone();
+            move || called().color()
+        }),
+    );
+    opens_card(row, &account, move || {
+        format!("Signed by {}", called().text)
+    })
+    .test_id("found-layout-signer")
+    .tooltip(ui::hint(move || names.spelled(&whole)))
 }
 
 /// A fact of the layout: its name in the label column, then the fact.

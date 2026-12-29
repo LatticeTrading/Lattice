@@ -1,9 +1,8 @@
 //! Layouts that go to others and come from them.
 //!
 //! - [`shareable`] is what leaves the device: one page or all of them, with
-//!   everything left out that is the user's own ([`LEFT_OUT`], a wallet's
-//!   address wherever it stands, what a widget this build does not know
-//!   saved).
+//!   every setting of their widgets but one ([`LEFT_OUT`]). [`Along`] is what of
+//!   it people may want to know before it goes.
 //! - [`Asked::read`] is what somebody meant by what they pasted: a backup code,
 //!   or a shared layout by its code, its name in links or its link.
 //! - [`open`] puts a shared layout in the workspace as pages of its own. It
@@ -12,44 +11,30 @@
 //! A document from Ferris was written by a stranger, and is taken for nothing
 //! but that: it goes through the same repair as a pasted code
 //! ([`super::normalize`]) and through the same cleaning as one that leaves, so
-//! nothing that may not be shared arrives either, whatever the server sent. One
-//! past what Ferris takes ([`checked`]) is not opened at all.
-//!
-//! The cleaning goes by what a member is called and what it reads, not by which
-//! widget saved it: a widget added later that watches an account is covered
-//! without a line here, as long as it saves the account as the others do or
-//! writes the address out.
+//! no layout turns off the Trade Panel's question, whatever the server sent. One
+//! past what Ferris takes ([`checked`], [`MOST_SENT`]) is not opened at all. How
+//! much of a list a widget takes from its settings (accounts, alerts, drawings)
+//! is its settings' own to say, where they are read.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::Deserialize as _;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::{
     grid::{Grid, TabWidget},
     import_code, normalize, open_page,
 };
 use crate::{
-    data::net::sanitize,
+    data::{net::sanitize, portfolio::Account},
     storage::{StoredPage, StoredWorkspace},
     widgets::WidgetSettings,
 };
 
-/// The members no widget's settings are shared with: whose account it shows,
-/// which prices its user waits for, what they drew, and that the Trade Panel
-/// sends an order at the first press.
-const LEFT_OUT: [&str; 5] = ["account", "accounts", "alerts", "drawings", "confirmOrders"];
-/// Letters and digits in a row that are an address, or a key: `0x` and forty
-/// more, or base58's 32 to 44. No series or name has as many, and of a market
-/// only [`MARKET_IDS`] do.
-const ADDRESS_RUN: usize = 32;
-/// The members of a saved market
-/// ([`MarketSelection`](crate::data::ferris::MarketSelection)) that the
-/// exchange names it by. Some name it by a contract's address (Extended, the
-/// asset it settles in), without which the widget would show no market.
-const MARKET_IDS: [&str; 3] = ["marketId", "exchangeMarketId", "settlementAssetId"];
-/// How deep settings are read. The deepest a widget saves is a handful.
-const DEPTH: usize = 16;
+/// The one member no widget's settings are shared with, whichever widget saved
+/// it: that the Trade Panel sends an order at the first press. Whoever opens a
+/// stranger's layout is asked first.
+const LEFT_OUT: &str = "confirmOrders";
 /// The longest the kind of a widget this build does not know is kept.
 const KIND_LIMIT: usize = 64;
 
@@ -58,16 +43,22 @@ const MOST_PAGES: usize = 10;
 const MOST_PANES: usize = 60;
 const MOST_TABS: usize = 20;
 const LAST_ROW: u32 = 5_000;
-/// Less than its 256 KB, which the name and the description are in too.
+/// What Ferris takes, and less than that of a layout: the name, the description
+/// and the signature are in it too.
+const MOST_SENT: usize = 256 * 1024;
 const MOST_BYTES: usize = 250 * 1024;
 /// The most widgets of a page, fewer than Ferris takes: each is made as the
 /// page opens, and a page of a thousand would open again at every start.
 const MOST_WIDGETS: usize = 200;
 
 /// The document that shares the page `page` of `workspace`, or with `None` all
-/// of them: what [`crate::data::ferris::NewLayout::layout`] is. An error, for
-/// people, when no widget is on them, or they hold more than can be shared.
-pub(crate) fn shareable(workspace: &StoredWorkspace, page: Option<usize>) -> Result<Value, String> {
+/// of them, as the very text that is sent ([`crate::data::ferris::NewLayout`]):
+/// a wallet signs that text and no other. An error, for people, when no widget is
+/// on them, or they hold more than can be shared.
+pub(crate) fn shareable(
+    workspace: &StoredWorkspace,
+    page: Option<usize>,
+) -> Result<Box<RawValue>, String> {
     let grids = workspace
         .pages
         .iter()
@@ -91,17 +82,68 @@ pub(crate) fn shareable(workspace: &StoredWorkspace, page: Option<usize>) -> Res
             grid,
         });
     let pages: Vec<_> = pages.collect();
-    let document = serde_json::to_value(StoredWorkspace {
+    let document = serde_json::value::to_raw_value(&StoredWorkspace {
         active_page_id: 1,
         next_page_id: pages.len() + 1,
         pages,
         ..StoredWorkspace::default()
     })
     .map_err(|error| error.to_string())?;
-    if document.to_string().len() > MOST_BYTES {
+    if document.get().len() > MOST_BYTES {
         return Err("This is too large to share. Share fewer pages.".to_owned());
     }
     Ok(document)
+}
+
+/// What goes along with the pages [`shareable`] shares, as far as it is not only
+/// the layout's: whose accounts it shows, and what does not go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Along {
+    /// The addresses its widgets watch, each once, in lower case.
+    pub wallets: BTreeSet<String>,
+    /// Whether a Trade Panel sends orders without asking, which stays behind.
+    pub unasked: bool,
+}
+
+impl Along {
+    /// What goes along with the page `page` of `workspace`, or with `None` with
+    /// all of them.
+    pub fn of(workspace: &StoredWorkspace, page: Option<usize>) -> Self {
+        let mut along = Self::default();
+        let pages = workspace.pages.iter();
+        let tabs = pages
+            .filter(|saved| page.is_none_or(|page| page == saved.id))
+            .flat_map(|saved| saved.grid.layouts.iter().flatten())
+            .flat_map(|pane| &pane.tabs);
+        for tab in tabs {
+            match &tab.settings {
+                TabWidget::Known(settings) if !settings.is_default() => {
+                    along.add(&settings.to_value());
+                }
+                TabWidget::Unknown {
+                    settings: Some(settings),
+                    ..
+                } => along.add(settings),
+                TabWidget::Known(_) | TabWidget::Unknown { .. } => {}
+            }
+        }
+        along
+    }
+
+    /// Adds what is in `settings`, whatever the members are called.
+    fn add(&mut self, settings: &Value) {
+        match settings {
+            Value::Array(items) => items.iter().for_each(|item| self.add(item)),
+            Value::Object(members) => {
+                if let Some(account) = Account::from_value(settings) {
+                    self.wallets.insert(account.address.to_ascii_lowercase());
+                }
+                self.unasked |= members.get(LEFT_OUT) == Some(&Value::Bool(false));
+                members.values().for_each(|member| self.add(member));
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
 }
 
 /// Adds the pages of the shared layout `document` to `workspace` as new ones,
@@ -142,6 +184,9 @@ fn read(document: &Value) -> Result<Vec<Grid>, String> {
         Some(1) => {}
         Some(2..) => return Err("This layout needs a newer Lattice.".to_owned()),
         _ => return Err(DAMAGED.to_owned()),
+    }
+    if document.to_string().len() > MOST_SENT {
+        return Err("This layout is too large to be opened.".to_owned());
     }
     let mut stored = StoredWorkspace::deserialize(document).map_err(|_| DAMAGED)?;
     // Before the repair, which would cut it down to what a workspace holds.
@@ -191,9 +236,9 @@ fn counted<'a>(grids: impl ExactSizeIterator<Item = &'a Grid>) -> Result<(), Str
     Ok(())
 }
 
-/// `grid` with nothing in it that is somebody's own: each tab titled as its
-/// kind is, with the settings that may be shared; no empty pane; and its panes
-/// and tabs numbered from one.
+/// `grid` as it goes to others and comes from them: each tab titled as its kind
+/// is, with its settings but [`LEFT_OUT`]; no empty pane; and its panes and tabs
+/// numbered from one.
 fn cleaned(mut grid: Grid) -> Grid {
     for layout in &mut grid.layouts {
         layout.retain(|pane| !pane.tabs.is_empty());
@@ -201,15 +246,17 @@ fn cleaned(mut grid: Grid) -> Grid {
             match &mut tab.settings {
                 TabWidget::Known(settings) => {
                     settings.kind().title().clone_into(&mut tab.title);
-                    if !settings.is_default() {
-                        let kept = carried(&settings.to_value(), DEPTH).unwrap_or_default();
+                    let mut kept = settings.to_value();
+                    if strip(&mut kept) {
                         *settings = WidgetSettings::read(settings.kind(), kept);
                     }
                 }
                 TabWidget::Unknown { kind, settings } => {
                     *kind = sanitize(kind, KIND_LIMIT);
                     kind.clone_into(&mut tab.title);
-                    *settings = None;
+                    if let Some(settings) = settings {
+                        strip(settings);
+                    }
                 }
             }
         }
@@ -218,48 +265,21 @@ fn cleaned(mut grid: Grid) -> Grid {
     grid
 }
 
-/// What of the settings' member `value` may be shared, `depth` levels of it.
-fn carried(value: &Value, depth: usize) -> Option<Value> {
-    let within = depth.checked_sub(1)?;
-    match value {
-        Value::String(text) => (!names_a_wallet(text)).then(|| value.clone()),
-        Value::Array(items) => {
-            let kept = items.iter().filter_map(|item| carried(item, within));
-            Some(Value::Array(kept.collect()))
-        }
-        // An account, by any name.
-        Value::Object(members)
-            if members.contains_key("venue") && members.contains_key("address") =>
-        {
-            None
-        }
+/// Takes [`LEFT_OUT`] out of `settings`, however deep it is in them; whether it
+/// was there. What is read or saved as JSON is 128 levels deep at most.
+fn strip(settings: &mut Value) -> bool {
+    match settings {
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |found, item| strip(item) | found),
         Value::Object(members) => {
-            let market = members.contains_key("exchange") && members.contains_key("requestSymbol");
-            let kept = members
-                .iter()
-                .filter(|(name, _)| !LEFT_OUT.contains(&name.as_str()) && !names_a_wallet(name))
-                .filter_map(|(name, member)| {
-                    let id = market && member.is_string() && MARKET_IDS.contains(&name.as_str());
-                    let kept = if id {
-                        Some(member.clone())
-                    } else {
-                        carried(member, within)
-                    };
-                    Some((name.clone(), kept?))
-                });
-            Some(Value::Object(kept.collect()))
+            let found = members.remove(LEFT_OUT).is_some();
+            members
+                .values_mut()
+                .fold(found, |found, member| strip(member) | found)
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
-}
-
-/// Whether `text` holds a wallet's address, or names somebody by one (an Ethos
-/// userkey: `address:0x…`).
-fn names_a_wallet(text: &str) -> bool {
-    text.starts_with("address:")
-        || text
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|run| run.len() >= ADDRESS_RUN)
 }
 
 /// Where the app is on the web, whose links lead to a layout. Relative ones

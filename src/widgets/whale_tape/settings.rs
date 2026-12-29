@@ -129,13 +129,18 @@ impl Watched {
     }
 }
 
+/// The most markets a tape watches, each a stream of its own: settings also come
+/// with layouts strangers share.
+const MOST: usize = 100;
+
 /// `watched` in order, each market once: a repeat is dropped and the first
-/// kept where it was.
+/// kept where it was. The first [`MOST`] of them.
 fn dedup(watched: Vec<Watched>) -> Vec<Watched> {
     let mut seen = HashSet::new();
     watched
         .into_iter()
         .filter(|watched| seen.insert(watched.market.identity()))
+        .take(MOST)
         .collect()
 }
 
