@@ -1,14 +1,10 @@
-Where positions get liquidated, what the big wallets are doing, options, and the data behind the prices.
+Share your layouts, and open what others made.
 
-- Liquidation Map: where the longs and shorts on Hyperliquid, Lighter and Jupiter would be liquidated. Pin a price to see what is forced out on the way there and how far the book gives way. Large Positions and Running TWAPs show who holds, who just changed and who is at work
-- Wallets: names instead of addresses, and a card on every one of them. Anyone's open orders, a notice when a wallet you follow trades, the best traders and vaults, accounts on GMX and Phoenix, and your own account against BTC
-- Options: the chains of Deribit, Binance and Bybit, open interest by strike with max pain, volatility by expiry and strike, and the expected move on the chart
-- Charts: a second symbol, ratios and spreads, many more indicators, key levels and sessions, marks for economic events, and panes for open interest, funding, premium, long/short ratios and liquidations
-- Funding: the Arb Finder counts fees and slippage, shows what was really paid over 7 and 30 days, and finds spot against perpetual too. New are a funding heatmap and Yields beside funding
-- Data Chart: stablecoins, protocol revenue, CME positions, Bitcoin's holder cost, exchange flows, the Coinbase and Korea premiums, treasury companies and much more, beside any price
-- Events, Outcome Markets, Yield Curve, Macro Strip and Futures Curve: what is coming, what it is given for odds, and which exchange has halted something
-- Market Totals, Unusual Activity, Correlation Finder, sectors in the Market Heatmap, and the positioning of all markets at a glance
-- Hyperliquid's books reach 2% from the price in Book Imbalance, Order Book and Depth Chart
-- Market Data shows a contract's leverage tiers, and the Trade Panel the liquidation price before you order
-- A press on a market in any list sends it to the widgets of its color
-- Open interest is counted once on every exchange. Hyperliquid and some others count both sides of a contract, so their figures are about half of what they were
+- Share a layout from the Layout Manager: pick the pages, give it a name, and you get a short code and a link. Anyone with either can add it to their own Lattice, in the app or on the web
+- Community, in Browse Layouts: what people share, by what is opened most today, this week or of all time, or the newest first, with a search
+- A shared layout shows what it is before you add it, page by page. It comes as new pages and replaces nothing you have
+- The settings of its widgets come along: markets, indicators, drawings, price alerts and watched wallets. Order confirmation in the Trade Panel is always on in a layout you add
+- Publish under your wallet if you like: you sign a message, which costs nothing and sends nothing, and people see and can search the address it is from
+- Shared from this device lists what you shared, with its link and a way to remove it for everybody
+- The long layout code is now called a backup code. It holds everything, for your own devices
+- A widget keeps at most 100 watched wallets, and a chart 500 drawings and 50 indicators
