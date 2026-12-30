@@ -2,7 +2,7 @@
 //! the edge, dropdowns, a check row and a checkbox.
 
 use nsh_base::{SelectItem, select};
-use nsh_core::{Checked, prelude::*};
+use nsh_core::{Checked, LineHeight, prelude::*};
 
 use super::ROW_HEIGHT;
 use crate::theme;
@@ -24,13 +24,39 @@ pub fn sized_label_column_row(name: &'static str, column: Points) -> View {
         .flex_row()
         .items_center()
         .text_size(px(11.0))
+        .child(label_column(name, column))
+}
+
+fn label_column(name: &'static str, column: Points) -> View {
+    view()
+        .w(column)
+        .flex_none()
+        .pl(px(10.0))
+        .text_color(theme::TEXT_MUTED)
+        .child(text(name).line_height(LineHeight::Multiple(TEXT_LINE)))
+}
+
+/// How far apart the lines of a [`label_column_text`] are, as a share of their
+/// size.
+const TEXT_LINE: f32 = 1.5;
+
+/// A [`label_column_row`] that says `said`, on as many lines as it takes: its
+/// name stands beside the first, and one line is as high as any other row.
+pub fn label_column_text(name: &'static str, said: String) -> View {
+    let around = (ROW_HEIGHT.0 - 11.0 * TEXT_LINE) / 2.0;
+    view()
+        .w_full()
+        .flex_row()
+        .items_start()
+        .py(px(around))
+        .text_size(px(11.0))
+        .child(label_column(name, px(78.0)))
         .child(
-            view()
-                .w(column)
-                .flex_none()
-                .pl(px(10.0))
-                .text_color(theme::TEXT_MUTED)
-                .child(text(name)),
+            text(said)
+                .flex_1()
+                .min_w(px(0.0))
+                .pr(px(10.0))
+                .line_height(LineHeight::Multiple(TEXT_LINE)),
         )
 }
 

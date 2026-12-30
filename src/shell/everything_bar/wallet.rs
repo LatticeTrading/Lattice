@@ -131,6 +131,7 @@ impl WalletCell {
             // As wide as the Layout Manager, which opens beside it.
             super::PANEL_WIDTH,
             "Wallet",
+            None,
             move || open.set(false),
             body,
         )

@@ -163,6 +163,7 @@ impl Bell {
             Side::Right,
             super::PANEL_WIDTH,
             "Notifications",
+            None,
             move || open.set(false),
             body,
         )

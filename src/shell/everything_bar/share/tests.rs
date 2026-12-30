@@ -999,6 +999,14 @@ fn a_layout_is_removed_by_its_key_once_that_is_confirmed() {
     let app = &mut bench.app;
     app.wait_for("listed · opened 12 times").unwrap();
     app.wait_for("no longer there").unwrap();
+    // The × is a square inside its row's and its own edge, in every row.
+    for code in ["K7QX2M", "AAAAAA"] {
+        let cross = format!("shared-{code}-remove");
+        let mut nodes = app.screen().layout_nodes().into_iter();
+        let cross = nodes.find(|node| node.test_id.as_deref() == Some(cross.as_str()));
+        let Size { width, height } = cross.unwrap().bounds.size;
+        assert_eq!((width.0 - 1.0, height.0), (44.0, 44.0), "{code}");
+    }
     app.press("Copy the link of Desk").unwrap();
     app.wait_for("Copied the link of “Desk”.").unwrap();
     assert_eq!(app.screen().clipboard(), Some(LINK));

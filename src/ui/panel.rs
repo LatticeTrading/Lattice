@@ -1,6 +1,8 @@
 //! Movable floating panels: the drag that moves them, and the four panel
 //! builders (below an anchor, centered, the old settings panel, a modal).
 
+use std::cell::Cell;
+
 use nsh_core::prelude::*;
 
 use crate::theme;
@@ -18,6 +20,8 @@ struct PanelDrag {
     origin: Signal<Option<Point<Points>>>,
     /// The origin and pointer position when the current drag began.
     start: Signal<Option<(Point<Points>, Point<Points>)>>,
+    /// Whether the user put it where it is.
+    dragged: Signal<bool>,
 }
 
 impl PanelDrag {
@@ -25,6 +29,7 @@ impl PanelDrag {
         Self {
             origin: signal(None),
             start: signal(None),
+            dragged: signal(false),
         }
     }
 
@@ -32,7 +37,24 @@ impl PanelDrag {
     /// out; `panel` is the panel's own box, `width` its width. Called once
     /// the panel's view is made, so `panel` is on it.
     fn open(self, opening: Opening, panel: ElementRef, width: Points) {
-        const INSET: f32 = 8.0;
+        if let Opening::Centered { again: Some(again) } = opening {
+            let first = Cell::new(true);
+            effect(move || {
+                again.get();
+                if first.replace(false) {
+                    return;
+                }
+                spawn(async move {
+                    // Laid out with what changed.
+                    next_frame().await;
+                    if !self.dragged.get_untracked()
+                        && let Some(origin) = centered(panel).await
+                    {
+                        self.origin.set(Some(origin));
+                    }
+                });
+            });
+        }
         spawn(async move {
             let window = window();
             let origin = match opening {
@@ -46,7 +68,7 @@ impl PanelDrag {
                     let x = x.min(window.width.0 - width.0).max(0.0);
                     point(px(x), px(at.page.y.0 + at.frame.size.height.0))
                 }),
-                Opening::Centered => {
+                Opening::Centered { .. } => {
                     // The overlay is mounted after this task starts; until
                     // then the ref reaches nothing to measure.
                     for _ in 0..10 {
@@ -55,12 +77,7 @@ impl PanelDrag {
                         }
                         next_frame().await;
                     }
-                    panel.measure().await.map(|at| {
-                        point(
-                            px(((window.width.0 - at.frame.size.width.0) / 2.0).max(INSET)),
-                            px(((window.height.0 - at.frame.size.height.0) / 2.0).max(INSET)),
-                        )
-                    })
+                    centered(panel).await
                 }
             };
             self.origin
@@ -90,6 +107,7 @@ impl PanelDrag {
                     px(event.page.x.0.clamp(0.0, window.width.0)),
                     px(event.page.y.0.clamp(0.0, window.height.0)),
                 );
+                self.dragged.set(true);
                 self.origin.set(Some(point(
                     px(origin.x.0 + to.x.0 - from.x.0),
                     px(origin.y.0 + to.y.0 - from.y.0),
@@ -113,13 +131,29 @@ impl PanelDrag {
     }
 }
 
+/// How near a panel opens to the edges it is kept from.
+const INSET: f32 = 8.0;
+
+/// The corner that has `panel` in the middle of the window as it is laid out
+/// now.
+async fn centered(panel: ElementRef) -> Option<Point<Points>> {
+    let size = panel.measure().await?.frame.size;
+    let window = window();
+    let middle = |room: Points, takes: Points| px(((room.0 - takes.0) / 2.0).max(INSET));
+    Some(point(
+        middle(window.width, size.width),
+        middle(window.height, size.height),
+    ))
+}
+
 /// Where a floating panel opens.
 #[derive(Clone, Copy)]
 enum Opening {
     /// Below the anchor, lined up with its side edge.
     Below(ElementRef, Side),
-    /// In the middle of the window.
-    Centered,
+    /// In the middle of the window, and there again whenever `again` changes,
+    /// as long as the user has not dragged it.
+    Centered { again: Option<Signal<usize>> },
 }
 
 /// Which edge of its anchor a [`floating_panel`] opens against.
@@ -139,15 +173,39 @@ pub enum Side {
 /// workspace grid, under the Everything Bar) takes its clicks. The overlay
 /// lifts it into the window's top layer. Escape and the close button call
 /// `on_close`; leaving the overlay out of the view is the caller's job.
+/// `actions` are cells of its title bar before the close button.
 pub fn floating_panel(
     anchor: &ElementRef,
     side: Side,
     width: Points,
     title: &str,
+    actions: Option<View>,
     on_close: impl Fn() + Clone + 'static,
     body: impl IntoElement,
 ) -> Overlay {
     let opening = Opening::Below(*anchor, side);
+    panel_overlay(
+        opening,
+        width,
+        title,
+        Look::Lattice,
+        actions,
+        on_close,
+        body,
+    )
+}
+
+/// A [`centered_panel`] whose height changes with what it waits for: it is put in
+/// the middle again whenever `again` changes, unless the user dragged it
+/// meanwhile. What else changes in it moves nothing.
+pub fn recentered_panel(
+    width: Points,
+    title: &str,
+    again: Signal<usize>,
+    on_close: impl Fn() + Clone + 'static,
+    body: impl IntoElement,
+) -> Overlay {
+    let opening = Opening::Centered { again: Some(again) };
     panel_overlay(opening, width, title, Look::Lattice, None, on_close, body)
 }
 
@@ -160,7 +218,7 @@ pub fn centered_panel(
     body: impl IntoElement,
 ) -> Overlay {
     panel_overlay(
-        Opening::Centered,
+        Opening::Centered { again: None },
         width,
         title,
         Look::Lattice,
@@ -207,7 +265,7 @@ pub fn modal_panel(
         }));
     let look = Look::Classic { title_inset: 12.0 };
     let panel = panel_overlay(
-        Opening::Centered,
+        Opening::Centered { again: None },
         width,
         title,
         look,

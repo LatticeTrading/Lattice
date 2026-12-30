@@ -19,11 +19,13 @@ mod row_scroll;
 
 pub use form::{
     check_box, check_mark, check_row, compact_dropdown, dropdown, icon_check_row, label_column_row,
-    label_edge_list_row, label_edge_row, select_from, sized_label_column_row,
+    label_column_text, label_edge_list_row, label_edge_row, select_from, sized_label_column_row,
 };
 pub use link::link_button;
 pub use modal::modal;
-pub use panel::{Side, centered_panel, floating_panel, modal_panel, settings_panel};
+pub use panel::{
+    Side, centered_panel, floating_panel, modal_panel, recentered_panel, settings_panel,
+};
 pub use row_scroll::RowScroll;
 
 use nsh_core::{

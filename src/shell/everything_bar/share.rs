@@ -34,7 +34,9 @@ use alloy::{
 use nsh_base::tooltip;
 use nsh_core::{Checked, prelude::*, time::unix_ms};
 
-use super::{BAR_HEIGHT, Face, Manager, PANEL_WIDTH, back_row, page_cell};
+use super::{
+    AROUND_PANEL, CELL_WIDTH, Face, Manager, PANEL_WIDTH, back_button, page_cell, page_cells,
+};
 use crate::{
     data::{
         DataServices,
@@ -59,24 +61,20 @@ use crate::{
     },
 };
 
-/// The row of a layout's code, once it is shared.
-const CODE_HEIGHT: Points = px(56.0);
 /// The cell at a row's far edge.
 const END_WIDTH: Points = px(60.0);
-/// A layout's cell, as wide as a page's in the bar, and how many are on a line
-/// beside the label column.
-const CELL_WIDTH: f32 = 32.0;
-const CELLS: usize = 8;
 /// The cell that explains the wallet identity.
 const QUESTION_WIDTH: Points = px(28.0);
 /// A layout this device shared: its name and code over how it stands.
 const SHARE_HEIGHT: Points = px(44.0);
-/// The × that removes one.
-const REMOVE_WIDTH: Points = px(36.0);
-/// What is above and below what the list scrolls: the shell's padding, the
-/// bar, the panel's title, "Back", what is said in two lines, and as much
-/// again as the padding under the panel.
-const AROUND: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + ui::ROW_HEIGHT.0 + 44.0 + 12.0;
+/// The × that removes one: a square beside its edge.
+const REMOVE_WIDTH: Points = px(45.0);
+/// The list's panel, wider than the others by what that takes more than the ×
+/// of a lower row.
+const LIST_WIDTH: Points = px(349.0);
+/// What is around what the list scrolls: what is around any panel's body, and
+/// what is said in two lines.
+const AROUND: f32 = AROUND_PANEL + 44.0;
 /// How many of the layouts shared last are asked how often they were opened:
 /// each is a request, one after the other.
 const MOST_COUNTED: usize = 24;
@@ -651,7 +649,6 @@ pub(super) fn panel(
     let body = view()
         .test_id("share-layout")
         .flex_col()
-        .child(back_row(manager))
         .child(dynamic(move || match shared.get() {
             Some(summary) => done(manager, &summary),
             None => form(workspace, manager),
@@ -661,6 +658,7 @@ pub(super) fn panel(
         Side::Left,
         PANEL_WIDTH,
         "Share Layout",
+        Some(back_button(manager)),
         move || manager.close(),
         body,
     )
@@ -692,6 +690,7 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
         ui::button(says, Tone::Accent)
             .h(ui::ROW_HEIGHT)
             .w_full()
+            .flex_none()
             .border_t_1()
             .border_color(theme::BORDER)
             .test_id("share-send")
@@ -751,7 +750,7 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
                 .to_owned()
         })),
     ]);
-    view()
+    let form = view()
         .flex_col()
         .child(rows)
         .child(identity(share, connected))
@@ -764,13 +763,17 @@ fn form(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
             })
         }))
         .child(asked(share))
-        .child(feedback(manager))
+        .child(feedback(manager));
+    // The row that shares is there in a low window too.
+    view()
+        .max_h(move || px(window().height.0 - AROUND_PANEL))
+        .flex_col()
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(form))
         .child(send)
 }
 
 /// What is shared: a cell for each layout there is, as the bar has them, which
-/// turns it on and off. Those that do not fit beside the label are on lines
-/// under it.
+/// turns it on and off.
 fn layouts(share: Share) -> impl IntoElement {
     // Turned on and off, a cell stays the one it was, with the focus it has.
     let offered = computed(move || {
@@ -781,39 +784,9 @@ fn layouts(share: Share) -> impl IntoElement {
     });
     dynamic(move || {
         let offered = offered.get();
-        let lines = offered.len().div_ceil(CELLS);
-        let cells: Vec<_> = offered
-            .into_iter()
-            .enumerate()
-            .map(|(index, (page, filled))| cell(share, index + 1, page, filled))
-            .collect();
-        let mut cells = cells.into_iter();
-        let rows = (0..lines).map(|line| {
-            // The lines under the first own the edge between them.
-            let edge = if line == 0 { 0.0 } else { 1.0 };
-            let mut row: Vec<_> = cells.by_ref().take(CELLS).collect();
-            if let Some(last) = row.pop() {
-                row.push(last.border_r_1());
-            }
-            view()
-                .h(ui::ROW_HEIGHT + px(edge))
-                .w_full()
-                .flex_row()
-                .border_t(px(edge))
-                .border_color(theme::BORDER)
-                .children(row)
-        });
-        let height = ui::ROW_HEIGHT.0 * lines as f32 + lines.saturating_sub(1) as f32;
-        ui::label_column_row("Shares").h(px(height)).child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_col()
-                .role(AccessibilityRole::Group)
-                .label("Layouts to share")
-                .test_id("share-layouts")
-                .children(rows.collect::<Vec<_>>()),
-        )
+        let cells = offered.into_iter().enumerate();
+        let cells = cells.map(|(index, (page, filled))| cell(share, index + 1, page, filled));
+        page_cells("Shares", "Layouts to share", PANEL_WIDTH, cells.collect())
     })
 }
 
@@ -1048,60 +1021,36 @@ fn done(manager: Manager, summary: &LayoutSummary) -> View {
         .strip_prefix("https://")
         .unwrap_or(link.as_str())
         .to_owned();
-    let whole = link.clone();
-    let copies = |what: &'static str, copied: String| {
-        end_cell("Copy")
-            .label(format!("Copy the {what}"))
-            .on_press(move || manager.copy(what.to_owned(), copied.clone()))
-    };
-    let found = if summary.public {
-        "It is listed in Community. Anyone with the code or the link can open it too."
-    } else {
-        "Anyone with the code or the link can open it. It is not listed in Community."
+    let row = |what: &'static str, shown: String, copied: String| {
+        let whole = copied.clone();
+        view()
+            .h(ui::ROW_HEIGHT)
+            .w_full()
+            .flex_row()
+            .items_center()
+            .child(
+                text(shown)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(10.0))
+                    .truncate()
+                    .text_size(px(11.0))
+                    .select_text()
+                    .tooltip(ui::hint(move || whole.clone()))
+                    .test_id(&format!("shared-{what}")),
+            )
+            .child(
+                end_cell("Copy")
+                    .label(format!("Copy the {what}"))
+                    .on_press(move || manager.copy(what.to_owned(), copied.clone())),
+            )
     };
     view()
         .flex_col()
+        .child(row("code", code.clone(), code))
         .child(
-            view()
-                .h(CODE_HEIGHT)
-                .w_full()
-                .flex_row()
-                .items_center()
-                .child(
-                    text(code.clone())
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .px(px(10.0))
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .select_text()
-                        .test_id("shared-code"),
-                )
-                .child(copies("code", code)),
-        )
-        .child(
-            view()
+            row("link", shown, link)
                 .h(ui::ROW_HEIGHT + px(1.0))
-                .w_full()
-                .flex_row()
-                .items_center()
-                .border_t_1()
-                .border_color(theme::BORDER)
-                .child(
-                    text(shown)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .px(px(10.0))
-                        .truncate()
-                        .text_size(px(11.0))
-                        .select_text()
-                        .tooltip(ui::hint(move || whole.clone()))
-                        .test_id("shared-link"),
-                )
-                .child(copies("link", link)),
-        )
-        .child(
-            strip(found, Voice::Plain)
                 .border_t_1()
                 .border_color(theme::BORDER),
         )
@@ -1168,7 +1117,7 @@ pub(super) fn list(manager: Manager, anchor: &ElementRef) -> Overlay {
         let mut rows = Vec::with_capacity(kept.len() + 1);
         for entry in kept {
             let asks = doubted.as_ref() == Some(&entry.code);
-            rows.push(line(manager, &entry));
+            rows.push(line(manager, &entry, rows.is_empty()));
             if asks {
                 rows.push(question(manager, entry));
             }
@@ -1178,7 +1127,6 @@ pub(super) fn list(manager: Manager, anchor: &ElementRef) -> Overlay {
     let body = view()
         .test_id("shared-layouts")
         .flex_col()
-        .child(back_row(manager))
         .child(
             scroll()
                 .max_h(move || px((window().height.0 - AROUND).max(160.0)))
@@ -1190,16 +1138,18 @@ pub(super) fn list(manager: Manager, anchor: &ElementRef) -> Overlay {
     ui::floating_panel(
         anchor,
         Side::Left,
-        PANEL_WIDTH,
+        LIST_WIDTH,
         "Shared from This Device",
+        Some(back_button(manager)),
         move || manager.close(),
         body,
     )
 }
 
 /// A layout this device shared: its name and code over how it stands, the
-/// cell that copies its link and the one that removes it.
-fn line(manager: Manager, entry: &StoredShare) -> View {
+/// cell that copies its link and the one that removes it. The `first` has no
+/// line over it.
+fn line(manager: Manager, entry: &StoredShare, first: bool) -> View {
     let share = manager.share;
     let StoredShare { code, name, .. } = entry;
     let listed = if entry.public { "listed" } else { "not listed" };
@@ -1234,6 +1184,7 @@ fn line(manager: Manager, entry: &StoredShare) -> View {
             .justify_center()
             .border_l_1()
             .border_color(theme::BORDER)
+            .test_id(&format!("shared-{code}-remove"))
             .label(format!("Remove {name}"))
             .disabled(move || share.removing.with(|removing| removing.contains(&removed)))
             .on_press(move || {
@@ -1245,7 +1196,7 @@ fn line(manager: Manager, entry: &StoredShare) -> View {
     };
     let whole = name.clone();
     view()
-        .h(SHARE_HEIGHT + px(1.0))
+        .h(SHARE_HEIGHT + px(if first { 0.0 } else { 1.0 }))
         .w_full()
         .flex_none()
         .flex_row()
