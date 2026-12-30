@@ -79,6 +79,7 @@ pub(super) fn panel(screener: Rc<Screener>, tab: TabContext<ScreenerSettings>) -
         Side::Right,
         PANEL_WIDTH,
         title,
+        None,
         close,
         body,
     )

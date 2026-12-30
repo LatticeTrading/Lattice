@@ -104,7 +104,12 @@ impl Server {
                         let missing = json!({ "code": "LAYOUT_NOT_FOUND", "message": "" });
                         return answer(reply, 404, &missing);
                     };
-                    found["layout"] = json!({});
+                    let pane = json!([{ "id": 1, "rect": { "x": 0, "y": 0, "w": 4, "h": 9 },
+                        "active_tab": 1, "tabs": [{ "id": 1, "title": "", "kind": "chart" }] }]);
+                    found["layout"] = json!({ "version": 1, "active_page_id": 1,
+                        "next_page_id": 2, "pages": [{ "id": 1, "grid": {
+                            "layouts": [pane, pane, pane, pane, pane],
+                            "next_id": 2, "next_tab_id": 2 } }] });
                     answer(reply, 200, &found);
                 })),
             ),
@@ -226,6 +231,29 @@ fn an_order_and_a_search_ask_for_what_they_say() {
             "sort=new&q=Desk+2&offset=0",
         ]
     );
+}
+
+#[test]
+fn a_strip_is_there_only_with_something_to_say_and_over_the_cards() {
+    let server = Server::of(3);
+    let (mut app, _network) = launch(&server);
+    app.wait_for(&card_of(0)).unwrap();
+    app.wait(SETTLE).unwrap();
+    let bounds = |app: &Headless, id: &str| {
+        let mut nodes = app.screen().layout_nodes().into_iter();
+        let node = nodes.find(|node| node.test_id.as_deref() == Some(id));
+        node.unwrap_or_else(|| panic!("no {id}")).bounds
+    };
+    // The parts and the orders are over the search, and the cards right under it.
+    let field = bounds(&app, "community-search");
+    let panel = bounds(&app, "community-layouts");
+    assert_eq!(field.origin.y, panel.origin.y + ui::ROW_HEIGHT);
+    assert!(!shows(&app, "id:community-said"));
+    assert!(top_of(&app, 0) - field.bottom().0 <= INSET + 1.0);
+
+    app.type_text(FIELD, "nothing").unwrap();
+    app.wait_for("No layouts match.").unwrap();
+    assert_eq!(bounds(&app, "community-said").origin.y, field.bottom());
 }
 
 #[test]

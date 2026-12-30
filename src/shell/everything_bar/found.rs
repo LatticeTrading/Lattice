@@ -1,11 +1,13 @@
-//! A shared layout somebody was given the code or the link of: the Layout
-//! Manager's panel shows what it is, and waits.
+//! A shared layout somebody was given the code or the link of: a panel in the
+//! middle of the window shows what it is, and waits.
 //!
 //! [`Manager::look_up`] opens the panel at it, from the manager's field as from
 //! a link. It says how the asking stands ([`Answer`]) and then what the layout
-//! is: where its widgets are, who signed it, how often it was opened. `Open
-//! layout` adds its pages to the workspace ([`shared::open`]), closes the panel
-//! and tells Ferris that it was opened; nothing opens without that press.
+//! is: its pages drawn small, one at a time, what it holds, what it is called
+//! and who signed it. `Add Layout` adds its pages to the workspace
+//! ([`shared::open`]), closes the panel and tells Ferris that it was opened;
+//! nothing opens without that press. What is drawn and counted is read from the
+//! document itself, as it would be added ([`shared::contents`]).
 //!
 //! One layout is looked up at a time: asking for another, leaving the panel's
 //! face or closing it ends the request under way, so its answer never shows.
@@ -13,20 +15,20 @@
 use std::rc::Rc;
 
 use alloy::primitives::Address;
-use nsh_core::{LineHeight, prelude::*};
+use nsh_core::{Checked, prelude::*};
 
-use super::{BAR_HEIGHT, Face, Manager, PANEL_WIDTH, back_row, layouts, persist};
+use super::{CELL_WIDTH, Face, Manager, layouts, page_cell, page_cells, persist};
 use crate::{
     data::{
         DataServices,
-        ferris::{Ferris, LayoutSummary, SharedLayout, layouts::NOT_FOUND, rankings},
+        ferris::{Ferris, SharedLayout, layouts::NOT_FOUND, rankings},
         net::{ApiError, TaskHandle},
         portfolio::Account,
     },
-    layout::shared,
+    layout::shared::{self, Contents},
     storage::StoredWorkspace,
     theme,
-    ui::{self, Side, Tone},
+    ui::{self, Tone},
     widgets::common::{
         access::{Voice, stacked, strip},
         accounts::{WalletNames, opens_card},
@@ -34,10 +36,18 @@ use crate::{
     },
 };
 
-/// What is above and below what the panel scrolls: the shell's padding, the
-/// bar, the panel's title, "Back", "Open layout" and as much again as the
-/// padding under the panel.
-const AROUND: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 2.0 * ui::ROW_HEIGHT.0 + 12.0;
+/// The panel's width where the window has room for it.
+const WIDTH: f32 = 480.0;
+
+/// What a window keeps free on each side of the panel.
+const FREE: f32 = 16.0;
+
+/// What is above and below the panel's body: its title bar and borders, and what
+/// the window keeps free.
+const AROUND: f32 = 40.0 + 2.0 + 2.0 * FREE;
+
+/// The drawing of a page, larger than on the cards.
+const PREVIEW_HEIGHT: Points = px(200.0);
 
 /// How a lookup stands.
 #[derive(Clone, PartialEq)]
@@ -51,17 +61,19 @@ enum Answer {
     Unreachable,
     /// The server answered with this instead.
     Failed(String),
-    /// The layout, and how many of its widgets this build does not know.
-    Found(Rc<SharedLayout>, usize),
+    /// The layout, and what opening it adds.
+    Found(Rc<SharedLayout>, Rc<Contents>),
+    /// A layout that cannot be opened, and why.
+    Damaged(String),
 }
 
 impl Answer {
     fn of(answer: Result<SharedLayout, ApiError>) -> Self {
         match answer {
-            Ok(layout) => {
-                let unknown = shared::unknown_widgets(&layout.layout);
-                Self::Found(Rc::new(layout), unknown)
-            }
+            Ok(layout) => match shared::contents(&layout.layout) {
+                Ok(contents) => Self::Found(Rc::new(layout), Rc::new(contents)),
+                Err(why) => Self::Damaged(why),
+            },
             Err(error) if error.code == NOT_FOUND => Self::Missing,
             Err(error) if error.is_unserved() => Self::Unserved,
             Err(error) if error.is_outage() => Self::Unreachable,
@@ -78,6 +90,10 @@ pub(super) struct Lookup {
     id: Signal<String>,
     answer: Signal<Answer>,
     asking: Stored<Option<TaskHandle>>,
+    /// How many answers came, which the panel is centered again after.
+    answers: Signal<usize>,
+    /// Which page of the layout is drawn, from 0.
+    page: Signal<usize>,
     /// The face it was asked for at, which "Back" leads to.
     from: Signal<Face>,
 }
@@ -89,6 +105,8 @@ impl Lookup {
             id: signal(String::new()),
             answer: signal(Answer::Looking),
             asking: stored(None),
+            answers: signal(0),
+            page: signal(0),
             from: signal(Face::default()),
         }
     }
@@ -103,7 +121,12 @@ impl Lookup {
         };
         self.answer.set(Answer::Looking);
         let asking = TaskHandle::spawn(async move {
-            self.answer.set(Answer::of(looked_up(&ferris, &id).await));
+            let answer = Answer::of(looked_up(&ferris, &id).await);
+            batch(|| {
+                self.page.set(0);
+                self.answer.set(answer);
+                self.answers.update(|answers| *answers += 1);
+            });
         });
         self.asking.replace(Some(asking));
     }
@@ -180,13 +203,12 @@ fn tell_opened(ferris: Ferris, code: String) {
     }));
 }
 
-/// The panel at the layout looked up, below `anchor`.
-pub(super) fn panel(
-    workspace: Signal<StoredWorkspace>,
-    manager: Manager,
-    anchor: &ElementRef,
-) -> Overlay {
+/// The panel at the layout looked up, in the middle of the window.
+pub(super) fn panel(workspace: Signal<StoredWorkspace>, manager: Manager) -> Overlay {
     let lookup = manager.found;
+    // Read where the panel is made: one of another width is a new one.
+    let width = computed(|| (window().width.0 - 2.0 * FREE).min(WIDTH));
+    let width = px(width.get());
     let answer = dynamic(move || match lookup.answer.get() {
         Answer::Looking => strip(format!("Looking for {}…", lookup.id.get()), Voice::Plain),
         Answer::Missing => strip(
@@ -199,21 +221,70 @@ pub(super) fn panel(
         Answer::Unserved => strip("Shared layouts are not available yet.", Voice::Plain),
         Answer::Unreachable => again(manager, "No connection to Lattice's server."),
         Answer::Failed(message) => again(manager, &format!("The layout did not load: {message}")),
-        Answer::Found(layout, unknown) => shown(workspace, manager, layout, unknown),
+        Answer::Damaged(why) => strip(why, Voice::Failed),
+        Answer::Found(layout, contents) => shown(lookup, width, &layout, &contents),
+    });
+    // Only a layout that could not be added has anything to say: one that was
+    // closes the panel.
+    let error = dynamic(move || {
+        let feedback = manager.feedback.get().filter(|feedback| feedback.error)?;
+        Some(
+            strip(feedback.message, Voice::Failed)
+                .flex_none()
+                .border_t_1()
+                .border_color(theme::BORDER),
+        )
     });
     let body = view()
         .test_id("found-layout")
+        .max_h(move || px(window().height.0 - AROUND))
         .flex_col()
-        .child(back_row(manager))
-        .child(answer);
-    ui::floating_panel(
-        anchor,
-        Side::Left,
-        PANEL_WIDTH,
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(answer))
+        .child(error)
+        .child(ways_out(workspace, manager));
+    ui::recentered_panel(
+        width,
         "Shared Layout",
+        lookup.answers,
         move || manager.close(),
         body,
     )
+}
+
+/// The row under it all: the way back, and with a layout found the cell that
+/// adds it.
+fn ways_out(workspace: Signal<StoredWorkspace>, manager: Manager) -> View {
+    let half = |label: String, tone| {
+        ui::button(label, tone)
+            .flex_1()
+            .min_w(px(0.0))
+            .justify_center()
+    };
+    let (face, name) = manager.back();
+    let back = half(format!("‹ Back to {name}"), Tone::Normal)
+        .label(format!("Back to {name}"))
+        .on_press(move || manager.show(face));
+    let add = dynamic(move || {
+        let Answer::Found(layout, _) = manager.found.answer.get() else {
+            return None;
+        };
+        Some(
+            half("Add Layout".to_owned(), Tone::Accent)
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .hint("Adds its pages to yours")
+                .on_press(move || manager.open_shared(workspace, &layout)),
+        )
+    });
+    view()
+        .h(ui::ROW_HEIGHT + px(1.0))
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(back)
+        .child(add)
 }
 
 /// What went wrong, and a row that asks once more.
@@ -228,74 +299,60 @@ fn again(manager: Manager, said: &str) -> View {
     ])
 }
 
-/// The layout found: what it is, over the row that opens it.
-fn shown(
-    workspace: Signal<StoredWorkspace>,
-    manager: Manager,
-    layout: Rc<SharedLayout>,
-    unknown: usize,
-) -> View {
+/// The layout found: the page looked at, and what it is.
+fn shown(lookup: Lookup, width: Points, layout: &SharedLayout, contents: &Rc<Contents>) -> View {
     let summary = &layout.summary;
-    let mut rows = vec![
-        view().p(px(10.0)).child(layouts::shared_preview(
-            "found-layout-preview",
-            &summary.preview,
-            || false,
-        )),
-        view()
-            .px(px(10.0))
-            .py(px(8.0))
-            .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(text(summary.name.clone())),
-    ];
-    rows.extend(summary.signed_by.map(signed));
-    rows.push(fact("Opened", times(summary)));
-    rows.push(fact("Holds", held(summary)));
-    if let Some(description) = &summary.description {
-        rows.push(
-            view()
-                .px(px(10.0))
-                .py(px(8.0))
-                .text_size(px(11.0))
-                .text_color(theme::TEXT_MUTED)
-                .child(text(description.clone()).line_height(LineHeight::Multiple(1.5))),
-        );
+    let drawing = {
+        let contents = contents.clone();
+        dynamic(move || {
+            let page = contents.pages.get(lookup.page.get())?;
+            Some(layouts::shared_preview(
+                "found-layout-preview",
+                PREVIEW_HEIGHT,
+                page,
+                || false,
+            ))
+        })
+    };
+    let mut rows = vec![view().p(px(10.0)).child(drawing)];
+    if contents.pages.len() > 1 {
+        let cells = (0..contents.pages.len()).map(|index| {
+            let number = index + 1;
+            let selected = move || lookup.page.get() == index;
+            page_cell(number, CELL_WIDTH, selected)
+                .role(AccessibilityRole::Radio)
+                .accessibility_state(move || AccessibilityState {
+                    checked: Some(if selected() {
+                        Checked::True
+                    } else {
+                        Checked::False
+                    }),
+                    ..Default::default()
+                })
+                .label(format!("Preview page {number}"))
+                .on_press(move || lookup.page.set(index))
+        });
+        let cells = cells.collect();
+        rows.push(view().child(page_cells("Preview", "Page to preview", width, cells)));
     }
-    if unknown > 0 {
-        let need = if unknown == 1 { "needs" } else { "need" };
-        let widgets = counted(unknown as f64, "widget", "widgets");
+    rows.push(ui::label_column_text("Holds", held(contents)));
+    rows.push(ui::label_column_text("Name", summary.name.clone()));
+    if let Some(description) = &summary.description {
+        rows.push(ui::label_column_text("About", description.clone()));
+    }
+    let signer = summary.signed_by.map(signed);
+    rows.extend(signer.map(|row| view().child(row)));
+    if contents.unknown > 0 {
+        let need = if contents.unknown == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        let widgets = counted(contents.unknown as f64, "widget", "widgets");
         let said = format!("{widgets} {need} a newer Lattice, and will say so in place.");
         rows.push(strip(said, Voice::Waiting));
     }
-    // Only a layout that could not be opened has anything to say: one that
-    // was closes the panel.
-    let error = dynamic(move || {
-        let feedback = manager.feedback.get().filter(|feedback| feedback.error)?;
-        Some(
-            strip(feedback.message, Voice::Failed)
-                .border_t_1()
-                .border_color(theme::BORDER),
-        )
-    });
-    let open = ui::button("Open layout", Tone::Accent)
-        .h(ui::ROW_HEIGHT)
-        .w_full()
-        .flex_none()
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .label("Open layout")
-        .hint("Adds its pages to yours")
-        .on_press(move || manager.open_shared(workspace, &layout));
-    view()
-        .flex_col()
-        .child(
-            scroll()
-                .max_h(move || px((window().height.0 - AROUND).max(160.0)))
-                .child(stacked(rows)),
-        )
-        .child(error)
-        .child(open)
+    stacked(rows)
 }
 
 /// Who signed it: the wallet, as every other that shows, whose card a press
@@ -331,31 +388,12 @@ fn signed(address: Address) -> View {
     .tooltip(ui::hint(move || names.spelled(&whole)))
 }
 
-/// A fact of the layout: its name in the label column, then the fact.
-fn fact(name: &'static str, value: String) -> View {
-    ui::label_column_row(name).child(
-        text(value)
-            .flex_1()
-            .min_w(px(0.0))
-            .pr(px(10.0))
-            .number_of_lines(1),
-    )
-}
-
-/// How often it was opened.
-fn times(summary: &LayoutSummary) -> String {
-    match summary.uses {
-        0 => "not yet".to_owned(),
-        uses => counted(uses as f64, "time", "times"),
-    }
-}
-
 /// How much is in it.
-fn held(summary: &LayoutSummary) -> String {
+fn held(contents: &Contents) -> String {
     format!(
         "{}, {}",
-        counted(summary.pages as f64, "page", "pages"),
-        counted(summary.widget_count as f64, "widget", "widgets")
+        counted(contents.pages.len() as f64, "page", "pages"),
+        counted(contents.widgets as f64, "widget", "widgets")
     )
 }
 

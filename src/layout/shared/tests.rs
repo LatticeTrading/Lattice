@@ -321,7 +321,8 @@ fn a_strangers_layout_turns_off_no_question_and_brings_no_name() {
         "panels": [[{ "confirmOrders": false, "size": 2 }]],
     } });
     let theirs = document(&json!([chart, orders, newer]));
-    assert_eq!(unknown_widgets(&theirs), 1);
+    let contents = contents(&theirs).unwrap();
+    assert_eq!((contents.widgets, contents.unknown), (3, 1));
 
     let mut mine = blank();
     open(&mut mine, &theirs).unwrap();
@@ -502,6 +503,51 @@ fn a_strangers_document_never_breaks_the_workspace_it_opens_in() {
         // A pasted code can hold the same, and is not turned away.
         let mut pasted = import_code(&as_code(&theirs)).unwrap();
         use_every_page(&mut pasted);
+    }
+}
+
+#[test]
+fn what_is_shown_of_a_layout_is_what_is_added() {
+    let blank_page = json!({ "id": 7, "grid": { "layouts": [[], [], [], [], []],
+                                             "next_id": 1, "next_tab_id": 1 } });
+    let mut gapped = document(&json!([pane(1, 1, [0, 0, 24, 30])]));
+    let mut last = document(&json!([
+        pane(1, 1, [0, 0, 12, 10]),
+        pane(2, 2, [12, 0, 36, 45])
+    ]));
+    last["pages"][0]["id"] = json!(9);
+    let last = last["pages"][0].take();
+    gapped["pages"]
+        .as_array_mut()
+        .unwrap()
+        .extend([blank_page, last]);
+    let seen = contents(&gapped).unwrap();
+    let rows: Vec<_> = seen.pages.iter().map(|page| page.rows).collect();
+    assert_eq!((rows, seen.widgets), (vec![30, 45], 3));
+
+    let mut all = hostile();
+    all.push(("gapped", gapped));
+    for (name, theirs) in all {
+        let mut mine = StoredWorkspace::default();
+        layout::normalize(&mut mine);
+        layout::spawn(&mut mine, WidgetKind::Chart);
+        let own = mine.pages.len();
+        let opened = open(&mut mine, &theirs);
+        let shown = contents(&theirs);
+        assert_eq!(opened.as_ref().err(), shown.as_ref().err(), "{name}");
+        let Ok(shown) = shown else { continue };
+        let added = &mine.pages[own..];
+        assert_eq!(shown.pages.len(), added.len(), "{name}");
+        for (page, drawn) in added.iter().zip(&shown.pages) {
+            let widest = page.grid.layouts[4].iter().map(|pane| pane.rect);
+            let shown = drawn.panes.iter().map(|pane| Rect {
+                x: pane.x,
+                y: pane.y,
+                w: pane.w,
+                h: pane.h,
+            });
+            assert!(widest.eq(shown), "{name}");
+        }
     }
 }
 

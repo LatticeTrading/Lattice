@@ -130,7 +130,7 @@ fn the_page_a_link_leads_to_asks_once_and_keeps_the_rest_of_its_address() {
     assert!(app.shows(EMPTY));
     // A reload before the answer asks again.
     assert!(address(&mut app).contains("layout=k7qx2m"));
-    app.press("Open layout").unwrap();
+    app.press("Add Layout").unwrap();
     app.wait_for("Pages 1 widgets 1").unwrap();
     assert_eq!(
         address(&mut app),

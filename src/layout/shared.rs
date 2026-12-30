@@ -6,7 +6,7 @@
 //! - [`Asked::read`] is what somebody meant by what they pasted: a backup code,
 //!   or a shared layout by its code, its name in links or its link.
 //! - [`open`] puts a shared layout in the workspace as pages of its own. It
-//!   replaces nothing.
+//!   replaces nothing. [`contents`] is what it would add, to be looked at first.
 //!
 //! A document from Ferris was written by a stranger, and is taken for nothing
 //! but that: it goes through the same repair as a pasted code
@@ -22,11 +22,15 @@ use serde::Deserialize as _;
 use serde_json::{Value, value::RawValue};
 
 use super::{
-    grid::{Grid, TabWidget},
+    grid::{Grid, Rect, TabWidget, columns},
     import_code, normalize, open_page,
 };
 use crate::{
-    data::{net::sanitize, portfolio::Account},
+    data::{
+        ferris::{LayoutPreview, PreviewPane},
+        net::sanitize,
+        portfolio::Account,
+    },
     storage::{StoredPage, StoredWorkspace},
     widgets::WidgetSettings,
 };
@@ -148,19 +152,58 @@ pub(crate) fn open(workspace: &mut StoredWorkspace, document: &Value) -> Result<
     Ok(())
 }
 
-/// How many widgets of the shared layout `document` this build does not know:
-/// a newer Lattice's. None of one that cannot be read, which [`open`] says.
-pub(crate) fn unknown_widgets(document: &Value) -> usize {
-    let grids = read(document).unwrap_or_default();
-    let tabs = grids
-        .iter()
-        .flat_map(|grid| grid.layouts.iter().flatten())
-        .flat_map(|pane| &pane.tabs);
-    let unknown: HashSet<_> = tabs
-        .filter(|tab| tab.kind().is_none())
-        .map(|tab| tab.widget)
-        .collect();
-    unknown.len()
+/// What [`open`] would add of a shared layout.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Contents {
+    /// Its pages, drawn small, in the order they are added.
+    pub pages: Vec<LayoutPreview>,
+    pub widgets: usize,
+    /// How many of the widgets this build does not know: a newer Lattice's.
+    pub unknown: usize,
+}
+
+/// What is in the shared layout `document`, read as [`open`] reads it, so that
+/// what is shown is what is added. An error, for people, when it is no layout
+/// that can be opened.
+pub(crate) fn contents(document: &Value) -> Result<Contents, String> {
+    let grids = read(document)?;
+    let panes = grids.iter().flat_map(|grid| grid.layouts.iter().flatten());
+    let (mut known, mut unknown) = (HashSet::new(), HashSet::new());
+    for tab in panes.flat_map(|pane| &pane.tabs) {
+        if tab.kind().is_some() {
+            known.insert(tab.widget);
+        } else {
+            unknown.insert(tab.widget);
+        }
+    }
+    Ok(Contents {
+        pages: grids.iter().map(drawn).collect(),
+        widgets: known.len() + unknown.len(),
+        unknown: unknown.len(),
+    })
+}
+
+/// `grid` drawn small as Ferris draws a layout's first page: at the widest
+/// breakpoint, each pane by its active tab, down to where the lowest one ends.
+/// A page with nothing there is drawn as wide as it has something.
+fn drawn(grid: &Grid) -> LayoutPreview {
+    let filled = grid.layouts.iter().rposition(|panes| !panes.is_empty());
+    let breakpoint = filled.unwrap_or(grid.layouts.len() - 1);
+    let panes = grid.layouts[breakpoint].iter().filter_map(|pane| {
+        let active = pane.tabs.iter().find(|tab| tab.id == pane.active_tab);
+        let kind = match &active.or(pane.tabs.first())?.settings {
+            TabWidget::Known(settings) => settings.kind().id().to_owned(),
+            TabWidget::Unknown { kind, .. } => kind.clone(),
+        };
+        let Rect { x, y, w, h } = pane.rect;
+        Some(PreviewPane { x, y, w, h, kind })
+    });
+    let panes: Vec<_> = panes.collect();
+    LayoutPreview {
+        columns: columns(breakpoint),
+        rows: panes.iter().map(|pane| pane.y + pane.h).max().unwrap_or(0),
+        panes,
+    }
 }
 
 /// The pages of a shared layout that have a widget, as they may be opened: one

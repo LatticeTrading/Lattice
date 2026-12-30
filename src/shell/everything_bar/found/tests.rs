@@ -137,15 +137,12 @@ fn a_link_shows_the_layout_and_only_a_press_opens_it() {
     ]);
     paste(&mut app, "https://www.latticeterminal.com/l/K7QX2M");
     app.wait_for("Scalping Desk").unwrap();
-    for said in [
-        "0x5290…9ee7",
-        "12 times",
-        "1 page, 2 widgets",
-        "For the open.",
-    ] {
+    for said in ["0x5290…9ee7", "1 page, 2 widgets", "For the open."] {
         assert!(app.shows(said), "{said}");
     }
     assert!(app.shows("1 widget needs a newer Lattice, and will say so in place."));
+    // One page is not picked from.
+    assert!(!app.screen().matches("label:Page to preview").unwrap());
     // The preview calls each widget by its name, and one it has none for by a
     // dash.
     for label in ["Order Book", "–"] {
@@ -155,7 +152,7 @@ fn a_link_shows_the_layout_and_only_a_press_opens_it() {
     let uses = "/v1/layouts/K7QX2M/use";
     assert_eq!(asked_times(&network, uses), 0);
 
-    app.press("Open layout").unwrap();
+    app.press("Add Layout").unwrap();
     app.wait_for("Pages 2 active 2 widgets 3").unwrap();
     app.wait_for_gone(FOUND, WAIT).unwrap();
     app.wait_until("the use is told", WAIT, |_| {
@@ -175,7 +172,7 @@ fn a_layout_nobody_shared_says_so_and_leads_back() {
     paste(&mut app, "k7qx2m");
     app.wait_for("There is no layout K7QX2M. It may have been removed, or the code mistyped.")
         .unwrap();
-    assert!(!app.screen().matches("label:Open layout").unwrap());
+    assert!(!app.screen().matches("label:Add Layout").unwrap());
     app.press("Back to Layout Manager").unwrap();
     app.wait_for("id:layout-manager").unwrap();
     assert_eq!(looked_up(&network), [LOOKED]);
@@ -228,15 +225,14 @@ fn without_a_connection_it_can_be_tried_again() {
 }
 
 #[test]
-fn a_damaged_layout_is_refused_where_it_was_to_open() {
+fn a_damaged_layout_is_refused_as_it_is_found() {
     let mut damaged = layout_named("Scalping Desk");
     damaged["layout"]["pages"] = json!("none");
     let (mut app, network) = launch(vec![stub("GET /v1/layouts/K7QX2M", 200, damaged)]);
     paste(&mut app, "K7QX2M");
-    app.wait_for("Scalping Desk").unwrap();
-    app.press("Open layout").unwrap();
     app.wait_for("This layout is damaged and cannot be opened.")
         .unwrap();
+    assert!(!app.screen().matches("label:Add Layout").unwrap());
     assert!(app.shows(BEFORE) && app.screen().matches(FOUND).unwrap());
     assert_eq!(looked_up(&network), [LOOKED]);
 }
@@ -280,4 +276,167 @@ fn an_answer_that_is_wanted_no_more_does_not_show() {
     answer_late();
     app.wait(settle).unwrap();
     assert!(!app.screen().matches(FOUND).unwrap() && !app.shows("The slow one"));
+}
+
+/// Where layout put the view whose test id is `id`.
+fn placed(app: &Headless, id: &str) -> Bounds<Points> {
+    let mut nodes = app.screen().layout_nodes().into_iter();
+    nodes
+        .find(|node| node.test_id.as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("no view with test id {id}"))
+        .bounds
+}
+
+/// The window [`it_is_in_the_middle_with_the_layout_in_it_unless_it_was_dragged`]
+/// has.
+const WINDOW: (f32, f32) = (1000.0, 700.0);
+
+/// How far the middle of the panel is from the window's, across and down.
+fn off_middle(app: &Headless) -> (f32, f32) {
+    let body = placed(app, "found-layout");
+    // The body is under the title bar, inside the panel's border.
+    let top = body.origin.y.0 - 40.0;
+    (
+        (body.origin.x.0 + body.size.width.0 / 2.0 - WINDOW.0 / 2.0).abs(),
+        ((top + body.origin.y.0 + body.size.height.0) / 2.0 - WINDOW.1 / 2.0).abs(),
+    )
+}
+
+/// The layout of [`layout_named`] with an empty page after its first, and
+/// after that one with a chart, a trade panel and an order book.
+fn with_an_empty_page() -> Value {
+    let mut layout = layout_named("Three rooms");
+    let empty = json!({ "id": 2, "grid": { "layouts": [[], [], [], [], []],
+                        "next_id": 1, "next_tab_id": 1 } });
+    let panes: Vec<_> = [
+        WidgetKind::Chart,
+        WidgetKind::TradePanel,
+        WidgetKind::OrderBook,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, kind)| {
+        json!({ "id": at + 1, "rect": { "x": 0, "y": at * 20, "w": 4, "h": 20 },
+                    "active_tab": at + 1,
+                    "tabs": [{ "id": at + 1, "title": "", "kind": kind.id() }] })
+    })
+    .collect();
+    let third = json!({ "id": 3, "grid": { "layouts": [panes, panes, panes, panes, panes],
+                        "next_id": 4, "next_tab_id": 4 } });
+    let pages = layout["layout"]["pages"].as_array_mut().unwrap();
+    pages.extend([empty, third]);
+    layout["layout"]["next_page_id"] = json!(4);
+    // Ferris counts the empty one.
+    layout["pages"] = json!(3);
+    layout
+}
+
+#[test]
+fn the_page_picked_is_drawn_and_it_is_the_page_that_is_added() {
+    let (mut app, _network) = launch(vec![stub(
+        "GET /v1/layouts/K7QX2M",
+        200,
+        with_an_empty_page(),
+    )]);
+    paste(&mut app, "K7QX2M");
+    app.wait_for("Three rooms").unwrap();
+    assert!(app.shows("2 pages, 5 widgets"));
+    assert!(!app.screen().matches("label:Preview page 3").unwrap());
+    let is_on = |screen: &nsh_testing::Screen, page: usize| {
+        let cell = format!("label:Preview page {page}");
+        screen.accessibility_state(&cell).unwrap().checked == Some(Checked::True)
+    };
+    let on = |app: &Headless| [1, 2].map(|page| is_on(app.screen(), page));
+    assert_eq!(on(&app), [true, false]);
+    assert!(reads(&app, "found-layout-preview", "–"));
+    assert!(!reads(&app, "found-layout-preview", "Chart"));
+
+    let before = placed(&app, "found-layout");
+    app.press("Preview page 2").unwrap();
+    app.wait_until("the second page is drawn", WAIT, |screen| is_on(screen, 2))
+        .unwrap();
+    assert_eq!(on(&app), [false, true]);
+    assert!(reads(&app, "found-layout-preview", "Chart"));
+    assert!(!reads(&app, "found-layout-preview", "–"));
+    // Pressed again it stays on, and nothing moved.
+    app.press("Preview page 2").unwrap();
+    assert_eq!(on(&app), [false, true]);
+    assert_eq!(placed(&app, "found-layout"), before);
+
+    app.press("Add Layout").unwrap();
+    app.wait_for("Pages 3 active 2 widgets 6").unwrap();
+}
+
+#[test]
+fn it_is_in_the_middle_with_the_layout_in_it_unless_it_was_dragged() {
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let route = {
+        let held = held.clone();
+        handler("GET /v1/layouts/K7QX2M", move |_, reply| {
+            held.lock().unwrap().push(reply);
+        })
+    };
+    let answer_now = || {
+        for reply in held.lock().unwrap().drain(..) {
+            answer(reply, 200, &layout_named("Scalping Desk"));
+        }
+    };
+    let settle = std::time::Duration::from_millis(100);
+    let (mut app, _network) = launch(vec![route]);
+    app.set_viewport(Size::new(px(WINDOW.0), px(WINDOW.1)))
+        .unwrap();
+    let middle = |app: &mut Headless| {
+        app.wait(settle).unwrap();
+        off_middle(app)
+    };
+    paste(&mut app, "K7QX2M");
+    app.wait_for("Looking for K7QX2M…").unwrap();
+    let (across, down) = middle(&mut app);
+    assert!(across <= 1.5 && down <= 1.5, "{across} {down}");
+    let small = placed(&app, "found-layout").size.height;
+    answer_now();
+    app.wait_for("Scalping Desk").unwrap();
+    let (across, down) = middle(&mut app);
+    assert!(across <= 1.5 && down <= 1.5, "{across} {down}");
+    assert!(placed(&app, "found-layout").size.height > small);
+
+    // Dragged while it is looked for, it stays where it was put.
+    app.press("Back to Layout Manager").unwrap();
+    app.wait_for("id:layout-manager").unwrap();
+    app.clear(FIELD).unwrap();
+    app.type_text(FIELD, "K7QX2M\n").unwrap();
+    app.wait_for("Looking for K7QX2M…").unwrap();
+    app.wait(settle).unwrap();
+    let body = placed(&app, "found-layout").origin;
+    let to = Point::new(px(400.0), px(150.0));
+    app.drag(
+        "Move Shared Layout",
+        to,
+        nsh_testing::DragOptions::default(),
+    )
+    .unwrap();
+    app.wait(settle).unwrap();
+    let dragged = placed(&app, "found-layout").origin;
+    assert_ne!(dragged, body);
+    answer_now();
+    app.wait_for("Scalping Desk").unwrap();
+    app.wait(settle).unwrap();
+    assert_eq!(placed(&app, "found-layout").origin, dragged);
+}
+
+#[test]
+fn the_row_that_adds_it_is_in_a_low_and_narrow_window_too() {
+    let mut long = with_an_empty_page();
+    long["description"] = json!("long ".repeat(56));
+    let (mut app, _network) = launch(vec![stub("GET /v1/layouts/K7QX2M", 200, long)]);
+    app.set_viewport(Size::new(px(360.0), px(480.0))).unwrap();
+    paste(&mut app, "K7QX2M");
+    app.wait_for("Add Layout").unwrap();
+    app.wait(std::time::Duration::from_millis(100)).unwrap();
+    let body = placed(&app, "found-layout");
+    assert_eq!(body.origin.x.0, 17.0);
+    assert_eq!(body.right().0, 343.0);
+    assert!(body.bottom().0 <= 464.0, "{body:?}");
+    app.press("Add Layout").unwrap();
+    app.wait_for("Pages 3 active 2 widgets 6").unwrap();
 }

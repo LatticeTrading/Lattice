@@ -58,6 +58,14 @@ pub const BAR_HEIGHT: Points = px(40.0);
 
 const PANEL_WIDTH: Points = px(340.0);
 
+/// What is above and below the body of a panel that hangs from the bar: the
+/// shell's padding, the bar, the panel's title bar and its lower edge, and as
+/// much again as the padding under the panel.
+const AROUND_PANEL: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 1.0 + 11.0;
+
+/// A page's cell in a panel, as wide as in a roomy bar.
+const CELL_WIDTH: f32 = 32.0;
+
 /// A destructive Layout Manager action waiting for the user to confirm it.
 #[derive(Clone, PartialEq)]
 enum Pending {
@@ -561,7 +569,7 @@ pub fn bar(
             Some(match manager.face.get() {
                 Face::Manager => layout_manager(workspace, manager, &bar_ref),
                 Face::Layouts => layouts::panel(workspace, manager, narrow.get(), &bar_ref),
-                Face::Found => found::panel(workspace, manager, &bar_ref),
+                Face::Found => found::panel(workspace, manager),
                 Face::Share => share::panel(workspace, manager, &bar_ref),
                 Face::Shares => share::list(manager, &bar_ref),
             })
@@ -777,17 +785,11 @@ fn layout_manager(
         .child(view().flex_1())
         .child(text("›").text_color(theme::TEXT_FAINT));
 
-    let body = view()
-        .test_id("layout-manager")
-        .max_h(px(594.0))
+    // What is under the pages keeps its room, and in a low window they give
+    // some of theirs.
+    let below = view()
+        .flex_none()
         .flex_col()
-        .child(
-            scroll()
-                .max_h(px(240.0))
-                .role(AccessibilityRole::List)
-                .label("Layout pages")
-                .child(pages),
-        )
         .child(share)
         .child(shares)
         .child(
@@ -818,29 +820,80 @@ fn layout_manager(
                 .border_color(theme::BORDER)
                 .child(browse),
         );
+    let body = view()
+        .test_id("layout-manager")
+        .max_h(move || px(window().height.0 - AROUND_PANEL))
+        .flex_col()
+        .child(
+            scroll()
+                .max_h(px(240.0))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .role(AccessibilityRole::List)
+                .label("Layout pages")
+                .child(pages),
+        )
+        .child(below);
 
     ui::floating_panel(
         anchor,
         Side::Left,
         PANEL_WIDTH,
         "Layout Manager",
+        None,
         move || manager.close(),
         body,
     )
 }
 
-/// The row at the top of a panel the Layout Manager led to, which leads back
-/// ([`Manager::back`]).
-fn back_row(manager: Manager) -> View {
-    let (face, name) = manager.back();
-    ui::button(format!("‹ Back to {name}"), Tone::Normal)
-        .h(ui::ROW_HEIGHT)
-        .w_full()
+/// The cell of a panel's title bar that leads back to the Layout Manager, which
+/// led there.
+fn back_button(manager: Manager) -> View {
+    ui::button("‹ Back", Tone::Normal)
         .flex_none()
-        .border_b_1()
+        .px(px(12.0))
+        .border_l_1()
         .border_color(theme::BORDER)
-        .label(format!("Back to {name}"))
-        .on_press(move || manager.show(face))
+        .font_weight(FontWeight::NORMAL)
+        .label("Back to Layout Manager")
+        .on_press(move || manager.show(Face::Manager))
+}
+
+/// A row called `name` in a panel `width` wide with `cells`, each [`CELL_WIDTH`]
+/// wide, for the pages of a layout ([`page_cell`]). Those that do not fit
+/// beside the name are on lines under it. The group of them is `group`, for
+/// assistive tech.
+fn page_cells(name: &'static str, group: &'static str, width: Points, cells: Vec<View>) -> View {
+    // Inside the panel's border and beside the name.
+    let fit = (((width.0 - 2.0 - 78.0) / CELL_WIDTH) as usize).max(1);
+    let lines = cells.len().div_ceil(fit);
+    let mut cells = cells.into_iter();
+    let rows = (0..lines).map(|line| {
+        // The lines under the first own the edge between them.
+        let edge = if line == 0 { 0.0 } else { 1.0 };
+        let mut row: Vec<_> = cells.by_ref().take(fit).collect();
+        if let Some(last) = row.pop() {
+            row.push(last.border_r_1());
+        }
+        view()
+            .h(ui::ROW_HEIGHT + px(edge))
+            .w_full()
+            .flex_row()
+            .border_t(px(edge))
+            .border_color(theme::BORDER)
+            .children(row)
+    });
+    let rows: Vec<_> = rows.collect();
+    let height = ui::ROW_HEIGHT.0 * lines as f32 + lines.saturating_sub(1) as f32;
+    ui::label_column_row(name).h(px(height)).child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_col()
+            .role(AccessibilityRole::Group)
+            .label(group)
+            .children(rows),
+    )
 }
 
 /// The 1-based number the bar shows for a page.

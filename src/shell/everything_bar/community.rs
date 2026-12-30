@@ -1,9 +1,8 @@
 //! Community: the layouts people share, beside the default ones in the Layout
 //! Manager's browser ([`super::layouts`]).
 //!
-//! Over the cards are the search field, the cells that say what they go by
-//! ([`ORDERS`]) and a strip that says how many there are, or why there are
-//! none. A card is a preview with what the layout says of itself; a press looks
+//! Over the cards are the cells that say what they go by ([`ORDERS`]), the search
+//! field, and while there is a reason to a strip that says why there are none. A card is a preview with what the layout says of itself; a press looks
 //! it up ([`Manager::look_up`]), and nothing opens before the user has seen it.
 //!
 //! Ferris gives them [`PAGE`] at a time, and the next ones are asked for where
@@ -19,11 +18,11 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::{LiveRegion, prelude::*, time::unix_ms};
 
 use super::{
-    BAR_HEIGHT, Manager,
-    layouts::{PREVIEW_HEIGHT, Part, shared_preview},
+    Manager,
+    layouts::{AROUND, PREVIEW_HEIGHT, Part, shared_preview},
 };
 use crate::{
     data::{
@@ -67,11 +66,6 @@ const ROW: f32 =
     2.0 * INSET + PREVIEW_HEIGHT.0 + NAME + LINE * 2.0 + LINE * DESCRIPTION_LINES as f32;
 /// The line over the cards.
 const RULE: f32 = 1.0;
-/// What is above and below this part when the panel is where it opens: the
-/// shell's padding, the bar, the panel's title, "Back", the two parts, and as
-/// much again as the padding under the panel.
-const AROUND: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 2.0 * ui::ROW_HEIGHT.0 + 12.0;
-
 /// How what was asked for last stands.
 #[derive(Clone, Default, PartialEq)]
 enum Standing {
@@ -304,37 +298,52 @@ pub(super) fn gallery(manager: Manager, narrow: bool) -> View {
         .label("Search layouts")
         .test_id("community-search")
         .flex_none()
-        .w_full()
-        .border_b_1()
-        .border_color(theme::BORDER);
+        .w_full();
     let orders = choices(
         "Order of the layouts",
         &ORDERS,
         move || community.order.get(),
         move |order| community.order_by(order),
     );
+    // Hidden with nothing to say, and then without room.
     let said = dynamic(move || {
-        let (said, voice) = community.said();
-        strip(said, voice).test_id("community-said")
+        community.said().map(|(said, voice)| {
+            strip(said, voice)
+                .flex_none()
+                .border_t_1()
+                .border_color(theme::BORDER)
+                .test_id("community-said")
+        })
     });
+    // How many there are, for who does not see the cards change.
+    let count = view()
+        .absolute()
+        .size(px(1.0))
+        .overflow_hidden()
+        .opacity(0.0)
+        .pointer_events(PointerEvents::None)
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .test_id("community-count")
+        .child(text(move || community.count().unwrap_or_default()).number_of_lines(1));
     view()
         .test_id("community-layouts")
-        .max_h(move || px(window().height.0 - AROUND))
+        .max_h(move || px((window().height.0 - AROUND).max(160.0)))
+        .relative()
         .flex_col()
-        .child(field)
         .child(orders)
-        .child(view().flex_none().child(said))
+        .child(field)
+        .child(said)
         .child(cards(manager, columns))
+        .child(count)
 }
 
 impl Community {
-    /// How the cards stand, and how many there are.
-    fn said(self) -> (String, Voice) {
-        match self.standing.get() {
-            Standing::Loading if self.search.with(String::is_empty) => {
-                ("Loading…".to_owned(), Voice::Plain)
-            }
-            Standing::Loading => ("Searching…".to_owned(), Voice::Plain),
+    /// How the cards stand, when they do not speak for themselves.
+    fn said(self) -> Option<(String, Voice)> {
+        let searched = || self.search.with(|search| !search.is_empty());
+        let (said, voice) = match self.standing.get() {
+            Standing::Loading if searched() => ("Searching…".to_owned(), Voice::Plain),
+            Standing::Loading => ("Loading…".to_owned(), Voice::Plain),
             Standing::Unserved => (
                 "Shared layouts are not available yet.".to_owned(),
                 Voice::Plain,
@@ -347,22 +356,29 @@ impl Community {
                 format!("The layouts did not load: {message}"),
                 Voice::Failed,
             ),
-            Standing::Here => {
-                let (here, total) = self
-                    .shown
-                    .with(|shown| (shown.layouts.len(), shown.total.max(shown.layouts.len())));
-                let said = if here == 0 && self.search.with(String::is_empty) {
-                    "Nobody has shared a layout here yet.".to_owned()
-                } else if here == 0 {
-                    "No layouts match.".to_owned()
-                } else if here < total {
-                    format!("{here} of {}", counted(total as f64, "layout", "layouts"))
-                } else {
-                    counted(total as f64, "layout", "layouts")
-                };
-                (said, Voice::Plain)
+            Standing::Here if self.shown.with(|shown| !shown.layouts.is_empty()) => return None,
+            Standing::Here if searched() => ("No layouts match.".to_owned(), Voice::Plain),
+            Standing::Here => (
+                "Nobody has shared a layout here yet.".to_owned(),
+                Voice::Plain,
+            ),
+        };
+        Some((said, voice))
+    }
+
+    /// How many cards there are, while there are any.
+    fn count(self) -> Option<String> {
+        let (here, total) = self
+            .shown
+            .with(|shown| (shown.layouts.len(), shown.total.max(shown.layouts.len())));
+        let all = counted(total as f64, "layout", "layouts");
+        (self.standing.get() == Standing::Here && here > 0).then(|| {
+            if here < total {
+                format!("{here} of {all}")
+            } else {
+                all
             }
-        }
+        })
     }
 }
 
@@ -499,6 +515,7 @@ fn card(manager: Manager, layout: &LayoutSummary, order: LayoutOrder) -> View {
         .on_press(move || manager.look_up(code.clone()))
         .child(shared_preview(
             &format!("community-{}-preview", layout.code),
+            PREVIEW_HEIGHT,
             &layout.preview,
             move || hovered.get(),
         ))

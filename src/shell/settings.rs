@@ -55,6 +55,7 @@ pub(super) fn panel(
         Side::Right,
         px(width.get()),
         "Settings",
+        None,
         on_close,
         body,
     )

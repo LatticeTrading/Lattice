@@ -6,15 +6,15 @@
 //! panel: the active page when it has no widget, a new page otherwise, so no
 //! page loses what it had.
 //!
-//! It takes the Layout Manager's place below the bar; "Back" returns to
-//! the manager.
+//! It takes the Layout Manager's place below the bar; "Back" in its title bar
+//! returns to the manager.
 //!
 //! [`preview`] is how any layout is drawn small, a shared one too
 //! ([`shared_preview`]).
 
 use nsh_core::{LineHeight, prelude::*};
 
-use super::{BAR_HEIGHT, Manager, back_row, community, persist};
+use super::{AROUND_PANEL, BAR_HEIGHT, Manager, back_button, community, persist};
 use crate::{
     data::ferris::LayoutPreview,
     layout::templates::{self, Template},
@@ -30,10 +30,9 @@ const PANEL_WIDTH: Points = px(620.0);
 /// the Layout Manager.
 pub(super) const NARROW_BELOW: f32 = 640.0;
 pub(super) const PREVIEW_HEIGHT: Points = px(112.0);
-/// What is above and below the gallery's scrolling part when the panel is
-/// where it opens: the shell's padding, the bar, the panel's title,
-/// "Back", the two parts, and as much again as the padding under the panel.
-const AROUND_GALLERY: f32 = 8.0 + BAR_HEIGHT.0 + 40.0 + 2.0 * ui::ROW_HEIGHT.0 + 12.0;
+/// What is above and below either part when the panel is where it opens: what is
+/// around any panel's body, and the cells of the two parts.
+pub(super) const AROUND: f32 = AROUND_PANEL + ui::ROW_HEIGHT.0;
 
 /// The two parts of the browser.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -63,7 +62,6 @@ pub(super) fn panel(
     );
     let body = view()
         .flex_col()
-        .child(back_row(manager))
         .child(parts)
         .child(dynamic(move || match part.get() {
             Part::Default => defaults(workspace, manager, narrow),
@@ -78,6 +76,7 @@ pub(super) fn panel(
             PANEL_WIDTH
         },
         "Browse Layouts",
+        Some(back_button(manager)),
         move || manager.close(),
         body,
     )
@@ -137,7 +136,7 @@ fn defaults(workspace: Signal<StoredWorkspace>, manager: Manager, narrow: bool) 
         .text_size(px(11.0))
         .child(
             scroll()
-                .max_h(move || px((window().height.0 - AROUND_GALLERY).max(160.0)))
+                .max_h(move || px((window().height.0 - AROUND).max(160.0)))
                 .child(view().flex_col().child(intro).child(error).child(gallery)),
         )
 }
@@ -164,6 +163,7 @@ fn card(template: &'static Template, on_apply: impl Fn(&'static Template) + 'sta
         .on_press(move || on_apply(template))
         .child(preview(
             &format!("default-layout-{}-preview", template.id),
+            PREVIEW_HEIGHT,
             [templates::COLUMNS, templates::ROWS],
             template
                 .panels
@@ -188,9 +188,10 @@ fn card(template: &'static Template, on_apply: impl Fn(&'static Template) + 'sta
 
 /// A layout drawn small: a box for each of `panes`, `[x, y, w, h]` on the
 /// design's columns and rows, called what stands beside it. The panes lie
-/// within the design. Its edge lights while `lit`; `id` is its test id.
+/// within the design. It is `height` high, and its edge lights while `lit`; `id` is its test id.
 pub(super) fn preview<'a>(
     id: &str,
+    height: Points,
     [columns, rows]: [u32; 2],
     panes: impl IntoIterator<Item = ([u32; 4], &'a str)>,
     lit: impl Fn() -> bool + 'static,
@@ -232,7 +233,7 @@ pub(super) fn preview<'a>(
         .test_id(id)
         .relative()
         .w_full()
-        .h(PREVIEW_HEIGHT)
+        .h(height)
         .border_1()
         .border_color(theme::BORDER)
         .style_when(lit, |style| style.border_color(theme::ACCENT))
@@ -251,6 +252,7 @@ pub(super) fn preview<'a>(
 /// The [`preview`] of a shared layout, its widgets called by their names.
 pub(super) fn shared_preview(
     id: &str,
+    height: Points,
     design: &LayoutPreview,
     lit: impl Fn() -> bool + 'static,
 ) -> View {
@@ -258,7 +260,7 @@ pub(super) fn shared_preview(
         .panes
         .iter()
         .map(|pane| ([pane.x, pane.y, pane.w, pane.h], kind_label(&pane.kind)));
-    preview(id, [design.columns, design.rows], panes, lit)
+    preview(id, height, [design.columns, design.rows], panes, lit)
 }
 
 /// What the widget a shared layout names `kind` is called: a dash for one this
